@@ -215,6 +215,23 @@ export function connectionOrigin(connection: { dialogs?: boolean | undefined; ag
   return connection.client?.callerAgent || connection.client?.name.endsWith("-bridge") ? "agent" : "cli"
 }
 
+/** A client with a token that no person types in: an HTTP client, or the token of a bot. */
+export const isProgram = (connection: { remoteAddress?: string | undefined; peer?: { scope?: string | undefined } | undefined }) => connection.remoteAddress === "http" || connection.peer?.scope === "bot"
+
 /** The user's own interactive terminal: it draws cards, is local, and is neither a session's shell nor a remote or peer client. */
 export const isHumanTerminal = (connection: { dialogs?: boolean | undefined; agent?: unknown; remoteAddress?: string | undefined; peer?: unknown }) =>
   connection.dialogs === true && !connection.agent && !connection.remoteAddress && !connection.peer
+
+type Presence = { dialogs?: boolean | undefined; agent?: unknown; remoteAddress?: string | undefined; peer?: { readOnly?: boolean | undefined; scope?: string | undefined } | undefined; subscriptions: { has(sessionId: never): boolean } }
+/** A person's screen that can answer: their own terminal, or a paired phone or computer that may write (an HTTP client and a bot are programs). */
+const personScreen = (connection: Presence) => isHumanTerminal(connection) || (connection.remoteAddress !== undefined && !isProgram(connection) && connection.peer !== undefined && !connection.peer.readOnly)
+
+/**
+ * Whether a person will answer a session's approval, so it waits for them (unattended-requests.ts): they have the session open, they
+ * typed in it from their own screen (`typed`), or it is a chat of a person's (`human`) while a screen of theirs is open on any chat.
+ */
+export function personAnswers(input: { sessionId: string; connections: Iterable<Presence>; typed: boolean; human: boolean }): boolean {
+  if (input.typed) return true
+  for (const connection of input.connections) if (personScreen(connection) && (input.human || connection.subscriptions.has(input.sessionId as never))) return true
+  return false
+}

@@ -192,14 +192,14 @@ async function searchWithWalker({ search, context }: { search: Search; context: 
 export default defineTool({
   name: "grep",
   description:
-    "Regex search of file contents: path:line:text, at most 500 matches, lines cut at 1000 characters. Skips node_modules, .git and binary files.",
+    "Regex search of file contents: path:line:text, at most 500 matches. Skips node_modules, .git and binary files.",
   permission: "read",
   concurrent: true,
   args: z.object({
-    pattern: z.string().min(1).describe("Regular expression"),
-    path: z.string().optional().describe("File or directory to search (default: project root)"),
-    include: z.string().optional().describe("File name glob, e.g. *.ts"),
-    ignoreCase: z.boolean().optional().describe("Case-insensitive match"),
+    pattern: z.string().min(1),
+    path: z.string().optional().describe("File or directory"),
+    include: z.string().optional().describe("e.g. *.ts"),
+    ignoreCase: z.boolean().optional(),
     // Lines before and after each match, as rg -C; the name says it, and every described key costs each request.
     context: z.number().int().min(0).max(MAX_CONTEXT).optional(),
   }),

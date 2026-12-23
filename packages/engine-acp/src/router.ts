@@ -33,7 +33,13 @@ export function withAcpEngine(input: { base: EnginePort; acp: () => Promise<Engi
         }
       : {}),
     compact: async (compaction) => (input.usesAcp(compaction.sessionId) ? { status: "ok" } : base.compact(compaction)),
+    ...(base.liveContext ? { liveContext: base.liveContext.bind(base) } : {}),
+    ...(base.sideAnswer ? { sideAnswer: base.sideAnswer.bind(base) } : {}),
     ...(base.rewind ? { rewind: base.rewind.bind(base) } : {}),
+    prepare(sessionId) {
+      if (!input.usesAcp(sessionId)) return base.prepare?.(sessionId)
+      void acpEngine().then((engine) => engine.prepare?.(sessionId), () => {})
+    },
     // Never starts the ACP engine: only one that already runs has processes to free.
     release(sessionId) {
       base.release?.(sessionId)

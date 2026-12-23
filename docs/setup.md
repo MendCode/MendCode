@@ -2,6 +2,30 @@
 
 The first time you start MendCode, one screen finds the logins and models you already have and lets you pick a model, a tier, a permission mode, a look and what to import. Enter starts chatting. `/setup` opens the same screen again later.
 
+## Connect from the setup
+
+In `/setup` or in the model list (Space on Model), press `c` to search any provider of `/connect` or add a custom endpoint, also when you already have an account. **DeepSeek API** uses MendCode's engine and is charged per token.
+
+Press `a` or choose ACP registry at the end of the list to see the external agents. **DeepSeek Harness (official, ACP)** appears only if the registry includes `deepseek-harness`; it uses its own session and runs tools outside MendCode. Enter adds the agent's configuration without installing it, starting it or opening a session. If the registry is off, see the daemon's notice.
+
+Esc goes back from the provider list; in the registry `q` does too. Going back refreshes the models and keeps your choices. Cancelling saves no setup and applies no imports. Connections you confirm on their own are saved. These shortcuts need a local session with model selection.
+
+## Install
+
+macOS and Linux:
+
+```sh
+curl -fsSL https://github.com/MendCode/MendCode/releases/latest/download/install.sh | sh
+```
+
+Windows (PowerShell 5.1 or newer):
+
+```powershell
+irm https://github.com/MendCode/MendCode/releases/latest/download/install.ps1 | iex
+```
+
+Package managers, channels and installer options are in the [README](../README.md#install).
+
 ## First run
 
 1. Run `mendcode`. The setup screen opens on its own; nothing is asked before it.
@@ -86,7 +110,7 @@ The preview shows the focused row's sample, drawn by the real components; nothin
 | Choice | Preview | Saved as |
 |---|---|---|
 | **Model**: every model found (Space lists them by who runs them) | the chat's status row with that model, under the sample | `models.main.model` |
-| **Tier**: `minimalist`, `balanced`, `full` | the real chat transcript at that tier, with what you get and its context cost: about 3.5k / 5.0k / 6.4k tokens of baseline per request (`TIER_BASELINE_TOKENS`) | `tier` and its bundle, as `/tier` |
+| **Tier**: `minimalist`, `balanced`, `full` | the real chat transcript at that tier, with what you get and its context cost: about 3.0k / 4.0k / 5.6k tokens of baseline per request (`TIER_BASELINE_TOKENS`) | `tier` and its bundle, as `/tier` |
 | **Permission**: `ask`, `edits`, `full`, `plan` | the real approval card for `bun test` (a completed command for `full`, the plan card for `plan`) | `defaultPermission` |
 | **Look · Theme**: `system` and the themes | the whole screen repaints in the theme | `theme` |
 | **Look · Glyphs**: `auto`, `ascii`, `unicode`, `nerd` | the whole screen redraws with that symbol set (`ascii`: nothing outside printable ASCII) | `glyphs` in the terminal settings (see [customize](customize.md)) |
@@ -193,7 +217,7 @@ Good to know:
 - The link stays open 15 minutes; then the login fails as timed out and nothing is saved. Ctrl+C or `providers.auth.action cancel` stops it.
 - Declining the plan permission, or a grant without it, fails with "ChatGPT plan use was not allowed" and saves no tokens. Signing in again offers it.
 - The access token lasts an hour and is renewed with the refresh token (30 days, replaced on each renewal). A refresh token OpenAI no longer accepts clears the login and asks you to sign in again; a network or server failure keeps it for the next try.
-- There is no device code on this route: a daemon on a machine without a browser cannot sign in this way.
+- There is no device code on this route. If the daemon runs on a machine without a browser, open the link on yours and [paste the final address](connect.md#oauth-controls) into the waiting sign-in screen.
 - Requests go to `api.openai.com/v1/responses` and count against your plan. ChatGPT → Settings → Usage shows MendCode and can limit or revoke it.
 - That route has no native compaction (MendCode's own summary is used), no hosted image generation and no `/fast` priority, and drops the request fields it refuses.
 

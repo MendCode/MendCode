@@ -45,12 +45,13 @@ export const BOT_LOCAL_ORIGIN = "mendcode"
 /** Built by the first file that has a `bot:` block, not at import: most installs never read one. */
 let botBlock: ReturnType<typeof makeBotBlock> | undefined
 const makeBotBlock = () => z.strictObject({
+  displayName: z.string().min(1).max(40).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u).optional(),
   shape: z.enum(BOT_SHAPES).optional(),
   color: z.enum(BOT_COLORS).optional(),
   avatar: z.string().min(1).max(4096).optional(),
   origin: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/).default(BOT_LOCAL_ORIGIN),
 })
-export type BotIdentity = { shape?: BotShape | undefined; color?: BotColor | undefined; avatar?: string | undefined; origin: string }
+export type BotIdentity = { displayName?: string | undefined; shape?: BotShape | undefined; color?: BotColor | undefined; avatar?: string | undefined; origin: string }
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 

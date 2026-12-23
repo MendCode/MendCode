@@ -1,5 +1,8 @@
-e1963705d28f01b5
+e008c2278add5496
   git /work/app
+
+    See the docs (https://example.com) for details.
+
     took 15s · ended 11:50 AM
 
   › Thanks. Run the whole suite once more.
@@ -10,13 +13,10 @@ e1963705d28f01b5
 
     took 7s · ended 11:50 AM
 
-Queue                                                ctrl+s send now · ctrl+k drop last · alt+↑ edit
-┌─ 2 queued · After tools ─────────────────────────────────────────────────────────────────────────┐
-│                                                                                                  │
-│ … also update the changelog                                                     ↗ SEND   QUEUED  │
-│ … and bump the version                                                                 STEERING  │
-│                                                                                                  │
-└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+╭─ 2 queued · After tools ──────────────────────────────────────────────────  ↗ Send now  ctrl+s  ─╮
+│  1. also update the changelog                                                                    │
+│  2. and bump the version · Steering                                                              │
+╰─ ctrl+k drop last · alt+↑ edit ──────────────────────────────────────────────────────────────────╯
 Usage limit                                                          ctrl+s resume at reset · /limit
 ┌─ paused ─────────────────────────────────────────────────────────────────────────────────────────┐
 │                                                                                                  │

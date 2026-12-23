@@ -15,6 +15,9 @@ export type IdeState = {
   pending?: Promise<void>
 }
 
+/** The longest a message waits for the editor's selection: a busy daemon answers late, and the message goes with what is already known. */
+const SELECTION_WAIT_MS = 400
+
 export function createIde(ctx: AppContext) {
   const { input, state, requestFrame } = ctx
 
@@ -144,7 +147,8 @@ export function createIde(ctx: AppContext) {
   }
 
   async function prepareIdeContext(): Promise<{ text: string; markSent(): void; unmark?(): void }> {
-    await load()
+    // Off, as far as this terminal knows: there is no selection to wait for.
+    if (current().report?.enabled !== false) await Promise.race([load(), Bun.sleep(SELECTION_WAIT_MS)])
     const local = current()
     const selection = local.report?.status === "connected" ? local.report.selection : undefined
     const key = ideSelectionKey(selection)

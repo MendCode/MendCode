@@ -4,7 +4,7 @@ import type { Line } from "../ui/theme"
 import { appearancePage } from "./appearance-layout"
 import { panelGrid, fit } from "./deck"
 import { renderMarkdown } from "./markdown"
-import { sideInput } from "../ui/app/aside"
+import { fieldLine } from "./editor"
 
 export function renderMemoryAssistant(input: { chat: MemoryAssistantState; memories: MemoryEntry[]; width: number; height: number }): Line[] {
   const { chat, width, height } = input
@@ -45,15 +45,14 @@ export function renderMemoryAssistant(input: { chat: MemoryAssistantState; memor
     [{ text: `${pending.length} pending action${pending.length === 1 ? "" : "s"}`, fg: "primary" }],
     ...pending.flatMap((memory) => renderMarkdown(`${memory.details?.action?.kind ?? "proposal"}: ${memory.text}`, cols)),
   ]
-  const editor = sideInput({ editor: chat.editor, draft: chat.editor.text } as Parameters<typeof sideInput>[0], width - 4)
   const body = panelGrid({ width: width - 4, compact: false, maxColumns: compact ? 1 : 2, padding: true, heights: [mainHeight, 5], rows: [
     [{ title: chat.archive ? "Archived chats" : "Memory assistant", weight: 2, body: conversation },...(!compact ? [{ title: "Selection / Pending", body: detail }] : [])],
-    [{ title: "Question", active: true, body: (cols) => [fit([{ text: `› ${editor.text}`, fg: "text" }], cols)] }],
+    [{ title: "Question", active: true, body: (cols) => [fit([{ text: "› ", fg: "text" }, ...fieldLine(chat.editor, width - 10).line], cols)] }],
   ] })
   return appearancePage({ title: "Memory assistant", subtitle, hints: chat.archive ? "↑↓ select · enter restore · x forget · esc close" : compact ? "↵ ask · ^N new · ^O chats · ^L clear" : "enter ask · ^N new chat · ^O chats · ^R pending · ^X cancel · ^L clear · pgup/dn · esc back", body, width, height })
 }
 
 export function memoryAssistantCursor(chat: MemoryAssistantState, width: number, height: number) {
-  const editor = sideInput({ editor: chat.editor, draft: chat.editor.text } as Parameters<typeof sideInput>[0], width - 4)
+  const editor = fieldLine(chat.editor, width - 10)
   return { row: Math.max(0, height - 4), col: Math.min(width - 3, 6 + editor.cursor) }
 }

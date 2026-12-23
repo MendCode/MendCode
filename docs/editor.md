@@ -16,7 +16,7 @@ What the prompt does beyond typing, ported from v1: undo and redo, a stash for p
 
 | action | default key | does |
 |---|---|---|
-| `edit.undo` | `ctrl+_` (also `ctrl+/` in most terminals) | step back one edit (v1's `input_undo`) |
+| `edit.undo` | `ctrl+_` (also `ctrl+/` in most terminals, and `cmd+z` where the terminal hands it over) | step back one edit (v1's `input_undo`) |
 | `edit.redo` | `ctrl+y` | step forward again (v1's `input_redo`) |
 | `stash.push` | `ctrl+x p` | park the prompt and clear it |
 | `stash.pop` | `ctrl+x o` | bring the newest stash back |
@@ -315,7 +315,7 @@ A prompt over 16,000 characters is kept as a capped entry: its first 15,920 char
 
 `!` on an empty prompt switches to shell mode and runs the line as your own shell command, without a model call; its output joins the conversation for the next answer. `!!command` (a second `!` at the start of the line) runs it the same way but keeps the command and its output out of the model's history: the card in the transcript reads `$ command  local · not sent to the model`. Native engine only, like `!`; the output still sits in the session's event log and exports. `user.shell` takes `local: true` for it.
 
-`ctrl+z` suspends the client on Unix: raw mode and the alternate screen are restored after `fg`. It is rebindable as `terminal.suspend`.
+`ctrl+z` pressed twice suspends the client on Unix (the first press only says so, and a window opened without a shell, which could never bring it back, is not suspended): raw mode and the alternate screen are restored after `fg`. It is rebindable as `terminal.suspend`. Right after a chat is [tucked away or left for later](sidebar.md#tuck-away-and-later) it undoes that instead, until another key is pressed.
 
 Shift+arrows select graphemes; typing or deletion replaces the selection in one undo step. Home/End reach the buffer ends; Shift+Home/End select to them. Ctrl+A/E reach logical line boundaries, Ctrl+Shift+A/E select to them. Alt+A/E use wrapped visual lines; Alt+Shift+A/E select. Alt+B/F and Alt/Control+Left/Right move by word; Alt+Shift+B/F or Left/Right select words. Ctrl+Shift+D deletes the logical line, Ctrl+K/U delete to its end/start, Ctrl+D/Delete/Shift+Delete delete forward, Alt+D or Alt/Control+Delete delete the next word, Ctrl+W deletes the previous word. Shift/Control/Alt+Enter and Ctrl+J insert newlines when the terminal sends distinct encodings.
 
@@ -323,7 +323,9 @@ Shift+arrows select graphemes; typing or deletion replaces the selection in one 
 
 Kill ring: `ctrl+w` (and those two), `ctrl+k`, `ctrl+u`, `alt+d` and `ctrl+shift+d` keep what they delete (30 entries, per terminal). Kills in a row, with no other edit or cursor move between them, grow one entry (backwards kills in front, forward ones behind). `alt+y` puts the newest entry at the cursor; right after it `alt+shift+y` swaps it for the next older one, and again, cycling. `ctrl+y` stays redo. Deleting a selection, backspace and delete are not kills. `alt+j` then a character moves to that character's next occurrence on the line (`alt+shift+j`: previous); any other key cancels. `ctrl+]` stays the side-chat key.
 
-All editing actions are named `edit.<action>` (for example `edit.select-word-forward`, `edit.buffer-home`, `edit.delete-line`). The `leader` field in `keybindings.json` changes Ctrl+X. `null` unbinds a key, including editor defaults. F2/Shift+F2 cycle recent models; `model.favorite.next`/`previous` cycle favorites. Primary agents expose `agent.next`, `agent.previous`, `agent.picker`; the conflicting Tab/Shift+Tab/leader+A/S defaults remain unchanged. Completion takes priority over a bound Tab agent action.
+All editing actions are named `edit.<action>` (for example `edit.select-word-forward`, `edit.buffer-home`, `edit.delete-line`). The `leader` field in `keybindings.json` changes Ctrl+X. `null` unbinds a key, including editor defaults.
+
+To cycle favorites, bind `model.favorite.next` or `model.favorite.previous`. `agent.next`, `agent.previous` and `agent.picker` also start unbound. Completion takes priority over a bound Tab agent action.
 
 ## Search earlier prompts
 
@@ -399,7 +401,13 @@ Terminals without bracketed paste deliver a paste as plain text with raw newline
 
 ## Emoji shortcodes
 
-Typing `:name:` in the prompt turns it into the emoji, as in Discord: `:fire:` becomes 🔥 and `:thumbsup:` becomes 👍. A `:` after a space, a bracket or a quote followed by two or more letters (`:thu`) opens a list of matching names; Tab or Enter picks one. The names are the Discord and GitHub shortcodes. Code spans, fenced code blocks, URLs (`http://`), paths (`C:\`) and times (`12:30`) are never changed, and an unknown name stays as typed. Undo (`ctrl+z`) puts the typed `:name:` back. The name list loads the first time a shortcode is typed, so it costs nothing until then. The `emojiShortcodes` row (Customize, Input & keys, Typing; default on) turns both the conversion and the list off.
+In balanced and full, typing `:fire:` turns it into 🔥 and `:thumbsup:` into 👍. Press `ctrl+_` to undo the conversion and get `:name:` back. On Unix, `ctrl+z` suspends the terminal instead.
+
+Start with `:` at the beginning of a line, after a space, opening bracket, quote or emoji. Two more characters (`:thu`) open up to 50 matches. Use Up and Down, then Tab or Enter. [Custom emoji](emoji.md#custom-emoji) come before the Discord and GitHub names.
+
+Conversion happens when you type the closing `:`, not on paste or draft restore. It skips shell mode, single-line slash commands, code spans and fenced blocks. URLs (`http://`), paths (`C:\`), times (`12:30`) and unknown names stay as typed.
+
+The list loads on first use. Turn off **Input & keys > Typing > Emoji shortcodes** (`emojiShortcodes`, on by default) in `/customize` to disable both suggestions and conversion.
 
 ## Undo and redo
 
@@ -498,6 +506,79 @@ Enter sends the prompt from normal mode too. Letters with no meaning in normal m
 
 ## Keymap editor
 
+### Default chat keys
+
+Press `?` on an empty prompt for a quick reminder. Run `mendcode docs key-actions` for the action names and default keys, or `/keymap` for your current bindings.
+
+| Key | In chat |
+|---|---|
+| `ctrl+k` | Open [Go to](sidebar.md#go-to) with an empty prompt and nothing queued. With a queue and an empty prompt, drop the newest entry. With text, cut to the end of the line. |
+| `cmd+k` | Open Go to even with a draft, if the terminal sends it. Bind `goto.open` for another dedicated key. Rebinding `queue.drop` does not move the `ctrl+k` shortcut with it. |
+| `ctrl+p`, `ctrl+t`, `ctrl+o` | Open the command palette, toggle the dock, expand or collapse tool output. |
+| `Tab`, `Shift+Tab` | Cycle views on an empty prompt, or cycle permission modes. An open completion menu takes priority. |
+| `F2`, `Shift+F2`, `F3`, `Shift+F3` | Next or previous recent model, next effort, or the variant list. |
+| `ctrl+s`, `ctrl+shift+enter` | Send the first queued prompt now or continue a held queue. The second key switches between steering and queuing for just this message. |
+| `PgUp`, `PgDn`, `Home`, `End` | Scroll by page. With an empty prompt, Home and End go to the start and latest output. With text, they move in the draft. |
+| `ctrl+alt+y`, `ctrl+alt+e` | Scroll up or down one line. |
+| `ctrl+alt+u`, `ctrl+alt+d` | Scroll up or down half a page. |
+| `ctrl+f`, `ctrl+]` | Search the transcript or open the [side chat](btw.md). |
+| `↑`, `←`, `→` | With an empty prompt, go to the parent, previous or next child when available. Up edits an editable queued prompt first. The arrow toward the [session list](sidebar.md) can focus it instead. |
+
+### Two-key shortcuts
+
+Press `ctrl+x`, release it, then press the next key within two seconds. Capital letters mean Shift. See also the [alternatives to Alt keys](#chords-for-the-alt-keys).
+
+| After `ctrl+x` | In the same order |
+|---|---|
+| `n`, `l`, `q` | New chat, sessions, quit |
+| `m`, `t`, `c`, `U`, `h` | Model, theme, compact, usage, home tips |
+| `a`, `↓`, `d`, `s`, `v` | Agents, first child, changes, scratchpad, dictation |
+| `g`, `G`, `x`, `k` | Timeline, history, export, message actions |
+| `u` or `z` | Undo a **sent message** and its file edits, not a draft edit. |
+| `r` | Redo the undone message. |
+| `b`, `B`, `<` | Toggle the session list, toggle the right panel, search the list. In the focused list of every project, `w` alone toggles Active |
+| `/`, `i`, `f`, `Y` | Find in transcript, open the last diagram, fold or open details, copy a block |
+| `e`, `y`, `p`, `o` | External editor, copy the last answer, stash the prompt, restore the newest stash |
+| `;`, `-`, `{`, `}` | Open a file, close it, switch between file and panel, focus the right side |
+
+### Change a binding
+
+Use the action name, not its description, in `keybindings.json`. For example, `{"f7": "goto.open"}` gives Go to its own key. See [key bindings](extensions-tui.md#keys) for the file format.
+
+| To rebind | Action names in the same order |
+|---|---|
+| Start a chat, switch sessions, quit | `new`, `sessions`, `quit` |
+| Toggle the dock, expand tools, cycle permissions | `dock`, `tools.expand`, `permission.next` |
+| Next model, previous model, variant list, next view | `model.next`, `model.previous`, `variant.list`, `view.next` |
+| Send from the queue, drop the newest, reverse delivery for one prompt | `queue.send`, `queue.drop`, `queue.flip` |
+| Paste an image, switch between file and panel | `image.paste`, `file.switch` |
+| Undo or redo a sent message | `message.undo`, `message.redo` |
+| Timeline, export, message actions | `session.timeline`, `session.export`, `messages.open` |
+| Edit the scratchpad, open a diagram | `scratch.edit`, `diagram.open` |
+| History, first child, next child, previous child, parent | `session.history`, `session.child.first`, `session.child.next`, `session.child.previous`, `session.parent` |
+| Chat start, latest output, page up, page down | `scroll.top`, `scroll.bottom`, `scroll.up`, `scroll.down` |
+| Scroll one line up or down | `scroll.line-up`, `scroll.line-down` |
+| Scroll half a page up or down | `scroll.half-up`, `scroll.half-down` |
+| Next message, previous message, last user message | `message.next`, `message.previous`, `message.last-user` (no default keys) |
+| Toggle Markdown concealment, list stashes, open extensions | `messages.conceal`, `stash.list`, `extensions.open` (no default keys) |
+| Toggle home tips, scrollbar or username | `tips.toggle`, `scrollbar.toggle`, `username.toggle` |
+| Toggle window title, reasoning or the pinned prompt | `terminal-title.toggle`, `thinking.toggle`, `sticky-prompt.toggle` |
+
+For prompt edits, use these names. A key that also navigates the chat keeps its chat behavior in the conditions above.
+
+| Prompt keys | Action names |
+|---|---|
+| `ctrl+j`, `alt+enter`, `shift+enter`, `ctrl+enter` | `edit.newline` in single-line mode |
+| Arrows | `edit.move-left`, `edit.move-right`, `edit.move-up`, `edit.move-down` |
+| Shift+arrows | `edit.select-left`, `edit.select-right`, `edit.select-up`, `edit.select-down` |
+| `ctrl+a`, `ctrl+e`, with Shift to select | `edit.line-home`, `edit.line-end`, `edit.select-line-home`, `edit.select-line-end` |
+| `alt+a`, `alt+e`, with Shift to select | `edit.visual-line-home`, `edit.visual-line-end`, `edit.select-visual-line-home`, `edit.select-visual-line-end` |
+| Home, End, with Shift to select | `edit.buffer-home`, `edit.buffer-end`, `edit.select-buffer-home`, `edit.select-buffer-end` |
+| `alt+b`, `alt+f`, with Shift to select | `edit.word-backward`, `edit.word-forward`, `edit.select-word-backward`, `edit.select-word-forward` |
+| Backspace, Delete | `edit.backspace`, `edit.delete` |
+| `ctrl+w`, `alt+d` | `edit.delete-word-backward`, `edit.delete-word-forward` |
+| `ctrl+u`, `ctrl+k`, `ctrl+shift+d` | `edit.delete-to-line-start`, `edit.delete-to-line-end`, `edit.delete-line` |
+
 `/keymap` (alias `/keybindings`) lists every action with its keys, the defaults beside them, and rebinds by pressing a key. Type to filter by action or key name.
 
 | key | does |
@@ -531,7 +612,7 @@ It prints instructions, and nothing is written to tmux's configuration or to any
 
 ### Option as Alt on a Mac
 
-A Mac keyboard has Option, not Alt, and most macOS terminals type the character Option makes (`œ` for Option+Q, `¬` for Option+L on a US layout) instead of sending the Alt key, so none of the `alt+` keys fire until the terminal is told to send Alt. On a Mac `/terminal-setup` opens on this topic (`tab` switches to the Shift+Enter setup); its key check says whether Option sent Alt (`opt+q: Option sends Alt, the alt+key bindings work`) or typed a character (`œ: Option typed a character, not Alt (opt+q does not fire)`). The setting per terminal:
+A Mac keyboard has Option, not Alt, and most macOS terminals type the character Option makes (`œ` for Option+Q, `¬` for Option+L on a US layout) instead of sending the Alt key, so none of the `alt+` keys fire until the terminal is told to send Alt. On a Mac `/terminal-setup` opens on this topic (`tab` goes on to ⌘K and the Shift+Enter setup); its key check says whether Option sent Alt (`opt+q: Option sends Alt, the alt+key bindings work`) or typed a character (`œ: Option typed a character, not Alt (opt+q does not fire)`). The setting per terminal:
 
 | Terminal | Setting |
 |---|---|
@@ -545,9 +626,24 @@ A Mac keyboard has Option, not Alt, and most macOS terminals type the character 
 | Zed | `"terminal": { "option_as_meta": true }` |
 | JetBrains | Settings > Tools > Terminal: "Use Option as Meta key" |
 
+### ⌘K on a Mac
+
+`⌘K` opens [Go to](sidebar.md#go-to) when it reaches MendCode. Most Mac terminals keep it to clear the screen (VS Code starts a chord with it), so the second topic of `/terminal-setup` shows the mapping that sends `ESC [ 107 ; 9 u` instead; that terminal then stops clearing the screen with `⌘K`. Its key check says whether the key arrived. `ctrl+k` on an empty prompt does the same in every terminal, and it is the only one in Terminal.app, JetBrains and tmux. On Windows `Win+K` belongs to the system: use `ctrl+k`.
+
+| Terminal | Setting |
+|---|---|
+| Ghostty | `keybind = cmd+k=text:\x1b[107;9u` |
+| kitty | `map cmd+k send_text all \x1b[107;9u` |
+| Alacritty | a `[[keyboard.bindings]]` entry: `key = "K"`, `mods = "Command"`, `chars = "\u001b[107;9u"` |
+| WezTerm | `{ key = "k", mods = "CMD", action = wezterm.action.SendString("\x1b[107;9u") }` in `keys` |
+| iTerm2 | Settings > Profiles > Keys > Key Mappings: `⌘K`, Send Hex Code `0x1b 0x5b 0x31 0x30 0x37 0x3b 0x39 0x75` |
+| VS Code, Zed | a key binding for the terminal that sends the text (the page has it) |
+
+Read from the installed Ghostty (`super+k=clear_screen` by default) and kitty; the others are from their documentation and not verified here.
+
 #### Adding the setting from the page
 
-On the Option topic (a Mac) and the Shift+Enter topic:
+On the Option and ⌘K topics (a Mac) and the Shift+Enter topic:
 
 1. Select kitty, Ghostty or Alacritty and press `a`. This is offered only for those terminals and only when MendCode knows your home folder.
 2. Review the config file and lines named by the page after it reads the file.
@@ -555,7 +651,7 @@ On the Option topic (a Mac) and the Shift+Enter topic:
 
 WezTerm (a Lua file), iTerm2, Terminal.app, VS Code, Zed and JetBrains keep instructions only.
 
-The file is only appended to, or created, under a `# added by MendCode (/terminal-setup)` line; nothing already in it is rewritten, and a file that is not writable or not readable is left as it is. It refuses, and says why, when a line for the same setting is already there with another value (`macos-option-as-alt = left`, `macos_option_as_alt no`, `option_as_alt = "OnlyLeft"`, another action on Shift+Enter) or, for Alacritty, when the TOML cannot take the lines at its end because the `[window]` table or an inline `bindings` list exists already; the reason shows the line to add by hand. When the setting is already there it says so. The file is read again just before the write, and a file that changed meanwhile is not written.
+The file is only appended to, or created, under a `# added by MendCode (/terminal-setup)` line; nothing already in it is rewritten, and a file that is not writable or not readable is left as it is. It refuses, and says why, when a line for the same setting is already there with another value (`macos-option-as-alt = left`, `macos_option_as_alt no`, `option_as_alt = "OnlyLeft"`, another action on Shift+Enter or ⌘K) or, for Alacritty, when the TOML cannot take the lines at its end because the `[window]` table or an inline `bindings` list exists already; the reason shows the line to add by hand. When the setting is already there it says so. The file is read again just before the write, and a file that changed meanwhile is not written.
 
 | Terminal | Files looked at (the first that exists, unless merged) | New file | After writing | Source |
 |---|---|---|---|---|
@@ -753,7 +849,9 @@ Open the tray Scratchpad with `/scratch` or `ctrl+x s`. It shares the prompt's e
 | --- | --- |
 | Enter | Add a newline |
 | Esc | Flush outstanding changes and return to the prompt |
+| Drag, double click, triple click | Select text, a word or a line; releasing copies it (`copyOnSelect`) |
+| Ctrl+C | Copy the selected text; with nothing selected, close the pad |
 
 Changes autosave after 500 ms through the daemon's per-project `scratchpad.set`. The note never becomes a prompt draft or model message.
 
-Long text wraps and scrolls within the panel, with a mini scrollbar.
+Long text wraps and scrolls within the panel, with a mini scrollbar. The wheel over the pad scrolls it, and so does a drag held past its edge. What is copied is the note's own text, without the breaks of the wrap.

@@ -23,6 +23,7 @@ const excluded = (): Decision => ({ kind: "excluded", why: "in remoteTurnOptions
 
 const TOOLS: Record<string, Decision> = {
   advisor: inert("one model call with no tools"),
+  needs_you: inert("writes a local inbox notice without starting a turn"),
   ai_config: { kind: "gated", why: "provider and model settings: the same local-only key filter and approval as settings.set" },
   apply_patch: inert(), bot_note: { kind: "gated", why: "offered only to a bot's own sessions (needs the bot port)" },
   bot_schedule: { kind: "gated", why: "offered only to a bot's own sessions (needs the bot port)" },

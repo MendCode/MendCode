@@ -98,7 +98,7 @@ function historyDriver(): Driver {
 }
 
 function whatsNewDriver(): Driver {
-  const fresh = () => createWhatsNewState({ all: true, summary: "", changes: [{ section: "v0.0.3", text: "the theme picker", fresh: true }] })
+  const fresh = () => createWhatsNewState({ all: true, changes: [{ section: "v0.0.3", text: "the theme picker", fresh: true }] })
   let state = fresh()
   let left = false
   return {

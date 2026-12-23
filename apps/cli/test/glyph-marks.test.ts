@@ -16,7 +16,7 @@ describe("glyph(): the standalone marks follow the glyph mode", () => {
       setGlyphMode(mode)
       for (const name of ["more", "rule", "up", "dot", "tool", "play", "ok"] as const) {
         expect(glyph(name)).toBe(glyphSet(mode)[name])
-        if (mode !== "nerd" || name !== "ok") expect([...glyph(name)]).toHaveLength(1)
+        expect([...glyph(name)]).toHaveLength(1)
       }
     }
     setGlyphMode("unicode")
@@ -27,7 +27,7 @@ describe("glyph(): the standalone marks follow the glyph mode", () => {
 })
 
 describe("the marks views route through the set", () => {
-  const NAMES = ["pick", "fold", "unfold", "child", "dash", "bullet", "idleDot", "pending", "cross", "box", "tick", "checked", "warn", "botWorking", "botIdle", "botWaiting", "botProblem", "hub"] as const
+  const NAMES = ["ok", "fail", "ask", "goal", "done", "pick", "fold", "unfold", "child", "dash", "bullet", "idleDot", "pending", "cross", "box", "tick", "checked", "warn", "botWorking", "botIdle", "botWaiting", "botProblem", "hub"] as const
 
   test("a chat on another machine is marked with a cloud in Nerd Font glyphs and @ otherwise", () => {
     const draw = (ascii: boolean) => renderMultiSidebar({ sessions: [{ sessionId: "s1", title: "Chat", state: "idle", queued: 0, updatedAt: 1, directory: "/work/app", hub: "vps" }] as never, current: "s1", directory: "/work/app", focused: true, selected: "s1", height: 12, now: 2, sections: ["projects"], scope: "all", icons: false, open: new Map(), ascii, style: "quiet" } as never).rows.map((row) => row.map((span) => span.text).join("")).join("\n")

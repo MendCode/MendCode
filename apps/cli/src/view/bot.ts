@@ -1,4 +1,5 @@
-import type { BotInfo, BotListReport } from "@mendcode/protocol"
+import type { BotListReport } from "@mendcode/protocol"
+import { shownState, type ShownState } from "./bot-state-mark"
 
 /** Experimental bots (docs/agents.md): the words of `/bot` and the text its pages show. Pure, so the daemon-free parts are tested alone. */
 export const BOT_USAGE = "usage: /bot [list] · new [name] · new <name> <description> · new -d <description> · open [name] · edit <name> · delete <name> · duplicate <name> <new> · memory <name> [add|clear] [--project] [text]"
@@ -32,7 +33,7 @@ export function parseBotWords(args: string): BotWords {
     const [name, ...text] = rest
     // No words: an empty form. A name: the form with the name filled in. A description too: the model drafts it (the plain template when that fails) and the form shows the draft.
     if (!name) return { kind: "new", description: "", generate: false }
-    if (!NAME.test(name)) return bad(nameError(name))
+    if (!NAME.test(name) && (name.length > 40 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name))) return bad(nameError(name))
     const description = text.join(" ")
     if (description.length > 300) return bad(`a description takes at most 300 characters (this one has ${description.length})`)
     return { kind: "new", name, description, generate: description !== "" }
@@ -62,16 +63,16 @@ export function parseBotWords(args: string): BotWords {
   return bad(`unknown bot word: ${verb}`)
 }
 
-const STATE_MARK: Record<BotInfo["state"], string> = { working: "working", waiting: "waiting for you", idle: "idle", problem: "problem" }
+const STATE_MARK: Record<ShownState, string> = { working: "working", waiting: "waiting for you", idle: "idle", problem: "problem", offline: "offline" }
 
 /** One line per bot, then its projects. State is always a word, never only a color. */
 export function botListText(report: BotListReport): string[] {
   const lines: string[] = []
   for (const bot of report.bots) {
     const look = [bot.identity.shape, bot.identity.color].filter(Boolean).join(" ")
-    lines.push(`- ${bot.name} · ${STATE_MARK[bot.state]}${look ? ` · ${look}` : ""}${bot.identity.origin === "mendcode" ? "" : ` · from ${bot.identity.origin}`} · ${bot.description}`)
+    lines.push(`- ${bot.identity.displayName ?? bot.name} · ${STATE_MARK[bot.state]}${look ? ` · ${look}` : ""}${bot.identity.origin === "mendcode" ? "" : ` · from ${bot.identity.origin}`} · ${bot.description}`)
     for (const project of bot.projects) lines.push(`    ${project.directory} · ${STATE_MARK[project.state]} · ${project.sessions.length} session${project.sessions.length === 1 ? "" : "s"}`)
   }
-  for (const bot of report.external) lines.push(`- ${bot.name} · ${STATE_MARK[bot.state]} · from ${bot.origin}${bot.description ? ` · ${bot.description}` : ""}`)
+  for (const bot of report.external) lines.push(`- ${bot.name} · ${STATE_MARK[shownState(bot)]}${bot.doing?.title ? ` · ${bot.doing.title}` : ""} · from ${bot.origin}${bot.place ? ` (${bot.place})` : ""}${bot.description ? ` · ${bot.description}` : ""}`)
   return lines
 }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { createMemoryGovernor, FRAMES_PER_COLLECTION, framesPerCollection, INPUT_QUIET_MS, MAX_SKIPPED_COLLECTIONS, STARTUP_FRAMES, STARTUP_FRAMES_PER_COLLECTION } from "../src/ui/memory-governor"
+import { createMemoryGovernor, FRAMES_PER_COLLECTION, framesPerCollection, INPUT_QUIET_MS, MAX_SKIPPED_COLLECTIONS, RESIZED_FRAMES_PER_NUDGE, STARTUP_FRAMES, STARTUP_FRAMES_PER_COLLECTION } from "../src/ui/memory-governor"
 import { createScreen } from "../src/ui/screen"
 import { cells, takeCells } from "../src/view/wrap"
 
@@ -62,6 +62,25 @@ describe("memory governor", () => {
     expect(releases).toEqual(Array.from({ length: STARTUP_FRAMES / STARTUP_FRAMES_PER_COLLECTION }, (_, i) => `release@${(i + 1) * STARTUP_FRAMES_PER_COLLECTION}`))
     for (const release of releases) expect(order[order.indexOf(release) - 1]).toBe(release.replace("release", "collect"))
     expect(order.filter((step) => step.startsWith("collect")).length).toBe(releases.length + 2)
+  })
+
+  test("frames laid out for a new window size ask for a background collection every few of them, others never do", () => {
+    let nudges = 0
+    const governor = createMemoryGovernor({ every: 1_000, startupFrames: 0, collect: () => {}, nudge: () => void nudges++ })
+    for (let frame = 0; frame < 40; frame++) governor.frame()
+    expect(nudges).toBe(0)
+    for (let frame = 0; frame < 5 * RESIZED_FRAMES_PER_NUDGE; frame++) governor.frame(true)
+    expect(nudges).toBe(5)
+    const off = createMemoryGovernor({ every: 0, collect: () => {}, nudge: () => void nudges++ })
+    for (let frame = 0; frame < 40; frame++) off.frame(true)
+    expect(nudges).toBe(5)
+  })
+
+  test("a dragged window still gets full collections, half as often as normal frames", () => {
+    let collections = 0
+    const governor = createMemoryGovernor({ every: 8, startupFrames: 0, now: () => 0, collect: () => void collections++, nudge: () => {} })
+    for (let frame = 0; frame < 160; frame++) governor.frame(true)
+    expect(collections).toBe(10)
   })
 
   test("0 frames turns it off", () => {

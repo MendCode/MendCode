@@ -1,5 +1,6 @@
 import { foldLetter } from "../ui/caps-lock"
 import { COMPACTION_MODES, DEFAULT_AHEAD_MAX_TURNS, DEFAULT_AHEAD_START_PERCENT, DEFAULT_AHEAD_SWAP_PERCENT, DEFAULT_COMPACT_AT_TOKENS, DEFAULT_COMPACT_NOTICE_PERCENT, DEFAULT_IDLE_COMPACT_AT_TOKENS, DEFAULT_WORKTREE_GC_DAYS, compactionMode, featureOn } from "@mendcode/protocol/wire"
+import { dreamOff, dreamTime } from "@mendcode/protocol/memory-config"
 import type { Settings } from "@mendcode/protocol"
 import { glyphs as defaultGlyphs, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
 import { panelGrid, clip, fit, columns } from "./deck"
@@ -288,8 +289,8 @@ function choose(def: RowDef, values: SettingsValues, themes: readonly string[], 
       return { type: "set", patch: { claudeContext: next === "lean" ? null : next } }
     }
     case "dreamAt": {
-      const next = cycle(DREAM_PRESETS, settings.dreamAt ?? "off", direction)
-      return { type: "set", patch: { dreamAt: next === "off" ? null : next } }
+      const next = cycle(DREAM_PRESETS, dreamTime(settings) ?? "off", direction)
+      return { type: "set", patch: { dreamAt: next === "off" ? dreamOff(settings) : next } }
     }
     case "retentionDays": {
       const next = cycle(RETENTION_PRESETS, settings.retentionDays === undefined ? "off" : String(settings.retentionDays), direction)
@@ -511,7 +512,7 @@ function shown(def: RowDef, values: SettingsValues, state: SettingsPageState): S
     case "dreamAt":
       return state.typing !== undefined
         ? { text: `${state.typing}_`, fg: "warning", note: "HH:MM · enter saves · esc cancels", arrows: true }
-        : { text: settings.dreamAt ?? "off", fg: settings.dreamAt ? "text" : "muted", note: "daily · type a time to change", arrows: true }
+        : { text: dreamTime(settings) ?? "off", fg: dreamTime(settings) ? "text" : "muted", note: "daily · type a time to change", arrows: true }
     case "retentionDays":
       return state.typing !== undefined
         ? { text: `${state.typing}_`, fg: "warning", note: "days · enter saves · esc cancels", arrows: true }

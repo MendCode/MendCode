@@ -174,16 +174,36 @@ describe("engine router", () => {
     expect(calls).toEqual(["claude.turn", "native.turn", "native.turn", "claude.turn"])
   })
 
-  test("Claude sessions never compact on their own on MendCode's side, send /compact to Claude Code, keep shell on the primary, and have no context report", async () => {
+  test("Claude sessions check the loaded engine after a turn without loading it just to check", async () => {
     const calls: string[] = []
     const b = ids("session")
     const router = createEngineRouter({ primary: recordingEngine("native", calls), claude: async () => recordingEngine("claude", calls), usesClaude: (sessionId) => sessionId === b })
     expect(router.needsCompaction(b)).toBe(false)
+    await router.runTurn(turn(b))
+    expect(router.needsCompaction(b)).toBe(true)
     expect(router.needsCompaction(ids("session"))).toBe(true)
     await router.compact({ sessionId: b } as never)
     await router.runShell!(turn(b))
     await expect(router.contextReport!(b)).rejects.toThrow("Claude Code manages")
-    expect(calls).toEqual(["claude.compact", "native.shell"])
+    expect(calls).toEqual(["claude.turn", "claude.compact", "native.shell"])
+  })
+
+  test("a turn that ran on Claude Code by its own selection is compacted there once; the next turn on the session's model is not", async () => {
+    const calls: string[] = []
+    const id = ids("session")
+    const router = createEngineRouter({
+      primary: recordingEngine("native", calls),
+      claude: async () => recordingEngine("claude", calls),
+      usesClaude: (_sessionId, override) => modelEngine(override ?? { model: "gpt-6-luna" }, catalog) === "claude",
+    })
+    await router.runTurn({ ...turn(id), selection: { model: { model: "claude-haiku" } } } as TurnInput)
+    expect(router.needsCompaction(id)).toBe(true)
+    await router.compact({ sessionId: id } as never)
+    await router.compact({ sessionId: id } as never)
+    await router.runTurn(turn(id))
+    expect(router.needsCompaction(id)).toBe(true)
+    await router.compact({ sessionId: id } as never)
+    expect(calls).toEqual(["claude.turn", "claude.compact", "native.compact", "native.turn", "native.compact"])
   })
 
   test("a Claude engine that fails to load fails the turn and is retried on the next one", async () => {

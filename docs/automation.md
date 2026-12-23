@@ -268,6 +268,8 @@ A refused command says `it may be an older build` only when the daemon is anothe
 | `--approve` | approve pending tool approvals once |
 | `--dangerously-skip-permissions` | the same, plus commands Claude Code flagged as dangerous in `full` access ([permissions](permissions.md#commands-the-engine-flags-in-full-access)) |
 
+Neither flag authorizes `shell_admin`. Only the main agent answering a message you typed in a local terminal can request [admin rights](permissions.md#commands-that-need-admin-rights). A headless turn is refused before a card appears.
+
 Engine-flagged commands are the one difference. With `--approve` alone, the call is rejected and nothing runs:
 
 - the model's tool result says `headless run: the engine flagged this command as dangerous and --approve does not cover that…`;
@@ -542,8 +544,10 @@ mendcode workflow save-run <id> <name>         # keep a run's script as a saved 
 mendcode workflow events|artifacts|receipt <id> [--limit N] [--before SEQ]
 mendcode workflow export <id> [--format json|markdown]
 
-mendcode bot list [--json]                     # every bot: state, chats, schedules (read only)
-mendcode bot show NAME [--json]                # one bot's chats by folder, and its schedules
+mendcode bot list [--json]                     # every bot: who works and on what, chats, schedules
+mendcode bot show NAME [--json]                # one bot's chats by folder and in its app, and its schedules
+mendcode bot send NAME "text" [--new] [--async] [--timeout SECONDS] [--json]   # talk to a bot, print its answer
+mendcode bot read NAME [CHAT] [--limit N] [--json]   # one of its chats; --limit only for an app's chat
 
 mendcode area [list]
 mendcode area add <name> <folder>... [--permission ask|edits|full]
@@ -697,6 +701,8 @@ See [areas.md](areas.md).
 ## Memory control plane
 
 `memory` defaults to `status`. `control-plane memory …` is an alias for the same operations.
+
+For packages, `mendcode memory recall [task] --budget 600` reads relevant memories with reasons. `mendcode memory contribute` proposes a learning for review, never saves it directly. A session's shell can propose only for its own session. See [Memory for packages](memory.md#memory-for-packages) and the [extension API](extensions.md#memory).
 
 ```text
 memory preview [query] [--mode request|after-compaction|manual] [--provider P] [--model M]

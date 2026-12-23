@@ -75,7 +75,7 @@ export function jumpClock(start?: number): Clock & { jump(ms: number): void } {
   }
 }
 
-export async function boot(options: { memoryTools?: boolean; shell?: boolean; extraTools?: Tool[]; sandbox?: import("@mendcode/tools").SandboxPolicy; steps?: Step[]; dir?: string; project?: string; cancelGraceMs?: number; clock?: Clock;complete?: import("../src/daemon").DaemonOptions["complete"]; setupComplete?: import("../src/daemon").DaemonOptions["setupComplete"]; extractMemory?: import("../src/daemon").DaemonOptions["extractMemory"]; dreamEligible?: (directory: string) => boolean; mcp?: import("../src/daemon").McpControl; provider?: Partial<ModelProvider>; http?: boolean; extraModels?: ModelInfo[]; botConnectors?: import("../src/daemon").DaemonOptions["botConnectors"]; remote?: boolean; /** Where Today chats are made; the project folder when unset, so no test makes one in the real home. */ todayDirectory?: string } = {}) {
+export async function boot(options: { memoryTools?: boolean; quietCommands?: { checkMs: number; quietMs: number }; shell?: boolean; extraTools?: Tool[]; sandbox?: import("@mendcode/tools").SandboxPolicy; steps?: Step[]; dir?: string; project?: string; cancelGraceMs?: number; clock?: Clock;complete?: import("../src/daemon").DaemonOptions["complete"]; setupComplete?: import("../src/daemon").DaemonOptions["setupComplete"]; extractMemory?: import("../src/daemon").DaemonOptions["extractMemory"]; dreamEligible?: (directory: string) => boolean; mcp?: import("../src/daemon").McpControl; provider?: Partial<ModelProvider>; http?: boolean; extraModels?: ModelInfo[]; botConnectors?: import("../src/daemon").DaemonOptions["botConnectors"]; remote?: boolean; /** Where Today chats are made; the project folder when unset, so no test makes one in the real home. */ todayDirectory?: string } = {}) {
   const cleanups: Array<() => Promise<void> | void> = []
   const temp = (prefix: string) => {
     const dir = realpathSync(mkdtempSync(path.join(tmpdir(), prefix)))
@@ -114,6 +114,7 @@ export async function boot(options: { memoryTools?: boolean; shell?: boolean; ex
     ...(options.complete ? { complete: options.complete } : {}),
     ...(options.setupComplete ? { setupComplete: options.setupComplete } : {}),
     models: { selectable: true, defaults: { model: "script-1" }, list: () => [...["script-1", "gpt-6-luna", "gpt-6-sol"].map((id): ModelInfo => ({ id, name: id, efforts: ["low", "medium", "high"], variants: { high: { effort: "high" } } })), ...(options.extraModels ?? [])] },
+    ...(options.quietCommands ? { quietCommands: options.quietCommands } : {}),
     ...(options.cancelGraceMs ? { cancelGraceMs: options.cancelGraceMs } : {}),
     ...(options.clock ? { clock: options.clock } : {}),
     engine: ({ workflows, loops, loopRun, peers, trace, store: s, secrets, background, tasks, agents, threads, bot, today, plans, extensions, goals, memory, emitGlobal, inlineShell, runLimits, compactionAhead }) => {

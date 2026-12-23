@@ -1,0 +1,11 @@
+{
+  "id": "profiles",
+  "title": "Manage profiles here",
+  "headline": "Install, update and remove profiles without leaving",
+  "text": "Read what a profile adds before it goes in. A removed one waits 30 days in the Trash.",
+  "example": ["/profiles", "● retro  on", "○ tool-renderers  off", "[i install] [u update] [d remove] [t Trash]"],
+  "command": "/profiles",
+  "audience": "people who change how MendCode looks",
+  "change": "manages profiles from the terminal",
+  "rank": 5
+}

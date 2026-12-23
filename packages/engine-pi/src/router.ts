@@ -38,7 +38,10 @@ export function withPiEngine(input: { base: EnginePort; pi: (sessionId: SessionI
       if (engine instanceof Error) return { status: "error", code: "pi_unavailable", message: `[PI]: ${engine.message}` }
       return engine.compact(compaction)
     },
+    ...(base.liveContext ? { liveContext: base.liveContext.bind(base) } : {}),
+    ...(base.sideAnswer ? { sideAnswer: base.sideAnswer.bind(base) } : {}),
     ...(base.rewind ? { rewind: base.rewind.bind(base) } : {}),
+    ...(base.prepare ? { prepare: base.prepare.bind(base) } : {}),
     ...(base.release ? { release: base.release.bind(base) } : {}),
     ...(base.forget ? { forget: base.forget.bind(base) } : {}),
     ...(base.debugAgent ? { debugAgent: base.debugAgent.bind(base) } : {}),

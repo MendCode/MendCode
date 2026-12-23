@@ -76,6 +76,12 @@ export function createScreen(
   const region = createInlineRegion()
   let alt = !inline
   let size = { width: output.columns ?? 80, height: output.rows ?? 24 }
+  /** The size changed since the last frame: the next one writes every row over what the terminal still shows. */
+  let resized = false
+  /** The last frame carried images: only then does a layer that cannot place them again need the screen erased. */
+  let pictured = false
+  /** Erases an inline region the terminal rearranged, written with the frame that draws it again. */
+  let regionErase = ""
   const geometry = terminalPixels({ size: () => size, write: (data) => output.write(data), tty: output.isTTY === true, host: hostCellPixels(env, options.cellPixels), ...(options.cellReportMs !== undefined ? { timeoutMs: options.cellReportMs } : {}) })
   // Optional graphics layer, drawn above the text after the row diff.
   let images = inline ? undefined : options.images
@@ -243,7 +249,8 @@ export function createScreen(
       if (!inline) return void output.write(handOver ? `${closing}\x1b[?25l` : `${closing}\x1b[?1049l`)
       // The prompt and footer go; the history stays in the scrollback and the shell continues under it.
       if (alt) { alt = false; previous = []; output.write(`${mouseOff}${altPop}\x1b[?1049l`) }
-      output.write(`${region.clear()}${closing}`)
+      output.write(`${regionErase || region.clear()}${closing}`)
+      regionErase = ""
     },
     /**
      * A message over the whole screen (the crash screen): the app's own frames are replaced by `rows` until `release`,
@@ -290,16 +297,24 @@ export function createScreen(
       previous = []
       // Another program used the terminal: whatever the region held is gone, so it starts again where the cursor is.
       if (inline && !alt) region.clear()
+      regionErase = ""
       images?.invalidate()
     },
+    /**
+     * The terminal has a new size. Nothing is written here: while a window is dragged the last frame stays on screen until the next
+     * `draw` covers it in one synchronized frame. Erasing now would leave the screen empty for as long as that frame takes to lay out.
+     */
     resize(width: number, height: number) {
+      // A terminal that is closing reports no size.
+      if (!(width >= 1 && height >= 1)) return
       size = { width, height }
       previous = []
+      resized = true
       images?.setSize?.(width, height)
-      images?.invalidate()
-      if (left) return
+      if (images?.replaceAll) images.replaceAll()
+      else images?.invalidate()
       // The terminal reflows the old rows in its own way: the region is erased where it was and drawn again.
-      output.write(inline && !alt ? region.clear() : "\x1b[2J")
+      if (inline && !left) regionErase ||= region.clear()
     },
     /**
      * Paints one frame. In inline mode `rows` is the live region (not a whole screen) and `finished` the lines that
@@ -319,7 +334,9 @@ export function createScreen(
           const encoded = encode(line, size.width, depth, links)
           return `${encoded.out}${encoded.used < size.width ? "\x1b[K" : ""}`
         })
-        const out = `${done.length ? region.commit(done) : ""}${region.draw(live, cursor)}`
+        const erase = regionErase
+        regionErase = ""
+        const out = `${erase}${done.length ? region.commit(done) : ""}${region.draw(live, cursor)}`
         output.write(`${SYNC_START}${out}${SYNC_END}`)
         governor.frame()
         return out.length
@@ -329,6 +346,11 @@ export function createScreen(
       const repaint = images?.repaintRows?.(wanted) ?? noRows
       // Empty unless the theme or the terminal's answer changed since the last frame.
       let out = inline ? "" : paintChange()
+      const covering = resized
+      resized = false
+      // The window may be smaller again by the time this frame arrives: without wrapping, a row too long for it is cut instead of pushing the
+      // others down. The bottom-right cell, which no row writes, may hold a character of the old size.
+      if (covering) out += `\x1b[0m\x1b[?7l${pictured && !images?.replaceAll ? "\x1b[2J" : `\x1b[${size.height};${size.width}H\x1b[K`}`
       // The colours a row's names resolve to: another theme, per-role colours (`markdownColors`, a new object on every change) or link setting encodes every row again.
       const look = activeTheme()
       const colors = colorOverrides()
@@ -357,14 +379,16 @@ export function createScreen(
         }
       }
       // Uploads can be large: they go before the synchronized frame. Placements and deletions switch with the text, inside it.
+      pictured = images !== undefined && wanted.length > 0
       if (images) {
         const uploads = images.uploads(wanted)
         if (uploads) output.write(uploads)
         out += images.places(wanted, replaceOnRows || images.replaceOnRows ? changedRows : noRows)
       }
+      if (covering) out += "\x1b[?7h"
       out += cursor ? `\x1b[${cursor.row + 1};${cursor.col + 1}H\x1b[?25h` : "\x1b[?25l"
       output.write(`${SYNC_START}${out}${SYNC_END}`)
-      governor.frame()
+      governor.frame(covering)
       return out.length
     },
   }

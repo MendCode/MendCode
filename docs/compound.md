@@ -153,6 +153,8 @@ Typed client helpers are `compound`, `configureCompound`, `startCompound`, `canc
 
 Remote access requires the existing token-authenticated loopback connection. None of these commands is allowed to read-only remote peers because receipts contain user content. No listener or credentials are introduced.
 
+When a remote client starts a run with `compound.start`, its tool limits also apply to the sessions the run creates. If you supply `originSessionId`, it must identify an existing session in the same project directory.
+
 Receipts persist under `<dataDir>/compound-runs` (at most 100). Interrupted runs restart as blocked, with no automatic provider replay.
 
 Live provider acceptance requires configured credentials and remains external to the local fake-provider tests.

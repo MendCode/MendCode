@@ -16,7 +16,7 @@ export type Pictures = ReadonlyArray<{ from: number; to: number }>
 export const drawnCol = (pictures: Pictures | undefined, col: number) => pictures?.reduce((at, { from, to }) => col >= to ? at - (to - from - 2) : col > from ? at - (col - from) : at, col) ?? col
 
 /** A transcript row as the selection reads it: its text, how many leading cells are chrome and how a wrap joined it to the row above. */
-export type BodyLine = { text: string; gutter: number; /** Cells of `text` drawn as a picture of two cells (a custom emoji's `:name:`): the rest of the row sits that much to the left. */ pictures?: Pictures; /** The message the row belongs to (comments on passages, docs/editor.md). */ itemId?: string; soft?: "space" | "none"; fold?: { itemId: string; ordinal: number }; /** `copy` buttons in the row: the cells `[from, to)` put `text` on the clipboard. */ copy?: ReadonlyArray<{ from: number; to: number; text: string; label: string; open?: "image" | "folder" | "child" }> }
+export type BodyLine = { text: string; gutter: number; /** Cells of `text` drawn as a picture of two cells (a custom emoji's `:name:`): the rest of the row sits that much to the left. */ pictures?: Pictures; /** The message the row belongs to (comments on passages, docs/editor.md). */ itemId?: string; soft?: "space" | "none"; fold?: { itemId: string; ordinal: number }; /** `copy` buttons in the row: the cells `[from, to)` put `text` on the clipboard. */ copy?: ReadonlyArray<{ from: number; to: number; text: string; label: string; open?: "image" | "folder" | "child" | "goal" }> }
 
 /** Where the last frame put the transcript and the prompt, so a screen position can be turned into text. */
 export type SelectionMap = {

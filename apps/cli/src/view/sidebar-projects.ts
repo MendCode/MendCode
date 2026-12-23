@@ -94,7 +94,7 @@ export const SETTLE_MS = 60_000
 /**
  * Whether the projects list draws a session's folder: the opened one, a project, or (by path alone) a folder used in the last day; a
  * folder hidden by hand never. A session in a folder it skips (a dot folder, a temp root, an old non-project) has no row, so it is not
- * counted on the Active button nor moves the activity tick.
+ * counted as working nor moves the activity tick.
  */
 export function projectListsSession({ session, opened, now, isProject, eligible, hidden }: { session: { directory: string; updatedAt: number }; opened: string; now: number; isProject: (directory: string) => boolean; eligible?: ((directory: string) => boolean) | undefined; hidden?: ReadonlySet<string> | undefined }): boolean {
   const directory = session.directory

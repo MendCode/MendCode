@@ -14,10 +14,10 @@ export const DOUBLE_CLICK_MS = 450
 
 /** A drag past the transcript's edge moves it this often, and by at most this many rows a step (the farther the pointer, the faster). */
 export const AUTOSCROLL_MS = 50
-const AUTOSCROLL_MAX_ROWS = 3
+export const AUTOSCROLL_MAX_ROWS = 3
 
 /** Select text with the mouse in the transcript or the prompt; releasing copies it (OSC 52) when `copyOnSelect` is on. */
-export function createMouseSelection(ctx: AppContext, scroll: { by: (rows: number) => void; width: () => number; offset: () => number; fold: (itemId: ItemId, ordinal: number) => void; /** A click on a card of the chat: true when it opened something of its own (a sub-agent). */ card?: (itemId: ItemId) => boolean; /** A click on `text[at]` of a transcript line: true when it is a file path that was opened (docs/file-viewer.md). */ openPath?: (text: string, at: number) => boolean; /** A click on an http/https address: the browser opens it (the terminal never sees the click while the mouse is reported). */ openUrl?: (url: string) => void; /** A click on a generated image's `open` or `folder` button. */ openImage?: (path: string, reveal: boolean) => void; /** A click on a finished sub-agent's row: its session opens, as from the Agents list. */ openChild?: (taskId: string) => void }) {
+export function createMouseSelection(ctx: AppContext, scroll: { by: (rows: number) => void; width: () => number; offset: () => number; /** A button of the goal's card. */ goalAction?: (action: string) => void; fold: (itemId: ItemId, ordinal: number) => void; /** A click on a card of the chat: true when it opened something of its own (a sub-agent). */ card?: (itemId: ItemId) => boolean; /** A click on `text[at]` of a transcript line: true when it is a file path that was opened (docs/file-viewer.md). */ openPath?: (text: string, at: number) => boolean; /** A click on an http/https address: the browser opens it (the terminal never sees the click while the mouse is reported). */ openUrl?: (url: string) => void; /** A click on a generated image's `open` or `folder` button. */ openImage?: (path: string, reveal: boolean) => void; /** A click on a finished sub-agent's row: its session opens, as from the Agents list. */ openChild?: (taskId: string) => void }) {
   const { state, editor, requestFrame, copyText } = ctx
   let timer: ReturnType<typeof setInterval> | undefined
   /** A drag that holds the scrollbar's thumb: how many cells below the thumb's first cell the press landed. */
@@ -278,6 +278,7 @@ export function createMouseSelection(ctx: AppContext, scroll: { by: (rows: numbe
       const button = line?.copy?.find((region) => point.col >= region.from && point.col < region.to)
       if (button && bodyPoint(map, point).row === selection.anchor.row) {
         if (button.open === "child") scroll.openChild?.(button.text)
+        else if (button.open === "goal") scroll.goalAction?.(button.text)
         else if (button.open) scroll.openImage?.(button.text, button.open === "folder")
         else copyText(button.text, button.label)
         requestFrame()

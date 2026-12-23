@@ -1,4 +1,4 @@
-import type { AgentPort, AgentProfile } from "@mendcode/engine-native"
+import { capPermission, type AgentPort, type AgentProfile } from "@mendcode/engine-native"
 import { parseAgentFile, readLayerAgents, type ExtensionLayer, type FoundAgent } from "@mendcode/packages"
 import type { AgentInfo, AgentsReport, PermissionMode, SessionId, Settings } from "@mendcode/protocol"
 import { TODAY_AGENT_PROMPT } from "./today-tool"
@@ -55,6 +55,8 @@ export function createAgentRegistry(options: {
   directoryOf(sessionId: SessionId): string | undefined
   /** The primary agent stored for the session (`session.agent.set`). */
   selected(sessionId: SessionId): string | undefined
+  /** The agent the session is kept on, also while plan mode stands in front of it (`selected` is then `plan`). */
+  kept?(sessionId: SessionId): string | undefined
   isChild?(sessionId: SessionId): boolean
   planExitAgent?(): string | undefined
   settings?(): Settings
@@ -146,9 +148,15 @@ export function createAgentRegistry(options: {
       return override || options.isChild?.(sessionId) ? BUILTIN_SUBAGENTS.find((agent) => agent.name === name && !disabled(directory, name)) : undefined
     },
     planExit(sessionId, requested) {
-      const name = requested?.trim() || options.planExitAgent?.()?.trim() || "build"
       const directory = options.directoryOf(sessionId)
+      const keptName = options.kept?.(sessionId)
+      const kept = directory && keptName && keptName !== "plan" ? usable(directory).find((agent) => agent.name === keptName) : undefined
+      const bot = kept?.bot && kept.source === "user" && !kept.hidden && kept.mode !== "subagent" ? kept.name : undefined
+      const name = requested?.trim() || options.planExitAgent?.()?.trim() || bot || "build"
       const agent = directory ? usable(directory).find((agent) => agent.name === name && name !== "plan" && agent.mode !== "subagent" && !agent.hidden) : undefined
+      // A tighter permission cap still takes precedence over an explicit destination.
+      const reach = agent?.permission ?? "full"
+      if (kept && capPermission(reach, kept.permission) !== reach) return { name: kept.name, profile: toProfile(kept), capped: true }
       if (agent) return { name, profile: toProfile(agent) }
       if (directory && name !== "plan" && !selectable(directory, name) && BUILTIN_AGENTS.some((agent) => agent.name === name)) return { name }
       const fallback = directory ? defaultName(directory) : "build"

@@ -61,6 +61,8 @@ export type UserMessageModel = MessageCommon & Readonly<{
   /** Absent when the message has none recorded; `images` then counts pasted pictures. */
   attachments?: readonly Attachment[]
   images: number
+  /** The message starts with a slash command that exists: the characters of its word (`/goal` is 5), so a view can set it apart. */
+  command?: number
   username: string
   /** The reader opened the long message (ctrl+o); otherwise a very long one is cut with a "more characters" row. */
   expanded: boolean
@@ -291,13 +293,13 @@ export type SessionsSidebarModel = Readonly<{ sessions: readonly SessionRow[]; c
  * keyboard is on the row, `showWorking` whether the profile keeps the chip. The whole row opens the folder picker; a span with the action
  * `working` lists just the working sessions.
  */
-export type SidebarTopModel = Readonly<{ label: string; style: "button" | "row"; working: number; waiting: number; spinner: string; selected: boolean; showWorking: boolean; /** The sessions working or waiting for you, and whether the list shows only those (the Active button's number and state). */ active: number; activeOnly: boolean }>
+export type SidebarTopModel = Readonly<{ label: string; style: "button" | "row"; working: number; waiting: number; spinner: string; selected: boolean; showWorking: boolean; /** The sessions working or waiting for you; `activeOnly` is always false (the list has no Active view any more). */ active: number; activeOnly: boolean }>
 
 export type LimitAction = "resume" | "schedule" | "cancel" | "snooze" | "dismiss"
 export type NoticeModel =
   | Readonly<{ kind: "toast"; variant: "info" | "success" | "warning" | "error"; title?: string; message: string; /** What to do next (`/memory undo`), muted and kept whole when one row has to cut the message. */ hint?: string; /** One row, not a floating box: the notice row above the prompt, or the inline live region. */ inline?: boolean }>
   | Readonly<{ kind: "limit"; view: Readonly<{ state: "paused" | "scheduled" | "snoozed" | "ready"; provider?: string; message: string; resetsAt?: number }>; chips: readonly Readonly<{ action: LimitAction; label: string }>[] }>
-  | Readonly<{ kind: "queue"; previews: readonly string[]; /** The chat's hub is out of reach: what waits is sent once it is back. */ away?: boolean; delivery: readonly (("queue" | "steer" | "restart") | undefined)[]; held: boolean; /** What ended the last turn, which is why a held queue waits. */ heldBy?: "cancel" | "restart" | "interrupt"; /** With `heldBy: "cancel"`: the title of the session that cancelled the turn; absent when the user did. */ heldBySession?: string; paused: boolean; mode?: string; shell: readonly number[]; /** Positions that are system notices, not the user's messages. */ notices?: readonly number[]; /** Positions that are the daemon's internal notes for the agent: not listed or counted. */ internal?: readonly number[]; /** Positions the engine already holds: no longer droppable or editable. */ handed?: readonly number[] }>
+  | Readonly<{ kind: "queue"; previews: readonly string[]; /** The chat's hub is out of reach: what waits is sent once it is back. */ away?: boolean; delivery: readonly (("queue" | "steer" | "restart") | undefined)[]; held: boolean; /** What ended the last turn, which is why a held queue waits. */ heldBy?: "cancel" | "restart" | "interrupt"; /** With `heldBy: "cancel"`: the title of the session that cancelled the turn; absent when the user did. */ heldBySession?: string; paused: boolean; mode?: string; shell: readonly number[]; /** Positions that are system notices, not the user's messages. */ notices?: readonly number[]; /** Positions that are the daemon's internal notes for the agent: not listed or counted. */ internal?: readonly number[]; /** Positions the engine already holds: no longer droppable or editable. */ handed?: readonly number[]; /** Short answers to waiting messages, given while the turn runs: the message's position and the text. */ replies?: ReadonlyArray<Readonly<{ at: number; text: string }>> }>
 
 /** One quota window as the footer's `quota` segment reads it (the same figures as `api.usage().quota`). */
 export type FooterQuotaWindow = Readonly<{ provider: string; window: string; usedPercent: number; leftPercent: number; resetsAt?: number; observedAt: number; ageMs: number; stale: boolean }>
@@ -313,6 +315,7 @@ export type FooterModel = Readonly<{
   leftItems?: readonly ViewSpan[]
   rightItems?: readonly ViewSpan[]
   separator?: string
+  /** Who answers (`Build`, `Plan`, an agent, a bot). The built-in row leaves `Build` out: the normal state is not named. */
   agent?: string
   agentColor?: Readonly<{ fg?: string; fgHex?: string }>
   model?: string
@@ -744,7 +747,7 @@ export const VIEW_SLOTS: Readonly<Record<ViewSlot, ViewSlotInfo>> = {
   "prompt.body": { label: "The typed text in the input, restyled row by row (the text itself is the terminal's)", actions: [], kind: "block", maxRows: 40 },
   topbar: { label: "The session top bar", actions: [], kind: "chrome", maxRows: 3 },
   "sessions.sidebar": { label: "The left session list", actions: ["open"], arg: "sessionId", kind: "chrome", maxRows: 200 },
-  "sidebar.top": { label: "The left list's top row of buttons: New chat and the Active button", actions: ["working"], kind: "chrome", maxRows: 1 },
+  "sidebar.top": { label: "The left list's top row of buttons: New chat and the ones the profile adds", actions: ["working"], kind: "chrome", maxRows: 1 },
   notice: { label: "Toasts, the usage-limit bar and the queue rows", actions: ["send", "resume", "schedule", "cancel", "snooze", "dismiss"], kind: "chrome", maxRows: 12 },
   footer: { label: "The row under the input", actions: [], kind: "chrome", maxRows: 4 },
   "footer.quota": { label: "The quota segment of a footer row: the provider windows (the CODEX / CLAUDE bars)", actions: [], kind: "chrome", maxRows: 1 },

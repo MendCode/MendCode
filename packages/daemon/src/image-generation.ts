@@ -31,7 +31,7 @@ export function createPetImageApi(input: { settings: Settings; credentials?(prov
 
 /**
  * Whether an unset `image_generation.enabled` counts as on: a harness session (Claude Code) always, a native one where the tier includes
- * `image_default` (not minimalist unless `features.image_default` says so), and only with a usable credential. `MENDCODE_IMAGE_GEN=0` turns it off.
+ * `image_default` (every tier unless `features.image_default` is off), and only with a usable credential. `MENDCODE_IMAGE_GEN=0` turns it off.
  */
 export function imageGenImplicit(input: { settings: Settings; host: boolean; safeMode?: boolean; credential: boolean; env?: Record<string, string | undefined> }): boolean {
   return (input.env ?? process.env).MENDCODE_IMAGE_GEN !== "0" && (input.host || featureOn(input.settings, "image_default", { safeMode: input.safeMode === true })) && input.credential
@@ -51,6 +51,19 @@ export function imageGenSearchHint(input: { query: string; settings: Settings; e
   if (!input.tierAllows) return "image_gen is off in this tier. Tell the user to turn it on: settings image_generation.enabled true (or /tier image_default on); it needs a ChatGPT login or an OpenAI key."
   if (!input.credential) return "image_gen needs a credential: tell the user to log in to ChatGPT (/connect chatgpt) or save an OpenAI key (/connect openai), then it is offered from the next turn."
   return undefined
+}
+
+/**
+ * Whether the provider's hosted image tool stands in for `image_gen`: without a credential of ours, or when the configured adapter
+ * lacks what it needs, so that neither route would be left. Turning images off removes both.
+ */
+export function hostedImageNeeded(input: { settings: Settings; credential: boolean; problem(settings: ImageGenerationSettings): string | undefined; env?: Record<string, string | undefined> }): boolean {
+  const env = input.env ?? process.env
+  if (env.MENDCODE_IMAGE_GEN === "0") return false
+  if (!input.credential) return true
+  const cfg = input.settings.image_generation
+  if (!cfg || cfg.enabled === false || cfg.enabled === undefined && selectImageProvider(env)) return false
+  return input.problem({ ...cfg, enabled: true }) !== undefined
 }
 
 /** Evaluated at turn start so settings/provider changes need no daemon restart. */

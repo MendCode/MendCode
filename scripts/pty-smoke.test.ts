@@ -149,7 +149,7 @@ test.skipIf(!!unavailable)(`compiled CLI home, streaming, approval and clean exi
     expect(result.target).toBe("compiled")
     expect(result.cliExit).toBe(0)
     expect(result.streamedDeltas).toBeGreaterThan(1)
-    expect(result.frames.slice(0, 7).map((frame) => frame.name)).toEqual(["home", "new-chat-picker", "new-chat", "streaming", "answer", "approval", "approved"])
+    expect(result.frames.slice(0, 7).map((frame) => frame.name)).toEqual(["home", "go-to", "new-chat", "streaming", "answer", "approval", "approved"])
     expect(readFileSync(result.frames.find((frame) => frame.name === "approval")!.file, "utf8")).toContain("run faux tool?")
     if (full) {
       expect(result.completedTurns).toBe(7)

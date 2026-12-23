@@ -4,6 +4,9 @@ import type { PlanReviewRecord } from "@mendcode/protocol"
 import { cleanTemps, plain } from "./session-ui-harness"
 import { planHarness, planHarnessSkewed } from "./plan-review-harness"
 import { renderPlanReviewPage, type PlanDraft } from "../src/view/plan-review-page"
+import { createPlanReview } from "../src/ui/app/plan-review"
+import type { AppContext } from "../src/ui/app/context"
+import { preload } from "../src/ui/lazy-pages"
 import { createEditor } from "../src/view/editor"
 import { markdownStyleFor } from "../src/view/markdown-style"
 import { DEFAULT_TUI_PROFILE } from "../src/view/tui-profile"
@@ -36,6 +39,7 @@ test("accept does not apply; planning-only Enter accepts; reject sends a reason 
     const h = await planHarness(100, 30, action === "plan" ? "plan" : "implementation")
     if (action === "reject") { await h.app.onKey("r"); await h.type("Missing tests"); await h.app.onKey("\r") }
     else await h.app.onKey(action === "accept" ? "a" : action === "plan" ? "\r" : "\x1b")
+    if (action === "accept") expect(h.text().join("\n")).toContain("plan accepted, not started")
     expect(h.sentOf("request.resolve").at(-1)).toMatchObject({ decision: { action: action === "plan" ? "accept" : action, ...(action === "reject" ? { reason: "Missing tests" } : {}) } })
   }
 })
@@ -233,4 +237,21 @@ test("the saved plan page (/plan-review) is drawn beside the list too", async ()
   await h.type("/plan-review\r")
   expect(h.app.page).toBe("plan-review")
   expect(h.text().find((row) => row.includes("Plan review"))!.indexOf("Plan review")).toBe(SIDEBAR_WIDTH + 1)
+})
+
+test("a plan that arrives with the page already loaded takes no key before it is on screen", async () => {
+  await preload("plan-review")
+  const sent: string[] = []
+  const requests = [{ requestId: "first" }]
+  const state = { sessionId: "ses", page: "chat", tuiProfile: DEFAULT_TUI_PROFILE, transcript: { pendingRequests: requests, concealed: true }, turnState: { extras: (id: string) => ({ turnId: "turn", planReview: { title: id, markdown: `# ${id}`, phase: "implementation", destination: "build" } }) } }
+  const input = { send: async (command: { requestId: string }) => { sent.push(command.requestId); return { ok: true, result: {} } } }
+  const review = createPlanReview({ input, state, requestFrame() {}, report() {} } as unknown as AppContext)
+  review.planReviewFrame(100, 30)
+  // The next plan takes the place of the first between two frames.
+  requests[0] = { requestId: "second" }
+  await review.planReviewKey("a")
+  expect(sent).toEqual([])
+  review.planReviewFrame(100, 30)
+  await review.planReviewKey("a")
+  expect(sent).toEqual(["second"])
 })

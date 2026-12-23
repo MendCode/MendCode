@@ -583,7 +583,7 @@ function providerMark(preset: ConnectPreset, providers: readonly ProviderInfo[] 
   return { text: `connected · ${key} · ${info.models.length} ${info.models.length === 1 ? "model" : "models"}`, tone: "success" }
 }
 
-const choiceName = (id: string) => (id === "chatgpt" ? "ChatGPT" : id === CLAUDE_CODE ? "Claude Code" : id === CUSTOM ? "Custom endpoint" : providerName(id))
+const choiceName = (id: string) => (id === "chatgpt" ? "ChatGPT" : id === CLAUDE_CODE ? "Claude Code" : id === CUSTOM ? "Custom endpoint" : id === "deepseek" ? "DeepSeek API" : providerName(id))
 
 type Mark = { text: string; tone: "success" | "warning" | "muted" | "error"; glyph?: "ok" | "fail" }
 

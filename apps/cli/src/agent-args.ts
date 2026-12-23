@@ -10,26 +10,44 @@ export type AgentAutomation =
   | { kind: "agent.debug"; name: string; tool?: string; params?: Record<string, unknown> }
   /** `bot list` (no name) or `bot show NAME`: read-only, from the daemon's `bot.list`. */
   | { kind: "agent.bots"; name?: string }
+  /** `bot send NAME "text"`: the bot's last chat at rest in this folder goes on, or (`fresh`, or none) a new one starts. */
+  | { kind: "agent.bot-send"; name: string; text: string; fresh: boolean; wait: boolean; timeoutMs?: number }
+  /** `bot read NAME [CHAT]`: the newest messages of one chat, the bot's last one when no chat is named. */
+  | { kind: "agent.bot-read"; name: string; chat?: string; limit?: number }
 
 export const AGENT_USAGE = AGENT_HELP
 export const BOT_USAGE = BOT_HELP
-const VALUES = new Set(["dir", "data-dir", "engine", "format", "compat", "path", "description", "mode", "permissions", "tools", "model", "name", "tool", "params"])
+const VALUES = new Set(["dir", "data-dir", "engine", "format", "compat", "path", "description", "mode", "permissions", "tools", "model", "name", "tool", "params", "timeout", "limit"])
 const COMMON = ["dir", "data-dir", "engine", "format", "compat", "json", "help"]
 
 function parseBot(words: string[], flags: Map<string, string | true>, error: string | undefined): ParseResult {
   const bad = (message: string): ParseResult => ({ ok: false, topic: "bot", message })
   if (error) return bad(error)
   if (flags.has("help")) return { ok: true, command: { kind: "help", topic: "bot", json: false } }
-  for (const key of flags.keys()) if (!["dir", "data-dir", "format", "json"].includes(key)) return bad(`--${key} does not apply to bot`)
+  const [, operation = "list", name, ...extra] = words
+  const own = operation === "send" ? ["new", "async", "timeout"] : operation === "read" ? ["limit"] : []
+  for (const key of flags.keys()) if (!["dir", "data-dir", "format", "json", ...own].includes(key)) return bad(`--${key} does not apply to bot${own.length ? ` ${operation}` : ""}`)
   const format = flags.get("format")
   if (format !== undefined && !["text", "json", "table"].includes(String(format))) return bad("--format needs text|json|table")
   const dir = flags.get("data-dir") ?? flags.get("dir")
   if (dir !== undefined && (typeof dir !== "string" || !dir)) return bad("Data directory cannot be empty")
   const common: Common = { json: flags.has("json") || format === "json", ...(typeof dir === "string" ? { dir } : {}) }
-  const [, operation = "list", name, ...extra] = words
   if (operation === "list" && name === undefined) return { ok: true, command: { ...common, kind: "agent.bots" } }
   // An app's bot keeps its own name (`Adrián`), so any printable name up to 100 characters is looked up; matching ignores case.
-  if (operation === "show" && name?.trim() && !extra.length && name.length <= 100 && !/[\x00-\x1f\x7f]/.test(name)) return { ok: true, command: { ...common, kind: "agent.bots", name } }
+  if (!name?.trim() || name.length > 100 || /[\x00-\x1f\x7f]/.test(name)) return bad(BOT_HELP)
+  if (operation === "show" && !extra.length) return { ok: true, command: { ...common, kind: "agent.bots", name } }
+  if (operation === "send") {
+    const text = extra.join(" ").trim()
+    if (!text) return bad('bot send needs NAME and "text"')
+    const seconds = flags.has("timeout") ? Number(flags.get("timeout")) : undefined
+    if (seconds !== undefined && (!Number.isFinite(seconds) || seconds <= 0 || seconds * 1000 > 2_147_483_647)) return bad("--timeout needs a positive number up to 2147483 seconds")
+    return { ok: true, command: { ...common, kind: "agent.bot-send", name, text, fresh: flags.has("new"), wait: !flags.has("async"), ...(seconds ? { timeoutMs: Math.ceil(seconds * 1000) } : {}) } }
+  }
+  if (operation === "read" && extra.length <= 1) {
+    const limit = flags.has("limit") ? Number(flags.get("limit")) : undefined
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100)) return bad("--limit needs 1–100")
+    return { ok: true, command: { ...common, kind: "agent.bot-read", name, ...(extra[0] ? { chat: extra[0] } : {}), ...(limit ? { limit } : {}) } }
+  }
   return bad(BOT_HELP)
 }
 
@@ -42,7 +60,7 @@ export function parseAgent(argv: string[]): ParseResult | undefined {
     if (token === "--") { words.push(...argv.slice(index + 1)); break }
     if (!token.startsWith("-")) { words.push(token); continue }
     const [name, inline] = token.slice(2).split(/=(.*)/s, 2)
-    if (["help", "json", "generate"].includes(name!)) {
+    if (["help", "json", "generate", "new", "async"].includes(name!)) {
       if (inline !== undefined && !["true", "false"].includes(inline)) error ??= `--${name} needs true|false`
       if (inline !== "false") flags.set(name!, true)
     } else if (VALUES.has(name!)) {

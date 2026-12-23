@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { PermissionMode, Settings } from "@mendcode/protocol"
 import { createNativeEngine, memoryHistory } from "../src"
-import { PLAN_MODE_NOTE, looksLikePlan } from "../src/plan-tools"
+import { PLAN_MODE_NOTE, asksQuestion, looksLikePlan } from "../src/plan-tools"
 import { callTool, echoTool, scriptedProvider, stop, turn } from "./harness"
 
 const PLAN = "# Plan\n\n1. Read the entry point and the modules it imports\n2. Add the new module next to the existing ones, with its types\n3. Run the focused tests and then the whole suite\n\nRisk: none that needs a decision."
@@ -97,6 +97,12 @@ describe("plan mode reaches the model and ends in the review", () => {
     const build = run([stop(PLAN)], { mode: "ask" })
     await build.engine.runTurn(build.input)
     expect(build.asked).toHaveLength(0)
+  })
+
+  test("a question is answered unless it asks for a plan", () => {
+    expect(asksQuestion("what do you have in mind?")).toBe(true)
+    expect(asksQuestion("can you plan the migration?")).toBe(false)
+    expect(asksQuestion("fix https://example.com/a?b=1")).toBe(false)
   })
 
   test("looksLikePlan wants a structured text, not a sentence", () => {

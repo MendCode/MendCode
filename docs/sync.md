@@ -12,10 +12,12 @@ mendcode sync now                                                   # sync once 
 mendcode sync status
 ```
 
-`--sync` creates a second token on the hub, `<device>-sync`, that may only sync (it cannot run turns, read settings or anything else; `--run` lets it also run turns in the hub's projects, see [Running on the hub](#running-on-the-hub)), saves it to `<data dir>/remote/<remote>.sync-token` (mode 0600) and writes `<data dir>/sync.json`. By hand, with a token from `mendcode remote token create --sync --name laptop-sync` on the hub:
+`--sync` creates a second token on the hub, `<device>-sync`, saves it to `<data dir>/remote/<remote>.sync-token` (mode 0600) and writes `<data dir>/sync.json`. This token can sync but cannot run turns. Add `--run` to [work on the hub](#running-on-the-hub).
+
+For manual setup, run `mendcode remote token create --dir DATA --sync --name laptop-sync` on the hub. Add `--run` here if needed. Save the token privately on the device and use its file with `sync enable`:
 
 ```sh
-mendcode sync enable vps --sync-token-file ~/.mendcode/remote/vps.sync-token [--path-map /Users/me/code=/home/me/code] [--no-memories] [--no-settings] [--look GROUPS]
+mendcode sync enable vps --sync-token-file FILE [--path-map LOCAL=HUB] [--no-memories] [--no-settings] [--look GROUPS] [--follow]
 mendcode sync disable
 ```
 
@@ -29,7 +31,7 @@ The remote must be saved in `remotes.json` (`remote add` or `remote setup`). The
 | Taken here (`mendcode sync take ID`) | Writes it while it holds the lease | Refuses new prompts, naming this machine |
 | Made here | Writes it; the hub does not see it | Sees it after `mendcode sync handoff ID` |
 
-A chat the hub owns is marked as such on the device, because its folder here is only the mapped copy of the hub's and nothing runs there. The daemon adds `hub` (the saved remote's name) and `hubDirectory` (the hub's own folder, kept with the mirror's row) to its `session.list` summary; the sidebar row shows `@<hub>` after the age, the project group shows it when any of its chats is the hub's, and the footer and top bar read `<hub>:~/projects/app`. A prompt, cancel or approval for such a chat always goes to the hub and runs there; the mapped folder is never used to run tools. The row's state (running, waiting for approval, idle) is read from the copied events, so it follows the hub's turn as it streams in. A copy made before the folder was kept gets it once from the hub's change feed on the next round, without its events being copied again. A chat taken here (`take`) is a local chat again and loses the marks.
+A chat the hub owns is marked as such on the device, because its folder here is only the mapped copy of the hub's and nothing runs there. The daemon adds `hub` (the saved remote's name) and `hubDirectory` (the hub's own folder, kept with the mirror's row) to its `session.list` summary; the sidebar row shows `@<hub>` after the age, the project group shows it when any of its chats is the hub's, and the footer and top bar read `<hub>:~/projects/app`. A prompt, cancel or approval for such a chat always goes to the hub and runs there; the mapped folder is never used to run tools. The row's state (running, waiting for approval, idle) is read from the copied events, so it follows the hub's turn as it streams in; while it waits, the row says whether for an approval, an answer or a plan review. A copy made before the folder was kept gets it once from the hub's change feed on the next round, without its events being copied again. A chat taken here (`take`) is a local chat again and loses the marks.
 
 A refused prompt says which machine owns the session and the command that moves it. `mendcode sync release ID` hands a taken session back (it also happens by itself after 10 idle minutes). `handoff ID` copies a session made here to the hub, which owns it from then on; this machine keeps a mirror. Neither moves a session while a turn runs.
 
@@ -37,13 +39,26 @@ A chat the hub owns never runs on this machine, even when copying it stopped on 
 
 ### Move a chat to the hub
 
-`mendcode move` moves the newest chat of the current folder (or `mendcode move ID`) to the hub together with its project's work, in one step:
+Use `mendcode move` for the newest top-level chat in this folder. Pass an ID from `mendcode session list` to choose another chat. Unlike `sync handoff`, this also sends the project's work.
 
-1. The work goes to a branch of its own on the project's git remote (`mend/wip-*`): changes, new files and, with `--with DIR` (repeatable), ignored folders such as plans or test data. Your branch, index and files are not touched; credentials and files over 5 MiB stay behind and are named. A checkout with no changes still sends HEAD, so a commit that was never pushed gets there.
+```sh
+mendcode move ID --dry-run
+mendcode move ID
+```
+
+For a Git project, enable sync with `remote setup HOST --sync --run` or `remote pair HOST --sync --run`. Both machines need Git access to `origin`. The repository needs at least one commit. Outside Git, only the chat moves and its folder must map to a folder on the hub.
+
+**Warning:** Check tracked changes before moving. The credential check looks at new file names, not file contents. It does not protect secrets in tracked edits or earlier commits.
+
+1. MendCode pushes a new `mend/wip-*` branch to `origin`, leaving your branch, index and files alone. A clean checkout sends HEAD, including unpushed commits. Repeat `--with DIR` to include ignored files inside the repository. Relative paths start at the chat's folder.
 2. The hub finds its clone of the project (by git remote, also a clone in one of its code folders), or clones it into the first code folder of its home, fetches the branch and checks it out beside the clone (`<clone>-<commit>`), leaving the clone's own branch alone.
 3. The chat is handed over to that folder (as `sync handoff`, long turns included), and continues there; the copy here follows it. `mendcode sync take ID` brings it back.
 
-It needs sync with a hub and a token made with `remote token create --sync --run`, because the hub runs git with its own access. `--dry-run` says what would move and moves nothing. When a step fails, nothing is handed over; the pushed branch stays, and the same command finishes the move.
+New files, including staged additions, are skipped and named if they look like credentials or exceed 5 MiB. More than 5,000 untracked files, including those selected with `--with`, stops the snapshot.
+
+`--dry-run` previews the local snapshot without committing, pushing or testing the hub's checkout. `--json` returns the session ID and dry-run flag for a preview. If the handoff fails after the push, the branch stays on `origin`. Fix the cause and repeat the command.
+
+### When a device loses its lease
 
 A lease lasts a minute and is renewed while this machine is online. If this machine stops or loses the network, the lease ends and the hub writes the session again. When this machine comes back:
 
@@ -79,7 +94,7 @@ Notes:
 
 ## A device that has a hub chat open
 
-A device with a run token tells the hub which of its chats a person has open on a screen (`attend`, sent when the set changes and after every new live connection; memory only on the hub). While that device is connected, the chat counts as attended: the hub's `unattendedApprovalTimeout` does not reject its approvals, the card shows on the device (the terminal title and notice read "needs input" from the copied events) and the device answers it. When the person closes the chat, or the device disconnects (after a few seconds' grace), the wait runs from its start. A plain sync token never counts, since it cannot answer. Changing the permission mode from the device acts on the hub like a local change: it applies to the calls that follow, and an approval already waiting stays waiting until it is answered. A hub that does not know `attend` refuses it once and the device does not ask again until its next connection.
+A device with a run token tells the hub which of its chats a person has open on a screen (`attend`, sent when the set changes and after every new live connection; memory only on the hub). While that device is connected, the chat counts as attended: the hub's `unattendedApprovalTimeout` does not reject its approvals, the card shows on the device (the terminal title and notice read "needs input" from the copied events) and the device answers it. When the person closes the chat, or the device disconnects (after a few seconds' grace), the wait runs from its start; a chat someone wrote in from a device keeps waiting for them until the hub restarts. A plain sync token never counts, since it cannot answer. Changing the permission mode from the device acts on the hub like a local change: it applies to the calls that follow, and an approval already waiting stays waiting until it is answered. A hub that does not know `attend` refuses it once and the device does not ask again until its next connection.
 
 ## Attachments to a hub chat
 
@@ -89,11 +104,25 @@ Any other file attached to the prompt (`[File: name · size]` chip) is copied to
 
 ## Running on the hub
 
-A device whose sync token was made with `--run` (`remote setup HOST --sync --run`, or `remote token create --sync --run` on the hub) can work on the hub's chats and projects from here. A chat started in a folder that is only the hub's, a prompt, a cancel or an approval answer for a chat the hub owns goes to the hub, which runs it there; the turn streams back into this machine's copy while it runs, so the transcript, the approval card and the cancel work as in any chat. The tools and model are the hub's. A chat started from a device begins in the hub's `syncRunPermission` mode (`ask`, `edits` or `full`; default `edits`: file edits run, commands ask for approval, answered from the device); the device changes it afterwards from the Permissions screen (see [A chat's own state](#a-chats-own-state)).
+Use `mendcode remote setup HOST --sync --run` or create a token on the hub with `mendcode remote token create --dir DATA --sync --run`. A chat started in a hub-only folder runs there. Its model and tools run on the hub, and the transcript streams back here. Cancellations and approval answers go to the hub.
+
+New chats use the hub's `syncRunPermission` mode (`ask`, `edits` or `full`). The default is `edits`: file edits run, commands ask for approval on the device. Change it later on the [Permissions screen](#a-chats-own-state).
 
 A prompt sent from a device runs on the hub without the host-local tools (threads, memory, `webfetch`, the graph tools and the rest listed in [what a peer's turn starts](remote.md#what-a-peers-turn-starts)). It can still launch sub-agents (`task`), workflows and loops: what it starts holds the same limits, now and after a restart, and a sub-agent on another engine is refused while they hold.
 
-The run token adds only these commands to what a sync token may send: start a chat (in a folder the hub already works in, with no parent, agent, model or title), send a prompt or `/compact` (to a root chat of the hub that no device holds; a compaction runs on the chat's own model, a device cannot pick another; a prompt's images, PDFs and pasted text are uploaded to the hub first, see [Attachments to a hub chat](#attachments-to-a-hub-chat)), cancel, answer an approval (without saving rules or memories), act on the chat's queue (list it, send now, steer, drop, edit, move a queued message), read the attachments of such a chat (`attachment.read`, by hash and session, in chunks), `/cd` for a root chat of the hub (`session.cd`: the folder must exist on the hub and lie inside a folder it already works in, the same rule as a new chat, and the chat must be idle and not held by a device; the mirror follows with the hub's workspace change) and the folder list that `/cd` completion shows (`session.dirs`: the names of the subfolders of such a folder, nothing else, at most 500 names; no file names or contents). Paths in these two commands are the hub's: relative ones start at the chat's folder on the hub and `~` is the hub's home. A path outside the hub's project folders, or that does not exist, is refused with the reason; with the hub unreachable they say "hub is not connected". A hub built before these two commands answers that it does not know them (the device says to update the hub or make the token with `--run`); the existing `--run` token covers them, nothing is re-issued. Where the host turned terminals on (`server.pty`, [PTY](pty.md)) it also opens terminals in the folders the hub works in; with terminals off it cannot run a shell. It also reads and controls the workflows, tasks and sub-agents of such a chat ([below](#workflows-and-sub-agents-of-a-hub-chat)). It also changes the state of such a chat ([below](#a-chats-own-state)). It cannot read files, change other settings, start sub-agents or touch anything else. A plain sync token (`--sync` alone) cannot run anything: the refusal says so.
+A plain sync token (`--sync` alone) cannot run anything. A run token adds these actions for a root chat the hub owns and no device holds:
+
+| Action | What the hub allows |
+|---|---|
+| [Start a chat](#start-on-the-hub) | Pick a hub model, but no `--parent`, `--agent` or `--title`. `/model` reads and changes that chat's model, not the hub defaults. |
+| Prompt, cancel or `/compact` | Compaction uses the chat's model. Images, PDFs and pasted text [upload first](#attachments-to-a-hub-chat). `attachment.read` reads chunks by session and hash. |
+| Approvals and queue | Answer without saving rules or memories. List, send now, steer, drop, edit or move a queued message. |
+| `/cd` | Change an idle chat's folder on the hub (`session.cd`). The mirror follows. Completion (`session.dirs`) lists up to 500 subfolder names, not file names or contents. |
+| Project and tasks | [Read the chat's files, inspect changes and control workflows and tasks](#workflows-and-sub-agents-of-a-hub-chat). The token cannot directly edit files or launch a sub-agent. |
+| Chat settings | Change [the chat's own state](#a-chats-own-state), not the hub's general settings. |
+| Terminals | Open a [PTY](pty.md) in a known project folder only if the host enabled `server.pty`. |
+
+For `/cd`, relative paths start at the chat's folder and `~` is the hub's home. The folder must exist inside a project the hub knows. An unreachable hub returns "hub is not connected". Older hubs may need an update, not a new `--run` token.
 
 ### Workflows and sub-agents of a hub chat
 
@@ -101,10 +130,12 @@ What the hub's daemon runs around a chat lives in the hub's database, not in the
 
 - **Workflows.** `/workflows` (and its detail, task evidence and artifacts) lists the runs a hub chat started, marked `@<hub>`, next to this machine's own. The list is asked of the hub once, when `/workflows` opens, and kept current by the `workflow.changed` frames the hub already sends on the connections the device keeps; nothing is polled and nothing is asked until the page is opened. `pause`, `resume`, `stop`, `retry` and a human task's `approve` or `reject` go to the hub; `verify`, `accept`, `delete`, permissions and script changes are done on the hub and the device says so.
 - **Sub-agents and workflow tasks.** The cards of a hub chat's sub-agents, `/tasks`, `/agents` and a workflow's tasks show the hub's task list and progress (`task.list`, `session.children` and the hub's `task.changed` go to and come from the hub). Opening one (its card, `/tree`, a workflow task) copies that one session read-only the first time, with its events at the hub's own sequence numbers, and follows it live while a terminal holds it open, like a chat the hub runs. Nothing is copied before that: no round or live tail takes the hub's sub-agents, so a hub with seventy of them puts none on this machine until one is opened. An opened one stays here (it is one row and its events, below its chat, never listed as a chat) and goes when its chat does. A prompt to it is refused as read-only; cancelling it (from its card, or inside it) is the hub's `task.status` cancel, and the hub accepts no other action on a task from a device. An approval asked inside a sub-agent or workflow task is shown in it and answered on the hub with a run token (`request.resolve`), under the limits of a chat's own approvals: once only, no saved rules or memories, and only when the sub-agent's root chat is one no device holds.
-- **Stop, pause and background work.** With a run token `/stop`, `/pause` and `/resume` of a hub chat go to the hub (`session.control`: stop cancels the running turn and its sub-agents and holds the queue; pause lets the turn finish and holds new prompts), and are not held for later if the hub is away; a plain token or an older hub is told so. Stopping background work of a hub chat answers that it is done on the hub. Esc still cancels the running turn, which goes to the hub. Git, changes, files, terminals, loops and PR watch of such a chat still read this machine's clone of the project; they are not routed yet.
+- **Stop, pause and background work.** With a run token `/stop`, `/pause` and `/resume` of a hub chat go to the hub (`session.control`: stop cancels the running turn and its sub-agents and holds the queue; pause lets the turn finish and holds new prompts), and are not held for later if the hub is away; a plain token or an older hub is told so. Stopping background work of a hub chat answers that it is done on the hub. Esc still cancels the running turn, which goes to the hub.
 - **Writes for a hub chat are refused here.** `git commit`, `push`, `pr create`, `publish`, `init`, `file.edit` and `pty.create` that name a hub chat (`sessionId`; the terminal sends it from the chat that is open) answer with where they would act: this machine's copy of the project, not the chat's, and say to do it on the hub. A client that sends no `sessionId` keeps acting on the folder it names.
-- **What a token hears.** A sync or run token receives only the live tail of the sessions it follows (`sync.tail`), the `workflow.changed` and `task.changed` frames described above, a run token also `session.background.changed` of the chats it follows (the device passes it to its terminals, which ask the hub for that chat's background list again), and the daemon's own lifecycle notice; the rest of what the daemon broadcasts (loop prompts, settings, usage, other sessions' activity) is not sent to it. A device reads nothing else from broadcasts (it polls `changes`), so older devices keep working. A bot token hears no broadcast at all. A read-only or full remote token hears the broadcasts it could read with a command, except the ones meant for a terminal on the same machine (dictation level, an extension's toast, the launcher's waiting list, control requests, a file waiting on the owner) and, for read-only, memory changes.
-- **Reading a hub chat's folder.** With a run token, a hub chat's changes and diff (`changes.query`, `changes.file`), git status, file search (`@`), file viewer, background tasks (list and stop; the terminal asks for the list again when it opens or leaves a hub chat, so the Agents strip and the jobs show the hub's agents and commands for it and this machine's for the others) and context report are asked of the hub, in the hub's folder for that chat, not in this machine's copy. The terminal names the open hub chat in the command (`sessionId`; it does this only for a hub chat and only when the command's folder is the chat's own), and the hub answers only when that chat is a root chat no device holds and the folder is exactly the chat's: another folder, a path outside it (refused as it is for a local client), a link that leaves it and masked secrets behave as they do locally, because the hub runs its own handlers. What a run token gains: reading the working-tree diff, status and files of the folders of chats on the hub (the same it could already see through the chat's own tool results), and stopping a chat's background tasks; it cannot write a file. A plain sync token gets none of it and is told so. Skills, agents, commands, MCP and model lists, loops and PR watch still show this machine's.
+- **What a token hears.** Sync tokens can receive `sync.tail`, `sync.feed`, `sync.inbox` and daemon lifecycle notices, not loop prompts, settings, usage or other chats' activity. Only a run token also gets `workflow.changed`, `task.changed` and `session.background.changed` for eligible chats. That last notice tells the terminal to ask the hub for the background list again.
+- **Other tokens.** A bot token gets no broadcasts. Local terminal notices (dictation level, extension toasts, launcher requests, control requests and files waiting on the owner) stay local. Read-only clients also get no memory or settings changes or draft previews.
+- **Reading a hub chat's folder.** With a run token, changes and diff (`changes.query`, `changes.file`), git status, file search (`@`), the viewer and context report come from the hub. The command must name the root chat (`sessionId`) and its exact folder. The hub refuses paths and links that leave it and masks secrets as it does locally.
+- **Background tasks.** The terminal refreshes the list when you enter or leave a hub chat. The Agents strip and jobs show that chat's agents and commands on the hub, and this machine's for other chats. A run token can stop those tasks. A plain sync token cannot read the folder or control tasks.
 - **What still runs here.** With a hub chat open, `/loops`, `/pr`, `/btw`, `/usage`, `/tier`, `/skills`, `/agents`, `/mcps` and `/commands` still work on this machine's own data; each says so in one line ("runs on <hub>: ..."). The lines are a table (`HUB_NOTES`) a profile can replace. Routing these to the hub is not done.
 - **What the hub allows.** Only a run whose origin is a root chat of the hub that no device holds (not a run started by hand, by a loop or by a chat a device took). The hub refuses the rest with the same "no such workflow" it gives for an unknown one, filters `workflow.list` for the token the same way, and a run token hears `workflow.changed` only for those runs.
 - **A plain sync token** (`--sync` without `--run`) reads none of this: reading a run shows the prompts and results of agents whose sessions the mirror does not carry, which is more than a sync token may read. The hub no longer sends it `workflow.changed` frames at all (it received every run's summary before), `workflow.list` is refused, and the device's `/workflows` says that its token was not made with `--run`.
@@ -123,9 +154,9 @@ What belongs to one chat lives on the hub, so these commands go to the hub when 
 
 ### Start on the hub
 
-A chat can start in any folder of the hub from this machine in one step, with no chat made on the hub first.
+Start a chat from here in an existing folder under a project the hub knows. You do not need to make a chat on the hub first.
 
-- In the terminal: `/new` (or `+ New chat…`, or `N`) › `Tab` to the hub's device, then pick a recent project or walk its folders ([the picker](sidebar.md#new-chat)). The chat starts on the model of the chat you have open, so set it with `/model` first or after: `/model` on a chat the hub owns changes that chat's model on the hub.
+- In the terminal: `ctrl+k` (or `/new`) › Devices › the hub, then pick a recent project or walk its folders ([Go to](sidebar.md#go-to)). The chat starts on the model of the chat you have open, so set it with `/model` first or after: `/model` on a chat the hub owns changes that chat's model on the hub.
 - From the command line: `mendcode session create --hub [--dir PATH] [--model ID] [--effort LEVEL]`. `--dir` is the hub's folder, read there (`~` and `..` work; default `~`), and the model is checked against the hub's own list.
 - The folder must exist on the hub and lie inside a folder it already works in (its default folder or a project with chats), the same rule as `/cd`. A folder it refuses, or one it does not have, is refused before any chat exists, with the reason.
 
@@ -177,7 +208,9 @@ mendcode sync enable REMOTE --look names,layout
 | `names` | the names, leads and logo text (`username`, `userLead`, `assistantName`, `tagline`, `logoKind`, `footerText`…) |
 | `layout` | every other portable key: density, sidebar, footer rows, message layout, what the status line shows |
 
-On every sixth sync round (with the settings), a device compares each key of the groups on with the hub. A key only one side changed since the last sync goes to the other; when both changed, or there was no last sync, the profile file written later wins. A key removed on one side is removed on the other. Values are checked with the profile's own validation, a refused one is skipped, and the profile is written as `/customize` writes it (a backup first, atomically, the other keys left alone).
+The device compares the selected groups on full sync rounds, at most once every 30 seconds. `mendcode sync now` forces a comparison. Look sync works even with `--no-settings`.
+
+A key only one side changed since the last sync goes to the other; when both changed, or there was no last sync, the profile file written later wins. A key removed on one side is removed on the other. Values are checked with the profile's own validation, a refused one is skipped, and the profile is written as `/customize` writes it (a backup first, atomically, the other keys left alone).
 
 Never synced, in any group: what depends on the terminal or the machine (fonts, key protocol, glyph mode, mouse and clipboard options, notifications, the terminal title, hidden project folders, remembered visits and the tutorial mark, slash command lists, quota refresh) and every key a profile may not set (`processMode`, `copyOnSelect`, `fileOpener`…). Custom theme and pet files are not in the profile: `sync parity --apply` sends themes, and a built-in pet needs nothing. A hub built before this answers that it does not know the look yet, and `sync status` says so.
 
@@ -230,6 +263,14 @@ Each round sends at most 64 requests, one at a time; a history page holds at mos
 |---|---|
 | `sync.json` | This machine is a device: the remote's name, the token file, `pathMap`, `memories`, `settings`, `follow`, `look` (mode 0600, no token) |
 | `sync-hub.json` | This machine serves as a hub |
-| `remote/<remote>.sync-token` | The sync-only token (mode 0600, never printed) |
+| `remote/<remote>.sync-token` | The sync token, with run access if requested (mode 0600, never printed by setup) |
 
 The sync state (cursors, leases, owners) lives in tables of the daemon's database created the first time sync runs.
+
+## Before starting work on a hub
+
+Before a new chat, prompt (including held prompts), notice or project checkout, the device asks `sync.peer` for `hello`. The hub advertises its version, protocol version and operations available on that connection. A capability the hub reports as missing, or another protocol, stops the launch before attachments are sent. A hub too old to describe itself is used as before. The answer is kept for the connection. This does not grant access: each operation still checks its own permissions.
+
+### Fleet updates (proposal only, not available)
+
+Neither session sync nor run access authorizes software installation. Do not tunnel an upgrade through a prompt or shell. A future local-owner `machines.update` would require separately approved per-machine update authority and an authenticated capability for signed releases, never arbitrary commands or URLs. Resolve each connected machine's configured channel locally, verify artifacts through the existing installer and report unsupported machines separately. Check active turns, pending approvals, queues, jobs, terminals and background work before staging and again under a local maintenance lock that excludes new work before replacement. Skip busy machines, never force a restart or leave an unattended retry. Report per-machine busy, unsupported, accepted or failed. Retain local rollback and require a fresh version handshake before reporting success.

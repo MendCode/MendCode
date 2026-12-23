@@ -66,11 +66,20 @@ export type EngineRequest = {
   signal?: AbortSignal
 }
 export type EngineResolution =
-  | { kind: "approve"; scope: "once" | "session"; memoryText?: string | undefined; memoryAlways?: boolean | undefined }
+  | { kind: "approve"; scope: "once" | "session"; memoryText?: string | undefined; memoryAlways?: boolean | undefined; localDecision?: true }
   | { kind: "deny"; reason?: string | undefined }
   | { kind: "answer"; text: string; answers?: string[][] | undefined }
   | import("@mendcode/protocol").PlanReviewReply
   | { kind: "abandoned" }
+
+/** `cache`: whether the provider still has the conversation in its prompt cache. `cold`: a step outlasted it; `warm`: it is known to keep every prompt this long; `unknown`: only the engine's own counts can tell. */
+export type SideQuestion = { sessionId: SessionId; question: string; attachments: readonly BlobRef[]; cache: "warm" | "cold" | "unknown"; signal: AbortSignal }
+/** `usage` is absent when the engine already counts the call in its turn's own usage (Claude Code). */
+export type SideAnswer = { text: string; usage?: Extract<EngineEvent, { type: "usage" }> }
+/** A cold or never cached conversation up to this size is small enough to send again for a side answer. */
+export const SIDE_ANSWER_UNCACHED_TOKENS = 16_000
+/** The categories are the engine's own estimates and add up to `usedTokens`; the provider's count of the last call is in the recorded usage. */
+export type LiveContext = { usedTokens: number; compactAtTokens?: number; categories: NonNullable<ContextReport["categories"]> } & Pick<ContextReport, "mcpTools" | "agents" | "skills" | "memoryFiles">
 
 /** What an engine reports while running a turn. Item ids come from the kernel's id factory. */
 export type EngineEvent =
@@ -100,6 +109,10 @@ export type EngineEvent =
 export type QueuedMessage = Pick<TurnInput, "text" | "attachments" | "authority"> & { read?(started: boolean): void }
 
 export type TurnInput = {
+  /** Host only. Never makes a synthetic notice user-authored or grants a tool permission. */
+  confirmedAssignment?: true
+  /** Only a single, unjoined queue entry has an unambiguous delivery identity. */
+  deliveryId?: string
   /**
    * Daemon-owned, process-only MCP configuration. Never accepted from a protocol client or persisted. `instructions`: the server's
    * MCP instructions, for an engine whose program keeps them out of its model's prompt (Codex).
@@ -199,6 +212,17 @@ export interface EnginePort {
   needsCompaction(sessionId: SessionId): boolean
   /** Optional read-only breakdown of what fills the session's context (`/context`). */
   contextReport?(sessionId: SessionId): Promise<ContextReport>
+  /**
+   * What the engine's own running process says fills the session's context now (Claude Code's context report). Undefined when no process
+   * runs or it does not answer: one is never started for it, and no model is called.
+   */
+  liveContext?(sessionId: SessionId): Promise<LiveContext | undefined>
+  /**
+   * Answers `question` from a copy of the running turn's conversation, on the same model and its prompt cache, while the turn goes on
+   * (docs/sessions.md, "Answers while it works"). No tool runs and nothing is added to the conversation. Undefined when this engine does
+   * not run the session's turn, or cannot answer without paying for the whole conversation again.
+   */
+  sideAnswer?(input: SideQuestion): Promise<SideAnswer | undefined>
   /** `instructions` steer a manual summary; `selection.model` summarises on another model (both: a portable summary, no native checkpoint). */
   compact(input: { sessionId: SessionId; turnId: TurnId; signal: AbortSignal; newItemId(): ItemId; emit(event: EngineEvent): void; instructions?: string; selection?: TurnInput["selection"]; /** The daemon started it in an idle session to beat the prompt cache's expiry: an automatic compaction, and one that is only worth running when its request repeats the session's last request (the cached prefix). An engine that cannot do that skips it. */ idle?: true }): Promise<TurnOutcome>
   /**
@@ -211,6 +235,11 @@ export interface EnginePort {
    * plugins, hooks and settings. `"next"`: ended now; `"later"`: it ends once the running turn or background tasks do; nothing: none kept.
    */
   refresh?(sessionId: SessionId): Promise<"next" | "later" | undefined>
+  /**
+   * The user started to write in an idle session: an engine whose process takes long to start (an external agent, often on another
+   * machine) starts it now, so it is ready when the message arrives. Nothing is sent to the model, and a process no message follows ends soon.
+   */
+  prepare?(sessionId: SessionId): void
   /** The session is idle and no client shows it: an engine may free what it keeps for it (an external agent's process). */
   release?(sessionId: SessionId): void
   /** The session was deleted: an engine drops everything it still keeps for it (unlike `release`, nothing of it is needed again). */

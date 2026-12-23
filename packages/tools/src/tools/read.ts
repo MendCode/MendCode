@@ -69,9 +69,9 @@ export async function* boundedLines(stream: AsyncIterable<string | Buffer>, keep
 }
 
 const entry = z.object({
-  path: z.string().describe("Absolute or project-relative path"),
-  offset: z.number().int().min(1).optional().describe("1-based line to start from"),
-  limit: z.number().int().min(1).optional().describe("Maximum number of lines"),
+  path: z.string().describe("Absolute or project-relative"),
+  offset: z.number().int().min(1).optional().describe("1-based first line"),
+  limit: z.number().int().min(1).optional(),
 })
 type ReadEntry = z.infer<typeof entry>
 // An entry of `paths` has the same keys as the call: their descriptions are sent once, on the top-level ones.
@@ -146,14 +146,14 @@ async function readOne({ path, offset, limit }: ReadEntry, context: ToolContext)
 export default defineTool({
   name: "read",
   description:
-    "Read files or directories: text with 1-based line numbers (2000 lines unless `limit`, lines cut at 2000 characters), sorted directory entries, images and PDFs inline up to 5 MiB; binary files are refused. For several files pass `paths` (up to 64) in one call, not one read per file.",
+    "Read a file (numbered lines, 2000 unless `limit`; images and PDFs inline) or list a directory. Several files: one call with `paths` (up to 64).",
   permission: "read",
   concurrent: true,
   args: z.object({
     path: entry.shape.path.optional(),
     offset: entry.shape.offset,
     limit: entry.shape.limit,
-    paths: z.array(pathsEntry).min(1).max(MAX_READ_PATHS).optional().describe("Instead of path"),
+    paths: z.array(pathsEntry).min(1).max(MAX_READ_PATHS).optional(),
   }),
   async execute({ paths, ...single }, context) {
     if (paths === undefined) {

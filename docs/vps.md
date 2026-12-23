@@ -4,7 +4,7 @@ Run MendCode on an always-on Linux server (a VPS). The server runs your turns, k
 
 The examples use placeholders: `vps.example.ts.net` is the server's Tailscale name, `user@vps` is an SSH login that works without a password prompt, and `alice` is a name you choose.
 
-**Before you start:** the server runs Linux with systemd, Tailscale is running on it and on your laptop, and MagicDNS and HTTPS certificates are enabled for your tailnet.
+**Before you start:** the server runs Linux with systemd, Tailscale is running on it and on your laptop, and MagicDNS is enabled. If your tailnet has no HTTPS certificates, setup can use `openssl` on the server to create a private certificate authority instead.
 
 ## 1. Install MendCode on the VPS
 
@@ -50,6 +50,17 @@ mendcode sync handoff SESSION_ID    # give the VPS a session made here
 One machine writes a session at a time, and a refused prompt names the one that does. Credentials, tokens and authority settings never sync. To stop copying, run `mendcode sync follow off` (configuration only) or `mendcode sync disable` (all sync); what is already on the VPS stays there. Details: [sync.md](sync.md#stop-copying).
 
 ## 3. Move your code
+
+To move **one chat with its working tree**, enable `--sync --run` on `remote setup` or `remote pair`. From the local project, preview the snapshot, then move the chat:
+
+```sh
+mendcode move SESSION_ID --dry-run
+mendcode move SESSION_ID
+```
+
+This pushes a new branch to `origin` and opens it in a separate worktree on the VPS. Review tracked edits first: they go as they are. See [move a chat to the hub](sync.md#move-a-chat-to-the-hub) for ignored files, limits and retries.
+
+### Move code without a chat
 
 Sessions move with MendCode; code moves with git. Nothing here runs unless you type it.
 

@@ -24,7 +24,7 @@ export type QueuePageState = {
 export const createQueuePageState = (mode: string): QueuePageState => ({ selected: 0, rows: [], held: false, paused: false, mode, loaded: false })
 
 const label = (row: QueueRow) => row.kind === "compact" ? "compact context" : readableText(row.displayText ?? row.text, { quotes: false }).replace(/\s+/g, " ").trim() || "(empty)"
-const chip = (row: QueueRow) => (row.handed ? "DELIVERED" : row.delivery === "steer" ? "STEER" : row.delivery === "queue" ? "WAIT" : row.delivery === "restart" ? "NEXT" : "")
+const chip = (row: QueueRow) => (row.handed ? "Delivered" : row.delivery === "steer" ? "STEER" : row.delivery === "queue" ? "WAIT" : row.delivery === "restart" ? "NEXT" : "")
 
 /** The session's queue as a manageable list: order, delivery and the full text of the selected message. */
 export function renderQueuePage(state: QueuePageState, width: number, height: number): Line[] {
@@ -42,7 +42,7 @@ export function renderQueuePage(state: QueuePageState, width: number, height: nu
       ? rows.map((row, index): Line => clip([
         { text: index === state.selected ? "› " : "  ", fg: "primary" },
         { text: `${index + 1}  `, fg: "muted" },
-        ...(chip(row) ? [{ text: `${chip(row)} `, fg: "accent" as const, bold: true }] : []),
+        ...(chip(row) ? [{ text: `${chip(row)} `, fg: row.handed ? "muted" as const : "accent" as const, bold: !row.handed }] : []),
         ...(row.kind === "shell" ? [{ text: "$ ", fg: "muted" as const }] : []),
         { text: label(row), fg: index === state.selected ? "text" : "body" },
       ], w))

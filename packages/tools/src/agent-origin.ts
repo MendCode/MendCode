@@ -45,14 +45,16 @@ export function agentShellLaunch({ shell, policy, environment }: { shell: string
 
 // ---- the processes a session started ---------------------------------------------------------------------------
 
-type Tracked = { sessionId?: string | undefined; exited: boolean }
+/** What a tracked process runs, for the watch on commands that hang (`quiet-commands.ts`): unset for one that may wait for input (`shell_session`). */
+type Runs = "command" | "engine"
+type Tracked = { sessionId?: string | undefined; exited: boolean; runs?: Runs }
 const MAX_EXITED = 4096
 
 function createProcessTable() {
   const agents = new Map<number, Tracked>()
   const users = new Map<number, Tracked>()
-  const add = (table: Map<number, Tracked>, pid: number | undefined, sessionId?: string) => {
-    const entry: Tracked = { ...(sessionId ? { sessionId } : {}), exited: false }
+  const add = (table: Map<number, Tracked>, pid: number | undefined, sessionId?: string, runs?: Runs) => {
+    const entry: Tracked = { ...(sessionId ? { sessionId } : {}), exited: false, ...(runs ? { runs } : {}) }
     if (typeof pid === "number" && pid > 1) table.set(pid, entry)
     return {
       /** The process ended. The entry stays: what it left running still belongs to its session (see `find`). */
@@ -80,7 +82,9 @@ function createProcessTable() {
   }
   return {
     /** A command a session started (`shell`, a background task, `shell_session`). */
-    agent: (pid: number | undefined, sessionId?: string) => add(agents, pid, sessionId),
+    agent: (pid: number | undefined, sessionId?: string, runs?: Runs) => add(agents, pid, sessionId, runs),
+    /** The live commands and engines sessions started. */
+    running: () => [...agents].flatMap(([pid, entry]) => !entry.exited && entry.runs && entry.sessionId ? [{ pid, sessionId: entry.sessionId, runs: entry.runs }] : []),
     /** A process the user drives through the daemon (a terminal they opened, a hook they wrote): what it starts is theirs. */
     user: (pid: number | undefined) => add(users, pid),
     findAgent: (pid: number, alive: (pid: number) => boolean) => find(agents, pid, alive),

@@ -2190,6 +2190,17 @@ export function createPrReviewService(options: PrReviewServiceOptions) {
 
   return {
     control, command: commandJob, tick: watch.tick, pending: watch.pending,
+    // Share the dashboard's read. Only a repository already watched here can trigger a refresh.
+    sessionPr(repo: string, directory: string, number: number) {
+      const watched = watch.watchOf(directory)
+      if (watched?.active && !watched.provider && (watched.repo ?? repos.get(directory)) === repo) {
+        void pullRequests.fetch(repo, directory, false).catch(() => {})
+      }
+      const checkedAt = prStates?.checkedAt?.(repo)
+      const row = prStates?.cached(repo)?.get(number)
+      if (!row || checkedAt === undefined) return
+      return { checkedAt, state: row.state === "open" && row.draft ? "draft" as const : row.state }
+    },
     /** Starts due work now: a raised `prReview.concurrency` fills its new slots without waiting for the next poll. */
     kick: () => watch.kick(),
     /** The session went idle: notices it could not take earlier are offered now. */

@@ -76,6 +76,7 @@ import { CODEGRAPH_OVERVIEW } from "./codegraph-overview-data"
 import { PtyShells, PtyList, PtyCreate, PtyGet, PtyUpdate, PtyRemove, PtyTicket } from "./pty"
 import { lazySchema, lazyValue } from "./lazy"
 import { SessionMetaInput } from "./session-lifecycle"
+import { SessionPlaceItem } from "./session-place"
 
 export const SessionMeta = lazySchema(() => z.strictObject({ id: CommandId, clientId: ClientId, type: z.literal("session.meta"), sessionId: SessionId, input: SessionMetaInput }))
 export const SessionFanout = lazySchema(() => z.strictObject({ id: CommandId, clientId: ClientId, type: z.literal("session.fanout"), sessionId: SessionId, action: z.enum(["start", "compare"]), prompt: z.string().min(1).max(8000).optional(), models: z.array(z.string().min(1).max(200)).min(2).max(8).optional() }))
@@ -356,6 +357,7 @@ export const ResourceModeSet = lazySchema(() => z.strictObject({
 export const SessionList = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("session.list"),
+  includePr: z.boolean().optional(),
   limit: z.number().int().positive().max(500).optional(),
   directory: z.string().max(4096).optional(),
   roots: z.boolean().optional(),
@@ -372,6 +374,14 @@ export const SessionList = lazySchema(() => z.strictObject({
   archived: z.boolean().optional(),
   /** Leave out the empty chats terminals open (see `session.create` `reuseEmpty`); the default listing shows every session. */
   hideEmpty: z.boolean().optional(),
+  /** Only the chats in one place: the `list` (neither tucked away nor in Later), `later` (the one due first, first) or `tucked` (the last one put away, first). Replaces `archived`. */
+  place: z.enum(["list", "later", "tucked"]).optional(),
+  /** Skips this many sessions, to ask for the next page of a place. */
+  offset: z.number().int().nonnegative().max(1_000_000).optional(),
+  /** Also the sub-agents of the listed chats that work, wait for an answer or were used in the last day, after the chats (they carry `parentId` and do not count for `limit`). */
+  families: z.boolean().optional(),
+  /** Adds `counts: { later, tucked }` to the ack: how many chats each closed group holds. */
+  counts: z.boolean().optional(),
 }))
 
 /** Ack. Changes the picker title of a session; unknown sessions are refused with `unknown_session`. */
@@ -1863,6 +1873,20 @@ export const SessionArchive = lazySchema(() => z.strictObject({
 }))
 
 /**
+ * Puts chats in a place: tucked away, in Later until an hour, or back in the list (docs/sessions.md "Tuck away and Later"). With `family`
+ * the chats each one started move with it. What works goes on working; nothing is deleted and no automatic rule is turned off.
+ * Ack: `SessionPlaceResult`; its `moved` sent back as `items` is the undo. Ids that no longer exist are skipped.
+ */
+export const SessionPlace = lazySchema(() => z.strictObject({
+  ...base,
+  type: z.literal("session.place"),
+  items: z.array(SessionPlaceItem).min(1).max(2_000),
+  family: z.boolean().optional(),
+  /** Why it was tucked away, kept as the chat's `settledReason`. */
+  reason: z.string().max(400).optional(),
+}))
+
+/**
  * Looks for `text` in the messages (the user's and the assistant's) of sessions, newest first. `regex` reads it as a
  * regular expression (case-insensitive, at most 200 characters); otherwise it is a plain phrase, case-insensitive.
  * Only the newest 300 messages within the last 3000 events of each session are scanned and at most 200 sessions are examined. It returns message text,
@@ -2203,6 +2227,8 @@ export const COMMAND_SCHEMAS = {
   "memory.extraction.retry": ExtractionRetry,
   "background.list": BackgroundList,
   "background.stop": BackgroundStop,
+  "needs-you.list": lazySchema(() => z.strictObject({ ...base, type: z.literal("needs-you.list") })),
+  "needs-you.dismiss": lazySchema(() => z.strictObject({ ...base, type: z.literal("needs-you.dismiss"), noticeId: z.string().uuid() })),
   "session.list": SessionList,
   "session.rename": SessionRename,
   "session.meta": SessionMeta,
@@ -2389,6 +2415,7 @@ export const COMMAND_SCHEMAS = {
   "session.recall.read": SessionRecallRead,
   "session.notes": SessionNotes,
   "session.archive": SessionArchive,
+  "session.place": SessionPlace,
   "session.search": SessionSearch,
   "session.context-window": SessionContextWindow,
   "session.tree": SessionTree,

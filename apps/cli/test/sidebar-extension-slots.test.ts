@@ -98,18 +98,18 @@ describe("the New chat row", () => {
     expect(side(button).join("\n")).toContain(" + Start ")
     const row = await screen({}, { sidebarProjects: "all", sidebarNewChat: "row", sidebarNewChatLabel: "Start" })
     expect(side(row).join("\n")).toContain("+ Start…")
-    const kept = await screen({}, { sidebarProjects: "all" })
+    const kept = await screen({}, { sidebarProjects: "all", sidebarButtons: "newChat" })
     expect(side(kept).join("\n")).toContain(" + New chat ")
     expect(normalizeTuiProfile({ sidebarNewChatLabel: "  x  " }).sidebarNewChatLabel).toBe("x")
     expect(tuiProblems({ sidebarNewChatLabel: "y".repeat(25) }).length).toBe(1)
   })
 
-  test("a view of sidebar.top draws the top row, its chip span is the working chip, and undefined keeps the button", async () => {
+  test("a view of sidebar.top draws the top row and undefined restores the tabs", async () => {
     const h = await screen({ top: extension("top", `api.view("sidebar.top", (input) => [[{ text: ">> " + input.label, fg: "accent" }, { text: " w" + input.working, fg: "primary", action: "working" }]])`) }, { sidebarProjects: "all" })
     const rows = side(h)
     expect(rows.some((row) => row.includes(">> New chat w1"))).toBe(true)
     expect(rows.join("\n")).not.toContain(" + New chat ")
     const kept = await screen({ top: extension("top", `api.view("sidebar.top", () => undefined)`) }, { sidebarProjects: "all" })
-    expect(side(kept).join("\n")).toContain(" + New chat ")
+    expect(side(kept).join("\n")).toMatch(/All.*Recent.*Search/)
   })
 })

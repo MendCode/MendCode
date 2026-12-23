@@ -15,7 +15,7 @@ export function findDuplicate(entries: readonly MemoryEntry[], text: string): Me
 }
 
 /** Words that carry no topic of their own, in the two languages the memories are written in. */
-const FILLER = new Set(["the", "and", "for", "with", "that", "this", "always", "never", "should", "must", "use", "when", "siempre", "nunca", "que", "las", "los", "una", "con", "para", "por", "del", "sea", "sean", "debe", "cuando", "usar", "usa", "user", "usuario"])
+const FILLER = new Set(["the", "and", "for", "with", "that", "this", "always", "never", "should", "must", "use", "when", "siempre", "nunca", "que", "las", "los", "una", "con", "para", "por", "del", "sea", "sean", "debe", "cuando", "usar", "usa", "user", "usuario", "usuaria", "prefers", "wants", "prefiere", "quiere"])
 
 /** The topic words of a memory: accents and case folded, filler dropped, each cut to six letters so "responde" and "responder" meet. */
 export function memoryStems(text: string): Set<string> {
@@ -32,8 +32,11 @@ const numbersOf = (text: string) => normalizeMemoryText(text).split(" ").filter(
 /** Words that turn a rule around. "t" is what "don't" and the like leave once their apostrophe is gone. */
 const NEGATIONS = new Set(["never", "not", "no", "t", "cannot", "avoid", "without", "nunca", "jamas", "evita", "evitar", "sin"])
 
+/** Words that make a rule hold in fewer cases. */
+const NARROWS = new Set(["only", "except", "unless", "if", "until", "solo", "solamente", "unicamente", "excepto", "salvo", "si", "hasta"])
+
 /** What a rule forbids: the topic word after each negation. Two texts on one topic that differ here contradict each other. */
-function forbidden(text: string): string {
+function forbiddenWords(text: string): Set<string> {
   const words = normalizeMemoryText(text).split(" ")
   const out = new Set<string>()
   for (const [index, word] of words.entries()) {
@@ -41,7 +44,37 @@ function forbidden(text: string): string {
     const next = words.slice(index + 1).find((other) => other.length >= 3 && !FILLER.has(other) && !NEGATIONS.has(other))
     if (next) out.add(next.slice(0, 6))
   }
-  return [...out].sort().join(" ")
+  return out
+}
+const forbidden = (text: string) => [...forbiddenWords(text)].sort().join(" ")
+
+/**
+ * Whether `keeper` can stand for `text` when Dream says both say the same: at least half the topic words of the shorter one in common,
+ * every number of `text` kept, and nothing one forbids is what the other asks for. Dream judges the meaning; this only stops a slip.
+ */
+export function coveredBy(text: string, keeper: string): boolean {
+  const [a, b] = [memoryStems(text), memoryStems(keeper)]
+  if (!a.size || !b.size || overlap(a, b) / Math.min(a.size, b.size) < 0.5) return false
+  const kept = new Set(numbersOf(keeper).split(" "))
+  if (numbersOf(text).split(" ").some((number) => number && !kept.has(number))) return false
+  const [denied, deniedByKeeper] = [forbiddenWords(text), forbiddenWords(keeper)]
+  return ![...denied].some((word) => b.has(word) && !deniedByKeeper.has(word)) && ![...deniedByKeeper].some((word) => a.has(word) && !denied.has(word))
+}
+
+/**
+ * Whether `keeper` says every word of `text` and little more, so `text` can go with no model to judge it: three topic words or more,
+ * all of them (whole, not cut) in the keeper and in the same order, the same numbers and the same things forbidden. The order is part
+ * of what a rule says ("copy staging to production"). A keeper with much more to say may be a narrower rule ("run the tests" and
+ * "run the tests only on Linux, in the box"), so both stay.
+ */
+export function saysAllOf(text: string, keeper: string): boolean {
+  const words = (value: string) => normalizeMemoryText(value).split(" ").filter((word) => word.length >= 2 && !FILLER.has(word))
+  const [a, b] = [words(text), words(keeper)]
+  let at = 0
+  for (const word of b) if (word === a[at]) at++
+  // A word that narrows the keeper makes it another rule, however short it is.
+  if (b.some((word) => NARROWS.has(word) && !a.includes(word))) return false
+  return new Set(a).size >= 3 && at === a.length && a.length / b.length >= 0.75 && numbersOf(text) === numbersOf(keeper) && forbidden(text) === forbidden(keeper)
 }
 
 /**

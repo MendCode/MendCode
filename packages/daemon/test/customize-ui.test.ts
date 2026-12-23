@@ -9,7 +9,7 @@ import { tuiProblems } from "@mendcode/protocol/wire"
 import { appHarness, scratch } from "../../../apps/cli/test/extensions-harness"
 import { examples } from "../../../apps/cli/test/fixtures/ui10-examples"
 import { callTool, scriptedProvider, stop, turn } from "../../engine-native/test/harness"
-import { createCustomizeUiTool, createUiReload, CustomizeUiArgs, outsideProject, writeUiExtension } from "../src/customize-ui"
+import { createCustomizeUiTool, createUiReload, CustomizeUiArgs, CustomizeUiListedArgs, outsideProject, writeUiExtension } from "../src/customize-ui"
 import { startDaemon } from "../src/daemon"
 import { budgetMs } from "../../../scripts/test-budget"
 
@@ -36,7 +36,7 @@ test("customize_ui confines writes and literal edits to flat user extension file
   const temp = sandbox()
   const tool = createCustomizeUiTool(temp.dataDir, pending, () => {})
   expect(tool.permission).toBe("write")
-  expect(tool.description).toContain("api.renderMessage")
+  expect(tool.description).toContain("write/edit: extension code")
   for (const file of ["../escape.ts", "/tmp/escape.ts", "nested/look.ts", "a\\b.ts", "x.d.ts", ".hidden.ts", "look.json"]) {
     expect(() => writeUiExtension(temp.dataDir, file, "code")).toThrow()
   }
@@ -47,6 +47,7 @@ test("customize_ui confines writes and literal edits to flat user extension file
   expect(() => writeUiExtension(temp.dataDir, "absent.ts", "", { old: "old", new: "new" })).toThrow("missing")
   expect(() => writeUiExtension(temp.dataDir, "huge.ts", "🌱".repeat(20000))).toThrow("64 KiB")
   expect(CustomizeUiArgs.safeParse({ action: "settings", values: { injected: true } }).success).toBe(false)
+  for (const action of ["constructor", "toString", 7, {}]) expect(CustomizeUiArgs.safeParse({ action, query: "footer" }).success).toBe(false)
   expect(tuiProblems(JSON.parse('{"__proto__":{"username":"Wrong"}}'))).toEqual([expect.stringMatching(/^unknown field: __proto__[;( ]/)])
   expect(CustomizeUiArgs.parse({ action: "settings", values: JSON.parse('{"__proto__":{"username":"Wrong"}}') })).toEqual({ action: "settings", values: {} })
   const invalid = await tool.execute({ action: "settings", values: { messageRenderer: "bad" } }, context(temp.project))
@@ -120,7 +121,7 @@ test("the real native writing gate denies customize_ui before execution and retu
     const input = turn({ text: "make my messages look like Matrix", mode: () => mode })
     await engine.runTurn(input.input)
     expect(existsSync(path.join(temp.dataDir, "extensions/look.ts"))).toBe(false)
-    expect(requests[0]?.tools[0]?.description).toContain("api.settings.set")
+    expect(requests[0]?.tools[0]?.description).toContain("docs extensions")
     expect(input.asked.length).toBe(mode === "ask" ? 1 : 0)
   }
 })
@@ -206,12 +207,25 @@ test("keys: a few words for a part return its keys, with what each changes and t
   expect(input.asked.length).toBe(1)
 })
 
-test("the description says what the tool is for before the extension contract, and fits a tool_search result whole", () => {
+test("the description says what the tool is for before how to write an extension, and costs every request little", () => {
   const tool = createCustomizeUiTool(sandbox().dataDir, pending, () => {})
-  // It is in every balanced and full request: about 1,600 characters and the schema are its whole cost (docs/tool-discovery.md).
-  expect(tool.description.length).toBeLessThanOrEqual(1600)
-  expect(tool.description).toStartWith("Change what the user sees in this MendCode terminal")
-  expect(tool.description.indexOf("keys:")).toBeLessThan(tool.description.indexOf("Contract:"))
-  expect(tool.description).toContain("never tell the user to do it")
+  // It is in every balanced and full request: about 800 characters and a flat schema are its whole cost (docs/tool-discovery.md).
+  expect(tool.description.length).toBeLessThanOrEqual(850)
+  expect(tool.description).toStartWith("Change the user's MendCode screen")
+  expect(tool.description.indexOf("keys:")).toBeLessThan(tool.description.indexOf("write/edit:"))
+  expect(tool.description).toContain("never tell the user to")
   expect(tool.description).toContain("docs extensions")
+})
+
+test("the flat schema the model is shown has every field of every action, and empty fields of another action are dropped", () => {
+  const tool = createCustomizeUiTool(sandbox().dataDir, pending, () => {})
+  expect(Object.keys(CustomizeUiListedArgs.shape)).toEqual(["action", "query", "values", "file", "content", "old", "new"])
+  expect(tool.listedArgs).toBe(CustomizeUiListedArgs)
+  expect(tool.args.parse({ action: "keys", query: "footer", values: {}, file: "", content: "" })).toEqual({ action: "keys", query: "footer" })
+  // A field that says something in the wrong action is still an error, and so is a missing one.
+  expect(tool.args.safeParse({ action: "keys", file: "a.ts" }).success).toBe(false)
+  expect(tool.args.safeParse({ action: "write", file: "a.ts" }).success).toBe(false)
+  expect(tool.args.safeParse({ action: "settings", values: { notAKey: 1 } }).success).toBe(false)
+  // An empty replacement deletes the old text: it is this action's own field, so it stays.
+  expect(tool.args.parse({ action: "edit", file: "a.ts", old: "x", new: "" })).toEqual({ action: "edit", file: "a.ts", old: "x", new: "" })
 })

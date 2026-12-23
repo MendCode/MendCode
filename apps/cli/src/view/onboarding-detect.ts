@@ -12,6 +12,7 @@ export type DetectProvider = { id: string; enabled: boolean; hasKey: boolean; au
 export type DetectImportItem = { kind: string; status: string; tool: string; name?: string | undefined; scope?: string | undefined; enabled?: boolean | undefined; needs?: readonly string[] | undefined }
 export type DetectImport = { found: Array<{ tool: string }>; items: DetectImportItem[]; inPlace?: readonly string[] | undefined; notImported?: readonly string[] | undefined }
 export type DetectInput = {
+  remote?: boolean
   /** False when the engine picks its own model (codex, faux): there is nothing to choose. */
   selectable: boolean
   models: readonly DetectModel[]
@@ -107,6 +108,8 @@ export type ImportRow = {
   notImported: string[]
 }
 export type Detected = {
+  canConnect: boolean
+  canRegister: boolean
   items: ReadyItem[]
   /** The Ready rows: each tool or login found (or worth naming), its honest state and what Enter does about it, best first. */
   ways: Way[]
@@ -150,10 +153,12 @@ const acpAgentOf = (model: DetectModel) => model.id.startsWith(ACP_PREFIX) ? mod
 function groupInfo(key: string, source: ModelSource, model: DetectModel, catalog: readonly DetectModel[]): ModelGroupInfo {
   if (source === "api") {
     const name = providerName(model.provider ?? "")
+    if (model.provider === "deepseek") return { key, source, title: "DeepSeek API", short: "DeepSeek API", native: true, line: "Motor de MendCode · DeepSeek cobra por token" }
     return { key, source, title: `${name} · API key`, short: name, native: true, line: `your ${name} key · billed per token` }
   }
   if (source === "acp") {
     const agent = acpAgentOf(model)
+    if (agent === "deepseek-harness") return { key, source, title: "DeepSeek Harness · ACP", short: "DeepSeek ACP", native: false, line: "The external agent runs tools in its own session" }
     const entry = catalog.find((candidate) => candidate.id === `${ACP_PREFIX}${agent}`)
     const harness = (entry?.name ?? model.name.split(" · ").pop() ?? agent).trim()
     const short = harness.replace(/ harness$/, "")
@@ -231,7 +236,9 @@ export function detectReady(input: DetectInput): Detected {
   const importRow: ImportRow | undefined = tool && parts.length ? { tool, mcp, commands, counts: parts.join(", "), summary: `${TOOL_NAME[tool] ?? tool}: ${parts.join(", ")}`, choices, inPlace: [...(input.imports?.inPlace ?? [])], notImported: [...(input.imports?.notImported ?? [])] } : undefined
 
   const ways = readyWays({ input, options: marked, recommended, keyed, chatgptOk: items[0]!.ok, usesChatgpt: native.length > 0 || input.login !== undefined, claude, codex })
-  return { items, ways, options: marked, groups, unavailable, ...(recommended ? { recommended } : {}), usable: marked.length > 0 || !input.selectable, ...(importRow ? { importRow } : {}) }
+  const local = input.selectable && !input.remote
+  if (!local) for (const way of ways) way.actions = way.actions.filter(({ kind }) => kind !== "connect" && kind !== "harness")
+  return { items, ways, canConnect: local, canRegister: local, options: marked, groups, unavailable, ...(recommended ? { recommended } : {}), usable: marked.length > 0 || !input.selectable, ...(importRow ? { importRow } : {}) }
 }
 
 /** What each action's line under a focused row says Enter does. */

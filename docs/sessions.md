@@ -17,13 +17,17 @@ Enable own-thread metadata with `/tier session_meta on` (balanced); legacy setti
 
 The session widget, list and prompt chip show the PR. `#N` attaches only that saved PR as untrusted context, without network discovery.
 
-### Pin and settle a session
+### Pin a session
 
-`/pin [on|off]` persists a pin; Ctrl+B toggles a row's pin. Sidebar and picker group Pinned, Active and Settled rows; Ctrl+O includes settled rows in the picker.
+`/pin [on|off]` persists a pin; Ctrl+B toggles a row's pin. Sidebar and picker group Pinned, Active and Tucked away rows; Ctrl+O includes the tucked ones in the picker.
 
-`/settle [reason]` archives without deleting history, dismisses a usage pause and offers `/settle undo`. Manual settlement refuses running/queued work; an agent's request waits for its work to finish. Undo restores the thread and disables its automatic rules.
+### Tuck away and Later
 
-`/settle rules inactive N`, `/settle rules pr` and `/settle rules off` configure optional per-thread rules. They run on local listing/foreground idle, skip pinned/busy threads and use saved PR state; `/settle check` explicitly refreshes it. Defaults never auto-settle.
+`/tuck [reason]` (`/archive` and `/settle` do the same) takes a chat and the ones it started out of the list without deleting anything or stopping work that runs. `/snooze 2h` (or `tomorrow`, `monday 9:00`, `someday`) does it until a time. `alt+g`, or `/tuck undo`, takes the last one back, and writing in such a chat brings it back by itself. What opens next, the keys and what brings a chat back are in [the left list](sidebar.md#tuck-away-and-later).
+
+`/tuck rules inactive N`, `/tuck rules pr` and `/tuck rules off` set optional rules for one chat. They run on local listing/foreground idle, skip pinned/busy threads and use saved PR state; `/tuck check` explicitly refreshes it. By default no rule is set. An agent that puts its own chat away with `session_meta` waits for its work to finish.
+
+For a client, `session.place { items: [{ sessionId, place: "list" | "later" | "tucked", until?, by? }], family?, reason? }` moves up to 2,000 chats in one command and answers `{ moved, working, waiting }`: `moved` holds each chat that changed with the place it had, so sending it back as `items` is the undo, `working` counts the ones whose turn goes on and `waiting` the ones that already waited for an answer, which only a new question brings back. `until` is the time in milliseconds, null for no hour; `by` is the chat it went away with, which brings it back too. A client tied to one folder moves only the chats of that folder. `session.list { place, limit, offset, counts }` pages one group and counts both; its rows and `session.activity` carry `launchedBy` (the chat that started it), `later { until }` and `backAt` (when it last came back by itself). `session.list { families: true }` adds the sub-agents of the listed chats that work, wait or were used in the last day, after the chats and outside `limit`.
 
 ### Compare work across models
 
@@ -82,7 +86,7 @@ The daemon records who created each session and who sent each message, from the 
 | `agent` | Another agent or a bridge | The connection is agent-origin (read from the socket's process, [permissions.md](permissions.md)); or a local client that names itself `*-bridge` or sends the `caller:agent` capability (the CLI sends it inside Claude Code or Codex: `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_SANDBOX`, `CODEX_THREAD_ID`, `AI_AGENT`); also a session a model opens with the session tool |
 | `auto` | The daemon's own work | Loops, workflows, the PR reviewer, dream, sub-agent tasks, the extension `sendUserMessage`, a continuation after compaction, notices |
 
-Only `tui` counts as a person: `api.session.userMessages()` for extensions and `userMessages()` for script workflows read the `queue.added` rows with that origin and nothing else ([extensions.md](extensions.md), [workflows.md](workflows.md#approval-in-plain-words)). Later edits to a queued text are not applied to what they return.
+Only `tui` counts as a person: `api.session.userMessages()` for extensions and `userMessages()` for script workflows read the `queue.added` rows with that origin and nothing else. A program that sends over HTTP or with a bot's token has it too, and its rows carry `program: true`: they do not count as a person having written in the chat (its place in the lists, a quick answer) ([extensions.md](extensions.md), [workflows.md](workflows.md#approval-in-plain-words)). Later edits to a queued text are not applied to what they return.
 
 What a client says can only move a local `cli` client to `agent`; nothing makes a script look like a person. An editor over ACP counts as `cli` and so does a message sent from a script with a remote-less local client, so only the terminal UI and the web UI count as a person typing. The all-projects sidebar uses this ([sidebar.md](sidebar.md)).
 
@@ -379,8 +383,14 @@ Wire: `settings.set { patch: { queue: { mode } } }`; `queue: null` clears it. Th
 
 ### When queued messages enter a turn
 
+New interactive prompts go ahead of trailing ordinary notices up to eight times per notice. Explicit steering, manually reordered queues and restored entries keep their order. Peer requests wait for a separate turn by default so the answer goes only to the requester. Adjacent one-way replies may share a turn, with separate notice items and no user authority.
+
+When a chat opened by `threads start` leaves its work open (`[not finished]`, or a question), its opener is told to tell the user what is pending. If the answer asks something, Needs you also points to that chat, without copying the answer.
+
+The native `needs_you` tool leaves a short notice without waiting for an answer. Questions and approvals still use their own requests. The local `needs-you.list` command returns pending items for every chat; `needs-you.dismiss` takes `noticeId`. Refresh on `session.background.changed`. Each owning chat, including its sub-agents, can have five pending notices, with 100 total. A full inbox rejects new notices rather than dropping old ones.
+
 - `after-response` waits for the full response and any automatic compaction, then starts queued prompts in order.
-- `after-tools` joins ordinary prompts in the native engine after **every** tool result in the iteration is persisted, before the next model call. Their messages, attachments, file mentions and original authority enter the same turn exactly once. Explicit model/agent selections, shell commands and compaction keep their own turn boundary. A prompt that arrives while a response without tool calls streams joins the same way once that answer is persisted: one more model call in the same turn, unless the turn's model-step budget is spent (then it waits for its own turn). Only a message of the user's joins there: a notice about the session's background work then gets its own turn once the answer ended, and a turn started on its own (send now, restart) or under an explicit model/agent selection takes nothing after its answer. External Codex and ACP engines do not expose this injection boundary; they keep queued prompts until the response completes. Claude Code and pi do, as their own CLIs take a message typed mid-turn: Claude Code gets the message while the step's tools run (or at the next tool result) and reads it with that step's results (or answers it right after, inside the same MendCode turn); pi gets it as `steer` at its turn boundary ([pi-engine.md](pi-engine.md)). A saved policy wins.
+- `after-tools` joins ordinary prompts in the native engine after **every** tool result in the iteration is persisted, before the next model call. Their messages, attachments, file mentions and original authority enter the same turn exactly once. A message that names another model or agent than the running turn's, one with turn options, shell commands and compaction keep their own turn boundary; one that names the same model and agent (the desktop app names both in every message) joins. A prompt that arrives while a response without tool calls streams joins the same way once that answer is persisted: one more model call in the same turn, unless the turn's model-step budget is spent (then it waits for its own turn). Only a message of the user's joins there: a notice about the session's background work then gets its own turn once the answer ended, and a turn started on its own (send now, restart) or under an explicit model/agent selection takes nothing after its answer. External Codex and ACP engines do not expose this injection boundary; they keep queued prompts until the response completes. Claude Code and pi do, as their own CLIs take a message typed mid-turn: Claude Code gets the message while the step's tools run (or at the next tool result) and reads it with that step's results (or answers it right after, inside the same MendCode turn); pi gets it as `steer` at its turn boundary ([pi-engine.md](pi-engine.md)). A saved policy wins.
 - `immediate` interrupts the active response and sends the next queued prompt after the engine stops (or its existing cancellation grace expires). Late output from the old turn is ignored.
 
 Whatever the policy and engine, ordinary messages waiting together when the session starts its next turn start in **one** turn: each keeps its own user message in the transcript, and the engine receives their texts in order, separated by a blank line, with all their attachments and authority.
@@ -388,6 +398,34 @@ Whatever the policy and engine, ordinary messages waiting together when the sess
 A run stops at the first entry that keeps its own boundary: a shell command, a system notice, a compaction, a different model/agent selection or turn options.
 
 A message sent now on its own (`queue.promote`, `delivery: "restart"`, steering an idle session) and a compaction's follow-up start alone; the messages behind them join the turn after. `turn.started` carries the first `queueId` and the others in `joinedQueueIds` (at most 63); `session send --wait`, REST waits, app-server `turn/start`, ACP, channels, loops and workflows match either.
+
+### Answers while it works
+
+Write while a turn runs and you get a short answer right away, under your message with a `↳`, without stopping the work. Ask how it goes and it says what is done and what comes next; ask for something new and it says it is noted and when the agent gets to it.
+
+The chat's own model answers, from a copy of the conversation as it stands, as if it had paused for a moment. The copy runs no tools and changes nothing. It is told not to say that something is finished while it still runs, and to say so when it does not know. No other model answers in its place.
+
+Your message still goes to the agent as described above, with a note of what you were told, so the agent does not contradict it. The transcript never holds the short answer, and only the terminals open at that moment show it; the note, once the agent read it, is part of its own conversation. Take the message back or rewrite it before the agent reads it and the note goes too.
+
+What it costs depends on the engine:
+
+| Chat runs on | How it answers | Cost |
+|---|---|---|
+| Claude Code | its own side question (what `/btw` uses), text only | reads the conversation from the prompt cache; counted in the turn's own usage |
+| MendCode's engine | the turn's last request again, plus your question and its images | reads the conversation from the prompt cache; `/usage` counts it as `quickReply` |
+| Codex, pi, an ACP agent | no short answer: they offer no copy of the same conversation | none |
+
+The conversation is never paid for again at full price: when it is no longer in the provider's cache (one step took longer than the cache lives, or the cache is off), a short answer is given only up to 16,000 tokens of context.
+
+No call is made when it would add nothing:
+
+- the agent answers within a moment, or the turn ends;
+- you send several messages in a row: they get one answer, under the last one;
+- the message is a command, or comes from a script, another agent or the daemon.
+
+If the call fails or takes more than 20 seconds, nothing shows and your message waits for the agent as usual. A chat that runs on a sync hub gets no short answers here.
+
+On in balanced and full, off in minimalist and without a tier. `/tier quick_replies off` turns it off. Wire: global event `quick.reply { sessionId, queueId, message, sentAt, text }`.
 
 ### Managing the queue (any terminal)
 
@@ -425,7 +463,7 @@ Headless: `session send --mode auto|queue|steer|restart --request-id ID`. `auto`
 
 The queue uses the shared bordered panel grid, previews with QUEUED/STEERING/SEND chips, and header key hints.
 
-Ctrl+S or the first SEND chip sends now; Ctrl+K on an empty prompt drops the newest queued entry.
+Ctrl+S or the first SEND chip sends now; Ctrl+K on an empty prompt drops the newest queued entry; with nothing queued it opens [Go to](sidebar.md#go-to).
 
 User cancellation stops and holds remaining entries.
 
@@ -1167,9 +1205,9 @@ Frames: `bun scripts/render-frames.ts .agents-frames/B28 100x30 180x50 --b28`.
 
 ## Thread tools and `@thread` (T4, tier balanced)
 
-Other local sessions of the same project, two ways.
+Attach a snapshot with `@thread` or let the agent use `threads`. Snapshots stay in the same project. The tool also supports [messages across projects](peers.md#other-projects).
 
-Both are bounded, redacted text (credential patterns replaced, secret markers `‹secret:N›` stay markers: values never cross sessions), same canonical project only, and never offered to a remote or peer client.
+Both return bounded, redacted text (credential patterns replaced, secret markers `‹secret:N›` stay markers: values never cross sessions) and are not offered to remote or peer clients.
 
 ### Use the `threads` tool
 
@@ -1180,7 +1218,7 @@ One native tool for the main agent, `experimental.thread_tools` (feature `thread
 | `list` | lists sessions, as `sessions` |
 | `read` and `search` | pages of 10 messages with a `more: before=<id>` cursor; search scans 40 per call |
 | `message` | a `tell`: same 3 pending / 20 per hour limits; the answer returns as a notice |
-| `start` | opens a session in another project's folder with a first message; see [peers](peers.md#other-projects) |
+| `start` | opens a new chat in this project, or in another project's folder, with a first message and optionally a model; see [peers](peers.md#other-projects) |
 | `wait` | waits until idle, then returns the last answer; up to 120 s, default 60, and a timeout reports it is still running and never stops it |
 | `interrupt` | cancels only the running turn; queue and history untouched |
 | `merge_back` | for a fork of this session only, queues its turns since branching as context for this session's next message; see Merge-back |
@@ -1200,7 +1238,9 @@ Plan mode can approve these reads individually.
 
 Explicit deny rules always win.
 
-Other projects (`list scope=all` or `directory`, `message` and `wait` by full id, and `start` to open a session in another folder) follow the ask-outside-full-access, never-above-the-sender rules of [peers](peers.md#other-projects).
+For another project, use `list scope=all` or `directory`, then `message` or `wait` with the printed short id or the full id. Use `start` to open a session in another folder. The [cross-project permission rules](peers.md#other-projects) apply.
+
+After a message to another project, `wait` and `read` can retrieve its answer again, not later replies to someone else. [Bots](agents.md#bot-memory) have separate permission to read local sessions across projects.
 
 ### Read chats from other programs
 
@@ -1251,7 +1291,7 @@ under its parent (`session.list { directory, roots: false }`). A folder inside i
 folder like any other: started in `~`, the list shows the sessions started in `~`, not every project under it. Ctrl+L switches
 to **all projects** (the top sessions of every folder, grouped by folder) and back; row two shows the scope as a toggle
 (`● this folder · all projects ^L`; a click on either option picks it too) next to the counters that are not zero (sessions or matches, working, needing approval,
-settled shown, sort, named only, message search). In all projects the chats of a bot are not listed under their folder: they form one `Bots · name` group per bot above the folders, as in the sidebar, and the bot's name finds them. The [Today](today.md) chats, which live in your home folder, form one `Today · ~` group under the bots, every day's together, instead of mixing with the other chats started in `~`.
+tucked away shown, sort, named only, message search). In all projects the chats of a bot are not listed under their folder: they form one `Bots · name` group per bot above the folders, as in the sidebar, and the bot's name finds them. The [Today](today.md) chats, which live in your home folder, form one `Today · ~` group under the bots, every day's together, instead of mixing with the other chats started in `~`.
 
 The page has a search row on top (`/ Search sessions, folders or ids`). Typing searches at once; `/` only focuses the row, so
 a query never starts with it (`/glass` searches `glass`, a slash inside a path is kept). Esc clears the query, then goes back.

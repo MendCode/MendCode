@@ -42,10 +42,12 @@ mendcode remote token revoke laptop --dir /srv/mendcode
 
 | Command | Result |
 |---|---|
-| `list` | Prints name, scope (`full` or `read-only`), creation time and last-used time; never tokens or hashes |
+| `list` | Prints name, scope (`full`, `read-only`, `sync`, `sync + run` or `bot` with its folder), creation time, last use and any expiry; never tokens or hashes |
 | Revocation | Rejects subsequent requests and closes active streams within one second |
 
 Tokens are stored as SHA-256 hashes in `<dir>/remote-tokens.json`, mode 0600. Names use 1–64 letters, digits, `_` or `-`.
+
+All token commands require `--dir DATA`. On `create`, choose at most one of `--read-only`, `--sync` or `--bot ABSOLUTE_FOLDER`. `--run` requires `--sync`. `--expires-days` accepts 1 to 3,650 whole days. Bot tokens work over the command protocol, not HTTP.
 
 ### Bot tokens
 
@@ -100,6 +102,7 @@ Transport flags also work with automation commands, for example `mendcode --conn
 The user service (launchd or systemd-user) is local-only unless it is installed with a listener, so it survives a reboot with its listener:
 
 ```sh
+mendcode daemon service plan --listener                          # preview before installing
 mendcode daemon service install --listener                       # listener from <dir>/remote.json
 mendcode daemon service install --listen 100.64.0.9:9876 --tls-cert /srv/tls/c.pem --tls-key /srv/tls/k.pem
 ```
@@ -174,6 +177,8 @@ A sync-only or run token sends only the commands its scope lists; any other comm
 
 ### Saved remotes and auto-connect
 
+Save up to 64 remotes. Each name takes 1 to 64 ASCII letters, digits, `_` or `-`. `remote add` also accepts `--tls` to require TLS on loopback and `--local-first` or `--remote-first` to choose the fallback order.
+
 ```sh
 mendcode remote add vps vps.example:9876 --token-file /private/path/token --ca /private/path/ca.pem --default
 mendcode remote list | default [NAME|none] [--local-first|--remote-first] | remove NAME
@@ -185,7 +190,7 @@ mendcode --remote lab          # a named one; --local ignores the saved default
 
 ### One command for a VPS (`remote setup`)
 
-For a Linux VPS with systemd and Tailscale (MagicDNS and HTTPS certificates enabled for the tailnet), where `ssh USER@HOST` already works without a password prompt:
+For a Linux VPS with systemd and Tailscale, enable MagicDNS and check that `ssh USER@HOST` works without a password prompt. Use tailnet HTTPS certificates or the private CA option below.
 
 ```sh
 mendcode remote setup vps.tailnet.ts.net --ssh user@vps --dry-run     # prints the plan; opens no connection
@@ -213,6 +218,8 @@ An SSH, Tailscale or certificate failure stops with the cause and what to do. Ru
 
 **Migrating** (all optional and previewable with `--dry-run`; credentials never travel):
 
+Use `remote setup`, not `remote pair`, for migration. `--session-limit` accepts 1 to 500 and requires `--migrate-sessions`, as do `--search-root` and `--clone-missing`. `--path-map` works with `--migrate-sessions` or `--sync`.
+
 | Flag | What moves |
 |---|---|
 | `--migrate-settings` | This machine's [config bundle](config-bundle.md) is imported on the host with `--rewrite-home` and `--on-conflict keep`: skills, commands, themes, preference settings. Provider credentials, tokens, `environment.enc`, keys and authority settings (permissions, tier, models) are left out or wait for approval on the host. Once per saved remote. |
@@ -221,7 +228,7 @@ An SSH, Tailscale or certificate failure stops with the cause and what to do. Ru
 
 **Keeping sessions in step:** `--sync` (on `setup` or `pair`) also creates a sync-only token and turns on [session sync](sync.md): the host's sessions show here as read-only mirrors, `mendcode sync take ID` continues one on this machine, and `mendcode sync handoff ID` gives the host a session made here.
 
-Not done yet: the device-key challenge that would replace the bearer token and approval-code pairing without SSH.
+Add `--run` alongside `--sync` to [work on hub chats](sync.md#running-on-the-hub) from your local daemon. To transfer one chat and its working tree together, see [`mendcode move`](sync.md#move-a-chat-to-the-hub). Pairing still requires SSH.
 
 ### Code between machines (`remote code`)
 
@@ -330,6 +337,10 @@ mendcode attach http://127.0.0.1:4096 --token-file /private/token --continue --f
 mendcode web --dir /tmp/mend-http --cwd /work/project --port 4096 --no-open
 ```
 
+Both `serve` and `web` accept `--data-dir` for `--dir` and `--project` for `--cwd`. Use `--no-pty` or `--no-edit` to turn off terminals or file saves for this launch.
+
+Behind a [gateway](gateway.md), `--unix-socket PATH` serves HTTP on a Unix socket instead of a TCP port. Give an absolute path of at most 100 characters. `web` then skips opening the browser. HTTP still requires a token.
+
 ### Use the browser client
 
 1. Start `web`. It serves a dependency-free browser client at `/` and opens it unless `--no-open` is set.
@@ -347,7 +358,7 @@ Read-only tokens see requests but cannot answer or change anything. Multi-questi
 
 | Pane | Capability | Opt-in |
 |---|---|---|
-| **Files** | Lists the project, opens any path and saves with `file.edit` ([file API](file-rest.md#browser-editor-file-edit)) | Saving needs `web --edit` (off by default); otherwise it is a read-only viewer |
+| **Files** | Lists the project, opens any path and saves with `file.edit` ([file API](file-rest.md#enable-editing)) | Saving needs `web --edit` (off by default); otherwise it is a read-only viewer |
 | **Terminal** | Drives the [PTY API](pty.md) with a one-use ticket and a bounded line terminal: colors dropped, no full-screen programs | `web --pty`, off by default |
 
 Read-only tokens get neither pane. `/` contains only the login shell; data, `/doc` and `/openapi.json` require auth.
@@ -411,7 +422,7 @@ Local workspaces register **existing directories**:
 
 HTTP routing uses `x-opencode-directory`/`directory`, or `x-mendcode-workspace`/`workspace`. Symlinks resolve before routing; directory/session/parent mismatches are refused before replay-cache access.
 
-Full tokens remain daemon-wide authority, not tenant credentials. Workspace commands are deliberately excluded from `READ_ONLY_COMMANDS`. Cloud provisioning, session warp and remote synchronization require a future adapter/service.
+Full tokens remain daemon-wide authority, not tenant credentials. Workspace commands are deliberately excluded from `READ_ONLY_COMMANDS`. Use [workspace warp](project-rest.md#move-sessions-with-warp) to move a session between workspaces on this daemon. For a different machine, use [session sync](sync.md). Neither provisions a cloud host.
 
 ### Related REST adapters
 

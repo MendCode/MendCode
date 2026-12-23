@@ -289,25 +289,25 @@ describe("a project's row only folds; `n` or its `+` starts a chat in it", () =>
   })
 
   test("the `+ New chat…` row and `N` ask for the folder: the open one on top, a typed name, or a typed path the list does not hold", async () => {
-    const h = chatApp({ profile: { sidebarProjectCount: 30 } })
+    const h = chatApp({ profile: { sidebarProjectCount: 30, sidebarButtons: "newChat" } })
     await until(h, "▾ api")
     await h.type(LEFT)
     await goTo(h, /^›\s+\+ New chat/)
-    expect(side(h).at(-1)).toContain("↵ pick a folder")
+    expect(side(h).at(-1)).toContain("↵ pick where")
     await h.type("\r")
-    for (let turn = 0; turn < 40 && !screenText(h).includes("RECENT"); turn++) { await Bun.sleep(5); h.app.render() }
-    expect(screenText(h)).toMatch(/› app +\/work\/ +open/)
+    for (let turn = 0; turn < 40 && !screenText(h).includes("Go to"); turn++) { await Bun.sleep(5); h.app.render() }
+    expect(screenText(h)).toMatch(/› ▪ +app +\/work\/app +open/)
     // Every project listed is offered, hidden and scratch folders are not.
     for (const name of ["api", "site", "r1"]) expect(screenText(h)).toContain(name)
     expect(screenText(h)).not.toContain(".ssh")
     await h.type("site")
-    expect(screenText(h)).toMatch(/› site/)
+    expect(screenText(h)).toMatch(/› ▪ +site/)
     await h.type("\r")
     expect(h.sentOf("session.create").at(-1)).toMatchObject({ directory: "/work/site", reuseEmpty: true, title: "" })
     // A path: the directories of the disk, read as `/cd` reads them; Enter on one starts the chat there, listed or not.
     await h.type(LEFT)
     await h.type("N")
-    for (let turn = 0; turn < 40 && !screenText(h).includes("RECENT"); turn++) { await Bun.sleep(5); h.app.render() }
+    for (let turn = 0; turn < 40 && !screenText(h).includes("Go to"); turn++) { await Bun.sleep(5); h.app.render() }
     await h.type(`${h.dataDir}/`)
     expect(screenText(h)).toContain("FOLDERS")
     expect(screenText(h)).toContain("› ")
@@ -316,7 +316,7 @@ describe("a project's row only folds; `n` or its `+` starts a chat in it", () =>
     // A path that is no directory starts nothing: Enter on its `create folder` row only asks once more.
     await h.type(LEFT)
     await h.type("N")
-    for (let turn = 0; turn < 40 && !screenText(h).includes("RECENT"); turn++) { await Bun.sleep(5); h.app.render() }
+    for (let turn = 0; turn < 40 && !screenText(h).includes("Go to"); turn++) { await Bun.sleep(5); h.app.render() }
     await h.type("/no/such/place/at/all")
     expect(screenText(h)).toContain("create folder all")
     await h.type("\r")
@@ -484,26 +484,33 @@ describe("sections are jumpable from the keyboard", () => {
     return h
   }
 
-  test("Tab jumps to the next section's first row and Shift+Tab to the previous one, wrapping at the ends", async () => {
+  test("] jumps to the next section's first row and [ or Shift+Tab to the previous one, wrapping at the ends", async () => {
     const h = await focused()
-    await h.type("\t")
+    await h.type("]")
     expect(picked(h)).toMatch(/calm/)
-    await h.type("\t")
+    await h.type("]")
     expect(picked(h)).toMatch(/^› [▾▸] app/)
     await h.type("\x1b[Z")
     expect(picked(h)).toMatch(/calm/)
-    await h.type("\x1b[Z")
+    await h.type("[")
     expect(picked(h)).toMatch(/^› [▾▸] app/)
   })
 
   test("up on the first row wraps to the last row and down on the last wraps to the first", async () => {
     const h = await focused()
-    await h.type("\t\t")
+    await h.type("]")
+    await h.type("]")
     expect(picked(h)).toMatch(/^› [▾▸] app/)
     await h.type(UP)
     expect(picked(h)).toMatch(/calm/)
     await h.type(DOWN)
     expect(picked(h)).toMatch(/^› [▾▸] app/)
+  })
+
+  test("in a list without the tabs, Tab keeps jumping between sections", async () => {
+    const h = await focused({ sidebarProjectCount: 3, sidebarPreviewCount: 1, sidebarNewChat: "row" })
+    await h.type("\t")
+    expect(picked(h)).toMatch(/calm/)
   })
 
   test("b jumps to the first bot", async () => {
@@ -515,15 +522,14 @@ describe("sections are jumpable from the keyboard", () => {
     expect(picked(h)).toMatch(/calm/)
   })
 
-  test("the header says Tab changes section while the list has focus, and Tab does nothing to the list otherwise", async () => {
+  test("on a chat the header names the keys that move it and the way back, and Tab does nothing to the list without the focus", async () => {
     const h = chatApp({ profile: { sidebarProjectCount: 3, sidebarPreviewCount: 1 } })
     await until(h, "more projects")
-    expect(sidebarText(h)).not.toContain("tab section")
+    expect(sidebarText(h)).not.toContain("x tuck")
     await h.type("\t")
     expect(sidebarText(h)).not.toContain("→ prompt")
     await h.type(LEFT)
-    expect(sidebarText(h)).toContain("tab section")
-    expect(sidebarText(h)).toContain("→ prompt")
+    expect(sidebarText(h)).toContain("x tuck l later u undo → prompt")
   })
 })
 

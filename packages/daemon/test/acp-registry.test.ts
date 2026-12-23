@@ -32,8 +32,8 @@ test("offline catalog checks actual executables without running them and preserv
   const checked: string[] = []
   const registry = createAcpRegistry({ settings: () => ({ acpAgents: bridge.get() }), save: (patch) => { bridge.prepare(patch.acpAgents)(); return { acpAgents: bridge.get() } }, which: (command) => { checked.push(command); return Bun.which(command, { PATH: dir }) } })
   const agents = registry.list().agents
-  expect(agents.map((entry) => entry.id)).toEqual(["gemini", "devin", "cline", "kimi", "droid", "codex-acp", "opencode", "claude-code-acp"])
-  expect(checked).toHaveLength(8)
+  expect(agents.map((entry) => entry.id)).toEqual(["gemini", "devin", "cline", "kimi", "droid", "codex-acp", "opencode", "claude-code-acp", "deepseek-harness"])
+  expect(checked).toHaveLength(9)
   expect(agents.filter((entry) => entry.installed).map((entry) => entry.id)).toEqual(["gemini"])
   expect(existsSync(marker)).toBe(false)
   expect(agents.every((entry) => entry.install && entry.website.startsWith("https://"))).toBe(true)

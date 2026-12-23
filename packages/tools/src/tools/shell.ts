@@ -39,14 +39,14 @@ function titleFor(command: string): string {
 export default defineTool({
   name: "shell",
   description:
-    "Run a command with /bin/sh -c (Windows: Git Bash when installed, else PowerShell, or the configured shell). stdout and stderr merged; long output keeps head and tail; a failure ends with [exit N]. Timeout 120000 ms by default, max 600000. " +
-    "background: true returns a task id at once for servers, watchers and long builds (read with shell_output, stop with shell_kill); you are told when it exits; do not poll.",
+    "Run a command with /bin/sh -c (Windows: Git Bash, else PowerShell). stdout and stderr merged, long output keeps head and tail, a failure ends with [exit N]. Timeout 120000 ms, max 600000. " +
+    "background: true returns a task id at once, for servers, watchers and long builds; you are told when it exits, do not poll.",
   permission: "execute",
   args: z.object({
-    command: z.string().min(1).describe("Command line to run"),
-    timeoutMs: z.number().int().min(1).max(MAX_TIMEOUT_MS).optional().describe("Timeout in ms (ignored in background)"),
-    workdir: z.string().optional().describe("Working directory (default: project root)"),
-    background: z.boolean().optional().describe("Run without waiting for it to finish"),
+    command: z.string().min(1),
+    timeoutMs: z.number().int().min(1).max(MAX_TIMEOUT_MS).optional(),
+    workdir: z.string().optional().describe("Default: project root"),
+    background: z.boolean().optional(),
   }),
   async execute({ command, timeoutMs, workdir, background }, context) {
     const title = titleFor(command)
@@ -118,7 +118,7 @@ export default defineTool({
       // The child holds its own descriptors: the names go now, so no exit path can leave a file behind (Windows removes them at the end).
       discardFiles({ fds: [], files: [files.stdout, files.stderr] })
       const pid = child.pid
-      const tracked = owner ? agentProcesses.user(pid) : agentProcesses.agent(pid, context.environment?.MENDCODE_SESSION_ID)
+      const tracked = owner ? agentProcesses.user(pid) : agentProcesses.agent(pid, context.environment?.MENDCODE_SESSION_ID, "command")
       child.once("exit", () => tracked.exited())
       child.once("error", () => tracked.exited())
       let head = ""

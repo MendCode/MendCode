@@ -1,0 +1,12 @@
+{
+  "id": "ports",
+  "title": "Open a port of a cloud chat",
+  "headline": "See here the app that runs on your hub",
+  "text": "Click a localhost link in a chat that runs on another machine, or use /ports, and it opens on this one.",
+  "example": ["/ports", "ports of my-hub", "● 5173 -> localhost:5173  forwarded", "○ 8080  on my-hub, not forwarded"],
+  "command": "/ports",
+  "audience": "people who test apps on a hub",
+  "change": "now forward that port to this mach",
+  "rank": 4,
+  "for": "hub"
+}

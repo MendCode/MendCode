@@ -26,6 +26,9 @@ export function sanitizeSession<T>(value: T): T {
   return redactValue(value, { keys: /^(?:api[_-]?key|authorization|password|credential|secret|access[_-]?token|refresh[_-]?token|private[_-]?key|cookie)$/i, memo: true })
 }
 
+/** Most sub-agents one list carries with its chats. */
+const MAX_FAMILY_ROWS = 60
+
 export function createSessionAutomation(input: {
   store: Store
   foreground(id: SessionId): ForegroundState | undefined
@@ -33,12 +36,14 @@ export function createSessionAutomation(input: {
   held?(id: SessionId): boolean
   loops(): SessionInspection["loops"]
   tasks(id: SessionId): SessionInspection["subagents"]
+  /** What the listing carries about where the chat stands (session-places.ts). */
+  place?(id: SessionId): { later?: { until: number | null }; backAt?: number }
 }) {
   const { store } = input
   function detail(id: SessionId): SessionDetail | undefined {
     const row = store.sessionSummary(id)
     if (!row) return undefined
-    const summary = { ...row, lifecycle: lifecycleOf(store, id) }
+    const summary = { ...row, ...input.place?.(id), lifecycle: lifecycleOf(store, id) }
     const last = store.lastTurnStatus(id)
     const state = input.foreground(id) ?? (summary.queued ? "queued" : "idle")
     const pending = store.pendingRequestsOf(id)
@@ -59,29 +64,62 @@ export function createSessionAutomation(input: {
     return sanitizeSession({ ...summary, ...(store.meta.get(`session.summary:${id}`) ? { summary: store.meta.get(`session.summary:${id}`) } : {}), ...(store.meta.get(`session.title.manual:${id}`) === "true" ? { named: true } : {}), ...(marks?.tags.length ? { tags: marks.tags } : {}), ...(marks?.color ? { color: marks.color } : {}), state, status, permission: store.permissionModeOf(id), ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(store.detached.has(id) ? { detached: true } : {}) })
   }
 
-  function list(options: { limit?: number | undefined; directory?: string | undefined; project?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; agent?: string | undefined; model?: string | undefined; state?: string | undefined; active?: boolean | undefined; archived?: boolean | undefined; hideEmpty?: boolean | undefined }) {
+  function list(options: { limit?: number | undefined; directory?: string | undefined; project?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; agent?: string | undefined; model?: string | undefined; state?: string | undefined; active?: boolean | undefined; archived?: boolean | undefined; hideEmpty?: boolean | undefined; place?: "list" | "later" | "tucked" | undefined; offset?: number | undefined; families?: boolean | undefined }, around: { /** The chats in Later, in their order. */ away: readonly SessionId[]; /** The sub-agents worth a row. */ children(): readonly SessionId[] } = { away: [], children: () => [] }) {
     const sessions: SessionDetail[] = []
     const limit = options.limit ?? 100
+    let skip = options.offset ?? 0
+    const away = new Set(options.place === "list" ? around.away : [])
+    const { place, offset: _offset, ...filters } = options
+    const page = (offset: number) => {
+      if (place !== "later") return store.listSessions({ ...filters, ...(place ? { archived: false, onlyArchived: place === "tucked" } : {}), directory: options.project ?? options.directory, limit: 500, offset })
+      // The same questions as in the list, in the order they come back.
+      const ids = around.away.slice(offset, offset + 500)
+      const found = new Map(store.listSessions({ ...filters, directory: options.project ?? options.directory, ids, limit: 500 }).map((row) => [row.sessionId, row]))
+      return ids.flatMap((id) => found.get(id) ?? [])
+    }
     // Bytes of `JSON.stringify(sessions)`, kept as entries are added: "[", "]" and a comma before every entry after the first.
     let bytes = 2
+    /** The sub-agents of the chats listed, after them: one under a parent that is not listed has nowhere to stand. */
+    const withFamilies = () => {
+      if (!options.families) return sessions
+      const listed = new Set(sessions.map((session) => session.sessionId))
+      let rows = 0
+      for (const id of new Set(around.children())) {
+        if (rows === MAX_FAMILY_ROWS) break
+        const parent = store.sessionInfo(id)?.parentId
+        if (!parent || !listed.has(parent as SessionId)) continue
+        const session = detail(id)!
+        const size = Buffer.byteLength(JSON.stringify(session)) + 1
+        if (bytes + size > MAX_FRAME_BYTES - 16_000) break
+        bytes += size
+        rows++
+        sessions.push(session)
+        listed.add(id)
+      }
+      return sessions
+    }
     for (let offset = 0; sessions.length < limit; offset += 500) {
-      const candidates = store.listSessions({ ...options, directory: options.project ?? options.directory, limit: 500, offset })
+      const candidates = page(offset)
       for (const candidate of candidates) {
+        if (away.has(candidate.sessionId)) continue
+        if (skip > 0) { skip--; continue }
         // `waiting`: an approval or a question still open. Checked before the full detail, so a scan of every session stays cheap.
         if (options.state === "waiting" && !store.pendingRequestsOf(candidate.sessionId).length) continue
+        // What works or has a queue is known without the detail, which reads several tables per session: asked on every bot turn, over every session there is.
+        if (options.active === true && !candidate.queued && ["idle", "error"].includes(input.foreground(candidate.sessionId) ?? "idle")) continue
         const session = detail(candidate.sessionId)!
         const active = session.queued > 0 || !["idle", "error"].includes(session.state)
         const state = options.state === "busy" ? active : options.state === "waiting" ? session.status.startsWith("waiting_") : options.state === undefined ||options.state === session.state || options.state === session.status
         if (!state || options.active !== undefined && options.active !== active) continue
         const size = Buffer.byteLength(JSON.stringify(session)) + (sessions.length ? 1 : 0)
-        if (bytes + size > MAX_FRAME_BYTES - 16_000) return sessions
+        if (bytes + size > MAX_FRAME_BYTES - 16_000) return withFamilies()
         bytes += size
         sessions.push(session)
         if (sessions.length === limit) break
       }
-      if (candidates.length < 500) break
+      if (place === "later" ? offset + 500 >= around.away.length : candidates.length < 500) break
     }
-    return sessions
+    return withFamilies()
   }
 
   function inspect(id: SessionId, limit = 50): SessionInspection | undefined {

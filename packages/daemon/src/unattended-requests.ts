@@ -3,7 +3,7 @@ import type { RequestId, SessionEvent, SessionId } from "@mendcode/protocol"
 /**
  * Approvals and questions of a top-level session nobody is attached to (a bot, an ACP agent, an HTTP client's chat) used to wait for ever
  * and kept the turn running. After `minutes` unattended they are rejected with a reason the agent reads, so the turn ends cleanly.
- * A session someone watches (a terminal or a paired phone subscribed to it) keeps waiting, and the wait restarts when the watcher leaves.
+ * A chat a person typed in, or has open in a terminal or a paired phone, keeps waiting for them (`personAnswers`).
  * Sessions started from another session's shell are `child-approvals.ts`'s. Nothing runs until such a request appears.
  */
 export function createUnattendedRequests(deps: {
@@ -11,7 +11,7 @@ export function createUnattendedRequests(deps: {
   minutes(): number
   /** Whether another session started this one from its shell (its requests are the child-approval module's). */
   isChild(sessionId: SessionId): boolean
-  /** Whether a person has the session open right now. */
+  /** Whether a person will answer: they typed in the session or have it open. */
   attended(sessionId: SessionId): boolean
   resolve(input: { sessionId: SessionId; requestId: RequestId; decision: { kind: "deny"; reason?: string } }): Promise<unknown>
 }) {

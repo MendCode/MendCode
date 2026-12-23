@@ -28,6 +28,15 @@ export const AHEAD_STARTS_PER_GENERATION = 3
 export const DEFAULT_CLAUDE_AHEAD_START_PERCENT = 80
 /** How far before its window Claude Code compacts: the summary's room it keeps (a 272,000 window compacts near 239,000). */
 export const CLAUDE_COMPACT_RESERVE = 33_000
+
+/** Use half the spare room, counting at most a quarter of the point as spare. */
+export function stepCeiling(point: number, hard: number | undefined, reserved = 20_000, summary = 4096) {
+  if (!hard || point <= 0) return undefined
+  const effectiveHard = Math.min(hard, point * 1.25)
+  const margin = reserved + 15_000 + Math.max(0, summary - 4096)
+  const ceiling = Math.min(Math.floor((point + effectiveHard) / 2), hard - margin)
+  return ceiling > point ? ceiling : undefined
+}
 export const AHEAD_START_RANGE = { min: 50, max: 99 } as const
 export const AHEAD_SWAP_RANGE = { min: 51, max: 100 } as const
 export const AHEAD_MAX_TURNS_RANGE = { min: 1, max: 200 } as const

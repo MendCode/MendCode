@@ -14,6 +14,11 @@ Remote and peer clients cannot set these fields:
 | `trustedToolDirs` (or run `tools.trust`) |
 | `allowedHttpHookUrls` |
 | `permission`, `permissionAllow` |
+| `smartSandboxTrust`, `engineSafetyPrompts`, `engineEnvironment`, `ownLogins` |
+| `acpAgents`, `remoteEngines`, `threadMcp` |
+| `tier`, `features`, `experimental`, `tools` |
+| `disabledExtensions`, `disabledProfiles`, `disabledProfileResources` |
+| `additionalDirectories`, `worktreeGcDays`, `worktreeCapGb`, `prReview` |
 | `projectConfig` |
 
 ## `.agents` and `.claude` resources

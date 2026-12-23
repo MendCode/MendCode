@@ -1,6 +1,7 @@
 import { COLOR_NAMES, DEFAULT_THEME, resolveThemeName, THEMES, type ColorName, type Theme } from "../themes"
 import mendcode from "../themes/mendcode"
 import type { TerminalMode } from "./terminal-mode"
+import type { FIELD, FieldMark } from "../view/editor"
 
 export type { ColorName, Theme }
 
@@ -105,15 +106,15 @@ const envTheme = process.env.MENDCODE_THEME
 if (envTheme) setTheme(envTheme)
 
 /** `fgHex`/`bgHex` (#rgb or #rrggbb) are for content colors such as swatches and pet pixels; they win over the theme roles `fg`/`bg`. */
-export type Span = { text: string; fg?: ColorName; fgHex?: string; bg?: ColorName; bgHex?: string; bold?: boolean; dim?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; /** An OSC 8 hyperlink target (see ui/hyperlink.ts); the screen draws it when links are on. */ link?: string }
+export type Span = { text: string; fg?: ColorName; fgHex?: string; bg?: ColorName; bgHex?: string; bold?: boolean; dim?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; /** An OSC 8 hyperlink target (see ui/hyperlink.ts); the screen draws it when links are on. */ link?: string; /** The editable box this text belongs to, for the mouse; never drawn, compared or sent to a custom view. */ [FIELD]?: FieldMark }
 export type Line = Span[]
 
 const GLYPH_SETS = {
   // Only glyphs verified to render in JetBrains Mono (↺ and ⚙ are missing there and draw as tofu).
-  unicode: { user: "❯", tool: "◆", ok: "✓", fail: "✗", running: "•", queue: "…", ask: "?", rule: "─", barFull: "█", barEmpty: "░", reset: "resets ", reasoning: "·", done: "◈", dot: "●", collapsed: "◇", rail: "┃", goal: "◎", thumb: "┃", track: "│", below: "↓", sep: "·", more: "…", up: "↑", play: "▶", pick: "›", fold: "▸", unfold: "▾", child: "↳", dash: "–", bullet: "·", checked: "✓", warn: "!", idleDot: "·", pending: "…", cross: "×", box: "□", tick: "✓", botWorking: "●", botIdle: "◌", botWaiting: "…", botProblem: "!", hub: "@", shared: "⇄" },
-  nerd: { user: "", tool: "󰒓", ok: "", fail: "", running: "󰑮", queue: "󰔟", ask: "", rule: "─", barFull: "█", barEmpty: "░", reset: "󰑓", reasoning: "󰟷", done: "◈", dot: "●", collapsed: "◇", rail: "┃", goal: "◎", thumb: "┃", track: "│", below: "↓", sep: "·", more: "…", up: "↑", play: "\uf04b", pick: "›", fold: "▸", unfold: "▾", child: "↳", dash: "–", bullet: "·", checked: "✓", warn: "!", idleDot: "·", pending: "…", cross: "×", box: "□", tick: "✓", botWorking: "●", botIdle: "◌", botWaiting: "…", botProblem: "!", hub: "", shared: "⇄" },
+  unicode: { user: "❯", tool: "◆", ok: "✓", fail: "✗", running: "•", queue: "…", ask: "?", rule: "─", barFull: "█", barEmpty: "░", reset: "resets ", reasoning: "·", done: "◈", dot: "●", collapsed: "◇", rail: "┃", goal: "◎", thumb: "┃", track: "│", below: "↓", sep: "·", more: "…", up: "↑", play: "▶", pick: "›", fold: "▸", unfold: "▾", child: "↳", dash: "–", bullet: "·", checked: "✓", warn: "!", idleDot: "·", pending: "…", cross: "×", box: "□", tick: "✓", botWorking: "●", botIdle: "◌", botWaiting: "…", botProblem: "!", hub: "@", shared: "⇄", branch: "├", branchLast: "└" },
+  nerd: { user: "", tool: "󰒓", ok: "✓", fail: "✗", running: "󰑮", queue: "󰔟", ask: "?", rule: "─", barFull: "█", barEmpty: "░", reset: "󰑓", reasoning: "󰟷", done: "◈", dot: "●", collapsed: "◇", rail: "┃", goal: "◎", thumb: "┃", track: "│", below: "↓", sep: "·", more: "…", up: "↑", play: "\uf04b", pick: "›", fold: "▸", unfold: "▾", child: "↳", dash: "–", bullet: "·", checked: "✓", warn: "!", idleDot: "·", pending: "…", cross: "×", box: "□", tick: "✓", botWorking: "●", botIdle: "◌", botWaiting: "…", botProblem: "!", hub: "", shared: "⇄", branch: "├", branchLast: "└" },
   // One cell each, like the sets above, so a layout measured in one set fits in the others.
-  ascii: { user: ">", tool: "*", ok: "+", fail: "x", running: "*", queue: ".", ask: "?", rule: "-", barFull: "#", barEmpty: ".", reset: "resets ", reasoning: ".", done: "*", dot: "o", collapsed: "+", rail: "|", goal: "@", thumb: "#", track: "|", below: "v", sep: "|", more: ".", up: "^", play: ">", pick: ">", fold: ">", unfold: "v", child: "^", dash: "-", bullet: "-", checked: "x", warn: "!", idleDot: ".", pending: "~", cross: "x", box: "#", tick: "*", botWorking: "*", botIdle: "o", botWaiting: "~", botProblem: "!", hub: "@", shared: "=" },
+  ascii: { user: ">", tool: "*", ok: "+", fail: "x", running: "*", queue: ".", ask: "?", rule: "-", barFull: "#", barEmpty: ".", reset: "resets ", reasoning: ".", done: "*", dot: "o", collapsed: "+", rail: "|", goal: "@", thumb: "#", track: "|", below: "v", sep: "|", more: ".", up: "^", play: ">", pick: ">", fold: ">", unfold: "v", child: "^", dash: "-", bullet: "-", checked: "x", warn: "!", idleDot: ".", pending: "~", cross: "x", box: "#", tick: "*", botWorking: "*", botIdle: "o", botWaiting: "~", botProblem: "!", hub: "@", shared: "=", branch: "|", branchLast: "`" },
 } as const
 
 export type Glyphs = { [K in keyof (typeof GLYPH_SETS)["unicode"]]: string }
