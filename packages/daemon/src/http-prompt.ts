@@ -61,7 +61,9 @@ export async function fitPrompt(pieces: readonly PromptPiece[], put: (name: stri
       moved.set(piece, { inText: head + label, label, rest })
     }
   }
-  if (!fits()) throw new PromptTooLong("The message is too long: ignored text cannot be shortened, so send less of it")
+  if (!fits()) throw new PromptTooLong(pieces.some((piece) => !piece.model)
+    ? "The message is too long: ignored text cannot be shortened, so send less of it"
+    : "The message is too long: it has too many parts to shorten, so send fewer or join them")
   const attachments: BlobRef[] = []
   for (const piece of pieces) {
     const long = moved.get(piece)

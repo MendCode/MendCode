@@ -143,3 +143,18 @@ test("as many files as a message has attachments leave one of them to a long tex
   const fitted = await fitPrompt([{ text: "t".repeat(200_000), model: true, shown: false }, ...files], put)
   expect(fitted.attachments).toHaveLength(1)
 })
+
+test("instructions full of quotes take an attachment before the shorter parts the chat shows", async () => {
+  const t = await rest([stop("read")])
+  const system = `${'"'.repeat(31_990)}END-SYSTEM`
+  const parts = Array.from({ length: MAX_ATTACHMENTS }, (_, index) => ({ type: "text", text: `${"x".repeat(3_000)}END-${index}.` }))
+  expect((await t.post(`/session/${t.sessionId}/message`, { system, parts })).status).toBe(200)
+  for (const end of ["END-SYSTEM", ...parts.map((_, index) => `END-${index}.`)]) expect(t.read(0)).toContain(end)
+})
+
+test("a prompt with too many parts to fit is refused without blaming ignored text it does not have", async () => {
+  const t = await rest([])
+  const over = await t.post(`/session/${t.sessionId}/message`, { system: '"'.repeat(32_000), parts: Array.from({ length: MAX_ATTACHMENTS }, () => ({ type: "text", text: "x".repeat(32_000) })) })
+  expect(over.status).toBe(400)
+  expect((await over.json()).error.message).toBe("The message is too long: it has too many parts to shorten, so send fewer or join them")
+})
