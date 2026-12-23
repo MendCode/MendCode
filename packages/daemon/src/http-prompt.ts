@@ -25,6 +25,7 @@ const fileLabel = (name: string) => {
  * The pieces as one message: what the model reads (`text`) and what the chat shows (`display`). What fits stays in the message.
  * Otherwise the largest files, then the largest texts, are stored as `text/plain` attachments until the rest fits; each leaves its
  * label (a text also its beginning) and the model reads it whole where the label stands. So no text limit counts an attached file.
+ * One so short that its attachment takes more room than it leaves goes last.
  * Text only the chat shows is never moved, since the model would read its attachment: it fits whole or the prompt is refused before
  * anything is stored. `slots`: the attachments the message has left.
  */
@@ -40,16 +41,24 @@ export async function fitPrompt(pieces: readonly PromptPiece[], put: (name: stri
     if (read.length > MAX_INLINE_TEXT - HEADROOM || shown.length > MAX_INLINE_TEXT) return false
     return JSON.stringify(read).length + (shown === read ? 0 : 2 * JSON.stringify(shown).length) + REF_CHARS * (MAX_ATTACHMENTS - slots + moved.size) <= MAX_EVENT_BYTES - 2 * HEADROOM
   }
+  const copies = text() === display() ? 1 : 3
+  /** Room the stored message gains when a piece moves; negative when its attachment takes more than the piece did. */
+  const gain = (piece: PromptPiece, { label, rest }: { label: string; rest: string }) =>
+    (JSON.stringify(rest).length - JSON.stringify(label).length) * (piece.file === undefined && piece.shown ? copies : 1) - REF_CHARS
   const bySize = pieces.filter((piece) => piece.model).sort((a, b) => Number(b.file !== undefined) - Number(a.file !== undefined) || b.text.length - a.text.length)
   for (const chars of HEADS) {
     if (fits()) break
     moved.clear()
-    // Short of room, what the chat shows goes first: it is stored more than once.
-    for (const piece of chars === HEADS[0] ? bySize : [...bySize].sort((a, b) => Number(b.shown) - Number(a.shown))) {
-      if (moved.size >= slots || fits()) break
-      const { head, label, rest } = piece.file === undefined ? splitLongText(piece.text, chars) : { head: "", label: fileLabel(piece.file), rest: piece.text }
+    const cuts = bySize.map((piece) => {
+      const cut = piece.file === undefined ? splitLongText(piece.text, chars) : { head: "", label: fileLabel(piece.file), rest: piece.text }
+      return { piece, ...cut, gain: gain(piece, cut) }
       // One no longer than its label gains no room (an empty file could not even be stored).
-      if (rest.length > label.length) moved.set(piece, { inText: head + label, label, rest })
+    }).filter((cut) => cut.rest.length > cut.label.length)
+    // Files before texts; short of room or of attachments, whatever gains most. What gains nothing is tried last, for the text limit.
+    cuts.sort((a, b) => chars === HEADS[0] ? Number(b.gain > 0) - Number(a.gain > 0) : b.gain - a.gain)
+    for (const { piece, head, label, rest } of cuts) {
+      if (moved.size >= slots || fits()) break
+      moved.set(piece, { inText: head + label, label, rest })
     }
   }
   if (!fits()) throw new PromptTooLong("The message is too long: ignored text cannot be shortened, so send less of it")

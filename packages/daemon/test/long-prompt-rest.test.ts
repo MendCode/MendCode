@@ -3,6 +3,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { splitLongText, TEXT_PUT_MAX_BYTES } from "@mendcode/protocol"
+import { fitPrompt, MAX_ATTACHMENTS, type PromptPiece } from "../src/http-prompt"
 import { remoteTokens } from "../src/remote"
 import { boot, openSession, stop, type NativeHarness, type Step } from "./native-harness"
 
@@ -123,4 +124,22 @@ test("what is over the limit names the field and the limit, and only a prompt ma
   expect(shell.status).toBe(413)
   expect((await shell.json()).error.message).toBe("The request body is over the 256 KiB limit")
   expect(t.h.requests).toHaveLength(0)
+})
+
+test("small files stay in the message when moving them would take more room than it gives", async () => {
+  const t = await rest([stop("read")])
+  const files = Array.from({ length: 10 }, (_, index) => ({ type: "file", mime: "text/plain", filename: "a", url: dataUrl(`small-${index}...`) }))
+  const ignored = "i".repeat(37_000)
+  const reply = await t.post(`/session/${t.sessionId}/message`, { parts: [{ type: "text", text: `${"w ".repeat(2_500)}END-OF-TEXT` }, { type: "text", text: ignored, ignored: true }, ...files] })
+  expect(reply.status).toBe(200)
+  expect(t.read(0)).toContain("END-OF-TEXT")
+  for (let index = 0; index < 10; index++) expect(t.read(0)).toContain(`File a:\nsmall-${index}...`)
+  expect((await t.shown())[0]).toContain(ignored)
+})
+
+test("as many files as a message has attachments leave one of them to a long text", async () => {
+  const files: PromptPiece[] = Array.from({ length: MAX_ATTACHMENTS }, (_, index) => ({ text: "f".repeat(700), file: `${index}.txt`, model: true, shown: true }))
+  const put = async (_name: string, bytes: Uint8Array) => ({ sha256: "0".repeat(64), bytes: bytes.length, mime: "text/plain" }) as never
+  const fitted = await fitPrompt([{ text: "t".repeat(200_000), model: true, shown: false }, ...files], put)
+  expect(fitted.attachments).toHaveLength(1)
 })
