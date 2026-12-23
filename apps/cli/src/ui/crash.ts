@@ -16,9 +16,6 @@ const STACK_ROWS = 12
 
 const SECRET = /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}|\b(?:ghp|gho|ghs|github_pat)_[A-Za-z0-9_]{12,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{12,}|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}|(?<=bearer\s)\S+|((?:api[_-]?key|token|secret|password|authorization)["']?\s*[:=]\s*["']?)[^\s"',;]+/gi
 
-/** Whether an error is work of a daemon that already left this process reading its closed store: a line in the log, nothing of the terminal is broken. */
-export const leftByDaemon = (error: unknown, stopped: boolean) => stopped && error instanceof Error && /database has closed|closed database/i.test(error.message)
-
 /** The error as text a person can paste into a bug report: no secret-looking values, and the home directory as `~`. */
 export function describeError(error: unknown, home?: string) {
   const text = error instanceof Error ? `${error.name}: ${error.message}${error.stack ? `\n${error.stack.split("\n").filter((row) => row.trim().startsWith("at ")).join("\n")}` : ""}` : String(error)

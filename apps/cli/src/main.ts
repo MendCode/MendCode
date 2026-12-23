@@ -1093,7 +1093,7 @@ if (startup?.kind === "run") {
 }
 
 // A `pr` command that checked out its branch continues here as a terminal without having loaded them.
-const [{ createApp }, { createScreen }, { createResizeFrames }, { keyboardWanted }, { currentLayout }, { createCrashGuard, leftByDaemon }, { registerThemes, setTheme }, { themesFromFiles }, { PRESENTATION_MODES, registerToolDesignFiles }, { accessibleMode }] = await (terminalModules ?? loadTerminalModules())
+const [{ createApp }, { createScreen }, { createResizeFrames }, { keyboardWanted }, { currentLayout }, { createCrashGuard }, { registerThemes, setTheme }, { themesFromFiles }, { PRESENTATION_MODES, registerToolDesignFiles }, { accessibleMode }] = await (terminalModules ?? loadTerminalModules())
 // Theme files of the profiles, the user's and the project's `themes/` join the built-ins before settings apply.
 const themeFiles = await client.send({ type: "themes.list", directory: directory! })
 if (themeFiles.ok) {
@@ -1310,7 +1310,6 @@ const uncaught = (error: unknown) => {
   if ((error as NodeJS.ErrnoException | undefined)?.code === "EIO") return hangUp()
   // A promise or timer an extension left running: that extension stops and a notice names it; the app goes on.
   if (claimExtensionFault(error)) return soloHost?.log("warn", `extension fault: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
-  if (leftByDaemon(error, soloHost?.stopped === true)) return soloHost?.log("error", `after the daemon left this terminal: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
   if (leaving) return soloHost?.log("error", `uncaught while leaving: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
   soloHost?.log("error", `uncaught: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
   void crash.handle(error)
