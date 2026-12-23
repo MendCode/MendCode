@@ -46,28 +46,23 @@ export function cleanTitle(raw: string): string {
   return line.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+/, "").replace(/\*\*|__|`/g, "").trim().replace(/^["'“”]+|["'“”]+$/g, "").trim().slice(0, 200)
 }
 
-const isJson = (text: string) => { try { return typeof JSON.parse(text) === "object" } catch { return false } }
+const isJson = (text: string) => { try { return typeof JSON.parse(text) !== "string" } catch { return false } }
+/** What the second request asks the model to write in front of the name. */
+const TITLE_MARK = "Title:"
 
 /**
  * `cleanTitle` for the built-in prompt, which must give a short name: undefined for an answer that is none (JSON, a sentence, a title
- * too long for the list, reasoning). `last`: the model was already asked again. Some models always write their reasoning in front, and it
- * runs into the title with no space ("We need inspect the diff.Review hold expiry"): then what follows is kept when it is words. A
- * dotted code name looks much the same ("the reader uses System.IO"), so this is never done with a first answer, and a dot counts only
- * after a plain lowercase word. A sentence after a space is more of the answer ("I can't see it. Upload it again").
+ * too long for the list, reasoning). `last`: the model was asked again, to write the name after `TITLE_MARK`. Some models always write
+ * their reasoning in front of it, on the same line; only the mark tells where it ends, and nothing is guessed from the text.
  */
 export function shortTitle(raw: string, last = false): string | undefined {
   // Looked at before the first line is taken: a fenced answer would leave its language ("json") as the title.
-  const answer = raw.replace(/<think>[\s\S]*?<\/think>/g, "").trim()
+  let answer = raw.replace(/<think>[\s\S]*?<\/think>/g, "").trim()
   if (/^(?:```|\[\s*["{[\]])/.test(answer) || isJson(answer)) return undefined
-  const spoken = (text: string) => NOT_A_NAME.test(text.replaceAll("’", "'"))
-  let title = cleanTitle(raw)
-  if (spoken(title)) {
-    if (!last) return undefined
-    title = title.split(/(?:(?<=\s\p{Ll}{3,})\.|[!?:])(?=\p{Lu})/u).at(-1)!.trim()
-    if (!title.includes(" ")) return undefined
-  }
-  title = title.replace(/[.\s]+$/, "")
-  return !title || title.length > TITLE_MAX_CHARS || title.split(/\s+/).length > TITLE_MAX_WORDS || /[{}]/.test(title) || spoken(title) ? undefined : title
+  const mark = last ? answer.lastIndexOf(TITLE_MARK) : answer.startsWith(TITLE_MARK) ? 0 : -1
+  if (mark >= 0) answer = answer.slice(mark + TITLE_MARK.length)
+  const title = cleanTitle(answer).replace(/[.\s]+$/, "")
+  return !title || title.length > TITLE_MAX_CHARS || title.split(/\s+/).length > TITLE_MAX_WORDS || /[{}]/.test(title) || isJson(title) || NOT_A_NAME.test(title.replaceAll("’", "'")) ? undefined : title
 }
 
 /**
@@ -102,7 +97,7 @@ export function createSessionMetadata(input: {
     if (custom) return cleanTitle(first) || undefined
     const title = shortTitle(first)
     if (title || signal.aborted) return title
-    return shortTitle(await ask(`\nYour last answer was not a short title. Answer with 2 to 4 words that name the subject and nothing else.`), true)
+    return shortTitle(await ask(`\nYour last answer was not a short title. Answer with one line and nothing else: ${TITLE_MARK} and 2 to 4 words that name the subject.`), true)
   }
   function observe(event: SessionEvent) {
     if (event.type !== "turn.completed" || !input.complete || stopped) return
