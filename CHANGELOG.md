@@ -39,6 +39,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 - A chat is no longer named with JSON, a sentence or the model's own notes.
 - A message between chats arrives whole or is refused with its size, up to 8,000 characters. An answer that is too long says how much of it is missing.
 - An agent that asks again for something already answered is told that the answer waits in its queue.
+- A message you type in a desktop or web app on this computer can get a quick answer while MendCode works, and moves its chat up in the lists. The app has to say that you typed it.
 
 ## v0.0.23-beta.1 - 2026-12-22
 
