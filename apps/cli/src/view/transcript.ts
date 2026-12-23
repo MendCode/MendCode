@@ -1348,6 +1348,8 @@ export function createTranscript(options: { /** Where the slash command a sent m
       }
       if (block.kind === "agent_message" && !answer && block.text.trim() && block.meta?.subagent !== true && block.meta?.agentEnd !== true) answer = block
       if (block.kind !== "user_message") continue
+      // Nothing was said after the last message: what came before it was not sent as its answer.
+      if (!answer) return
       const from = block.notice ? answeredChat(block.text) : undefined
       // Written by the user, or by two chats: each got the answer, and one row names only one of them.
       if (from === undefined || title !== undefined && from.id !== chat) return
