@@ -350,6 +350,17 @@ describe("in the daemon", () => {
     expect(calls.length).toBe(1)
   }, 15_000)
 
+  test("a prompt a person types that starts with a path is no command, also with instructions only the model reads", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }
+    const post = async (body: unknown, extra: Record<string, string> = {}) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) })).status
+    expect(await post({ parts: [{ type: "text", text: "/hang" }] })).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post({ system: "Be brief.", parts: [{ type: "text", text: "/tmp is full, what should I do?" }] }, { [AUTHOR_HEADER]: "person" })).toBe(204)
+    await until(() => calls.length > 0)
+    expect(calls).toHaveLength(1)
+  }, 15_000)
+
   test("a prompt a person records with noReply moves the chat up and calls no model", async () => {
     const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true)
     const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }

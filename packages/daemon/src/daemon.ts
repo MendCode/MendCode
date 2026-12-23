@@ -2606,7 +2606,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
   /** Short answers to messages typed while a turn runs (feature `quick_replies`, docs/sessions.md): the module loads with the first such message. */
   /** Messages being stored now that hold a custom command's text, run by a person in their own app over HTTP. */
-  const expandedCommands = new Set<string>()
+  const authored = new Map<string, "message" | "command">()
   let quickReplies: Promise<ReturnType<typeof import("./quick-reply").createQuickReplies>> | undefined
   const quickRepliesOn = () => rawEngine.sideAnswer !== undefined && featureOn(store.settings.get(), "quick_replies", { safeMode: options.safeMode === true })
   /** Whether the provider still has the conversation in its cache since the model last wrote (`at`): one long step can outlast it. */
@@ -2623,10 +2623,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     if (event.type === "queue.edited") return sideNotes.withdraw(event.sessionId, event.queueId)
     if (event.type !== "queue.added" || event.origin !== "tui" || event.program || event.notice || event.shell || event.compact) return
     // A custom command is no question to answer: its text was written by whoever made it.
-    if (event.messageId && expandedCommands.has(event.messageId)) return
+    const author = event.messageId ? authored.get(event.messageId) : undefined
+    if (author === "command") return
     // Recorded without a model call: a quick answer would be one.
     if (event.turnOptions?.noReply) return
-    if (event.displayText !== undefined && /^\/[\w:.-]+(?:\s|$)/.test(event.displayText)) return
+    // What an app says a person typed is no command, also when it starts with a path.
+    if (author !== "message" && event.displayText !== undefined && /^\/[\w:.-]+(?:\s|$)/.test(event.displayText)) return
     if (!actors.get(event.sessionId)?.snapshot().turnId || !quickRepliesOn()) return
     quickReplies ??= import("./quick-reply").then(({ createQuickReplies }) => createQuickReplies({
       now: () => clock.now(),
@@ -4949,9 +4951,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const programWrote = (connection: Connection) => isProgram(connection) && !(directLocalPeer(connection) && connection.peer?.author)
   /** Hands a client's message or command to its chat, saying where it came from. */
   async function deliver(connection: Connection, actor: SessionActor, command: Parameters<SessionActor["handle"]>[0], authorityText: string | undefined, attended: boolean) {
-    const expanded = command.type === "user.submit" && connection.peer?.author === "command" && !programWrote(connection) ? command.messageId : undefined
-    if (expanded) expandedCommands.add(expanded)
-    try { return await actor.handle(command, authorityText, connectionOrigin(connection), attended, programWrote(connection)) } finally { if (expanded) expandedCommands.delete(expanded) }
+    const author = command.type === "user.submit" && command.messageId && !programWrote(connection) ? connection.peer?.author : undefined
+    const messageId = command.type === "user.submit" ? command.messageId : undefined
+    if (author && messageId) authored.set(messageId, author)
+    try { return await actor.handle(command, authorityText, connectionOrigin(connection), attended, programWrote(connection)) } finally { if (author && messageId) authored.delete(messageId) }
   }
   /** Whether `directory` is, or lies inside, the folder of a session or the daemon's default folder (symlinks resolved, either spelling). */
   function knownProjectDirectory(directory: string): boolean {
