@@ -1,4 +1,4 @@
-import { ATTACHMENT_PART_BYTES, PROMPT_BODY_MAX_BYTES, createIdFactory, RestCommand, RestInit, RestModel, RestPartUpdate, RestPrompt, RestReadInput, RestSessionCreate, RestSessionUpdate, RestShell, RestSummarize, RestV2Prompt, RestSessionDto, RestMessageDto, RestAgentViewDto, SessionId, ItemId, RequestId, TEXT_PUT_MAX_BYTES, TurnOptions, type BlobRef, type RestMessage, type RestSession, type RestReadInput as ReadInput } from "@mendcode/protocol"
+import { ATTACHMENT_PART_BYTES, PROMPT_BODY_MAX_BYTES, createIdFactory, redactSecrets, RestCommand, RestInit, RestModel, RestPartUpdate, RestPrompt, RestReadInput, RestSessionCreate, RestSessionUpdate, RestShell, RestSummarize, RestV2Prompt, RestSessionDto, RestMessageDto, RestAgentViewDto, SessionId, ItemId, RequestId, TEXT_PUT_MAX_BYTES, TurnOptions, type BlobRef, type RestMessage, type RestSession, type RestReadInput as ReadInput } from "@mendcode/protocol"
 import { fitPrompt, MAX_ATTACHMENTS, PromptTooLong, tooLong, type PromptPiece } from "./http-prompt"
 import type { HttpPeer } from "./http"
 
@@ -190,7 +190,7 @@ export function createHttpSessions(input: {
       const { display } = fitted
       if (display === text) return { text, attachments }
       const request = pieces.filter((piece) => piece.model && piece.shown && piece.file === undefined).map((piece) => piece.text).join("\n").trim()
-      if (request) peer = { ...peer, request: request.slice(0, REQUEST_CHARS) }
+      if (request) peer = { ...peer, request: redactSecrets(request).text.slice(0, REQUEST_CHARS) }
       return { text, attachments, displayText: display || "(context)" }
     }
     type Submission = { text: string; displayText?: string; attachments?: BlobRef[]; messageId?: string; agent?: string; model?: { providerID: string; modelID: string; variant?: string | undefined }; turnOptions?: TurnOptions }

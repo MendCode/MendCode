@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdirSync, writeFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { createClient } from "@mendcode/client"
@@ -190,8 +190,9 @@ describe("when it answers", () => {
   })
 })
 
-async function boot(tier: "minimalist" | "balanced", side = true, http = false, native = false) {
+async function boot(tier: "minimalist" | "balanced", side = true, http = false, native = false, extension?: string) {
   const dir = mkdtempSync(path.join(tmpdir(), "mendd-quick-"))
+  if (extension) { mkdirSync(path.join(dir, "extensions")); writeFileSync(path.join(dir, "extensions", "ask.ts"), `export default { name: "ask", daemon(api) { ${extension} } }\n`) }
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   const token = http ? remoteTokens(dir).create({ name: "app" }).token : ""
   const calls: string[] = []
@@ -462,6 +463,31 @@ describe("in the daemon", () => {
     await until(() => calls.length === 1)
     expect(JSON.stringify(calls)).toContain("Your task:\\n/hang\\n\\n")
     expect(JSON.stringify(calls)).not.toContain(line)
+  }, 15_000)
+
+  /** What a quick answer is asked while a message with a file runs, sent by the person's own app. */
+  async function askedWhileRuns(text: string, extension?: string) {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true, extension)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim(), [AUTHOR_HEADER]: "person" }
+    const post = async (parts: unknown[]) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers, body: JSON.stringify({ parts }) })).status
+    const file = { type: "file", mime: "text/plain", filename: "log.txt", url: `data:text/plain;base64,${Buffer.from("a line\n".repeat(300)).toString("base64")}` }
+    expect(await post([file, { type: "text", text }])).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post([{ type: "text", text: "how is it going?" }])).toBe(204)
+    await until(() => calls.length === 1)
+    return calls[0]!
+  }
+
+  test("a quick answer never gets a private key of the request, also one longer than what is kept of it", async () => {
+    const question = await askedWhileRuns(`/hang\nuse this\n-----BEGIN PRIVATE KEY-----\n${"MIIEvQIBADANBgkq\n".repeat(100)}-----END PRIVATE KEY-----`)
+    expect(question).toContain("Your task:\n/hang\nuse this\n")
+    expect(question).not.toContain("MIIEvQ")
+  }, 15_000)
+
+  test("the task of a quick answer is what an extension made of the request when it replaced it", async () => {
+    const question = await askedWhileRuns("REPLACED", `api.on("input", (e) => (e.text.includes("REPLACED") ? { text: "/hang\\nanother task" } : undefined))`)
+    expect(question).toContain("Your task:\n/hang\nanother task\n\n")
+    expect(question).not.toContain("REPLACED")
   }, 15_000)
 
   test("the stream that carries every chat's text opens with a full token only, not with one made for sync", async () => {
