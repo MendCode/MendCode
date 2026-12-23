@@ -92,6 +92,25 @@ export function attachmentPlacementProblem(text: string, refs: readonly PlacedRe
   return undefined
 }
 
+/** Characters of a long text that stay in the message when the rest of it goes as an attachment. */
+const LONG_TEXT_HEAD = 2_000
+
+/**
+ * A text too long for one message, in two: its beginning, which stays readable in the chat, and the rest, which goes as a `text/plain`
+ * attachment under `label` right after it. Cut at the end of a line, else at a space, and never inside a character. `chars`: how much
+ * of the beginning stays, at most.
+ */
+export function splitLongText(text: string, chars = LONG_TEXT_HEAD): { head: string; label: string; rest: string } {
+  const window = text.slice(0, chars)
+  const line = window.lastIndexOf("\n") + 1
+  const word = window.lastIndexOf(" ") + 1
+  let at = line > chars / 4 ? line : word > chars / 4 ? word : window.length
+  const last = text.charCodeAt(at - 1)
+  if (last >= 0xd800 && last <= 0xdbff) at--
+  const rest = text.slice(at)
+  return { head: text.slice(0, at), label: `[Rest of the message · ${rest.length} chars]`, rest }
+}
+
 /**
  * A long paste the prompt kept as its label (`text/plain` attachment) as the model reads it: the whole text, fenced, right after
  * the label. One shape for every engine.

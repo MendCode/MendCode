@@ -65,3 +65,12 @@ test("MCP prompts join completion lazily on explicit slash input", async () => {
   await harness.type(" files\r")
   expect(harness.sentOf("commands.execute")).toContainEqual(expect.objectContaining({ name: "local:inspect", args: "files" }))
 })
+
+test("a custom command takes arguments over 64 KB: their label stays in the line and names the attachment", async () => {
+  const harness = start((command) => command.type === "attachment.put" ? command.part && !command.part.last ? { ok: true, result: { received: 1 } } : { ok: true, result: { attachment: { sha256: "a".repeat(64), bytes: 100_000, mime: "text/plain" }, name: command.name } } : undefined)
+  await harness.type("/audit ")
+  await harness.app.onInput(`\x1b[200~${"a log line\n".repeat(9_000)}\x1b[201~`)
+  await harness.app.onKey("\r")
+  const label = "[Pasted Content 99000 chars]"
+  expect(harness.sentOf("commands.execute")).toEqual([expect.objectContaining({ name: "audit", args: label, attachments: [expect.objectContaining({ mime: "text/plain", label })] })])
+})

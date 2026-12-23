@@ -1,10 +1,11 @@
+import { readFile } from "node:fs/promises"
 import type { BlobRef } from "@mendcode/protocol"
-import { ATTACHMENT_PART_BYTES, MAX_ATTACHMENT_LABEL, MAX_DRAFT_CHARS } from "@mendcode/protocol/wire"
+import { ATTACHMENT_PART_BYTES, MAX_ATTACHMENT_LABEL, MAX_DRAFT_CHARS, TEXT_PUT_MAX_BYTES } from "@mendcode/protocol/wire"
 
 /** Room left under the message limit for what the daemon adds (comments, IDE context, a PR reference). */
 const HEADROOM = 2_048
 /** The most one prompt or one text file may be when it goes as an attachment (docs/attachments.md). */
-export const LONG_TEXT_MAX_BYTES = 200 * 1024
+export const LONG_TEXT_MAX_BYTES = TEXT_PUT_MAX_BYTES
 
 /** What a caller needs to send: `attachment.put` answers with the stored attachment, or why the daemon refused. */
 export type TextSend = (command: { type: "attachment.put"; name: string; data: string; part?: { upload: string; index: number; last: boolean } }) => Promise<{ ok: true; attachment?: BlobRef | undefined } | { ok: false; message: string }>
@@ -23,6 +24,15 @@ export async function putTextAttachment(input: { send: TextSend; name: string; b
   return ref ? { ok: true, ref } : { ok: false, message: "the daemon kept no copy" }
 }
 
+/** The text of a file on this machine that is too long for one daemon reply (`attachment.paste` names it as a `file`); undefined when it is not UTF-8 text or is over the limit. */
+export async function readLongTextFile(file: string, bytes: number): Promise<string | undefined> {
+  if (!(bytes <= LONG_TEXT_MAX_BYTES)) return undefined
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(await readFile(file))
+    return text.includes("\0") ? undefined : text
+  } catch { return undefined }
+}
+
 const size = (bytes: number) => bytes.toLocaleString("en-US")
 
 type Piece = { name: string; text: string; kind: "prompt" | "file" }
@@ -35,8 +45,8 @@ function labelOf(piece: Piece): string {
 /**
  * The text of a `run` or `session send` as it travels. Everything that fits a message (64 KiB less headroom) stays inline, exactly as
  * before. Otherwise the largest pieces (the typed prompt, or the content of a `--file`) go to the daemon once as `text/plain`
- * attachments, up to 200 KiB each, and the text keeps only their `[name]` label: the model reads the whole text where the label
- * stands, and nothing is stored twice. Fails with the field, its size and the limit when a piece is over 200 KiB.
+ * attachments, up to 4 MiB each, and the text keeps only their `[name]` label: the model reads the whole text where the label
+ * stands, and nothing is stored twice. Fails with the field, its size and the limit when a piece is over 4 MiB.
  */
 export async function composeLongText(input: { send: TextSend; prompt: string; files: ReadonlyArray<{ name: string; content: string }> }): Promise<{ ok: true; prompt: string; fileText: string; attachments: BlobRef[] } | { ok: false; message: string }> {
   const pieces: Piece[] = [{ name: "prompt.txt", text: input.prompt, kind: "prompt" }, ...input.files.map((file): Piece => ({ name: file.name, text: file.content, kind: "file" }))]
@@ -56,7 +66,7 @@ export async function composeLongText(input: { send: TextSend; prompt: string; f
     }
     const bytes = new TextEncoder().encode(piece.text)
     if (bytes.length > LONG_TEXT_MAX_BYTES) return { ok: false, message: piece.kind === "prompt"
-      ? `the prompt is ${size(bytes.length)} bytes; the limit is ${size(LONG_TEXT_MAX_BYTES)} · put the text in --file files (up to 200 KiB each)`
+      ? `the prompt is ${size(bytes.length)} bytes; the limit is ${size(LONG_TEXT_MAX_BYTES)} · put the text in --file files (up to 4 MiB each)`
       : `${piece.name} is ${size(bytes.length)} bytes; the limit for a text file is ${size(LONG_TEXT_MAX_BYTES)} · split it into smaller files` }
     const name = piece.name.endsWith(".txt") ? piece.name : `${piece.name}.txt`
     const stored = await putTextAttachment({ send: input.send, name, bytes })
