@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { SessionEvent, SessionId } from "@mendcode/protocol"
-import { carriesAnswer, fitAnswer, peerReply } from "../src/peers"
+import { carriesAnswer, fitAnswer, peerReply, withoutMarkers } from "../src/peers"
 import { createThreads, KEPT_REPLIES } from "../src/threads"
 
 const from = "session_from" as SessionId
@@ -74,4 +74,12 @@ test("the answers of many projects are kept up to one limit; an older one says i
   for (let n = 0; n < KEPT_REPLIES; n++) await ask(KEPT_REPLIES)
   expect(await read(1)).toContain("answer 1.")
   expect(await read(KEPT_REPLIES)).toContain(`answer ${KEPT_REPLIES}.`)
+})
+
+test("blank space after an answer hides none of it, and a secret marker far before its end does not make it another answer", async () => {
+  const ask = async (text: string) => { const w = world(); await w.port.message({ sessionId: other, text: "a question", elsewhere: true } as never); w.turn(); w.answer(text); return { out: await w.read(), seen: w.seen } }
+  expect((await ask(`Done${" ".repeat(65_000)}`)).out).toEndWith("Done")
+  const text = `The key is ‹secret:1›. ${"x".repeat(90_000)} the conclusion`
+  const { seen } = await ask(text)
+  expect(carriesAnswer(peerReply({ to: other, title: "there", answer: fitAnswer(withoutMarkers(text)), ended: "completed" }), seen[0]!.slice(`${other}: `.length))).toBe(true)
 })

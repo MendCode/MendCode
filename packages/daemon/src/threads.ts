@@ -29,8 +29,10 @@ function asNotice(pieces: Iterable<string>) {
   for (const piece of pieces) {
     text = text ? text + piece : piece.trimStart()
     if (text.length <= 2 * ANSWER_TAIL) continue
-    before += text.length - ANSWER_TAIL
-    text = text.slice(-ANSWER_TAIL)
+    // Blank space at the end is no part of the answer unless more text follows it.
+    const said = text.trimEnd()
+    before += Math.max(0, said.length - ANSWER_TAIL)
+    text = said.slice(-ANSWER_TAIL) + text.slice(said.length).slice(-ANSWER_TAIL)
   }
   const own = withoutMarkers(text.trimEnd())
   return fitAnswer(own.length > 8_000 ? redactSecrets(own).text : own, before)

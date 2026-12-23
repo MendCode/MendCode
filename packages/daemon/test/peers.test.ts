@@ -298,6 +298,11 @@ describe("peers", () => {
     // A secret of the other chat reads the same in both.
     const secret = peerReply({ to: "ses_worker" as SessionId, title: "w", answer: "The key is [redacted:peer-secret].", ended: "completed" })
     expect(carriesAnswer(secret, "The key is ‹secret:3›.")).toBe(true)
+    // Two cuts of one long answer: how much each says is missing does not matter, how they end does.
+    const ending = (end: string) => fitAnswer(`${"some words ".repeat(3_000)}${end}`)
+    const cut = peerReply({ to: "ses_worker" as SessionId, title: "w", answer: ending("ends here."), ended: "completed" })
+    expect(carriesAnswer(cut, ending("ends here.").replace(/first \d+/, "first 12"))).toBe(true)
+    expect(carriesAnswer(cut, ending("ends there."))).toBe(false)
     state.unread = "que_answer2"
     expect(await tell("which port?")).toMatchObject({ ok: false })
   })
