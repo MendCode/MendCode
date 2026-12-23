@@ -109,11 +109,14 @@ export function createModelDiscovery(options: ModelDiscoveryOptions) {
   /** Resolves with the names of the sources that could not be asked: the timer only waits less, an explicit refresh says so. */
   async function sweep(): Promise<string[]> {
     const failed: string[] = []
+    if (stopped) return failed
     for (const source of options.sources()) {
       const ok = await source.refresh().catch((error: unknown) => {
         options.log?.(`${source.name} model list not refreshed: ${error instanceof Error ? error.message : String(error)}`)
         return false
       })
+      // Stopped meanwhile: what the catalog reads may be closed already.
+      if (stopped) return failed
       if (!ok) failed.push(source.name)
     }
     const found = observe()
@@ -130,7 +133,11 @@ export function createModelDiscovery(options: ModelDiscoveryOptions) {
     timer?.cancel()
     timer = setTimer(ms, () => {
       timer = undefined
-      void run().finally(() => arm(failures ? Math.min(DISCOVERY_SWEEP_MS, DISCOVERY_RETRY_MS * 2 ** (failures - 1)) : DISCOVERY_SWEEP_MS))
+      // A terminal can host the daemon: what fails here is a line in the log, never its crash screen.
+      void run().catch((error: unknown) => {
+        failures += 1
+        options.log?.(`model lists not refreshed: ${error instanceof Error ? error.message : String(error)}`)
+      }).finally(() => arm(failures ? Math.min(DISCOVERY_SWEEP_MS, DISCOVERY_RETRY_MS * 2 ** (failures - 1)) : DISCOVERY_SWEEP_MS))
     })
   }
 
