@@ -2240,6 +2240,8 @@ export function createTranscript(options: { /** Where the slash command a sent m
     goalRepeats.clear()
     usageLimit = undefined
     rebuiltAt = undefined
+    // Judged again with the whole turn: the older page may bring what the user wrote in it.
+    peerAnswers.clear()
     invalidateCounts()
     // The threads stay (an open thread view reads them); their counters are counted again from the replay, and each thread
     // takes the events it has not seen through its own prepend: the older ones, and the rest of an item that starts on the page.
