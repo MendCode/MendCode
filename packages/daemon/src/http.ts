@@ -368,7 +368,7 @@ export function createHttpAdapter(input: { dir: string; directory: string; confi
       if (origin && (origin === new URL(request.url).origin || cors.has(origin))) {
         headers.set("access-control-allow-origin", origin)
         headers.set("access-control-allow-methods", "GET, POST, DELETE, PATCH, PUT, OPTIONS")
-        headers.set("access-control-allow-headers", "Authorization, Content-Type, X-Opencode-Directory, X-Mendcode-Workspace, X-Mendcode-Ticket, X-Opencode-Ticket")
+        headers.set("access-control-allow-headers", "Authorization, Content-Type, X-Opencode-Directory, X-Mendcode-Workspace, X-Mendcode-Ticket, X-Opencode-Ticket, X-Mendcode-Local, X-Mendcode-Author")
       }
       return new Response(response.body, { status: response.status, headers })
     },

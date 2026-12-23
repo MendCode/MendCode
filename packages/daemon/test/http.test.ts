@@ -4,7 +4,7 @@ import path from "node:path"
 import { createFauxEngine } from "@mendcode/engine-faux"
 import { createIdFactory, isReadOnlyCommand, MAX_FRAME_BYTES } from "@mendcode/protocol"
 import { startDaemon } from "../src/daemon"
-import { httpConfig, httpOpenApi } from "../src/http"
+import { AUTHOR_HEADER, httpConfig, httpOpenApi, LOCAL_KEY_HEADER } from "../src/http"
 import { remoteListenerConfig, remoteTokens } from "../src/remote"
 import { createWorkspaces } from "../src/workspaces"
 import { HTTP_WEB } from "../src/http-web"
@@ -92,6 +92,7 @@ test("CORS exact origins and preflight, JSON bounds/unknown schemas are rejected
   expect(preflight!.status).toBe(204)
   expect(preflight!.headers.get("access-control-allow-origin")).toBe("https://client.example")
   expect(preflight!.headers.get("access-control-allow-credentials")).toBeNull()
+  for (const header of [LOCAL_KEY_HEADER, AUTHOR_HEADER]) expect(preflight!.headers.get("access-control-allow-headers")!.toLowerCase()).toContain(header)
   expect((await h.command({ type: "secret.invalid", payload: "private-secret" }))!.status).toBe(400)
   const large = await h.command({ type: "session.create", directory: h.project, title: "x".repeat(MAX_FRAME_BYTES + 1) })
   expect(large!.status).toBe(400)

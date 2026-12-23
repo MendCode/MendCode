@@ -87,16 +87,21 @@ describe("an answer that went to another chat", () => {
     expect(start("## Result\n\n**Done:** run `a * b` #1")).toContain("Replied to Finance · Result Done: run a * b #1")
   })
 
-  test("is judged again when the older page brings what the user wrote in that turn", () => {
-    const { events, said } = chat([{ user: "hi" }, { notice: notice() }, { say: ANSWER }])
-    const cut = events.findIndex((event) => event.type === "item.completed") + 1
-    const paged = createTranscript()
-    for (const event of events.slice(cut)) paged.apply(event)
-    const rows = () => paged.blockLines(said[0]!, 80).map((line) => line.text).join("\n")
-    expect(rows()).toContain("Replied to Finance")
-    paged.prepend(events.slice(0, cut))
-    expect(rows()).not.toContain("Replied to")
-    expect(rows()).toContain("Second paragraph with the details.")
+  test("is folded only once the start of its turn is loaded: the user may have written there", () => {
+    for (const [parts, folds] of [[[{ user: "hi" }, { notice: notice() }, { say: ANSWER }], false], [[{ notice: notice() }, { say: "On it." }, { say: ANSWER }], true]] as const) {
+      const { events, said } = chat([...parts])
+      const start = events[0] as Extract<SessionEvent, { type: "turn.started" }>
+      for (let cut = 1; cut < events.length; cut++) for (const seeded of [false, true]) {
+        const paged = createTranscript()
+        if (seeded) paged.seedTurnStart(start)
+        for (const event of events.slice(cut)) paged.apply(event)
+        const rows = () => paged.blockLines(said.at(-1)!, 80).map((line) => line.text).join("\n")
+        expect(rows()).not.toContain("Replied to")
+        paged.prepend(events.slice(0, cut))
+        expect(rows().includes("Replied to Finance")).toBe(folds)
+        expect(paged.blockLines(said.at(-1)!, 80).filter((line) => line.text.trim()).length === 1).toBe(folds)
+      }
+    }
   })
 
   test("what the agent said on the way stays in view; only what was sent is folded", () => {

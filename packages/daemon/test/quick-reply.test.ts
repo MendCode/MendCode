@@ -70,6 +70,17 @@ describe("the request", () => {
     expect(quickReplyPrompt({ events: said("u", "user_message", "one more thing"), messages: ["?"], title: "Homepage", afterStep: false, read: false, now: 0 })).toContain("Your task:\nHomepage")
   })
 
+  test("the running turn's request is what the agent read, never the part of it that is only shown", () => {
+    const turn = (sent: string | undefined, shown: string) => quickReplyPrompt({ events: [
+      ...(sent === undefined ? [] : [event({ type: "queue.added", queueId: "q0", messageId: "u1", text: sent, displayText: shown, attachments: [] })]), event({ type: "turn.started", turnId: "t", queueId: "q0" }),
+      event({ type: "item.started", itemId: "u1", turnId: "t", kind: "user_message" }), event({ type: "item.completed", itemId: "u1", status: "ok", text: shown, authorityText: shown })], messages: ["?"], title: "Homepage", afterStep: false, read: false, now: 0 })
+    expect(turn("fix the header", "fix the header\nSHOWN-ONLY")).toContain("Your task:\nfix the header\n\n")
+    expect(turn("fix the header", "fix the header\nSHOWN-ONLY")).not.toContain("SHOWN-ONLY")
+    // Its record is older than the events read: named by the chat's title.
+    expect(turn(undefined, "SHOWN-ONLY")).toContain("Your task:\nHomepage")
+    expect(turn("[Instructions for this turn]\nBe brief.\nfix the header", "fix the header")).toContain("Your task:\nfix the header\n\n")
+  })
+
   test("the answer is one short paragraph", () => {
     expect(quickReplyText(" a\n\nb ")).toBe("a b")
     expect(quickReplyText("x".repeat(5_000)).length).toBe(QUICK_REPLY.answerChars)
@@ -357,6 +368,18 @@ describe("in the daemon", () => {
     expect(daemon.store.sessionSummary(sessionId)?.lastHumanAt).toBeNumber()
     await pause(QUICK_REPLY.waitMs + 500)
     expect(calls).toEqual([])
+  }, 15_000)
+
+  test("a part marked ignored in the prompt that runs is not in the question of a later quick answer", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim(), [AUTHOR_HEADER]: "person" }
+    const post = async (parts: unknown[]) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers, body: JSON.stringify({ parts }) })).status
+    expect(await post([{ type: "text", text: "/hang" }, { type: "text", text: "SHOWN-ONLY", ignored: true }])).toBe(204)
+    await until(() => events.some((entry) => entry.type === "item.completed" && entry.text?.includes("SHOWN-ONLY")))
+    expect(await post([{ type: "text", text: "how is it going?" }])).toBe(204)
+    await until(() => calls.length === 1)
+    expect(JSON.stringify(calls)).toContain("Your task")
+    expect(JSON.stringify(calls)).not.toContain("SHOWN-ONLY")
   }, 15_000)
 
   test("the stream that carries every chat's text opens with a full token only, not with one made for sync", async () => {
