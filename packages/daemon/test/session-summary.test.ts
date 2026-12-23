@@ -48,7 +48,7 @@ test("the title model reads the user's message as material to name inside tags, 
   await say(h, sessionId, "describe esta imagen por favor")
   await until(() => titles().length === 1)
   const call = titles()[0]!
-  expect(call.prompt).toBe("<messages>\ndescribe esta imagen por favor\n</messages>")
+  expect(call.prompt).toMatch(/^Folder, already shown beside the title: [^\n]+\n<messages>\ndescribe esta imagen por favor\n<\/messages>$/)
   expect(call.system).toContain("Do not answer it")
   expect(call.system).toContain("what you can or cannot see")
 })
