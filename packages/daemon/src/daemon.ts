@@ -1150,13 +1150,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         resolve: async ({ sessionId, requestId, decision }) => { await actorFor(sessionId)?.handle({ id: ids("command"), clientId: taskClientId as never, type: "request.resolve", sessionId, requestId, decision }) },
       })
     }),
-    failed: (error) => logLine("error", `[DAEMON]: the time limit of unattended requests did not load, the next request tries again: ${error instanceof Error ? error.message : String(error)}`),
+    failed: (error) => logLine("error", `[DAEMON]: the time limit of unattended requests failed: ${error instanceof Error ? error.message : String(error)}`),
   })
   function observeUnattended(event: SessionEvent) {
-    if (unattended) return unattended.observe(event)
     // Once the module loads, what ends a request waits for it as the request does: an answer it missed would leave a timer behind.
     if (!unattendedPart.started() && (event.type !== "server.request" || event.async || (store.settings.get().unattendedApprovalTimeout ?? DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_MINUTES) <= 0)) return
-    void unattendedPart.ready().then((there) => { if (there && !stopped) unattended?.observe(event) })
+    unattendedPart.run(() => { if (!stopped) unattended?.observe(event) })
   }
   const childApprovalsPart = createPartLoader({
     load: () => import("./child-approvals").then((module) => {
@@ -1188,12 +1187,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         },
       })
     }),
-    failed: (error) => logLine("error", `[DAEMON]: the approvals of sub-sessions did not load, the next request tries again: ${error instanceof Error ? error.message : String(error)}`),
+    failed: (error) => logLine("error", `[DAEMON]: the approvals of sub-sessions failed: ${error instanceof Error ? error.message : String(error)}`),
   })
   function observeChildApprovals(event: SessionEvent) {
-    if (childApprovals) return childApprovals.observe(event)
     if (!childApprovalsPart.started() && (event.type !== "server.request" || event.async || !launcherOf(event.sessionId))) return
-    void childApprovalsPart.ready().then((there) => { if (there && !stopped) childApprovals?.observe(event) })
+    childApprovalsPart.run(() => { if (!stopped) childApprovals?.observe(event) })
   }
   /**
    * Shell command hooks (`hooks.json`): user ones run as configured, project ones only in a directory trusted for project
