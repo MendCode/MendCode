@@ -80,6 +80,10 @@ describe("the request", () => {
     const file = `File notes [1].md:\n${"line of the file\n".repeat(100)}`
     expect(turn(`${file}\nBe brief.\nfix the header`, "[file notes  1 .md]\nSHOWN-ONLY\nfix the header")).toContain("Your task:\nfix the header\n\n")
     expect(turn(`${file}\nfix the header\n${file}`, "[file notes  1 .md]\nfix the header\n[file notes  1 .md]")).toContain("Your task:\nfix the header\n\n")
+    // A line of the request that a file repeats, before or after it, is taken once and never pushes the rest out.
+    const repeats = `File log.txt:\n${"OK\n".repeat(400)}`
+    expect(turn(`${repeats}\nOK\nExplain the failing deployment`, "[file log.txt]\nOK\nExplain the failing deployment")).toContain("Your task:\nOK\nExplain the failing deployment\n\n")
+    expect(turn(`OK\nExplain it\n${repeats}`, "OK\nExplain it\n[file log.txt]\nSHOWN-ONLY")).toContain("Your task:\nOK\nExplain it\n\n")
     // Nothing of it is shown: its beginning and its end.
     expect(turn(`${file}\nsummarize it`, "/sum")).toMatch(/Your task:\nFile notes \[1\]\.md:\n[^]*\n…\n[^]*\nsummarize it\n\n/)
     // Its lines are all in what the agent read, in another order: still not what it was asked.
@@ -378,6 +382,18 @@ describe("in the daemon", () => {
     expect(await post("and how is it going?", { agent: "build" })).toBe(204)
     await until(() => calls.length > 0)
     expect(calls[0]).not.toContain("only for the planner")
+  }, 15_000)
+
+  test("what the running agent may not read, a prompt with fewer tools, is answered and never reaches it as a note", async () => {
+    const { dir, token, sessionId, events, globals, taken, daemon } = await boot("balanced", true, true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim(), [AUTHOR_HEADER]: "person" }
+    const post = async (body: unknown) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers, body: JSON.stringify(body) })).status
+    expect(await post({ parts: [{ type: "text", text: "/tool 2500" }] })).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post({ tools: { shell: false }, parts: [{ type: "text", text: "how is it going?" }] })).toBe(204)
+    await until(() => globals.some((entry) => entry.type === "quick.reply"))
+    await until(() => taken.length === 2)
+    expect(taken[1]).toBe("how is it going?")
   }, 15_000)
 
   test("a prompt a person records with noReply moves the chat up and calls no model", async () => {

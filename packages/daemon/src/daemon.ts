@@ -2654,8 +2654,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         }
         return answer?.text
       },
-      publish: (reply, full, queueIds) => {
-        sideNotes.add(reply.sessionId, { message: full, answer: reply.text, queueIds })
+      publish: (reply, note) => {
+        if (note) sideNotes.add(reply.sessionId, { ...note, answer: reply.text })
         const body: GlobalEvent = { type: "quick.reply", gseq: 0, at: clock.now(), ...reply }
         publishServerEvent(body)
         for (const connection of connections) if (connection.clientId) send(connection, { v: PROTOCOL_VERSION, kind: "global", body })
