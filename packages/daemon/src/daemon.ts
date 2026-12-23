@@ -441,7 +441,7 @@ type Connection = {
   /** The images this client just attached, by hash: it may read them back for the prompt's preview before any message carries them. */
   attached?: Map<string, { bytes: number; mime: string }>
   remoteAddress?: string
-  peer?: { name: string; hash: string; readOnly: boolean; scope?: "sync" | "sync-run" | "bot"; root?: string; loopback?: boolean; author?: "message" | "command" }
+  peer?: { name: string; hash: string; readOnly: boolean; scope?: "sync" | "sync-run" | "bot"; root?: string; loopback?: boolean; author?: "message" | "command"; request?: string }
   /** The client was started by a session's own shell: it reads, and works only inside that session's authority (agent-origin.ts). */
   agent?: AgentOrigin | undefined
   /** What `hello` said of the client: its name and whether it runs inside another agent's shell (`caller:agent`). Only ever lowers the origin from `cli` to `agent`; see `connectionOrigin`. */
@@ -2610,6 +2610,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   /** By chat and message: two apps may name a message alike in two chats. */
   const authored = new Map<string, "message" | "command">()
   const authoredKey = (sessionId: SessionId, messageId: string) => `${sessionId}\0${messageId}`
+  /** The requests of the latest messages that carried more than one (`HttpPeer.request`), for quick answers while their turns run. In memory only. */
+  const asked = new Map<string, string>()
+  const ASKED_KEPT = 64
   let quickReplies: Promise<ReturnType<typeof import("./quick-reply").createQuickReplies>> | undefined
   const quickRepliesOn = () => rawEngine.sideAnswer !== undefined && featureOn(store.settings.get(), "quick_replies", { safeMode: options.safeMode === true })
   /** Whether the provider still has the conversation in its cache since the model last wrote (`at`): one long step can outlast it. */
@@ -2644,6 +2647,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       afterStep: (id) => queueModeOf(id) === "after-tools",
       queued: (id, queueId) => actors.get(id)?.snapshot().queue.includes(queueId) ?? false,
       told: sideNotes.pending,
+      asked: (id, messageId) => asked.get(authoredKey(id, messageId)),
       ask: async ({ lastModelAt, ...request }) => {
         // The native engine checks the budget at its own call; another program's side question is checked here, as its turns are.
         const model = turnRuns.get(request.sessionId)?.model ?? modelOfTurn(request.sessionId, undefined)
@@ -4960,6 +4964,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     const author = command.type === "user.submit" && command.messageId && !programWrote(connection) ? connection.peer?.author : undefined
     const key = author && command.type === "user.submit" && command.messageId ? authoredKey(command.sessionId, command.messageId) : undefined
     if (author && key) authored.set(key, author)
+    if (command.type === "user.submit" && command.messageId && connection.peer?.request) {
+      asked.set(authoredKey(command.sessionId, command.messageId), redactSecrets(connection.peer.request).text)
+      if (asked.size > ASKED_KEPT) asked.delete(asked.keys().next().value!)
+    }
     try { return await actor.handle(command, authorityText, connectionOrigin(connection), attended, programWrote(connection)) } finally { if (key) authored.delete(key) }
   }
   /** Whether `directory` is, or lies inside, the folder of a session or the daemon's default folder (symlinks resolved, either spelling). */

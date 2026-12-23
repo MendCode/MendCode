@@ -57,41 +57,6 @@ export function messageState(events: readonly Event[], message: { queueId: strin
 const MODEL_ITEMS = new Set(["tool_call", "agent_message", "reasoning"])
 const minutesText = (ms: number) => (ms < 60_000 ? "less than a minute" : `${Math.round(ms / 60_000)} min`)
 
-/** Lines of a request compared with what the agent read; it is cut to `taskChars` afterwards. */
-const SHARED_LINES = 400
-
-/**
- * The lines of `shown` that stand in `sent`, both in one order, up to the one that passes `chars`: of every way to pair them, the one that
- * keeps the most text. A line only the chat shows, or one a file repeats, never costs the rest of the request its place.
- */
-function sharedLines(shown: string, sent: string, chars: number) {
-  type Chain = { line: string; size: number; before: Chain | undefined }
-  const read = new Set(sent.split("\n"))
-  const wanted = shown.split("\n").filter((line) => line.trim() && read.has(line)).slice(0, SHARED_LINES)
-  const known = new Set(wanted)
-  const lines = sent.split("\n").filter((line) => known.has(line))
-  /** The best pairing so far that ends on each line of `lines`. */
-  const ending: Array<Chain | undefined> = lines.map(() => undefined)
-  let best: Chain | undefined
-  for (const line of wanted) {
-    let before: Chain | undefined
-    for (let at = 0; at < lines.length; at++) {
-      const here = ending[at]
-      const size = (before?.size ?? 0) + line.length
-      if (lines[at] === line && size > (here?.size ?? 0)) {
-        ending[at] = { line, size, before }
-        if (size > (best?.size ?? 0)) best = ending[at]
-      }
-      if (here && here.size > (before?.size ?? 0)) before = here
-    }
-  }
-  const found: string[] = []
-  for (let chain = best; chain; chain = chain.before) found.unshift(chain.line)
-  let length = 0
-  const end = found.findIndex((line) => (length += line.length + 1) > chars)
-  return found.slice(0, end < 0 ? found.length : end + 1).join("\n")
-}
-
 /** When the agent's model last wrote something: its call read or wrote the prompt cache then. */
 export const lastModelAt = (events: readonly Event[]) => events.findLast((event) => event.type === "item.started" && MODEL_ITEMS.has(event.kind) && event.meta?.agentParent === undefined)?.at
 
@@ -99,7 +64,7 @@ export const lastModelAt = (events: readonly Event[]) => events.findLast((event)
  * The question for the copy: the rules, what happened since the last thing the copy can see (its conversation ends at the agent's latest
  * request) and the message. About 1,000 tokens at most besides the message.
  */
-export function quickReplyPrompt(input: { events: readonly Event[]; messages: readonly string[]; /** Quick answers the agent has not read, so the copy has not either. */ told?: ReadonlyArray<{ message: string; answer: string }>; title?: string | undefined; afterStep: boolean; read: boolean; now: number }): string {
+export function quickReplyPrompt(input: { events: readonly Event[]; messages: readonly string[]; /** Quick answers the agent has not read, so the copy has not either. */ told?: ReadonlyArray<{ message: string; answer: string }>; /** The request itself of a message stored with more around it (`QuickReplyInput.asked`). */ asked?: ((messageId: string) => string | undefined) | undefined; title?: string | undefined; afterStep: boolean; read: boolean; now: number }): string {
   const start = input.events.findLastIndex((event) => event.type === "turn.started")
   const thread = new Set<string>()
   const own = input.events.slice(Math.max(0, start)).filter((event) => {
@@ -109,13 +74,14 @@ export function quickReplyPrompt(input: { events: readonly Event[]; messages: re
   /** What the agent read of a message whose record shows something else: a part marked `ignored` is only shown and must reach no model. */
   const read = (itemId: string, shown: string) => {
     const opening = input.events[start]
-    const sent = input.events.findLast((event): event is Added => event.type === "queue.added" && (event.messageId === itemId || opening?.type === "turn.started" && event.queueId === opening.queueId))?.text ?? ""
+    const added = input.events.findLast((event): event is Added => event.type === "queue.added" && (event.messageId === itemId || opening?.type === "turn.started" && event.queueId === opening.queueId))
+    const request = added?.messageId === undefined ? undefined : input.asked?.(added.messageId)
+    if (request) return request
+    const sent = added?.text ?? ""
     // As it stands there, or what the agent read itself: never pieced together from what is shown.
     if (sent.includes(shown)) return shown
     if (sent.length <= QUICK_REPLY.taskChars) return sent
-    // Files and instructions stand around the request: the lines the chat shows, where the agent read them.
-    const request = sharedLines(shown, sent, QUICK_REPLY.taskChars)
-    if (request) return request
+    // Files and instructions stand around the request, and nobody kept which part it is (a restart since): its beginning and its end.
     const half = Math.floor((QUICK_REPLY.taskChars - 3) / 2)
     return `${sent.slice(0, half).replace(/[\uD800-\uDBFF]$/, "")}\n…\n${sent.slice(-half).replace(/^[\uDC00-\uDFFF]/, "")}`
   }
@@ -158,6 +124,8 @@ export type QuickReplyInput = {
   afterStep(sessionId: SessionId): boolean
   queued(sessionId: SessionId, queueId: QueueId): boolean
   told(sessionId: SessionId): ReadonlyArray<{ message: string; answer: string }>
+  /** The words of a message that came with files, instructions or text only the chat shows, without those; undefined when not known. */
+  asked?(sessionId: SessionId, messageId: string): string | undefined
   /** `lastModelAt`: when the agent's model last wrote something. */
   ask(input: { sessionId: SessionId; question: string; signal: AbortSignal; attachments: Added["attachments"]; lastModelAt: number | undefined }): Promise<string | undefined>
   /**
@@ -202,7 +170,7 @@ export function createQuickReplies(input: QuickReplyInput) {
       const attachments = messages.flatMap(message => message.attachments.filter(ref => ref.mime.startsWith("image/")))
       const events = input.events.tail(sessionId, QUICK_REPLY.tailEvents)
       const ownTurn = messages.some((message) => message.turnOptions !== undefined)
-      const question = quickReplyPrompt({ events, told: input.told(sessionId), messages: messages.map(message => message.displayText ?? message.text), title: input.title(sessionId), afterStep: !ownTurn && input.afterStep(sessionId), read: now === "read", now: input.now() })
+      const question = quickReplyPrompt({ events, told: input.told(sessionId), asked: (messageId) => input.asked?.(sessionId, messageId), messages: messages.map(message => message.displayText ?? message.text), title: input.title(sessionId), afterStep: !ownTurn && input.afterStep(sessionId), read: now === "read", now: input.now() })
       const text = quickReplyText((await input.ask({ sessionId, question, attachments, lastModelAt: lastModelAt(events), signal: AbortSignal.any([call.signal, AbortSignal.timeout(QUICK_REPLY.timeoutMs)]) })) ?? "")
       // The agent was faster: its own words are the answer.
       if (!text || stopped || state(entry.event) === "settled") return

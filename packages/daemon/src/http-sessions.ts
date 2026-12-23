@@ -60,6 +60,9 @@ export function sessionRestOpenApi() {
   return paths
 }
 
+/** What is kept of a message's own words: a quick answer reads less. */
+const REQUEST_CHARS = 1_000
+
 export function createHttpSessions(input: {
   command(value: Record<string, unknown>, peer: HttpPeer, directory: string, signal: AbortSignal): Promise<Record<string, unknown>>
   body(request: Request, limit?: number): Promise<unknown>
@@ -185,7 +188,10 @@ export function createHttpSessions(input: {
       if (!text.trim() && !attachments.length) throw new Error("empty prompt")
       if (!text.trim()) text = "See the attached file(s)."
       const { display } = fitted
-      return { text, attachments, ...(display !== text ? { displayText: display || "(context)" } : {}) }
+      if (display === text) return { text, attachments }
+      const request = pieces.filter((piece) => piece.model && piece.shown && piece.file === undefined).map((piece) => piece.text).join("\n").trim()
+      if (request) peer = { ...peer, request: request.slice(0, REQUEST_CHARS) }
+      return { text, attachments, displayText: display || "(context)" }
     }
     type Submission = { text: string; displayText?: string; attachments?: BlobRef[]; messageId?: string; agent?: string; model?: { providerID: string; modelID: string; variant?: string | undefined }; turnOptions?: TurnOptions }
     const submit = async (sessionId: string, payload: Submission, wait: boolean, v2 = false) => {
