@@ -9,11 +9,16 @@ type Send = AppContext["input"]["send"]
 
 /** Room left under the message limit for what the daemon adds (comments, IDE context, a PR reference). */
 const HEADROOM = 2_048
+/** Characters escaping may add to a full message before the daemon cannot store it: a stored row holds 80 KiB of JSON. */
+const ESCAPE_ROOM = 12_288
+/** How much of a message `text` takes: its length, or more when it is full of quotes and line breaks (code, JSON), which are stored escaped. */
+const storedLength = (text: string) => Math.max(text.length, JSON.stringify(text).length - ESCAPE_ROOM)
 
-/** Stores one long text for a message, in pieces when one frame cannot carry it. `what` names it when it cannot go. */
-async function store({ send, name, text, what }: { send: Send; name: string; text: string; what: string }): Promise<{ ref: BlobRef } | { error: string }> {
+/** Stores one long text for a message, in pieces when one frame cannot carry it. `what` names it when it cannot go; `head` is its beginning when that stays in the message, and counts too. */
+async function store({ send, name, text, what, head = "" }: { send: Send; name: string; text: string; what: string; head?: string }): Promise<{ ref: BlobRef } | { error: string }> {
   const bytes = new TextEncoder().encode(text)
-  if (bytes.length > TEXT_PUT_MAX_BYTES) return { error: `${what} is ${(bytes.length / 1_048_576).toFixed(1)} MB, over the ${TEXT_PUT_MAX_BYTES / 1_048_576} MB limit · save it to a file and mention it with @` }
+  const size = bytes.length + new TextEncoder().encode(head).length
+  if (size > TEXT_PUT_MAX_BYTES) return { error: `${what} is ${(size / 1_048_576).toFixed(1)} MB, over the ${TEXT_PUT_MAX_BYTES / 1_048_576} MB limit · save it to a file and mention it with @` }
   const stored = await putTextAttachment({ name, bytes, send: async (put) => { const reply = await send(put); return reply.ok ? { ok: true, attachment: (reply.result as { attachment?: BlobRef } | undefined)?.attachment } : { ok: false, message: reply.error.message.replace(/^\[[A-Z]+\]: /, "") } } })
   return stored.ok ? { ref: stored.ref } : { error: `${what} could not be sent: ${stored.message}` }
 }
@@ -39,7 +44,7 @@ function longestStretch(text: string, labels: readonly string[]): { start: numbe
 export async function moveLongText(input: { send: Send; text: string; pastes: readonly PendingPaste[]; typed: boolean; labels: readonly string[] }): Promise<{ text: string; attachments: PendingAttachment[]; pastes: PendingPaste[] } | { error: string } | undefined> {
   let { text } = input
   let pastes = livePastes(input.pastes, text)
-  const length = () => expandPastes(text, pastes).trim().length
+  const length = () => storedLength(expandPastes(text, pastes).trim())
   if (length() <= MAX_DRAFT_CHARS) return undefined
   const attachments: PendingAttachment[] = []
   for (const paste of [...pastes].sort((a, b) => b.text.length - a.text.length)) {
@@ -53,10 +58,13 @@ export async function moveLongText(input: { send: Send; text: string; pastes: re
   while (input.typed && length() > MAX_DRAFT_CHARS - HEADROOM) {
     const labels = [...input.labels, ...pastes.map((paste) => paste.label), ...attachments.flatMap((item) => item.label ?? [])]
     const { start, end } = longestStretch(text, labels)
-    const { head, label, rest } = splitLongText(text.slice(start, end))
-    if (rest.length <= label.length || labels.includes(label)) break
+    const { head, label: plain, rest } = splitLongText(text.slice(start, end))
+    if (rest.length <= plain.length) break
+    // Two stretches of one length would share a label, and each label stands for one attachment.
+    let label = plain
+    for (let copy = 2; labels.includes(label); copy++) label = `${plain.slice(0, -1)} · ${copy}]`
     const name = `message-${attachments.length + 1}.txt`
-    const stored = await store({ send: input.send, name, text: rest, what: "the message" })
+    const stored = await store({ send: input.send, name, text: rest, head, what: "the message" })
     if ("error" in stored) return stored
     attachments.push({ kind: "document", ref: stored.ref, name, label })
     text = text.slice(0, start) + head + label + text.slice(end)

@@ -24,9 +24,13 @@ Return only the title, on one line: 2 to 4 words, about 24 characters, never ove
 Examples:
 "necesito diseñar un modo universal de planificación para la CLI y la app de escritorio" -> Planificación universal
 "why does cmd+K keep jumping between the same two chats? fix it" -> Cmd+K chat switching
-"investiga cómo está el sistema de facturas en la PC de Ana y qué le falta" -> Facturas en PC de Ana`
+"investiga cómo está el sistema de facturas en la PC de Ana y qué le falta" -> Facturas PC de Ana`
 /** The longest generated title kept: past this a model is asked once more, and an answer that is still longer is no title. */
 export const TITLE_MAX_CHARS = 48
+/** The most words kept. The prompt asks for 2 to 4; two more leave room for the small ones ("de la", "of the"). */
+const TITLE_MAX_WORDS = 6
+/** How a model starts when it answers or thinks aloud instead of naming the chat. */
+const NOT_A_NAME = /^(?:(?:we |i )?need |i (?:am|can|can't|cannot|could|couldn't|do|don't|will|would|have|see|think) |i'(?:m|ll|ve|d) |let me |sorry\b|here(?:'s| is| are) |no puedo |no tengo |lo siento\b|voy a |déjame |aquí (?:está|tienes)\b|necesito )/i
 /** The text a title model reads: the messages inside tags, so they read as material to name. */
 export const titleRequest = (messages: string, lead = "") => `${lead}${lead ? "\n" : ""}<messages>\n${messages}\n</messages>`
 const AUXILIARY_TIMEOUT_MS = 30_000
@@ -47,10 +51,13 @@ export function cleanTitle(raw: string): string {
  * too long for the list). A model that wrote its reasoning in front ("We need inspect the diff.Review hold expiry") keeps what follows.
  */
 export function shortTitle(raw: string): string | undefined {
+  // Looked at before the first line is taken: a fenced answer would leave its language ("json") as the title.
+  if (/^(?:```|\[\s*["{[\]])/.test(raw.replace(/<think>[\s\S]*?<\/think>/g, "").trim())) return undefined
+  const spoken = (text: string) => NOT_A_NAME.test(text.replaceAll("’", "'"))
   let title = cleanTitle(raw)
-  if (title.length > TITLE_MAX_CHARS || /^(?:We|I)? ?need /i.test(title)) title = title.split(/[.!?:]\s*(?=\p{Lu})/u).at(-1)!.trim()
+  if (title.length > TITLE_MAX_CHARS || spoken(title)) title = title.split(/[.!?:]\s*(?=\p{Lu})/u).at(-1)!.trim()
   title = title.replace(/[.\s]+$/, "")
-  return !title || title.length > TITLE_MAX_CHARS || /[{}]/.test(title) || /^(?:We|I)? ?need /i.test(title) ? undefined : title
+  return !title || title.length > TITLE_MAX_CHARS || title.split(/\s+/).length > TITLE_MAX_WORDS || /[{}]/.test(title) || spoken(title) ? undefined : title
 }
 
 /**
