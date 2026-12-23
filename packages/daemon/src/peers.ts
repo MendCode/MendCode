@@ -52,12 +52,23 @@ const pending = (assigned: boolean) => `\n\n(Not finished: ${assigned ? "this ch
 /** One chat's text for another: a secret marker names a secret of its own chat only. */
 export const withoutMarkers = (text: string) => replaceSecretMarkers(text, () => "[redacted:peer-secret]")
 
+const LEFT_OUT = /^\[The first \d+ characters of this answer are left out; the whole answer is in that session\.\]\n\n/
+
+/** Whether two texts are one answer. Two cuts of a long one may start some characters apart (a secret hidden before or after the cut): their ends decide. */
+function sameAnswer(a: string, b: string) {
+  if (a === b) return true
+  if (!LEFT_OUT.test(a) || !LEFT_OUT.test(b)) return false
+  const [one, two] = [a.replace(LEFT_OUT, ""), b.replace(LEFT_OUT, "")]
+  const shared = Math.min(one.length, two.length) - 1_000
+  return shared > 0 && one.slice(-shared) === two.slice(-shared)
+}
+
 /** Whether a notice (`peerReply`) carries exactly this answer: another one of the same session is still unread. Only what `peerReply` itself adds may differ. */
 export function carriesAnswer(notice: string, answer: string) {
   const same = (text: string) => redactSecrets(withoutMarkers(text)).text
   const rest = same(notice.slice(notice.indexOf("\n") + 1))
   const body = same(withoutUnfinished(answer).trim())
-  return ["", foreign("machine"), foreign("project")].some((before) => ["", pending(true), pending(false)].some((after) => rest === before + body + after))
+  return ["", foreign("machine"), foreign("project")].some((before) => ["", pending(true), pending(false)].some((after) => rest.length >= before.length + after.length && rest.startsWith(before) && rest.endsWith(after) && sameAnswer(rest.slice(before.length, rest.length - after.length), body)))
 }
 
 /** Presentation only. Folder boundaries still govern trust, approvals and permission checks. */
