@@ -21,7 +21,8 @@ export function detectImageProtocol(env: Record<string, string | undefined>, mod
   if (env.MENDCODE_PET_IMAGES === "0") return "off"
   if (set(env.SSH_CONNECTION) || set(env.SSH_TTY)) return "off"
   const program = env.TERM_PROGRAM?.toLowerCase()
-  if (set(env.KITTY_WINDOW_ID) || env.TERM?.toLowerCase().includes("kitty")) return "kitty"
+  // Kitty sets no TERM_PROGRAM: beside another terminal's name its window id was inherited, and that terminal would print the pictures as text.
+  if ((set(env.KITTY_WINDOW_ID) && !program) || env.TERM?.toLowerCase().includes("kitty")) return "kitty"
   if (program === "kitty" || program === "ghostty" || env.TERM === "xterm-ghostty") return "kitty"
   if (program === "iterm.app" || program === "wezterm") return "iterm2"
   const attributes = /^\x1b\[\?(\d+(?:;\d+)*)c$/.exec(answers.da1 ?? "")?.[1]?.split(";").slice(1)

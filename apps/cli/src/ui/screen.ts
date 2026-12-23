@@ -97,8 +97,10 @@ export function createScreen(
   // (most terminals still allow selecting with shift/option held while reporting is on).
   // Screen-reader mode passes `mouse: false`: reporting would swallow the terminal's own selection and cursor review.
   const mouse = options.mouse !== false && env.MENDCODE_MOUSE !== "0"
-  const mouseOn = mouse ? "\x1b[?1003h\x1b[?1006h" : ""
-  const mouseOff = mouse ? "\x1b[?1006l\x1b[?1003l" : ""
+  // Presses (1000), drags (1002), then every move (1003): each replaces the one before, so a terminal keeps the last it knows.
+  // Termux on Android knows only the first two: asked for 1003 alone, it sent no taps.
+  const mouseOn = mouse ? "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h" : ""
+  const mouseOff = mouse ? "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l" : ""
 
   // The window title (OSC 2): the shell's title is pushed on enter and popped on leave (xterm title stack).
   // MENDCODE_TERMINAL_TITLE=0 leaves it alone.
