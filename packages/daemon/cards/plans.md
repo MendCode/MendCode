@@ -1,5 +1,5 @@
 ---
-summary: thinking an idea through (Blueprints), and plans saved as Markdown files
+summary: think an idea through (Blueprints); plans saved as files
 docs: plan-review, peers, blueprints
 aliases: plan-file, plan-files, saved-plan, accepted-plan, plan-path, blueprint, blueprints, idea, brainstorm
 ---
