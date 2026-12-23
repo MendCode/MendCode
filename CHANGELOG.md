@@ -46,6 +46,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 - A message between chats arrives whole or is refused with its size, up to 8,000 characters. An answer that is too long says how much of it is missing.
 - An agent that asks again for something already answered is told that the answer waits in its queue.
 - A message you type in a desktop or web app on this computer can get a quick answer while MendCode works, and moves its chat up in the lists. The app has to say that you typed it.
+- The live event stream of the HTTP server (`GET /global/event`) opens with a full token only. A token made for sync between devices is refused, because the stream carries the text of every chat.
 
 ## v0.0.23-beta.1 - 2026-12-22
 

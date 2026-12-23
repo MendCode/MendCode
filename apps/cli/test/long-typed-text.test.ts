@@ -68,7 +68,15 @@ describe("typed text over 64 KB", () => {
 
   test("where nothing can be attached (a shell line, an answer) it is refused with its size", async () => {
     const daemon = uploads()
-    expect(await moveLongText({ send: daemon.send, text: "x".repeat(70_000), pastes: [], typed: false, labels: [] })).toEqual({ error: "the typed text alone is 69 KB; here it can be at most 64 KB · trim it, or save it to a file and mention it with @" })
+    expect(await moveLongText({ send: daemon.send, text: "x".repeat(70_000), pastes: [], typed: false, labels: [] })).toEqual({ error: "the text is 69 KB; here it can be at most 64 KB · trim it, or save it to a file and mention it with @" })
+    expect(daemon.stored.size).toBe(0)
+  })
+
+  test("where nothing can be attached a paste is never left as its label: it expands, or is refused with its size", async () => {
+    const daemon = uploads()
+    const paste = (text: string) => ({ send: daemon.send, text: "[Pasted Content]", pastes: [{ label: "[Pasted Content]", text }], typed: false, labels: [] })
+    expect(await moveLongText(paste('"'.repeat(45_000)))).toBeUndefined()
+    expect(await moveLongText(paste("x".repeat(70_000)))).toEqual({ error: expect.stringContaining("69 KB") })
     expect(daemon.stored.size).toBe(0)
   })
 

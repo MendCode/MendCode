@@ -94,6 +94,8 @@ export function createHttpServerRest(input: {
           if (route === "/global/health") return json(await call({ type: "server.health" }))
           if (route === "/global/diagnostics/memory") return json(await call({ type: "server.memory" }))
           if (route === "/global/event") {
+            // The stream carries every chat's text and passes no command check, where a sync token's limits are enforced.
+            if ((peer as { scope?: string }).scope !== undefined) return json({ error: { code: "forbidden", message: "Full token required" } }, 403)
             const selected = request.headers.has("x-opencode-directory") || request.headers.has("x-mendcode-workspace") || url.searchParams.has("directory") || url.searchParams.has("workspace")
             return events(request, peer, selected ? directory : undefined)
           }
