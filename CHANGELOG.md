@@ -38,6 +38,11 @@ Taps and swipes work in phone terminals that report only presses and drags, and 
 
 - Taps, swipes and drags reach MendCode in terminals that do not report every pointer move, such as Termux on Android.
 - A terminal opened from Kitty is recognized as itself, so pictures are no longer printed as text over the screen.
+- The session API names the field that is too long and its limit, instead of a general error.
+- A message full of quotes and line breaks, such as pasted JSON, is no longer refused when it is close to 64 KB.
+- A chat is no longer named with JSON, a sentence or the model's own notes.
+- A message between chats arrives whole or is refused with its size, up to 8,000 characters. An answer that is too long says how much of it is missing.
+- An agent that asks again for something already answered is told that the answer waits in its queue.
 
 ## v0.0.23-beta.1 - 2026-12-22
 

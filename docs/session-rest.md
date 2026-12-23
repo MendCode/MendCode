@@ -113,11 +113,12 @@ PNG/JPEG/GIF/WebP/PDF bytes are stored as attachments by their real type (4 MiB 
 
 | Limit of a prompt body | Value |
 |---|---|
-| Each text part, `prompt.text` in v2, and each text file | 4 MiB |
+| Each text part and `prompt.text` in v2, as UTF-8; each file once decoded, however its URL encodes it | 4 MiB |
+| All `ignored` text of a message | About 38,000 characters |
 | Whole request (`message`, `prompt_async`, `command`, v2 `prompt`) | 16 MiB; every other route 256 KiB |
 | Attachments, texts stored apart included | 32 |
 
-About 62,000 characters stay in the message. Past that, the largest files and then the largest texts are stored as `text/plain` attachments. A file leaves `[file name]`; a text leaves its first 2,000 characters and `[Rest of the message · N chars]`. The model reads each one whole where its label stands, so a file never counts as message text. `system`, `subtask` prompts and command `arguments` keep 32,000 characters.
+About 62,000 characters stay in the message, fewer when the chat shows something else than the model reads (`system`, `synthetic`, `ignored`) or the text is full of quotes and line breaks. Past that, the largest files and then the largest texts are stored as `text/plain` attachments. A file leaves `[file name]`; a text leaves its first 2,000 characters (200 when many long texts share the message) and `[Rest of the message · N chars]`. The model reads each one whole where its label stands, so a file never counts as message text. `ignored` text is never shortened, because the model would read its attachment: when it does not fit, the request is refused. `system` and `subtask` prompts keep 32,000 characters, command `arguments` 8,000.
 
 A value over its limit is refused with the field and the limit: `parts.0.text is too long; the limit is 4,194,304`. A body over its limit is a 413. The [gateway](gateway.md) still takes 256 KiB per request.
 
