@@ -65,10 +65,10 @@ On a terminal too narrow for the right panel, the draft shows its status above t
 
 ## Where they are
 
-Each one is `.mendcode/specs/<name>/idea.md` in the project: plain Markdown you can read, edit and commit. MendCode Space shows the same files. Secrets MendCode knows are masked before they are written. Restarting MendCode keeps an open draft open.
+Each one is `.mendcode/specs/<name>/idea.md` in the project: plain Markdown you can read, edit and commit. A line you add under a section counts, listed or not, so a question written by hand is one more to decide; sections and header lines of your own are kept. MendCode Space shows the same files. Secrets MendCode knows are masked before they are written. Restarting MendCode keeps an open draft open.
 
 ## Tiers
 
-`blueprints` is on in balanced and full, and off in minimalist. `/tier blueprints off` removes it: no phrase opens a draft and its tool is never sent. While a draft is open its tool and instructions are part of each request; a chat without one carries neither.
+`blueprints` is on in balanced and full, and off in minimalist. `/tier blueprints off` removes it: no phrase opens a draft and its tool is never sent. A draft open at that moment ends: its document stays and the chat is left in plan mode. While a draft is open its tool and instructions are part of each request; a chat without one carries neither.
 
 Wire: `blueprint.list { directory?, sessionId?, openOnly? }` answers `{ enabled, blueprints?, draft? }`; `blueprint.act { sessionId, action: start | resume | close | plan | build, path?, permission? }`.

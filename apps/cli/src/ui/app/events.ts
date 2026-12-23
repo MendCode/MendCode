@@ -48,7 +48,7 @@ export function createEvents(ctx: AppContext, actions: {
   /** The daemon's answer to whether this chat has a Blueprint draft open. */
   draftOpen(): Promise<boolean>
   /** A `blueprint` call ended: the panel reads the document again (ui/app/blueprint-slot.ts). */
-  noteBlueprint(event: import("@mendcode/protocol").SessionEvent): void
+  noteBlueprint(event: import("@mendcode/protocol").SessionEvent | { type: "settings.changed" }): void
   noteMessageRevision(event: import("@mendcode/protocol").MessageRevision): void
   noteAudio(event: Parameters<AppContext["state"]["transcript"]["apply"]>[0]): void
   peerCommandsChanged: (source: import("@mendcode/protocol").SessionId, target: import("@mendcode/protocol").SessionId) => void
@@ -456,7 +456,8 @@ export function createEvents(ctx: AppContext, actions: {
     }
     if (event.type === "settings.changed") {
       if (state.page === "memory" && state.memoryState.tab === "policies") void loadMemoryCategories()
-      return applySettings(event.settings as Settings)
+      applySettings(event.settings as Settings)
+      return actions.noteBlueprint(event)
     }
     if (event.type === "release.available") {
       say(event.installed ? `Updated to ${event.version} · restart MendCode` : `Update ${event.version} · ${event.channel} · /release-channel`, "info")

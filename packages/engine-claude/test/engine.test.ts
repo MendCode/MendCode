@@ -271,9 +271,32 @@ test("a chat that only thinks an idea through: every call is checked, also one a
   await h.engine.runTurn(turnInput({ sessionId }).input)
   expect(h.spawned).toHaveLength(3)
   expect(thinking.written[0].request.hooks.PreToolUse).toContainEqual({ matcher: ".*", hookCallbackIds: ["mendcode-strict-read"] })
-  for (const fake of [before, after]) expect(JSON.stringify(fake.written[0])).not.toContain("mendcode-strict-read")
+  // Any other process hears only of the calls no other hook covers, so an ordinary turn does not wait for it on each read, shell or edit.
+  for (const fake of [before, after]) {
+    const matcher = new RegExp(fake.written[0].request.hooks.PreToolUse.find((entry: { hookCallbackIds: string[] }) => entry.hookCallbackIds.includes("mendcode-strict-read")).matcher)
+    expect(["Read", "Grep", "Bash", "Edit", "TodoWrite", "ToolSearch", "mcp__mendcode__blueprint", "Agent", "Skill", "mcp__github__create_issue", "ReadMcpResource"].filter((name) => matcher.test(name))).toEqual(["Agent", "Skill", "mcp__github__create_issue", "ReadMcpResource"])
+  }
   const denied = thinking.written.filter((message) => message.type === "control_response" && message.response.response?.hookSpecificOutput?.permissionDecision === "deny").map((message) => message.response.request_id)
   expect(denied).toEqual(["Bash", "Edit", "mcp__github__create_issue", "Agent", "overlap"])
+  h.engine.stop()
+})
+
+test("a process kept alive by background work still refuses every tool that changes something once its chat only thinks", async () => {
+  const names = ["Read", "Bash", "Agent", "mcp__github__create_issue"]
+  let turns = 0
+  const kept = fakeClaude({ onUser(api) {
+    if (++turns === 1) api.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", task_type: "local_bash", description: "Run dashboard dev server" }] })
+    // Claude Code asks only the hooks whose matcher fits, as registered when the process started.
+    for (const tool_name of names) for (const { matcher, hookCallbackIds } of kept.written[0].request.hooks.PreToolUse) if (new RegExp(`^(?:${matcher})$`).test(tool_name)) api.push({ type: "control_request", request_id: `${turns}-${tool_name}`, request: { subtype: "hook_callback", callback_id: hookCallbackIds[0], input: { hook_event_name: "PreToolUse", cwd: "/repo", tool_use_id: `${turns}-${tool_name}`, tool_name, tool_input: {} } } })
+    setTimeout(() => api.push(result()), 8)
+  } })
+  const h = engineWith([kept], { ownTools: "mcp__mendcode__" } as never)
+  const sessionId = ids("session")
+  await h.engine.runTurn(turnInput({ sessionId }).input)
+  await h.engine.runTurn({ ...turnInput({ sessionId, mode: () => "plan" }).input, readOnlyRun: true, strictReadOnly: true })
+  expect(h.spawned).toHaveLength(1)
+  const denied = kept.written.filter((message) => message.type === "control_response" && message.response.response?.hookSpecificOutput?.permissionDecision === "deny").map((message) => message.response.request_id)
+  expect(denied).toEqual(["2-Bash", "2-Agent", "2-mcp__github__create_issue"])
   h.engine.stop()
 })
 

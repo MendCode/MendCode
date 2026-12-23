@@ -25,13 +25,15 @@ function harness({ width = 140, height = 34 }: { width?: number; height?: number
   dirs.push(dataDir)
   const frames: Line[][] = []
   const sent: Array<Record<string, unknown>> = []
-  const daemon: { list: Record<string, unknown>; refuse?: string } = { list: { enabled: true, blueprints: [draft, { ...ready, path: ".mendcode/specs/other", title: "Faster search" }] } }
+  const daemon: { list: Record<string, unknown>; refuse?: string; hold?: Promise<void> } = { list: { enabled: true, blueprints: [draft, { ...ready, path: ".mendcode/specs/other", title: "Faster search" }] } }
   const sessionId = ids("session")
   const app = createApp({
     sessionId, directory: "/work/app", dataDir, exit() {}, schedule: (fn) => fn(), glyphs: glyphs({}), now: () => NOW, random: () => 0, mode: "balanced",
     screen: { size: { width, height }, draw: (rows: Line[]) => void frames.push(rows) } as unknown as Parameters<typeof createApp>[0]["screen"],
     send: (async (command: Record<string, unknown>) => {
       sent.push(command)
+      if (command.type === "session.create") return { ok: true, result: { sessionId: ids("session") } }
+      if (command.type === "blueprint.act" && daemon.hold) await daemon.hold
       if (command.type === "blueprint.act" && daemon.refuse) return { ok: false, error: { code: "busy", message: `[BLUEPRINT]: ${daemon.refuse}` } }
       return command.type === "blueprint.list" ? { ok: true, result: daemon.list } : { ok: true }
     }) as never,
@@ -86,6 +88,43 @@ describe("a Blueprint draft beside the chat", () => {
     expect(h.acts()).toEqual([["plan", draft.path], ["build", draft.path]])
     delete h.daemon.refuse
     await h.click("✕")
+  })
+
+  test("an answer that arrives after going to another chat leaves that chat's panel alone, refused or not", async () => {
+    for (const refuse of [undefined, "wait for the answer to end"]) {
+      const h = harness()
+      h.daemon.list = { enabled: true, draft: { blueprint: ready }, blueprints: [ready] }
+      await h.event({ type: "session.permission", mode: "plan" })
+      let release = () => {}
+      h.daemon.hold = new Promise((resolve) => { release = resolve })
+      if (refuse) h.daemon.refuse = refuse
+      await h.click("Make a plan")
+      h.daemon.list = { enabled: true, blueprints: [ready] }
+      // `/new` asks where first; Enter stays in this project.
+      await h.run("/new")
+      for (let turn = 0; turn < 40 && !h.text().includes("RECENT"); turn++) { await Bun.sleep(5); h.app.render() }
+      await h.key("\r")
+      for (let turn = 0; turn < 40 && !h.sent.some((command) => command.type === "session.create"); turn++) await Bun.sleep(5)
+      await Bun.sleep(40)
+      expect(h.text()).not.toContain("Make a plan")
+      await h.run("/blueprints")
+      await h.key("\r")
+      expect(h.text()).toContain("Keep thinking")
+      release()
+      await Bun.sleep(40)
+      expect(h.text()).toContain("Keep thinking")
+      expect(new Set(h.sent.filter((command) => command.type === "blueprint.act").map((command) => command.sessionId)).size).toBe(1)
+    }
+  })
+
+  test("turning Blueprints off takes the open draft off the screen", async () => {
+    const h = harness()
+    h.daemon.list = { enabled: true, draft: { blueprint: draft } }
+    await h.event({ type: "session.permission", mode: "plan" })
+    expect(h.text()).toContain("Draft, 2 left to decide")
+    h.daemon.list = { enabled: false }
+    await h.event({ type: "settings.changed", settings: { onboarded: true, tier: "minimalist" } })
+    expect(h.text()).not.toContain("Draft, 2 left to decide")
   })
 
   test("the mark at the top closes it", async () => {

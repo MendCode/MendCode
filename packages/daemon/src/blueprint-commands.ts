@@ -1,7 +1,7 @@
 import { capPermission } from "@mendcode/engine-native"
 import { type Blueprint, type BlueprintDocument, type Command, type ErrorCode, PermissionMode, PLAN_APPLY_DEFAULT, type SessionId } from "@mendcode/protocol"
 import type { SessionActor } from "@mendcode/kernel"
-import { buildMessage, listBlueprints, planMessage, readBlueprint, writeBlueprint } from "./blueprint-draft"
+import { buildMessage, listBlueprints, markBlueprint, planMessage, readBlueprint, writeBlueprint } from "./blueprint-draft"
 import { blueprintKey, type OpenDraft } from "./blueprint-request"
 
 /** What a draft's buttons and tool ask of the daemon (docs/blueprints.md). This module loads with the first of them. */
@@ -72,9 +72,10 @@ async function act(deps: BlueprintDeps, caller: BlueprintCaller, command: Extrac
   }
   if (!deps.on()) return refuse("Blueprints are off in this tier (/tier blueprints on)", "unsupported")
   if (actor.snapshot().turnId) return refuse("wait for the answer to end, or stop it", "busy")
+  // Every action but closing: a review, a report-only loop or a bot's chat neither holds a draft nor is put to work from one.
+  if (!deps.allowed(sessionId)) return refuse("this chat cannot hold a draft; use a chat of your own")
   const at = command.path ?? draft?.path
   if (action === "start" || action === "resume") {
-    if (!draft && !deps.allowed(sessionId)) return refuse("this chat cannot hold a draft; use a chat of your own")
     if (action === "start") {
       if (!draft) await deps.start(sessionId)
       return { ok: true }
@@ -82,10 +83,10 @@ async function act(deps: BlueprintDeps, caller: BlueprintCaller, command: Extrac
     const found = at ? readBlueprint(directory, at) : undefined
     if (!found) return refuse("this draft is no longer in the project")
     if (draft?.path === found.path) return { ok: true }
+    markBlueprint({ directory, path: found.path, status: "draft", sessionId })
     // Another draft was open here: this one takes its place, and the chat still goes back to the mode it had before the first.
     if (draft) store.meta.set(blueprintKey(sessionId), JSON.stringify({ previous: draft.previous, path: found.path, resumed: true } satisfies OpenDraft))
     else await deps.start(sessionId, found.path)
-    writeBlueprint({ directory, path: found.path, document: found, status: "draft", sessionId })
     return { ok: true }
   }
   const found = at ? readBlueprint(directory, at) : undefined
@@ -93,11 +94,26 @@ async function act(deps: BlueprintDeps, caller: BlueprintCaller, command: Extrac
   if (found.open.length) return refuse(`${found.open.length} left to decide first`)
   const previous = PermissionMode.safeParse(draft?.previous ?? deps.permission(sessionId))
   const chosen = command.permission ?? (previous.success && previous.data !== "plan" ? previous.data : PLAN_APPLY_DEFAULT)
-  store.meta.delete(blueprintKey(sessionId))
-  // A prompt from another machine never raises what a chat may do here (as for a reviewed plan).
-  await deps.setMode(sessionId, action === "plan" ? "plan" : caller.away ? capPermission(chosen, "ask") : chosen)
-  writeBlueprint({ directory, path: found.path, document: found, status: action === "plan" ? "planned" : "building", sessionId })
-  return caller.submit(actor, action === "plan"
-    ? { sessionId, text: planMessage(found.path), shown: `Make a plan: ${found.title}` }
-    : { sessionId, text: buildMessage(found.path), shown: `Build: ${found.title}` })
+  const before = deps.permission(sessionId)
+  markBlueprint({ directory, path: found.path, status: action === "plan" ? "planned" : "building", sessionId })
+  // The draft ends only with the request accepted: anything that fails before puts the chat and the document back as they were.
+  const undo = async () => {
+    await deps.setMode(sessionId, before)
+    if (draft) store.meta.set(blueprintKey(sessionId), JSON.stringify(draft))
+    markBlueprint({ directory, path: found.path, status: found.status, sessionId: found.sessionId })
+  }
+  let sent: Outcome
+  try {
+    store.meta.delete(blueprintKey(sessionId))
+    // A prompt from another machine never raises what a chat may do here (as for a reviewed plan).
+    await deps.setMode(sessionId, action === "plan" ? "plan" : caller.away ? capPermission(chosen, "ask") : chosen)
+    sent = await caller.submit(actor, action === "plan"
+      ? { sessionId, text: planMessage(found.path), shown: `Make a plan: ${found.title}` }
+      : { sessionId, text: buildMessage(found.path), shown: `Build: ${found.title}` })
+  } catch (error) {
+    await undo()
+    throw error
+  }
+  if (!sent.ok) await undo()
+  return sent
 }

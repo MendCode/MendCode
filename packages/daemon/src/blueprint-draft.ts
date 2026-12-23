@@ -14,44 +14,66 @@ const MAX_LISTED = 100
 const STATUSES: readonly BlueprintStatus[] = ["draft", "planned", "building"]
 const HEADINGS = { decided: "## Decided", open: "## Left to decide", dropped: "## Dropped" } as const
 
+const HEADER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/
+
 const line = (text: string) => text.replace(/\s+/g, " ").trim()
 /** A paragraph line that would read back as a heading or the header's fence is indented by a backslash. */
 const paragraph = (text: string) => text.trim().split(/\r?\n/).map((row) => (/^(?:#|---)/.test(row) ? `\\${row}` : row)).join("\n")
 
-export function blueprintMarkdown(input: { document: BlueprintDocument; status: BlueprintStatus; sessionId?: string }): string {
+const ownRows = (header: string | undefined) => (header ?? "").split(/\r?\n/).filter((row) => row.trim() && !/^(?:status|session):/.test(row))
+
+/** `header` and `rest`: what a person added to the file that is no part of the document (`parseBlueprint`); it is written back as it was. */
+export function blueprintMarkdown(input: { document: BlueprintDocument; status: BlueprintStatus; sessionId?: string; header?: string[]; rest?: string }): string {
   const { document } = input
   const section = (heading: string, rows: string[]) => (rows.length ? [heading, "", ...rows.map((row) => `- ${row}`), ""] : [])
   return [
-    "---", `status: ${input.status}`, ...(input.sessionId ? [`session: ${input.sessionId}`] : []), "---", "",
+    "---", `status: ${input.status}`, ...(input.sessionId ? [`session: ${input.sessionId}`] : []), ...(input.header ?? []), "---", "",
     `# ${line(document.title)}`, "", paragraph(document.idea), "",
     ...section(HEADINGS.decided, document.decided.map(line)),
     ...section(HEADINGS.open, document.open.map(line)),
     ...section(HEADINGS.dropped, document.dropped.map((entry) => `${line(entry.what)} — ${line(entry.why)}`)),
+    ...(input.rest ? [input.rest, ""] : []),
   ].join("\n")
 }
 
-/** Reads a draft back, also one a person edited by hand: what it does not know stays in the paragraph, nothing throws. */
-export function parseBlueprint(text: string): { document: BlueprintDocument; status: BlueprintStatus; sessionId?: string } {
-  const header = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text)
+/**
+ * Reads a draft back, also one a person edited by hand; nothing throws. In a section every line counts, listed or not, so a question
+ * written as plain text is still a question. A section it does not know is kept whole in `rest`, header lines of their own in `header`.
+ */
+export function parseBlueprint(text: string): { document: BlueprintDocument; status: BlueprintStatus; sessionId?: string; header?: string[]; rest?: string } {
+  const header = HEADER.exec(text)
   const field = (name: string) => new RegExp(`^${name}:[ \\t]*(.+?)[ \\t]*$`, "m").exec(header?.[1] ?? "")?.[1]
   const document: BlueprintDocument = { title: "", idea: "", decided: [], open: [], dropped: [] }
-  const idea: string[] = []
-  let section: keyof typeof HEADINGS | undefined
+  const idea: string[] = [], rest: string[] = [], rows: Record<keyof typeof HEADINGS, string[]> = { decided: [], open: [], dropped: [] }
+  let section: keyof typeof HEADINGS | "rest" | undefined
+  let ended = true
   for (const row of text.slice(header?.[0].length ?? 0).split(/\r?\n/)) {
     if (!document.title && /^# \S/.test(row)) { document.title = row.slice(2).trim(); continue }
     const heading = (Object.keys(HEADINGS) as (keyof typeof HEADINGS)[]).find((key) => HEADINGS[key].toLowerCase() === row.trim().toLowerCase())
-    if (heading) { section = heading; continue }
-    const entry = section ? /^\s*[-*]\s+(.+)$/.exec(row)?.[1]?.trim() : undefined
-    if (section === "dropped" && entry) {
-      const at = entry.indexOf(" — ")
-      document.dropped.push(at < 0 ? { what: entry, why: "" } : { what: entry.slice(0, at), why: entry.slice(at + 3) })
-    } else if (section && section !== "dropped" && entry) document[section].push(entry)
-    else if (!section) idea.push(row.replace(/^\\(?=#|---)/, ""))
+    if (heading) { section = heading; ended = true; continue }
+    if (/^#{1,6}\s+\S/.test(row)) section = "rest"
+    if (section === "rest") { rest.push(row); continue }
+    if (!section) { idea.push(row.replace(/^\\(?=#|---)/, "")); continue }
+    if (!row.trim()) { ended = true; continue }
+    const entry = /^\s*(?:[-*+]|\d+[.)])\s+(.+)$/.exec(row)?.[1]?.trim()
+    const list = rows[section]
+    // A line that goes on from the entry above it is part of that entry.
+    if (entry || ended) list.push(entry ?? row.trim())
+    else list[list.length - 1] += ` ${row.trim()}`
+    ended = false
   }
+  document.decided = rows.decided
+  document.open = rows.open
+  document.dropped = rows.dropped.map((entry) => {
+    const at = entry.indexOf(" — ")
+    return at < 0 ? { what: entry, why: "" } : { what: entry.slice(0, at), why: entry.slice(at + 3) }
+  })
   document.idea = idea.join("\n").trim()
   const status = STATUSES.find((known) => known === field("status")) ?? "draft"
   const sessionId = field("session")
-  return { document, status, ...(sessionId ? { sessionId } : {}) }
+  const own = ownRows(header?.[1])
+  const kept = rest.join("\n").trim()
+  return { document, status, ...(sessionId ? { sessionId } : {}), ...(own.length ? { header: own } : {}), ...(kept ? { rest: kept } : {}) }
 }
 
 const slugOf = (title: string) => title.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/, "") || "idea"
@@ -103,15 +125,31 @@ export function writeBlueprint(input: { directory: string; path?: string | undef
   const folder = folderOf(input.directory, relative)
   mkdirSync(folder, { recursive: true })
   const file = inside(input.directory, `${relative}/${FILE}`)
+  const { header, rest } = existsSync(file) ? parseBlueprint(readFileSync(file, "utf8")) : {}
+  replace(file, blueprintMarkdown({ document: input.document, status: input.status, ...(input.sessionId ? { sessionId: input.sessionId } : {}), ...(header ? { header } : {}), ...(rest ? { rest } : {}) }))
+  return relative
+}
+
+function replace(file: string, text: string) {
   const next = `${file}.${process.pid}.tmp`
   try {
-    writeFileSync(next, blueprintMarkdown({ document: input.document, status: input.status, ...(input.sessionId ? { sessionId: input.sessionId } : {}) }), { flag: "wx" })
+    writeFileSync(next, text, { flag: "wx" })
     renameSync(next, file)
   } catch (error) {
     rmSync(next, { force: true })
     throw error
   }
-  return relative
+}
+
+/** Changes only what the header says of a draft: its text stays as the person or the model left it. */
+export function markBlueprint(input: { directory: string; path: string; status: BlueprintStatus; sessionId?: string | undefined }) {
+  folderOf(input.directory, input.path)
+  const file = inside(input.directory, `${input.path}/${FILE}`)
+  const text = readFileSync(file, "utf8")
+  const header = HEADER.exec(text)
+  const own = ownRows(header?.[1])
+  const rows = ["---", `status: ${input.status}`, ...(input.sessionId ? [`session: ${input.sessionId}`] : []), ...own, "---", ""]
+  replace(file, `${rows.join("\n")}${header ? text.slice(header[0].length) : `\n${text}`}`)
 }
 
 /** What the buttons send as the user's message: the document is the brief, so a chat that was compacted or resumed works from it. */

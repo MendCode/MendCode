@@ -873,7 +873,7 @@ export function createNativeEngine(options: {
     // A tool that declares a tier (`Tool.tier`, docs/tiers.md) is offered only when the user's tier includes it.
     const tier = policy().tier
     const inTier = (name: string) => name === "session_meta" ? featureOn(policy(), "session_meta") : (name === "threads" || name.startsWith("bot_")) && base.agent?.botTurn === true || name === "today" && base.agent?.todayTurn === true || name === "blueprint" && base.agent?.blueprintTurn === true || tier === undefined || tierIncludes(tier, base.tools.get(name)?.tier ?? "minimalist")
-    const offered = (name: string) => allowed(name) && inTier(name) && (name !== "profiles" || !!options.packages && featureOn(policy(), "profile_tools"))
+    const offered = (name: string) => !(name === "shell_kill" && base.agent?.blueprintTurn === true) && allowed(name) && inTier(name) && (name !== "profiles" || !!options.packages && featureOn(policy(), "profile_tools"))
     return { ...base, tools: new Map([...base.tools].filter(([name]) => offered(name))), specs: base.specs.filter((spec) => offered(spec.name)), allowTask: base.allowTask && offered(TASK_TOOL.name) }
   }
 
@@ -1803,6 +1803,8 @@ export function createNativeEngine(options: {
     const denied = rulePatterns.some((pattern) => matchingRule(permissionName(tool.name), pattern, rulesFor(toolset, input.sessionId))?.action === "deny")
     if (denied) return settle({ kind: "deny", by: "rule", reason: `permission rule denies ${tool.name}` }, "deterministic", "Permission rule denies the action")
     // An internal read-only run (a PR review, a report-only loop) is in plan mode only to stay read-only: its refusal says nothing of plans.
+    // Tools that count as reading in a plan yet change something: a chat that only thinks an idea through does neither.
+    if (mode === "plan" && toolset.agent?.blueprintTurn === true && (tool.name === "shell_kill" || tool.name === "mendcode_settings" && (call.args as { action?: unknown } | undefined)?.action !== "get")) return { kind: "deny", by: "rule", reason: READ_ONLY_RUN_REFUSAL }
     if (mode === "plan" && tool.permission !== "read" && !(tool.readOnlyHint && input.workflow?.execution.readOnly)) return { kind: "deny", by: "rule", reason: input.readOnlyRun === true || options.loopRun?.reportOnly(input.sessionId) ? READ_ONLY_RUN_REFUSAL : "plan mode is read-only; investigate, then propose the plan with plan_submit" }
     const pluginPermission = hooks?.has("permission.ask", cwd) ? await hooks.permission?.({ sessionId: input.sessionId, cwd, tool: tool.name, args: structuredClone(call.args as Record<string, unknown>) }) : undefined
     if (pluginPermission?.status === "deny") return { kind: "deny", by: "rule", reason: "plugin permission hook denied the action" }

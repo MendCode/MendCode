@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import type { BlueprintDocument, BlueprintList, SessionId } from "@mendcode/protocol"
-import { blueprintMarkdown, listBlueprints, parseBlueprint, readBlueprint, writeBlueprint } from "../src/blueprint-draft"
+import { blueprintMarkdown, listBlueprints, markBlueprint, parseBlueprint, readBlueprint, writeBlueprint } from "../src/blueprint-draft"
+import { runBlueprintCommand } from "../src/blueprint-commands"
 import { blueprintRequest } from "../src/blueprint-request"
 import { blueprintTool } from "../src/blueprint-tool"
 import { boot, callTool, openSession, say, stop, until, type NativeHarness, type Step } from "./native-harness"
@@ -35,6 +36,20 @@ describe("the document", () => {
   test("a file edited by hand never throws and keeps its text", () => {
     expect(parseBlueprint("just words")).toEqual({ document: { title: "", idea: "just words", decided: [], open: [], dropped: [] }, status: "draft" })
     expect(parseBlueprint("# A\n\n## Dropped\n* B\n").document.dropped).toEqual([{ what: "B", why: "" }])
+  })
+  test("what a person wrote by hand counts as it reads, and saving or marking the draft keeps the rest", () => {
+    const directory = folder()
+    const at = ".mendcode/specs/by-hand", file = path.join(directory, at, "idea.md")
+    const text = "---\nstatus: draft\nowner: me\n---\n\n# By hand\n\nThe idea.\n\n## Decided\n\n- One\n  goes on\n\n## Left to decide\n\n1. How often?\n\nAnd who pays?\n\n## Links\n\nSee the wiki.\n"
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, text)
+    expect(readBlueprint(directory, at)).toMatchObject({ idea: "The idea.", decided: ["One goes on"], open: ["How often?", "And who pays?"] })
+    markBlueprint({ directory, path: at, status: "planned", sessionId: "ses_1" })
+    expect(readFileSync(file, "utf8")).toBe(text.replace("status: draft\n", "status: planned\nsession: ses_1\n"))
+    writeBlueprint({ directory, path: at, document: idea, status: "draft" })
+    expect(readFileSync(file, "utf8")).toContain("owner: me")
+    expect(readFileSync(file, "utf8")).toContain("## Links\n\nSee the wiki.")
+    expect(readBlueprint(directory, at)).toMatchObject(idea)
   })
   test("two ideas with one title get a folder each, and saving again keeps the folder", () => {
     const directory = folder()
@@ -132,6 +147,63 @@ describe("a chat that thinks an idea through", () => {
     expect((await listOf(h, sessionId)).draft).toBeUndefined()
     await say(h, sessionId, "plan the login")
     expect(tools(h, h.requests.length - 1)).not.toContain("blueprint")
+  })
+
+  test("the agent picker leaving plan mode ends the draft too", async () => {
+    const { h, sessionId } = await start([callTool("blueprint", idea), stop("a")])
+    await say(h, sessionId, "I have an idea")
+    await h.client.send({ type: "session.agent.set", sessionId, agent: "build" })
+    await h.client.send({ type: "session.agent.set", sessionId, agent: "plan" })
+    expect(modeOf(h, sessionId)).toBe("plan")
+    expect((await listOf(h, sessionId)).draft).toBeUndefined()
+  })
+
+  test("turning Blueprints off ends an open draft: no tool, no instructions, and it does not come back", async () => {
+    const { h, sessionId } = await start([callTool("blueprint", idea), stop("a"), stop("b")])
+    await say(h, sessionId, "I have an idea")
+    await h.client.send({ type: "settings.set", patch: { tier: "minimalist" } })
+    expect((await listOf(h, sessionId)).draft).toBeUndefined()
+    await say(h, sessionId, "go on")
+    expect(tools(h, h.requests.length - 1)).not.toContain("blueprint")
+    expect(h.requests.at(-1)!.system).not.toContain("thinking an idea through")
+    expect(modeOf(h, sessionId)).toBe("plan")
+    await h.client.send({ type: "settings.set", patch: { tier: "balanced" } })
+    expect((await listOf(h, sessionId)).draft).toBeUndefined()
+  })
+
+  test("tools that count as reading and still change something are refused", async () => {
+    const { h, sessionId } = await start([callTool("shell_kill", { id: "bg_1" }), callTool("blueprint", idea), stop("a")])
+    await say(h, sessionId, "I have an idea")
+    expect(h.requests.every((request) => !request.tools.some((tool) => tool.name === "shell_kill"))).toBe(true)
+    expect(JSON.stringify(h.requests[1]!.messages)).not.toContain("unknown task")
+  })
+
+  test("a chat that cannot hold a draft is not put to work from one either", async () => {
+    const { h, sessionId } = await start([])
+    const at = writeBlueprint({ directory: h.project, document: { ...idea, open: [] }, status: "draft" })
+    const deps = { store: { meta: { set() {}, delete() {} }, sessionDirectory: () => h.project }, open: () => undefined, on: () => true, allowed: () => false, permission: () => "plan", actorFor: () => ({ snapshot: () => ({}) }), setMode: async () => { throw new Error("changed its permission") } }
+    const caller = { folder: () => h.project, away: false, submit: async () => { throw new Error("sent a request") } }
+    for (const action of ["plan", "build", "start", "resume"] as const) expect(await runBlueprintCommand(deps as never, caller as never, { type: "blueprint.act", sessionId, action, path: at } as never)).toMatchObject({ ok: false, message: expect.stringContaining("cannot hold a draft") })
+  })
+
+  test("a Build that fails leaves the draft open, the chat read-only and the document as it was", async () => {
+    const { h, sessionId } = await start([callTool("blueprint", { ...idea, open: [] }), stop("a")])
+    await say(h, sessionId, "I have an idea")
+    const at = (await listOf(h, sessionId)).draft!.blueprint!.path, file = path.join(h.project, at, "idea.md"), before = readFileSync(file, "utf8")
+    chmodSync(path.dirname(file), 0o500)
+    try { expect((await act(h, sessionId, "build")).ok).toBe(false) } finally { chmodSync(path.dirname(file), 0o700) }
+    expect(modeOf(h, sessionId)).toBe("plan")
+    expect((await listOf(h, sessionId)).draft?.blueprint?.path).toBe(at)
+    // Refused by the chat itself, after the permission had changed.
+    let mode = "plan", record: string | undefined = "{}"
+    const deps = {
+      store: { meta: { set: (_key: string, value: string) => { record = value }, delete: () => { record = undefined } }, sessionDirectory: () => h.project },
+      open: () => ({ previous: "full", path: at }), on: () => true, allowed: () => true, permission: () => mode, actorFor: () => ({ snapshot: () => ({}) }), setMode: async (_id: string, next: string) => { mode = next; if (next !== "plan") record = undefined },
+    }
+    const caller = { folder: () => h.project, away: false, submit: async () => (expect(mode).toBe("full"), { ok: false, code: "busy", message: "no" }) }
+    expect(await runBlueprintCommand(deps as never, caller as never, { type: "blueprint.act", sessionId, action: "build" } as never)).toMatchObject({ ok: false, code: "busy" })
+    expect([mode, JSON.parse(record!)]).toEqual(["plan", { previous: "full", path: at }])
+    expect(readFileSync(file, "utf8")).toBe(before)
   })
 
   test("Build waits until nothing is left to decide, then the chat builds with the access it had", async () => {

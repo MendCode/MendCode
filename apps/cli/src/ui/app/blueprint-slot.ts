@@ -37,9 +37,11 @@ export function createBlueprintSlot(ctx: AppContext) {
       if (plan || blueprintShown(state)) refresh()
     },
     /** The document changed when a `blueprint` call ended; a draft may also have opened in a chat already in plan mode. */
-    note(event: SessionEvent) {
+    note(event: SessionEvent | { type: "settings.changed" }) {
       if (state.transcript.permissionMode !== "plan") return
-      if (event.type === "item.started" && /blueprint/i.test(String(event.meta?.tool ?? ""))) calls.add(event.itemId)
+      // Blueprints may have been turned off, which ends the draft on screen.
+      if (event.type === "settings.changed") { if (blueprintShown(state)) refresh() }
+      else if (event.type === "item.started" && /blueprint/i.test(String(event.meta?.tool ?? ""))) calls.add(event.itemId)
       else if (event.type === "item.completed" && calls.delete(event.itemId)) refresh()
     },
     draftOpen: async () => (await load()).draftOpen(),

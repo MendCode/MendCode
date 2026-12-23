@@ -17,7 +17,8 @@ const MOUSE = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/
 export function createBlueprints(ctx: AppContext) {
   const { input, state, say, fail, requestFrame } = ctx
   let drawn: { hits: BlueprintHit[]; maxScroll: number; height: number } = { hits: [], maxScroll: 0, height: 0 }
-  let busy = false
+  /** The chats with a request on its way: one at a time each. */
+  const busy = new Set<string>()
   let asked = 0
   const clean = (message: string) => message.replace(/^\[[A-Z_-]+\]:\s*/, "")
 
@@ -60,20 +61,23 @@ export function createBlueprints(ctx: AppContext) {
   }
 
   async function act(action: "start" | "resume" | "close" | "plan" | "build", blueprint?: Blueprint) {
-    if (busy) return
-    busy = true
+    const sessionId = state.sessionId
+    if (busy.has(sessionId)) return
+    busy.add(sessionId)
+    // The answer belongs to the chat that asked: another one opened meanwhile keeps its own panel.
+    const here = () => state.sessionId === sessionId
     try {
-      const reply = await input.send({ type: "blueprint.act", sessionId: state.sessionId, action, ...(blueprint ? { path: blueprint.path } : {}) })
+      const reply = await input.send({ type: "blueprint.act", sessionId, action, ...(blueprint ? { path: blueprint.path } : {}) })
       if (!reply.ok) {
-        if (state.blueprint) state.blueprint.error = clean(reply.error.message)
+        if (here() && state.blueprint?.sessionId === sessionId) state.blueprint.error = clean(reply.error.message)
         else say(clean(reply.error.message), "warning")
         return requestFrame()
       }
-      state.blueprint = undefined
-      if (action === "start" || action === "resume") await refresh()
+      if (state.blueprint?.sessionId === sessionId) state.blueprint = undefined
+      if (here() && (action === "start" || action === "resume")) await refresh()
     } catch (error) {
       fail(`the daemon did not answer: ${error instanceof Error ? error.message : String(error)}`)
-    } finally { busy = false; requestFrame() }
+    } finally { busy.delete(sessionId); requestFrame() }
   }
 
   function run(action: BlueprintAction) {

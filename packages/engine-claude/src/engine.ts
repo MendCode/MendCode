@@ -239,6 +239,12 @@ export function subagentToolAnswer(input: unknown) {
 /** The id of the `PreToolUse` hook of a chat that only thinks (`strictReadOnly`): it sees every call, also the ones an allow rule lets through unasked. */
 const STRICT_READ_HOOK = "mendcode-strict-read"
 
+/**
+ * The calls that hook hears in every other process, which a chat may start thinking in while background work keeps it alive: all but the
+ * reading ones, MendCode's own and those the overlap hook already sees, so an ordinary turn pays for it only on a rare call.
+ */
+const strictFallback = (ownTools: string | undefined, overlap: boolean) => `^(?!(?:${["Read", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrite", "AskUserQuestion", "ToolSearch", ...(overlap ? ONE_TREE_TOOLS.split("|") : [])].join("|")})$${ownTools ? `|${ownTools}` : ""}).*$`
+
 /** Why a call is refused while a chat only thinks an idea through; nothing for reading, asking the user and MendCode's own tools, which check themselves. */
 export function strictReadRefusal(input: unknown, ownTools?: string): string | undefined {
   const name = String((input as { tool_name?: unknown } | undefined)?.tool_name ?? "")
@@ -702,7 +708,7 @@ export function createClaudeEngine(options: {
       if (!connection.closed) write(connection, controlResponse(String(message.request_id), subagentToolAnswer(message.request?.input)))
       return
     }
-    // The shell and edit hook answers for it too: a process kept for its background agents was started without the other one.
+    // The shell and edit hook answers for it too: a process kept for its background agents leaves those calls to it.
     if (message.request?.callback_id === STRICT_READ_HOOK || (message.request?.callback_id === OVERLAP_HOOK && connection.turn?.input.strictReadOnly === true)) {
       const input = connection.turn?.input
       const refuse = input?.strictReadOnly === true && input.permissionMode() === "plan" ? strictReadRefusal(message.request?.input, options.ownTools) : undefined
@@ -1225,7 +1231,7 @@ export function createClaudeEngine(options: {
       connection.turn?.finish({ status: "error", code: "claude_exited", message: `[CLAUDE]: claude exited during the turn${tail ? `: ${tail.slice(-1_000)}` : ""}` })
       close(connection, `process exited${tail ? `: ${tail.slice(-200)}` : ""}`)
     }
-    const hooks = { ...(options.subagentContext ? { SubagentStart: [{ hookCallbackIds: [SUBAGENT_HOOK] }] } : {}), PreToolUse: [{ matcher: MAIN_AGENT_TOOLS, hookCallbackIds: [SUBAGENT_TOOLS_HOOK] }, ...(strict ? [{ matcher: ".*", hookCallbackIds: [STRICT_READ_HOOK] }] : []), ...(options.overlap ? [{ matcher: ONE_TREE_TOOLS, hookCallbackIds: [OVERLAP_HOOK] }] : [])], ...(options.oneTree || options.overlap || options.searchHint ? { PostToolUse: [...(options.oneTree || options.overlap ? [{ matcher: ONE_TREE_TOOLS, hookCallbackIds: [ONE_TREE_HOOK] }] : []), ...(options.searchHint ? [{ matcher: GRAPH_SEARCH_TOOLS, hookCallbackIds: [GRAPH_SEARCH_HOOK] }] : [])] } : {}), ...(options.replyLanguage ? { UserPromptSubmit: [{ hookCallbackIds: [REPLY_LANGUAGE_HOOK] }] } : {}) }
+    const hooks = { ...(options.subagentContext ? { SubagentStart: [{ hookCallbackIds: [SUBAGENT_HOOK] }] } : {}), PreToolUse: [{ matcher: MAIN_AGENT_TOOLS, hookCallbackIds: [SUBAGENT_TOOLS_HOOK] }, { matcher: strict ? ".*" : strictFallback(options.ownTools, options.overlap !== undefined), hookCallbackIds: [STRICT_READ_HOOK] }, ...(options.overlap ? [{ matcher: ONE_TREE_TOOLS, hookCallbackIds: [OVERLAP_HOOK] }] : [])], ...(options.oneTree || options.overlap || options.searchHint ? { PostToolUse: [...(options.oneTree || options.overlap ? [{ matcher: ONE_TREE_TOOLS, hookCallbackIds: [ONE_TREE_HOOK] }] : []), ...(options.searchHint ? [{ matcher: GRAPH_SEARCH_TOOLS, hookCallbackIds: [GRAPH_SEARCH_HOOK] }] : [])] } : {}), ...(options.replyLanguage ? { UserPromptSubmit: [{ hookCallbackIds: [REPLY_LANGUAGE_HOOK] }] } : {}) }
     connection.ready = control(connection, { subtype: "initialize", hooks }).then(() => undefined)
     return connection
   }

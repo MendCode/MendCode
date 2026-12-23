@@ -3461,12 +3461,14 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const livePermission = (sessionId: SessionId) => actors.get(sessionId)?.snapshot().permissionMode ?? store.permissionModeOf(sessionId)
   /**
    * The Blueprint draft open in a chat (docs/blueprints.md): a record of the session plus plan mode, so leaving plan mode by any way
-   * ends it. Only a chat in plan mode reads the record.
+   * ends it, and so does turning Blueprints off: the chat is then only in plan mode. Only a chat in plan mode reads the record.
    */
-  const openBlueprint = (sessionId: SessionId): OpenDraft | undefined => livePermission(sessionId) === "plan" ? readOpenDraft(store.meta.get(blueprintKey(sessionId))) : undefined
+  const openBlueprint = (sessionId: SessionId): OpenDraft | undefined => livePermission(sessionId) === "plan" && blueprintsOn() ? readOpenDraft(store.meta.get(blueprintKey(sessionId))) : undefined
   const blueprintsOn = () => featureOn(store.settings.get(), "blueprints", { safeMode: options.safeMode === true })
   /** A chat of the user's own: not a sub-agent, a loop, a review, Today or a bot, which are not for thinking an idea through. */
   const blueprintChat = (sessionId: SessionId) => blueprintsOn() && !readOnlyRun(sessionId) && store.tasks.get(sessionId) === undefined && workflows.execution(sessionId) === undefined && !loops.forSession(sessionId) && !reviewSessions.isReview(sessionId) && !isTodaySession(sessionId) && !isBotSession(sessionId)
+  // Whatever took the chat out of plan mode (a command, the agent picker, an approved plan) ended its draft.
+  sessionObservers.push((event) => { if (event.type === "session.permission" && event.mode !== "plan") store.meta.delete(blueprintKey(event.sessionId)) })
   const setMode = async (sessionId: SessionId, mode: PermissionMode) => {
     if (livePermission(sessionId) === mode) return
     const set = await actorFor(sessionId)?.handle({ id: ids("command"), clientId: taskClientId, type: "session.permission.set", sessionId, mode })
@@ -3900,8 +3902,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   /** What the user typed asks to think an idea through: the draft opens as the turn starts, so the first answer already only reads. */
   const asksBlueprint = (input: import("@mendcode/kernel").TurnInput) => input.authority?.synthetic !== true && blueprintRequest(input.authority?.text ?? input.text) && !openBlueprint(input.sessionId) && blueprintChat(input.sessionId)
   engine.runTurn = async (input) => {
-    // The chat left plan mode since: its draft ended there, so going back to plan mode later is only plan mode.
-    if (livePermission(input.sessionId) !== "plan" && store.meta.get(blueprintKey(input.sessionId))) store.meta.delete(blueprintKey(input.sessionId))
+    // Blueprints were turned off with a draft open: it ended there, so turning them on again does not bring it back in the middle of a chat.
+    if (!openBlueprint(input.sessionId) && store.meta.get(blueprintKey(input.sessionId))) store.meta.delete(blueprintKey(input.sessionId))
     if (asksBlueprint(input)) await startBlueprint(input.sessionId)
     return runWorkflowTurn(markedRun(routedWorkflowInput(input))).finally(() => toolInheritance.endTurn(input.sessionId))
   }
@@ -6087,7 +6089,6 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           globalSink.append({ type: "settings.changed", settings })
           return reply(connection, command.id, { ok: true, result: { ...result.result, remembered: { level: remembered.level, label: remembered.offer.label } } })
         }
-        if (result.ok && safe.type === "session.permission.set" && safe.mode !== "plan") store.meta.delete(blueprintKey(safe.sessionId))
         if (result.ok && safe.type === "queue.remove") sideNotes.withdraw(safe.sessionId, safe.queueId)
         if (result.ok && safe.type === "turn.cancel") {
           continuity.cancelSession(safe.sessionId)
