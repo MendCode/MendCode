@@ -1,6 +1,6 @@
 import { defineTool, fail } from "@mendcode/tools"
 import { z } from "zod"
-import { DEFAULT_PEER_SESSIONS, MAX_PEER_SESSIONS } from "./peers"
+import { DEFAULT_PEER_SESSIONS, MAX_PEER_MESSAGE, MAX_PEER_SESSIONS, tooLong } from "./peers"
 import { BOTS_ELSEWHERE, sessionListLines } from "./session-list-text"
 
 /**
@@ -78,7 +78,7 @@ export const tellTool = defineTool({
   permission: "write",
   args: z.object({
     sessionId: z.string().min(1).describe("Exact session id from sessions; never guess one from a title"),
-    text: z.string().min(1).max(8_000).describe("The message; self-contained"),
+    text: z.string().min(1).max(MAX_PEER_MESSAGE, { error: (issue) => tooLong(String(issue.input)) }).describe("The message; self-contained"),
     mode: z.enum(["auto", "queue", "steer"]).optional().describe("auto (default) and queue wait for the session's turn to end; steer hands it to the session's running turn after its next tool result. Never interrupts"),
     clientRequestId: z.string().min(1).max(128).optional().describe("Reuse the same id when retrying so the message is not sent twice"),
   }),

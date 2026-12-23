@@ -25,7 +25,7 @@ function boot() {
     store, clock: realClock, id: () => ids("command"), changed: () => {}, mask: (_id, text) => text,
     control: async () => ({ paused: false, cancelledTurn: false, cancelledChildren: 0 }),
     submit: async () => undefined,
-    notify: async (to, text) => { const queueId = ids("queue"); sent.push({ to, text, queueId }); return queueId },
+    notify: async (to, text) => { const queueId = ids("queue"); store.sessionSink.append({ type: "queue.added", sessionId: to, queueId, text, attachments: [], notice: true }); sent.push({ to, text, queueId }); return queueId },
   })
   let commands = open()
   const emit = (event: Record<string, unknown>) => commands.observe({ sessionId: worker, ...event } as unknown as SessionEvent)
@@ -216,6 +216,18 @@ describe("long messages and answers between chats", () => {
     h.end(turnId)
     h.userTurn("The story has them now.", "add more characters to the story")
     expect(h.answers()).toHaveLength(1)
+  })
+
+  test("what a long message asks at its end is its topic too, also after a restart", async () => {
+    const h = boot()
+    const turnId = h.start((await h.ask(`${"log line ".repeat(600)}\nRun the invoices migration`)).notice.queueId)
+    h.say(turnId, "Which branch?")
+    h.end(turnId)
+    h.restart()
+    h.userTurn("Your lunch is booked.", "book a table for lunch")
+    expect(h.answers()).toHaveLength(1)
+    h.userTurn("Done on the release branch.", "the invoices migration goes on the release branch")
+    expect(h.answers()).toHaveLength(2)
   })
 
   test("an answer up to the limit comes back whole; a longer one says how much of its start is missing", async () => {
