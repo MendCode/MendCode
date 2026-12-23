@@ -140,7 +140,7 @@ export function createPeers(input: {
   const byQueue = new Map<QueueId, Delivery>()
   const byTurn = new Map<TurnId, Delivery>()
   const sent = new Map<SessionId, number[]>()
-  /** The unread answer each sender was last told about, by sender and target: it is told once, then its message goes through. */
+  /** The unread answer each sender was last told about, or read by itself, by sender and target: it is told once, then its message goes through. */
   const told = new Map<string, QueueId>()
   // Recent turns of every session, so a message whose turn started (or even ended) before `notify` returned still
   // gets its answer: which queue entry started each turn, its last answer text and how it ended.
@@ -150,6 +150,11 @@ export function createPeers(input: {
 
   const trim = <K, V>(map: Map<K, V>) => {
     while (map.size > RECENT_TURNS) map.delete(map.keys().next().value!)
+  }
+
+  function toldOf(from: SessionId, to: string, unread: QueueId) {
+    told.set(`${from}>${to}`, unread)
+    trim(told)
   }
 
   function attach(delivery: Delivery, turnId: TurnId) {
@@ -328,6 +333,10 @@ export function createPeers(input: {
           const source = input.info(from)
           return destination !== undefined && source !== undefined && destination.directory !== source.directory ? destination.directory : undefined
         },
+        answerRead: (requested) => {
+          const target = expand(requested), unread = input.unread?.(from, target)
+          if (unread) toldOf(from, target, unread)
+        },
         refusal: (requested) => {
           const target = expand(requested)
           const device = deviceSession(target)
@@ -385,8 +394,7 @@ export function createPeers(input: {
     if (long) return long
     const unread = input.unread?.(from, to)
     if (!unread || told.get(`${from}>${to}`) === unread) return undefined
-    told.set(`${from}>${to}`, unread)
-    trim(told)
+    toldOf(from, to, unread)
     return "that session already answered an earlier message of yours: the answer waits in your queue, and you read it when this turn ends. Nothing was sent. Do not ask for it again; if this message says something else, send it once more and it goes through"
   }
 

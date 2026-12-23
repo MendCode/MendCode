@@ -71,7 +71,13 @@ export function quickReplyPrompt(input: { events: readonly Event[]; messages: re
     if (event.type === "item.started" && typeof event.meta?.agentParent === "string") thread.add(event.itemId)
     return !("itemId" in event) || !thread.has(event.itemId as string)
   })
-  const facts = foldThread(own)
+  /** What the agent read of a message whose record shows something else: a part marked `ignored` is only shown and must reach no model. */
+  const read = (itemId: string, shown: string) => {
+    const opening = input.events[start]
+    const sent = input.events.findLast((event): event is Added => event.type === "queue.added" && (event.messageId === itemId || opening?.type === "turn.started" && event.queueId === opening.queueId))?.text ?? ""
+    return sent.includes(shown) ? shown : sent
+  }
+  const facts = foldThread(own.map((event) => event.type === "item.completed" && event.authorityText !== undefined ? { ...event, text: read(event.itemId, event.text ?? "") } : event))
   const began = start >= 0 ? input.events[start]!.at : facts.startedAt
   const running = new Map<string, { title: string; at: number }>()
   for (const event of own) {
