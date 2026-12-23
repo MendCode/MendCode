@@ -45,6 +45,10 @@ export function createEvents(ctx: AppContext, actions: {
   voiceLive(update: { level?: number; text?: string }): void
   /** The open file may have changed on disk (a tool finished, a turn ended): the viewer asks the daemon whether it did. */
   noteFileMaybeChanged(): void
+  /** The daemon's answer to whether this chat has a Blueprint draft open. */
+  draftOpen(): Promise<boolean>
+  /** A `blueprint` call ended: the panel reads the document again (ui/app/blueprint-slot.ts). */
+  noteBlueprint(event: import("@mendcode/protocol").SessionEvent): void
   noteMessageRevision(event: import("@mendcode/protocol").MessageRevision): void
   noteAudio(event: Parameters<AppContext["state"]["transcript"]["apply"]>[0]): void
   peerCommandsChanged: (source: import("@mendcode/protocol").SessionId, target: import("@mendcode/protocol").SessionId) => void
@@ -103,7 +107,8 @@ export function createEvents(ctx: AppContext, actions: {
     if ((from === "plan") === (to === "plan")) return
     if (to === "plan") state.modeBeforePlan = { sessionId: state.sessionId, mode: from }
     const notice = () => planModeNotice({ from, to, report: state.modelReport, planModel: planModelId(state.modelReport, state.effectiveModel?.model), buildModel: state.effectiveModel?.model, agent: state.agentReport?.current })
-    void actions.loadEffectiveModel().then(() => { say(notice()!, "info"); requestFrame() })
+    // A Blueprint draft put the chat there: its panel says so, and there is no plan to review.
+    void Promise.all([to === "plan" ? actions.draftOpen() : false, actions.loadEffectiveModel()]).then(([draft]) => { if (!draft && (to !== "plan" || state.transcript.permissionMode === "plan")) say(notice()!, "info"); requestFrame() })
   }
 
   function onEvent(event: Parameters<typeof state.transcript.apply>[0]) {
@@ -162,6 +167,7 @@ export function createEvents(ctx: AppContext, actions: {
     // Approvals draw a diff: load its module when a turn starts so it is ready by the first request.
     if (event.type === "turn.started" || event.type === "server.request") void loadPage("approval").then(() => requestFrame())
     if (event.type === "server.request" && event.planReview) void loadPage("plan-review").then(() => requestFrame())
+    actions.noteBlueprint(event)
     ringTurnBell(event)
     if (state.fileViewer && (event.type === "item.completed" || event.type === "turn.completed")) actions.noteFileMaybeChanged()
     if (event.type === "queue.changed" || event.type === "foreground.state") actions.noteQueue()

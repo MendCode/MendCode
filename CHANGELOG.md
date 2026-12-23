@@ -23,6 +23,9 @@ Long messages are sent instead of refused, and an attached file no longer takes 
 
 - The session API names the field that is too long and its limit, instead of a general error.
 - A chat is no longer named with JSON, a sentence or the model's own notes.
+### New
+
+- Think an idea through in any chat before it is built. Say "I want to think through an idea" and a Blueprint opens at the right with what is decided, what is left and what was dropped. Nothing is built until you press Make a plan or Build. `/blueprints` lists the project's ([Blueprints](docs/blueprints.md)).
 
 ## v0.0.23 - 2026-12-22
 

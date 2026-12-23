@@ -47,6 +47,8 @@ type Connection = {
   agent: string
   /** `environmentKey` of the credentials the process started with. */
   envKey: string
+  /** Started for a chat that only thinks an idea through: an agent reads its tools once, when its session opens. */
+  strict?: boolean
   transport: AcpTransport
   rpc: RpcPeer
   /** Resolves with the agent's session id once `session/new` or `session/load` answered. */
@@ -384,7 +386,15 @@ export function createAcpEngine(options: AcpEngineOptions): EnginePort & { stop(
       close(connection)
       connection = undefined
     }
-    connection ??= open(input.sessionId, agent, config)
+    // A Blueprint draft opened or ended: its tool is listed (or gone) only in a session opened again, which an agent that cannot load one would lose.
+    if (connection && connection.capabilities.loadSession && (connection.strict === true) !== (input.strictReadOnly === true)) {
+      close(connection)
+      connection = undefined
+    }
+    if (!connection) {
+      connection = open(input.sessionId, agent, config)
+      if (input.strictReadOnly === true) connection.strict = true
+    }
     connection.prepared = false
     connection.idle?.cancel()
     // A bridge must not leave a bearer-bearing process waiting for initialization after cancellation.

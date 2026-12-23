@@ -236,6 +236,16 @@ export function subagentToolAnswer(input: unknown) {
   return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `${String(hook.tool_name)} is for the main agent only; a sub-agent does its task with its other tools and reports back.` } }
 }
 
+/** The id of the `PreToolUse` hook of a chat that only thinks (`strictReadOnly`): it sees every call, also the ones an allow rule lets through unasked. */
+const STRICT_READ_HOOK = "mendcode-strict-read"
+
+/** Why a call is refused while a chat only thinks an idea through; nothing for reading, asking the user and MendCode's own tools, which check themselves. */
+export function strictReadRefusal(input: unknown, ownTools?: string): string | undefined {
+  const name = String((input as { tool_name?: unknown } | undefined)?.tool_name ?? "")
+  if (name === "AskUserQuestion" || name === "ToolSearch" || (ownTools && name.startsWith(ownTools)) || claudeToolPermission(name) === "read") return undefined
+  return "Nothing is built while the idea is being thought through: only read tools run. Go on from what you can read."
+}
+
 /** What a `PostToolUse` call wrote and printed, from Claude Code's hook input. */
 export function oneTreeCall(input: unknown): { written: string[]; output: string; cwd?: string; agent?: string } {
   const hook = (input ?? {}) as { tool_name?: unknown; tool_input?: Record<string, unknown>; tool_response?: unknown; cwd?: unknown; agent_id?: unknown }
@@ -258,6 +268,8 @@ type Connection = {
   turn?: ActiveTurn
   /** The turn changed Claude Code's MCP servers: the process ends with the turn (or once its background tasks end), and the next one starts with them. */
   reload?: boolean
+  /** The process asks MendCode before every tool call (`strictReadOnly`), so no allow rule of the user's own settings lets one through. */
+  strict?: boolean
   idle?: TimerHandle
   closed: boolean
   /** Background tasks Claude Code reports running (`background_tasks_changed`): while any runs, the process is kept. */
@@ -690,6 +702,12 @@ export function createClaudeEngine(options: {
       if (!connection.closed) write(connection, controlResponse(String(message.request_id), subagentToolAnswer(message.request?.input)))
       return
     }
+    // The shell and edit hook answers for it too: a process kept for its background agents was started without the other one.
+    if (message.request?.callback_id === STRICT_READ_HOOK || (message.request?.callback_id === OVERLAP_HOOK && connection.turn?.input.strictReadOnly === true)) {
+      const input = connection.turn?.input
+      const refuse = input?.strictReadOnly === true && input.permissionMode() === "plan" ? strictReadRefusal(message.request?.input, options.ownTools) : undefined
+      if (!connection.closed && (refuse || message.request?.callback_id === STRICT_READ_HOOK)) return write(connection, controlResponse(String(message.request_id), refuse ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: refuse } } : {}))
+    }
     if (message.request?.callback_id === OVERLAP_HOOK) {
       let refuse: string | undefined
       try {
@@ -745,8 +763,10 @@ export function createClaudeEngine(options: {
       // A MendCode notice about the session's own work (`authority.synthetic`) is English whatever the user writes: it keeps the user's language.
       const prompt = submittedPrompt(message.request?.input)
       const input = connection.turn?.input
-      const notice = input?.authority?.synthetic === true && input.text.length > 0 && prompt.includes(input.text.slice(0, 200))
-      const line = await Promise.resolve(options.replyLanguage?.(connection.sessionId, notice ? "" : prompt)).catch(() => undefined)
+      // The turn's own message is judged by the user's words alone: an agent's instructions travel in front of it, in English.
+      const own = input !== undefined && input.text.length > 0 && prompt.includes(input.text.slice(0, 200))
+      const words = !own ? prompt : input.authority?.synthetic === true ? "" : input.authority?.text ?? prompt
+      const line = await Promise.resolve(options.replyLanguage?.(connection.sessionId, words)).catch(() => undefined)
       if (line) await keepLanguage(connection.sessionId, line)
       if (!connection.closed) write(connection, controlResponse(String(message.request_id), line ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: line } } : {}))
       return
@@ -1154,7 +1174,7 @@ export function createClaudeEngine(options: {
     }
   }
 
-  function open(sessionId: SessionId, model: ClaudeModelChoice, permission: PermissionMode, withThinkingDisplay: boolean, ahead?: { args: string[]; env: Record<string, string> }, context?: number): Connection {
+  function open(sessionId: SessionId, model: ClaudeModelChoice, permission: PermissionMode, withThinkingDisplay: boolean, ahead?: { args: string[]; env: Record<string, string> }, context?: number, strict = false): Connection {
     const cwd = options.cwdFor(sessionId)
     const environment = options.environment?.(sessionId)
     // Fast mode and a session's run limits may each bring `--settings`: one merged value, so neither depends on how a repeated option is read.
@@ -1166,7 +1186,7 @@ export function createClaudeEngine(options: {
     const transport = options.transportFactory?.({ args, cwd, ...env }) ?? spawnClaude({ bin: options.bin ?? "claude", args, cwd, ...env })
     // A new conversation's running total starts at zero; a resumed one's starts from what the session spent before, unknown until its first result.
     const spendMark: ClaudeSpendMark = options.bindings?.get(sessionId) ? {} : { spend: {} }
-    const connection: Connection = { sessionId, transport, model, permission: claudePermissionMode(permission), pending: new Map(), ready: Promise.resolve(), closed: false, background: 0, tasks: new Set(), agentTurns: [], agentTasks: new Set(), envKey: environmentKey(environment), envNames: Object.keys(environment?.values ?? {}), ...(refresh ? { envDelta: refresh.delta } : {}), compactAt: compact?.point ?? compactWindow(extra), ...(compact ? { compactWindow: compact.window } : {}), plan: createClaudePlan(), spendMark, records: 0 }
+    const connection: Connection = { sessionId, transport, model, permission: claudePermissionMode(permission), pending: new Map(), ready: Promise.resolve(), closed: false, background: 0, tasks: new Set(), agentTurns: [], agentTasks: new Set(), envKey: environmentKey(environment), envNames: Object.keys(environment?.values ?? {}), ...(refresh ? { envDelta: refresh.delta } : {}), compactAt: compact?.point ?? compactWindow(extra), ...(compact ? { compactWindow: compact.window } : {}), plan: createClaudePlan(), spendMark, records: 0, ...(strict ? { strict } : {}) }
     connections.set(sessionId, connection)
     if (options.onProcess && transport.pid) {
       const ended = options.onProcess(sessionId, transport.pid)
@@ -1205,7 +1225,7 @@ export function createClaudeEngine(options: {
       connection.turn?.finish({ status: "error", code: "claude_exited", message: `[CLAUDE]: claude exited during the turn${tail ? `: ${tail.slice(-1_000)}` : ""}` })
       close(connection, `process exited${tail ? `: ${tail.slice(-200)}` : ""}`)
     }
-    const hooks = { ...(options.subagentContext ? { SubagentStart: [{ hookCallbackIds: [SUBAGENT_HOOK] }] } : {}), PreToolUse: [{ matcher: MAIN_AGENT_TOOLS, hookCallbackIds: [SUBAGENT_TOOLS_HOOK] }, ...(options.overlap ? [{ matcher: ONE_TREE_TOOLS, hookCallbackIds: [OVERLAP_HOOK] }] : [])], ...(options.oneTree || options.overlap || options.searchHint ? { PostToolUse: [...(options.oneTree || options.overlap ? [{ matcher: ONE_TREE_TOOLS, hookCallbackIds: [ONE_TREE_HOOK] }] : []), ...(options.searchHint ? [{ matcher: GRAPH_SEARCH_TOOLS, hookCallbackIds: [GRAPH_SEARCH_HOOK] }] : [])] } : {}), ...(options.replyLanguage ? { UserPromptSubmit: [{ hookCallbackIds: [REPLY_LANGUAGE_HOOK] }] } : {}) }
+    const hooks = { ...(options.subagentContext ? { SubagentStart: [{ hookCallbackIds: [SUBAGENT_HOOK] }] } : {}), PreToolUse: [{ matcher: MAIN_AGENT_TOOLS, hookCallbackIds: [SUBAGENT_TOOLS_HOOK] }, ...(strict ? [{ matcher: ".*", hookCallbackIds: [STRICT_READ_HOOK] }] : []), ...(options.overlap ? [{ matcher: ONE_TREE_TOOLS, hookCallbackIds: [OVERLAP_HOOK] }] : [])], ...(options.oneTree || options.overlap || options.searchHint ? { PostToolUse: [...(options.oneTree || options.overlap ? [{ matcher: ONE_TREE_TOOLS, hookCallbackIds: [ONE_TREE_HOOK] }] : []), ...(options.searchHint ? [{ matcher: GRAPH_SEARCH_TOOLS, hookCallbackIds: [GRAPH_SEARCH_HOOK] }] : [])] } : {}), ...(options.replyLanguage ? { UserPromptSubmit: [{ hookCallbackIds: [REPLY_LANGUAGE_HOOK] }] } : {}) }
     connection.ready = control(connection, { subtype: "initialize", hooks }).then(() => undefined)
     return connection
   }
@@ -1243,8 +1263,11 @@ export function createClaudeEngine(options: {
     // Once `/compact` failed Claude Code manages the context: a process still running with the wider window starts again with its own.
     const widened = !packing && modes.get(input.sessionId)?.blocked === true && connection?.compactWindow !== undefined && !connection.unsolicited && connection.background === 0
       && connection.compactWindow > (policyFor(input.sessionId, model)?.window ?? Infinity)
-    if (connection && ((bridged && !sameModel(connection.model, model)) || (connection.background === 0 && (!sameModel(connection.model, model) || (connection.reload && connection.unsolicited === undefined) || connection.envKey !== environmentKey(options.environment?.(input.sessionId)) || pointChanged || crowded || widened)))) {
-      close(connection, !sameModel(connection.model, model) ? `model, effort or fast changed (${connection.model.model ?? "default"}/${connection.model.effort ?? "default"}${connection.model.fast ? "/fast" : ""} → ${model.model ?? "default"}/${model.effort ?? "default"}${model.fast ? "/fast" : ""})` : connection.reload ? "MCP servers changed" : pointChanged ? "compaction point changed" : crowded ? "room to answer before compacting" : widened ? "compacts at its own point again" : "credentials changed")
+    // A chat that starts or stops thinking an idea through (its checks and its tools are set when Claude Code starts).
+    const strict = packing ? connection?.strict === true : input.strictReadOnly === true
+    const strictChanged = connection !== undefined && !connection.unsolicited && (connection.strict === true) !== strict
+    if (connection && ((bridged && !sameModel(connection.model, model)) || (connection.background === 0 && (!sameModel(connection.model, model) || (connection.reload && connection.unsolicited === undefined) || connection.envKey !== environmentKey(options.environment?.(input.sessionId)) || pointChanged || crowded || widened || strictChanged)))) {
+      close(connection, !sameModel(connection.model, model) ? `model, effort or fast changed (${connection.model.model ?? "default"}/${connection.model.effort ?? "default"}${connection.model.fast ? "/fast" : ""} → ${model.model ?? "default"}/${model.effort ?? "default"}${model.fast ? "/fast" : ""})` : connection.reload ? "MCP servers changed" : pointChanged ? "compaction point changed" : crowded ? "room to answer before compacting" : widened ? "compacts at its own point again" : strictChanged ? "a Blueprint draft opened or ended" : "credentials changed")
       connection = undefined
     }
     let ahead: { args: string[]; env: Record<string, string> } | undefined
@@ -1253,7 +1276,7 @@ export function createClaudeEngine(options: {
       // Another turn of the session may have started one while the module was written.
       connection = connections.get(input.sessionId)
     }
-    connection ??= open(input.sessionId, model, mode, thinkingDisplay, ahead, context)
+    connection ??= open(input.sessionId, model, mode, thinkingDisplay, ahead, context, strict)
     connection.idle?.cancel()
     try {
       await connection.ready
@@ -1262,7 +1285,7 @@ export function createClaudeEngine(options: {
       // A `claude` that does not know `--thinking-display` exits at start: it is started once more without the flag, and stays without it.
       if (!thinkingDisplay || thinkingDisplayAccepted || !/process exited/.test(error instanceof Error ? error.message : "")) throw error
       close(connection, "restarted without --thinking-display")
-      connection = open(input.sessionId, model, mode, false, ahead, context)
+      connection = open(input.sessionId, model, mode, false, ahead, context, strict)
       await connection.ready
       thinkingDisplay = false
     }

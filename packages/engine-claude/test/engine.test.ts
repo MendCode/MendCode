@@ -205,6 +205,10 @@ test("the reply language holds beyond the user's own messages: a standing rule i
   expect(compactText).toContain("/compact Write the summary in the user's language. Reply in Spanish.")
   // The user's words are judged; the notice and the /compact line are not taken for the user's language.
   expect(asked).toEqual(["arregla el test que falla", "", "", ""])
+  // An agent's English instructions in front of the message are not the user's words either.
+  const agent = turnInput({ sessionId: first.input.sessionId, text: "You review the code and report what is wrong with it.\n\nrevisa el pago" })
+  await h.engine.runTurn({ ...agent.input, authority: { sourceId: "item-agent", text: "revisa el pago" } })
+  expect(asked.at(-1)).toBe("revisa el pago")
   h.engine.stop()
 })
 
@@ -249,6 +253,27 @@ test("overlap notes: a Bash or edit call starts on PreToolUse and ends on PostTo
   const answers = fake.written.filter((message) => message.type === "control_response")
   expect(answers).toContainEqual({ type: "control_response", response: { subtype: "success", request_id: "pre-2", response: { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "[overlap] Not applied: a.ts is being edited" } } } })
   expect(answers).toContainEqual({ type: "control_response", response: { subtype: "success", request_id: "post-1", response: { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "[overlap] a.ts changed meanwhile" } } } })
+  h.engine.stop()
+})
+
+test("a chat that only thinks an idea through: every call is checked, also one an allow rule lets through unasked, and it starts and ends with a process of its own", async () => {
+  const hook = (id: string, callback: string, tool_name: string) => ({ type: "control_request", request_id: id, request: { subtype: "hook_callback", callback_id: callback, input: { hook_event_name: "PreToolUse", cwd: "/repo", tool_use_id: id, tool_name, tool_input: { command: "touch a", file_path: "/repo/a.ts" } } } })
+  const thinking = fakeClaude({ onUser(api) {
+    for (const name of ["Read", "Bash", "Edit", "mcp__github__create_issue", "Agent", "ToolSearch", "AskUserQuestion", "mcp__mendcode__blueprint"]) api.push(hook(name, "mendcode-strict-read", name))
+    api.push(hook("overlap", "mendcode-overlap", "Edit"))
+    setTimeout(() => api.push(result()), 8)
+  } })
+  const before = fakeClaude({ onUser(api) { api.push(result()) } }), after = fakeClaude({ onUser(api) { api.push(result()) } })
+  const h = engineWith([before, thinking, after], { ownTools: "mcp__mendcode__", overlap: { begin: async () => undefined } } as never)
+  const sessionId = ids("session")
+  await h.engine.runTurn(turnInput({ sessionId }).input)
+  await h.engine.runTurn({ ...turnInput({ sessionId, mode: () => "plan" }).input, readOnlyRun: true, strictReadOnly: true })
+  await h.engine.runTurn(turnInput({ sessionId }).input)
+  expect(h.spawned).toHaveLength(3)
+  expect(thinking.written[0].request.hooks.PreToolUse).toContainEqual({ matcher: ".*", hookCallbackIds: ["mendcode-strict-read"] })
+  for (const fake of [before, after]) expect(JSON.stringify(fake.written[0])).not.toContain("mendcode-strict-read")
+  const denied = thinking.written.filter((message) => message.type === "control_response" && message.response.response?.hookSpecificOutput?.permissionDecision === "deny").map((message) => message.response.request_id)
+  expect(denied).toEqual(["Bash", "Edit", "mcp__github__create_issue", "Agent", "overlap"])
   h.engine.stop()
 })
 

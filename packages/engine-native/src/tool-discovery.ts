@@ -26,6 +26,8 @@ const PRIMARY_TOOLS = new Set([
   "bot_note", "bot_skill", "bot_schedule",
   // The Today chat's own tool: offered to a Today chat only.
   "today",
+  // The tool of a chat with a Blueprint draft open, and of no other.
+  "blueprint",
 ])
 
 export const isPrimaryTool = (name: string) => PRIMARY_TOOLS.has(name)
@@ -38,7 +40,7 @@ export const isPrimaryTool = (name: string) => PRIMARY_TOOLS.has(name)
 const LEAN_CORE = new Set([
   "shell", "read", "glob", "grep", "edit", "write", "apply_patch", "shell_output", "shell_kill", "task", "task_status", "skill", "webfetch", "question",
   "plan_submit", "plan_review", "plan_exit", "code", "snip", "customize_ui", ...GRAPH_CORE, TOOL_SEARCH_NAME,
-  "bot_note", "bot_skill", "bot_schedule", "today",
+  "bot_note", "bot_skill", "bot_schedule", "today", "blueprint",
 ])
 
 /** File search by name and by content (feature `find_tools`, every tier): without them minimalist's first request fell under the provider's cacheable minimum. */

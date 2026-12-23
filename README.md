@@ -572,6 +572,7 @@ Generated from [tier-data.ts](packages/protocol/src/tier-data.ts), including eve
 | [Emoji shortcodes in the prompt](docs/emoji.md) (`emoji_shortcodes`) | — | Included | Included | /tier emoji_shortcodes on\|off · emojiShortcodes |
 | [Custom emoji and packs](docs/emoji.md) (`custom_emoji`) | — | — | Included | /tier custom_emoji on\|off · mendcode emoji |
 | [Answers while it works](docs/sessions.md) (`quick_replies`) | — | Included | Included | /tier quick_replies on\|off |
+| [Blueprints: think an idea through](docs/blueprints.md) (`blueprints`) | — | Included | Included | /tier blueprints off · /blueprints |
 <!-- tiers:end -->
 
 ## Engines

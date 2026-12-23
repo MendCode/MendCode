@@ -94,6 +94,7 @@ export const FIELDS: Readonly<Record<string, SlashField>> = {
   "context-window": { label: "tokens", hint: "200000, or reset; --always keeps it" },
   remember: { label: "memory", hint: "the fact to keep; --user for every project", prose: true },
   memory: { label: "action", hint: "undo takes back the last change" },
+  blueprints: { label: "action", hint: "nothing lists them" },
   backlog: { label: "action", hint: "list, add or change an item" },
   open: { label: "file", hint: "path, or path:line" },
   attach: { label: "file", hint: "path of the file to attach" },

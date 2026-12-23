@@ -589,6 +589,8 @@ export function createNativeEngine(options: {
   bot?(sessionId: SessionId): import("@mendcode/tools").BotPort | undefined
   /** The Today chat's tool (`today`): the port of a Today session, undefined for any other session. */
   today?(sessionId: SessionId): import("@mendcode/tools").TodayPort | undefined
+  /** The `blueprint` tool of a chat with a Blueprint draft open (docs/blueprints.md); undefined for any other session. */
+  blueprint?(sessionId: SessionId): import("@mendcode/tools").BlueprintPort | undefined
   /** The session's git worktree (the `worktree` tool, offered to the main agent while `experimental.worktree_tool` is on); without it the tool reports it is unavailable. */
   worktrees?(sessionId: SessionId): WorktreePort
   /** The session's pull request watches (the `pr_watch` tool, offered to the main agent while `experimental.pr_watch` is on); without it the tool does not exist. */
@@ -856,19 +858,21 @@ export function createNativeEngine(options: {
     return bot ? { bot } : {}
   }
   /** The port a `today` tool call gets (a Today chat only); nothing for any other tool. */
-  const todayFor = (sessionId: SessionId, tool: string): { today?: import("@mendcode/tools").TodayPort } => {
+  const todayFor = (sessionId: SessionId, tool: string): { today?: import("@mendcode/tools").TodayPort; blueprint?: import("@mendcode/tools").BlueprintPort } => {
     const today = tool === "today" ? options.today?.(sessionId) : undefined
-    return today ? { today } : {}
+    // The same for a `blueprint` call: only a chat with a draft open has one.
+    const blueprint = tool === "blueprint" ? options.blueprint?.(sessionId) : undefined
+    return { ...(today ? { today } : {}), ...(blueprint ? { blueprint } : {}) }
   }
   const memoryConsentTurns = new Set<string>()
   const rulesFor = (toolset: Toolset, sessionId?: SessionId) => policyRules(policy(), toolset.agent?.permissionRules, sessionId ? options.sessionRules?.(sessionId) : undefined, sessionId ? projectRulesOf(policy(), options.cwdFor(sessionId)) : undefined)
   function withPolicy(base: Toolset): Toolset {
     const rules = rulesFor(base)
     const primaryOnly = policy().experimental?.primary_tools ?? []
-    const allowed = (name: string) => (name !== ADVISOR_TOOL.name || featureOn(policy(), "advisor")) && (name !== "session_meta" || !!options.sessionMeta && featureOn(policy(), "session_meta")) && (name !== SNIP_TOOL.name || policy().experimental?.snip === true) && (name !== "worktree" || policy().experimental?.worktree_tool === true) && (name !== "pr_watch" || !!options.prWatch && policy().experimental?.pr_watch === true) && (name !== "threads" || !!options.threads && (policy().experimental?.thread_tools === true || base.agent?.botTurn === true)) && (!name.startsWith("bot_") || !!options.bot && base.agent?.botTurn === true) && (name !== "today" || !!options.today && base.agent?.todayTurn === true) && (!SESSION_RECALL_TOOL_NAMES.has(name) || !!options.recall && policy().experimental?.session_recall === true) && (!name.startsWith("tool_") || !CONTINUITY_TOOLS.some((tool) => tool.name === name) || policy().experimental?.async_tools === true) && (!name.startsWith("question_") || !CONTINUITY_TOOLS.some((tool) => tool.name === name) || policy().experimental?.async_questions === true) && !toolDisabled(name, rules) && (base.main || !primaryOnly.some((pattern) => permissionMatch(name, pattern))) && (name !== ADMIN_SHELL_TOOL || base.main)
+    const allowed = (name: string) => (name !== ADVISOR_TOOL.name || featureOn(policy(), "advisor")) && (name !== "session_meta" || !!options.sessionMeta && featureOn(policy(), "session_meta")) && (name !== SNIP_TOOL.name || policy().experimental?.snip === true) && (name !== "worktree" || policy().experimental?.worktree_tool === true) && (name !== "pr_watch" || !!options.prWatch && policy().experimental?.pr_watch === true) && (name !== "threads" || !!options.threads && (policy().experimental?.thread_tools === true || base.agent?.botTurn === true)) && (!name.startsWith("bot_") || !!options.bot && base.agent?.botTurn === true) && (name !== "today" || !!options.today && base.agent?.todayTurn === true) && (name !== "blueprint" || !!options.blueprint && base.agent?.blueprintTurn === true) && (!SESSION_RECALL_TOOL_NAMES.has(name) || !!options.recall && policy().experimental?.session_recall === true) && (!name.startsWith("tool_") || !CONTINUITY_TOOLS.some((tool) => tool.name === name) || policy().experimental?.async_tools === true) && (!name.startsWith("question_") || !CONTINUITY_TOOLS.some((tool) => tool.name === name) || policy().experimental?.async_questions === true) && !toolDisabled(name, rules) && (base.main || !primaryOnly.some((pattern) => permissionMatch(name, pattern))) && (name !== ADMIN_SHELL_TOOL || base.main)
     // A tool that declares a tier (`Tool.tier`, docs/tiers.md) is offered only when the user's tier includes it.
     const tier = policy().tier
-    const inTier = (name: string) => name === "session_meta" ? featureOn(policy(), "session_meta") : (name === "threads" || name.startsWith("bot_")) && base.agent?.botTurn === true || name === "today" && base.agent?.todayTurn === true || tier === undefined || tierIncludes(tier, base.tools.get(name)?.tier ?? "minimalist")
+    const inTier = (name: string) => name === "session_meta" ? featureOn(policy(), "session_meta") : (name === "threads" || name.startsWith("bot_")) && base.agent?.botTurn === true || name === "today" && base.agent?.todayTurn === true || name === "blueprint" && base.agent?.blueprintTurn === true || tier === undefined || tierIncludes(tier, base.tools.get(name)?.tier ?? "minimalist")
     const offered = (name: string) => allowed(name) && inTier(name) && (name !== "profiles" || !!options.packages && featureOn(policy(), "profile_tools"))
     return { ...base, tools: new Map([...base.tools].filter(([name]) => offered(name))), specs: base.specs.filter((spec) => offered(spec.name)), allowTask: base.allowTask && offered(TASK_TOOL.name) }
   }
@@ -1481,7 +1485,8 @@ export function createNativeEngine(options: {
         if (!share && !fork) {
           const agentText = agentPrompt(input.sessionId, agent)
           if (agentText) system = `${system}\n\n${agentText}`
-          if (role === "plan") system = `${system}\n\n${(input.readOnlyRun === true || options.loopRun?.reportOnly(input.sessionId)) ? REPORT_ONLY_NOTE : PLAN_MODE_NOTE}`
+          // A chat with a Blueprint draft is in plan mode only to stay read-only, and its agent text says what it is for.
+          if (role === "plan" && !agent?.blueprintTurn) system =`${system}\n\n${(input.readOnlyRun === true || options.loopRun?.reportOnly(input.sessionId)) ? REPORT_ONLY_NOTE : PLAN_MODE_NOTE}`
           const known = secrets?.list(input.sessionId) ?? []
           if (known.length) system = `${system}\n\n${secretsNote(known)}`
           if (input.turnOptions?.format && role !== "subagent" && textKind === "agent_message") system = `${system}\n\n${STRUCTURED_NOTE}`
@@ -2342,7 +2347,7 @@ export function createNativeEngine(options: {
     // The reply language rides at the end of each message the user writes: the newest text of the request, after the cached prefix.
     // A notice about the session's own work (`authority.synthetic`, English whatever the user writes) keeps the user's language.
     const main = !input.workflow && options.tasks?.isChild(input.sessionId) !== true && !options.compound?.(input.sessionId)
-    const language = main ? await Promise.resolve(options.replyLanguage?.(input.sessionId, input.authority?.synthetic ? "" : input.text)).catch(() => undefined) : undefined
+    const language = main ? await Promise.resolve(options.replyLanguage?.(input.sessionId, input.authority?.synthetic ? "" : input.authority?.text ?? input.text)).catch(() => undefined) : undefined
     const content = language ? `${masked}\n\n(${language})` : masked
     // A new user turn ends the tool loop that needed the earlier reasoning replayed; keeping it would only grow the history.
     if (newTurn) for (const message of messages) if (message.role === "assistant") delete message.reasoning

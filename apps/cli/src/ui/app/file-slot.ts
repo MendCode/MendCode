@@ -1,17 +1,18 @@
 import { rightBarCells } from "../../view/right-bar"
 import type { AppState } from "./context"
+import { blueprintShown } from "./blueprint-slot"
 
 /**
  * Where the right slot stands while a file is open (docs/file-viewer.md). Small and eager: the layout, the keys and the chrome ask it
  * every frame, so none of them loads the viewer to find out that no file is open.
  */
 
-/** The user gave the side chat a place in the right panel (a `sidechat` widget); anywhere else it is the card in the prompt's place. */
-const sidePlaced = (state: AppState): boolean => state.tuiProfile.rightSidebar && state.tuiProfile.sidebarWidgets.some((widget) => widget.type === "sidechat")
+/** The user gave the side chat a place in the right panel (a `sidechat` widget); anywhere else, and while a Blueprint has the panel, it is the card in the prompt's place. */
+const sidePlaced = (state: AppState): boolean => !blueprintShown(state) && state.tuiProfile.rightSidebar && state.tuiProfile.sidebarWidgets.some((widget) => widget.type === "sidechat")
 
 /** The right panel, the side chat or a widget of an extension has the slot (or would, if no file were open). */
 export const panelWanted = (state: AppState): boolean =>
-  !!(sidePlaced(state) && state.sideChats.get(state.sessionId)?.open || state.ext?.hasWidgets("sidebar") || state.tuiProfile.rightSidebar && state.tuiProfile.sidebarWidgets.length > 0)
+  !!(blueprintShown(state) || sidePlaced(state) && state.sideChats.get(state.sessionId)?.open || state.ext?.hasWidgets("sidebar") || state.tuiProfile.rightSidebar && state.tuiProfile.sidebarWidgets.length > 0)
 
 /** The open file is what the right slot draws now (not the panel, and not the `file` page of a narrow terminal). */
 export const fileInSlot = (state: AppState): boolean => {
