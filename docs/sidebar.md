@@ -97,7 +97,7 @@ An open project shows its first `sidebarPreviewCount` sessions (`/customize` ›
 
 An open session outside the preview replaces the last preview session of its age group (written in during the last 24 hours or not), and the list keeps its order. Where every preview session was written in during the last 24 hours, an older open one adds a row if they are eight or fewer, else it replaces the last. Sessions working or waiting out of sight count in the header (`2 active 9`) instead of adding rows.
 
-The opened folder and the project whose chat opened the current one always show, also past a fixed number of projects.
+The project that holds the current chat always shows, also past a fixed number of projects. The opened folder does too while it has chats of its own: a chat that another folder's chat opened stands under that one.
 
 - **Recent days** (`sidebarRecentDays` in Top & side) accepts 0 to 365. The default is 7, including for older profiles without this setting. Use 0 to list every age. Open, working, waiting and pinned sessions show at any age.
 - **Older chats:** a project with no recent chats keeps its place with a header and `+ N older`. The preview ends with `+ N more` or `+ N older` when only old chats are hidden.

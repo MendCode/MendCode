@@ -261,6 +261,13 @@ describe("the list the sidebar draws", () => {
     }
   })
 
+  test("with a fixed number of projects, a chat written in lately ranks the folder of the chat that opened it", () => {
+    const row = (id: string, directory: string, days: number, extra: Record<string, unknown> = {}) => ({ sessionId: id, title: `${id} chat`, directory, state: "idle", queued: 0, updatedAt: NOW - days * DAY, ...extra })
+    const list = [row("mine", "/p/open", 0), row("mother", "/work/family", 10), row("child", "/p/other", 1 / 24, { launchedBy: "mother", lastHumanAt: NOW - DAY / 24 }), row("yesterday", "/p/newer", 1, { lastHumanAt: NOW - DAY })]
+    const stops = multiStops({ ...base, sessions: list as never, current: "mine", directory: "/p/open", projects: { isProject: (path: string) => path.startsWith("/p/"), eligible: () => true, count: 2 } })
+    expect(stops.filter(isGroupId).map(groupDirectory).sort()).toEqual(["/p/open", "/work/family"])
+  })
+
   test("the icons column shows the open chat, also when a chat of another folder opened it", () => {
     const row = (id: string, directory: string, days: number, extra: Record<string, unknown> = {}) => ({ sessionId: id, title: `${id} chat`, directory, state: "idle", queued: 0, updatedAt: NOW - days * DAY, ...extra })
     for (const mother of ["/work/family", "/p/family", "/p/other"]) {

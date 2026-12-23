@@ -277,11 +277,11 @@ function reveal(list: readonly MultiSession[], shown: readonly MultiSession[], e
 }
 
 /** The folders to list: the opened one first, then the busy ones, then the most recently used up to the cap; `rest` waits behind the more-projects row. */
-function directoriesOf(input: MultiInput, busy: (session: MultiSession) => boolean, typed: (session: MultiSession) => boolean): ReturnType<typeof rankProjects> {
+function directoriesOf(input: MultiInput, { busy, typed, writtenAt }: { busy: (session: MultiSession) => boolean; typed: (session: MultiSession) => boolean; writtenAt: (session: MultiSession) => number }): ReturnType<typeof rankProjects> {
   if (input.scope === "folder") return { shown: [input.directory], rest: [], all: [input.directory], always: new Set([input.directory]) }
   // A sub-agent ranks no folder: it is never a row of one (see `projectSessions`).
   const listed = input.sessions.filter((session) => !session.parentId &&(session.sessionId === input.current || !hiddenEmpty(session, input)))
-  return rankProjects({ typed: typed as never, sessions: listed, opened: input.directory, now: input.now, count: input.projects?.count || Number.POSITIVE_INFINITY, busy: busy as never, ...(input.rankStamps ? { stamps: input.rankStamps } : {}), isProject: input.projects?.isProject ?? (() => true), ...(input.projects?.eligible ? { eligible: input.projects.eligible } : {}), ...(input.projects?.from ? { from: input.projects.from } : {}), ...(input.projects?.hidden ? { hidden: input.projects.hidden } : {}) })
+  return rankProjects({ typed: typed as never, writtenAt: writtenAt as never, sessions: listed, opened: input.directory, now: input.now, count: input.projects?.count || Number.POSITIVE_INFINITY, busy: busy as never, ...(input.rankStamps ? { stamps: input.rankStamps } : {}), isProject: input.projects?.isProject ?? (() => true), ...(input.projects?.eligible ? { eligible: input.projects.eligible } : {}), ...(input.projects?.from ? { from: input.projects.from } : {}), ...(input.projects?.hidden ? { hidden: input.projects.hidden } : {}) })
 }
 
 /** Every shown group starts open; a fold or an open by hand wins. */
@@ -692,7 +692,11 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     const keep = (directory: string) => directory !== input.directory
     return { ...ranked, shown: ranked.shown.filter(keep), rest: ranked.rest.filter(keep), all: ranked.all.filter(keep) }
   }
-  const rankedNow = () => (rankedOnce ??= input.icons ? { shown: [input.directory], rest: [] as string[], all: [input.directory], always: new Set([input.directory]) } : withChats(directoriesOf(projectInput, (session) => holds(session) || familyOf(session).some(isBusy), (session) => typedIn(session, recentWindow(input.recentDays)))))
+  const rankedNow = () => (rankedOnce ??= input.icons ? { shown: [input.directory], rest: [] as string[], all: [input.directory], always: new Set([input.directory]) } : withChats(directoriesOf(projectInput, {
+    busy: (session) => holds(session) || familyOf(session).some(isBusy),
+    typed: (session) => typedIn(session, recentWindow(input.recentDays)),
+    writtenAt: (session) => Math.max(...familyOf(session).map((member) => member.lastHumanAt ?? 0)),
+  })))
   // The button row: New chat (it opens the folder picker, the open folder first) and whatever else the profile lists.
   if (!input.icons && sections.length) {
     const words = newChatWords(input.newChatLabel)
