@@ -18,7 +18,7 @@ Ideas can be thought through in a chat before anything is built.
 
 ### Changed
 
-- The performance runs of the pull request reviewer use only the processor time your other work leaves free.
+- The performance runs of the pull request reviewer use only the processor time your other work leaves free, run one at a time, and never run on battery.
 
 ### Fixed
 
@@ -44,6 +44,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 - The session API takes text parts and files of up to 4 MB each, in requests of up to 16 MB.
 - Generated chat titles are short: 2 to 4 words that name the subject, without the folder or a verb such as "design" or "investigate".
 - An answer to another chat is one row that says who it went to; a click or ctrl+o opens it. One that still waits for something is shown whole.
+- In the list of all projects, a project you wrote in during the last seven days no longer hides by itself, even one from hours ago when the list was long; its chats stay open for three days, and the ones you wrote in today show past the preview number, up to eight ([sidebar](docs/sidebar.md)).
 
 ### Fixed
 
@@ -56,6 +57,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 - An agent that asks again for something already answered is told that the answer waits in its queue.
 - A message you type in a desktop or web app on this computer can get a quick answer while MendCode works, and moves its chat up in the lists. The app has to say that you typed it.
 - The live event stream of the HTTP server (`GET /global/event`) opens with a full token only. A token made for sync between devices is refused, because the stream carries the text of every chat.
+- A terminal that had handed its daemon over no longer shows `Database has closed` later: the check for new models and the wait for unanswered approvals stop with the daemon.
 
 ## v0.0.23-beta.1 - 2026-12-22
 

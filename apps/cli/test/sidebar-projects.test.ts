@@ -199,6 +199,82 @@ describe("the list the sidebar draws", () => {
     expect(groups).not.toContain("/p/g7")
   })
 
+  test("a project a person wrote in within the recent days never leaves the automatic list, git root or not", () => {
+    const typed = (name: string, ago: number, directory = `/p/${name}`) => ({ sessionId: name, title: `${name} chat`, directory, state: "idle", queued: 0, updatedAt: NOW - ago, lastHumanAt: NOW - ago })
+    const crowd = [...Array.from({ length: 9 }, (_, n) => typed(`near${n}`, (n + 2) * 60 * MINUTE)), ...Array.from({ length: 9 }, (_, n) => typed(`days${n}`, 5 * DAY + n * MINUTE)), typed("plain", 4 * DAY, "/work/plain"), typed("old", 9 * DAY), typed("bare", 9 * DAY, "/work/bare"), typed("two", 2 * DAY)]
+    const input = { ...base, sessions: [sessions[0]!, ...crowd] as never, height: 12, projects: { isProject: (directory: string) => directory.startsWith("/p/"), eligible: () => true, count: 0 } }
+    for (const style of ["classic", "quiet"] as const) {
+      const groups = multiStops({ ...input, style }).filter(isGroupId).map(groupDirectory)
+      for (const { directory } of crowd.slice(0, 19)) expect(groups).toContain(directory)
+      expect(groups).not.toContain("/work/bare")
+    }
+    expect(multiStops({ ...input, style: "classic" }).filter(isGroupId).map(groupDirectory)).not.toContain("/p/old")
+    // Three days open by themselves, the rest of the week by name; by hand a project still hides.
+    const quiet = renderMultiSidebar({ ...input, height: 120, style: "quiet" }).rows.map(plain).join("\n")
+    expect(quiet).toContain("near8 chat")
+    expect(quiet).toContain("two chat")
+    expect(quiet).not.toContain("days0 chat")
+    expect(multiStops({ ...input, projects: { ...input.projects, hidden: new Set(["/p/near0"]) } }).filter(isGroupId).map(groupDirectory)).not.toContain("/p/near0")
+  })
+
+  test("what a person wrote in a chat another one opened keeps the project of both", () => {
+    const row = (id: string, directory: string, days: number, extra: Record<string, unknown> = {}) => ({ sessionId: id, title: `${id} chat`, directory, state: "idle", queued: 0, updatedAt: NOW - days * DAY, ...extra })
+    const crowd = Array.from({ length: 9 }, (_, n) => row(`c${n}`, `/p/c${n}`, 3, { lastHumanAt: NOW - 3 * DAY }))
+    const family = (directory: string) => [row("mother", directory, 10, { origin: "auto" }), row("child", directory, 2, { launchedBy: "mother", origin: "agent", lastHumanAt: NOW - 2 * DAY })]
+    for (const directory of ["/p/family", "/work/family"]) for (const style of ["classic", "quiet"] as const) for (const from of ["all", "you"] as const) {
+      const input = { ...base, style, sessions: [sessions[0]!, ...crowd, ...family(directory)] as never, height: 12, projects: { isProject: (path: string) => path.startsWith("/p/"), eligible: () => true, count: 0, from } }
+      expect(multiStops(input).filter(isGroupId).map(groupDirectory)).toContain(directory)
+    }
+  })
+
+  test("an old chat outside a repository holds the family of a chat it opened and a person wrote in, whichever folder that one is in", () => {
+    const row = (id: string, directory: string, days: number, extra: Record<string, unknown> = {}) => ({ sessionId: id, title: `${id} chat`, directory, state: "idle", queued: 0, updatedAt: NOW - days * DAY, ...extra })
+    const draw = (directory: string, hidden?: ReadonlySet<string>) => {
+      const list = [sessions[0]!, row("mother", "/work/family", 10), row("middle", directory, 9, { launchedBy: "mother" }), row("child", directory, 2, { launchedBy: "middle", lastHumanAt: NOW - 2 * DAY })]
+      return multiStops({ ...base, sessions: list as never, projects: { isProject: (path: string) => path.startsWith("/p/"), eligible: () => true, count: 0, ...(hidden ? { hidden } : {}) } })
+    }
+    for (const directory of ["/p/other", "/work/family"]) {
+      const stops = draw(directory)
+      expect(stops.filter(isGroupId).map(groupDirectory)).toEqual(["/work/open", "/work/family"])
+      expect(stops).toContain("mother")
+    }
+    // A folder hidden by hand stays hidden: the chat it opened stands in its own project.
+    expect(draw("/p/other", new Set(["/work/family"])).filter(isGroupId).map(groupDirectory)).toEqual(["/work/open", "/p/other"])
+  })
+
+  test("the open chat shows with a fixed number of projects, also under a chat of another folder that opened it", () => {
+    const row = (id: string, directory: string, days: number, extra: Record<string, unknown> = {}) => ({ sessionId: id, title: `${id} chat`, directory, state: "idle", queued: 0, updatedAt: NOW - days * DAY, ...extra })
+    const list = [row("mother", "/work/family", 10), row("child", "/p/other", 2, { launchedBy: "mother", lastHumanAt: NOW - 2 * DAY }), row("busy", "/p/newer", 1, { lastHumanAt: NOW - DAY })]
+    for (const style of ["classic", "quiet"] as const) for (const mother of ["/work/family", "/p/family"]) {
+      const input = { ...base, style, sessions: list.map((session) => session.sessionId === "mother" ? { ...session, directory: mother } : session) as never, current: "child", directory: "/p/other", projects: { isProject: (path: string) => path.startsWith("/p/"), eligible: () => true, count: 1 } }
+      expect(multiStops(input)).toContain("child")
+      expect(text(input).join("\n")).toContain("child chat")
+    }
+  })
+
+  test("opening an older chat never adds a row to a preview set above a page", () => {
+    const many = Array.from({ length: 15 }, (_, n) => ({ sessionId: `m${n}`, title: `Mine ${n}.`, directory: "/p/m", state: "idle", queued: 0, updatedAt: NOW - (n + 1) * MINUTE, lastHumanAt: NOW - (n < 12 ? n + 1 : 2 * 24 * 60 + n) * MINUTE }))
+    const shown = (current: string) => text({ sessions: [sessions[0]!, ...many] as never, previewCount: 12, current }).filter((row) => row.includes("Mine"))
+    expect(shown("o1")).toHaveLength(12)
+    expect(shown("m13")).toHaveLength(12)
+    expect(shown("m13").at(-1)).toContain("Mine 13.")
+  })
+
+  test("the chats a person wrote in today show past the preview, up to a page", () => {
+    const many = Array.from({ length: 12 }, (_, n) => ({ sessionId: `m${n}`, title: `Mine ${n}.`, directory: "/p/m", state: "idle", queued: 0, updatedAt: NOW - (n + 1) * MINUTE, lastHumanAt: NOW - (n < 5 ? n + 1 : 2 * 24 * 60 + n) * MINUTE }))
+    const shown = (list: unknown) => text({ sessions: [sessions[0]!, ...list as never[]] as never, previewCount: 3 }).filter((row) => row.includes("Mine")).length
+    expect(shown(many)).toBe(5)
+    const today = many.map((session, n) => ({ ...session, lastHumanAt: NOW - (n + 1) * MINUTE }))
+    expect(shown(today)).toBe(8)
+    // Pinned chats of other days stand first and take none of the eight places.
+    const pinned = Array.from({ length: 3 }, (_, n) => ({ sessionId: `pin${n}`, title: `Pinned ${n}.`, directory: "/p/m", state: "idle", queued: 0, updatedAt: NOW - 5 * DAY, lastHumanAt: NOW - 5 * DAY, lifecycle: { pinnedAt: NOW - DAY } }))
+    expect(shown([...pinned, ...today.slice(0, 6)])).toBe(6)
+    // The open chat takes a place among them, also from the ninth on.
+    const opened = text({ sessions: [sessions[0]!, ...today] as never, previewCount: 3, current: "m9" }).filter((row) => row.includes("Mine"))
+    expect(opened).toHaveLength(8)
+    expect(opened.at(-1)).toContain("Mine 9.")
+  })
+
   test("a group the user folded stays folded; a folded group keeps its count", () => {
     const rows = text({ open: new Map([["/p/a", false]]) })
     expect(rows.join("\n")).toContain("▸ a")

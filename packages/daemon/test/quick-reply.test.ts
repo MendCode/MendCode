@@ -78,7 +78,12 @@ describe("the request", () => {
     expect(turn("fix the header", "fix the header\nSHOWN-ONLY")).not.toContain("SHOWN-ONLY")
     // A file is shown by its name, before or after the request, and instructions stand between what is shown.
     const file = `File notes [1].md:\n${"line of the file\n".repeat(100)}`
-    expect(turn(`${file}\nBe brief.\nfix the header`, "[file notes  1 .md]\nSHOWN-ONLY\nfix the header")).toContain("Your task:\n[file notes  1 .md]\nfix the header\n\n")
+    expect(turn(`${file}\nBe brief.\nfix the header`, "[file notes  1 .md]\nSHOWN-ONLY\nfix the header")).toContain("Your task:\nfix the header\n\n")
+    expect(turn(`${file}\nfix the header\n${file}`, "[file notes  1 .md]\nfix the header\n[file notes  1 .md]")).toContain("Your task:\nfix the header\n\n")
+    // Nothing of it is shown: its beginning and its end.
+    expect(turn(`${file}\nsummarize it`, "/sum")).toMatch(/Your task:\nFile notes \[1\]\.md:\n[^]*\n…\n[^]*\nsummarize it\n\n/)
+    // Its lines are all in what the agent read, in another order: still not what it was asked.
+    expect(turn("second\nfirst", "first\nsecond")).toContain("Your task:\nsecond\nfirst\n\n")
     expect(turn("Review the diff of this branch", "/review")).toContain("Your task:\nReview the diff of this branch\n\n")
     // Its record is older than the events read: named by the chat's title.
     expect(turn(undefined, "SHOWN-ONLY")).toContain("Your task:\nHomepage")
@@ -346,6 +351,33 @@ describe("in the daemon", () => {
     expect(row("after")!.program).toBe(true)
     await pause(QUICK_REPLY.waitMs + 500)
     expect(calls.length).toBe(1)
+  }, 15_000)
+
+  test("a prompt a person types that starts with a path is no command, also with instructions only the model reads", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }
+    const post = async (body: unknown, extra: Record<string, string> = {}) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) })).status
+    expect(await post({ parts: [{ type: "text", text: "/hang" }] })).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post({ system: "Be brief.", parts: [{ type: "text", text: "/tmp is full, what should I do?" }] }, { [AUTHOR_HEADER]: "person" })).toBe(204)
+    await until(() => calls.length > 0)
+    expect(calls).toHaveLength(1)
+  }, 15_000)
+
+  test("a prompt for another model or agent than the running turn's gets no quick answer from the running one", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }
+    const post = async (text: string, extra: Record<string, unknown> = {}, author: Record<string, string> = { [AUTHOR_HEADER]: "person" }) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers: { ...headers, ...author }, body: JSON.stringify({ parts: [{ type: "text", text }], ...extra }) })).status
+    expect(await post("/hang", {}, {})).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post("only for the planner", { agent: "plan" })).toBe(204)
+    await until(() => events.some((entry) => entry.type === "queue.added" && entry.text === "only for the planner" && entry.selection?.agent === "plan"))
+    await pause(QUICK_REPLY.waitMs + 500)
+    expect(calls).toEqual([])
+    // One that names what already runs is answered.
+    expect(await post("and how is it going?", { agent: "build" })).toBe(204)
+    await until(() => calls.length > 0)
+    expect(calls[0]).not.toContain("only for the planner")
   }, 15_000)
 
   test("a prompt a person records with noReply moves the chat up and calls no model", async () => {

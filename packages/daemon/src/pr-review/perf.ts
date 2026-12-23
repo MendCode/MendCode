@@ -5,6 +5,7 @@ import path from "node:path"
 import type { PrFinding } from "@mendcode/protocol"
 import type { GitRun, ReviewContext } from "./context"
 import { findingId } from "./findings"
+import { onBattery } from "../on-battery"
 
 /**
  * The cost phase of a review of the MendCode repository itself (docs/pr-review.md, "Performance of MendCode's own pull requests").
@@ -16,6 +17,7 @@ import { findingId } from "./findings"
  * It runs only when the checkout is MendCode (a root package named `mendcode` that holds `scripts/perf-attrib.ts`), the diff
  * touches code that can change what MendCode costs (not docs or tests alone), and the PR's head is in the repository itself (the
  * build and the measured binary run the head's code). `prReview.perfAttrib: false` turns it off.
+ * One measurement runs at a time on this computer, and none on battery: one that is running when the charger is unplugged stops.
  */
 
 export const PERF_TIMEOUT_MS = 20 * 60_000
@@ -23,8 +25,13 @@ export const PERF_TIMEOUT_MS = 20 * 60_000
 export const PERF_CACHE_KEEP = 2
 export const PERF_CACHE_MAX_AGE_MS = 3 * 24 * 60 * 60_000
 const OUTPUT_LIMIT = 64 * 1024
+/** How often a running measurement looks whether the charger is still plugged in. */
+const POWER_CHECK_MS = 30_000
+const ON_BATTERY: PerfOutcome = { status: "not-measured", paused: true, reason: "the computer that reviews was running on battery" }
+/** The end of the last measurement asked for: the next one starts then. */
+let last: Promise<unknown> = Promise.resolve()
 
-export type PerfRunInput = { directory: string; base: string; head: string; cacheDir: string; tmpDir: string; timeoutMs: number; /** Alternating base/head sessions per side; the script's default (5) when absent. */ rounds?: number | undefined }
+export type PerfRunInput = { directory: string; base: string; head: string; cacheDir: string; tmpDir: string; timeoutMs: number; /** Alternating base/head sessions per side; the script's default (5) when absent. */ rounds?: number | undefined; /** Aborted: stop now, with everything it started. */ signal?: AbortSignal | undefined }
 export type PerfRunResult = { code: number | null; out: string; err: string; timedOut: boolean }
 /** Runs `scripts/perf-attrib.ts` for one pair of commits; tests stand in a fake. */
 export type PerfRunner = (input: PerfRunInput) => Promise<PerfRunResult>
@@ -39,13 +46,16 @@ export type PerfOptions = {
   rounds?: number | undefined
   /** Whether `bun` can be found; tests pin it. */
   hasBun?: () => boolean
+  /** Whether the computer runs on battery; tests pin it. */
+  onBattery?: () => Promise<boolean>
+  powerCheckMs?: number
 }
 
 export type PerfOutcome =
   | { status: "measured"; rose: boolean; markdown: string; verdict: string; base: string; head: string
       /** A rise only: the second measurement of the same pair rose too. Without it the rise is possible noise and never blocks. */
       confirmed?: boolean }
-  | { status: "not-measured"; reason: string }
+  | { status: "not-measured"; reason: string; /** This computer put it off: nothing the pull request has to answer for. */ paused?: true }
 
 /** The checkout is the MendCode repository: its monorepo root and the attribution script are there. */
 export function isMendCodeCheckout(directory: string): boolean {
@@ -121,7 +131,8 @@ function touchBuilds({ cacheDir, commits, now }: { cacheDir: string; commits: re
  * The cost table of this PR, or undefined when the phase does not apply (not MendCode, nothing that can change cost, a fork).
  * A phase that applies but cannot produce a table says so (`not-measured`); this never throws.
  */
-export async function measurePerf({ directory, base, head, git, options, fork = false }: { directory: string; base: string; head: string; git: GitRun; options: PerfOptions; fork?: boolean }): Promise<PerfOutcome | undefined> {
+export async function measurePerf(input: { directory: string; base: string; head: string; git: GitRun; options: PerfOptions; fork?: boolean }): Promise<PerfOutcome | undefined> {
+  const { directory, base, head, git, options, fork = false } = input
   try {
     if (!isMendCodeCheckout(directory)) return undefined
     const changed = await pullRequestFiles({ git, directory, base, head })
@@ -129,31 +140,50 @@ export async function measurePerf({ directory, base, head, git, options, fork = 
     if (fork) return { status: "not-measured", reason: "the head is in a fork, and measuring it would build and run the fork's code on this machine" }
     const hasBun = options.hasBun ?? (() => !!Bun.which("bun"))
     if (!options.run && !hasBun()) return { status: "not-measured", reason: "bun is not installed on this machine, and perf-attrib runs on it" }
-    const now = options.now ?? Date.now
-    const cacheDir = path.join(options.dir, "cache")
-    mkdirSync(cacheDir, { recursive: true, mode: 0o700 })
-    pruneCache({ cacheDir, now: now() })
-    mkdirSync(path.join(options.dir, "tmp"), { recursive: true, mode: 0o700 })
-    const tmpDir = mkdtempSync(path.join(options.dir, "tmp", "run-"))
-    const timeoutMs = options.timeoutMs ?? PERF_TIMEOUT_MS
-    try {
-      const runner = options.run ?? perfAttribProcess
-      const started = now()
-      const result = await runner({ directory, base: changed.from, head, cacheDir, tmpDir, timeoutMs, rounds: options.rounds })
-      touchBuilds({ cacheDir, commits: [changed.from, head], now: now() })
-      pruneCache({ cacheDir, now: now() })
-      const first = perfOutcome({ result, from: changed.from, head, timeoutMs })
-      if (first.status !== "measured" || !first.rose) return first
-      // A rise blocks only when a second measurement of the same pair (the builds are cached, so only the sessions run) rises too, in the time left.
-      const left = timeoutMs - (now() - started)
-      const second = left > 0 ? perfOutcome({ result: await runner({ directory, base: changed.from, head, cacheDir, tmpDir, timeoutMs: left, rounds: options.rounds }).catch((): PerfRunResult => ({ code: null, out: "", err: "", timedOut: true })), from: changed.from, head, timeoutMs: left }) : undefined
-      if (second?.status === "measured" && second.rose && reproduces(first.verdict, second.verdict)) return { ...first, confirmed: true }
-      if (second?.status === "measured" && second.rose) return { ...first, rose: false, markdown: `${first.markdown}\n\nThe second measurement of the same pair rose in other metrics (${second.verdict}) and not in the first one's: the first was noise.` }
-      if (second?.status === "measured") return { ...first, rose: false, markdown: `${first.markdown}\n\nA second measurement of the same pair did not reproduce the rise (${second.verdict}): the first was noise.` }
-      return { ...first, confirmed: false }
-    } finally { rmSync(tmpDir, { recursive: true, force: true }) }
+    const battery = options.onBattery ?? (options.run ? async () => false : onBattery)
+    if (await battery()) return ON_BATTERY
+    const turn = last.then(() => measureNow({ directory, from: changed.from, head, options, battery }))
+    last = turn.catch(() => undefined)
+    return await turn
   } catch (error) {
     return { status: "not-measured", reason: `perf-attrib could not run: ${(error instanceof Error ? error.message : String(error)).slice(0, 200)}` }
+  }
+}
+
+/** The measurement itself, once no other one runs. */
+async function measureNow({ directory, from, head, options, battery }: { directory: string; from: string; head: string; options: PerfOptions; battery: () => Promise<boolean> }): Promise<PerfOutcome> {
+  // It may have waited for another one.
+  if (await battery()) return ON_BATTERY
+  const unplugged = new AbortController()
+  const { signal } = unplugged
+  const now = options.now ?? Date.now
+  const cacheDir = path.join(options.dir, "cache")
+  mkdirSync(cacheDir, { recursive: true, mode: 0o700 })
+  pruneCache({ cacheDir, now: now() })
+  mkdirSync(path.join(options.dir, "tmp"), { recursive: true, mode: 0o700 })
+  const tmpDir = mkdtempSync(path.join(options.dir, "tmp", "run-"))
+  const timeoutMs = options.timeoutMs ?? PERF_TIMEOUT_MS
+  const watch = setInterval(() => void battery().then((yes) => { if (yes) unplugged.abort() }, () => undefined), options.powerCheckMs ?? POWER_CHECK_MS)
+  try {
+    const runner = options.run ?? perfAttribProcess
+    const started = now()
+    const result = await runner({ directory, base: from, head, cacheDir, tmpDir, timeoutMs, rounds: options.rounds, signal })
+    if (signal.aborted) return ON_BATTERY
+    touchBuilds({ cacheDir, commits: [from, head], now: now() })
+    pruneCache({ cacheDir, now: now() })
+    const first = perfOutcome({ result, from, head, timeoutMs })
+    if (first.status !== "measured" || !first.rose) return first
+    // A rise blocks only when a second measurement of the same pair (the builds are cached, so only the sessions run) rises too, in the time left.
+    const left = timeoutMs - (now() - started)
+    const second = left > 0 ? perfOutcome({ result: await runner({ directory, base: from, head, cacheDir, tmpDir, timeoutMs: left, rounds: options.rounds, signal }).catch((): PerfRunResult => ({ code: null, out: "", err: "", timedOut: true })), from, head, timeoutMs: left }) : undefined
+    if (signal.aborted) return ON_BATTERY
+    if (second?.status === "measured" && second.rose && reproduces(first.verdict, second.verdict)) return { ...first, confirmed: true }
+    if (second?.status === "measured" && second.rose) return { ...first, rose: false, markdown: `${first.markdown}\n\nThe second measurement of the same pair rose in other metrics (${second.verdict}) and not in the first one's: the first was noise.` }
+    if (second?.status === "measured") return { ...first, rose: false, markdown: `${first.markdown}\n\nA second measurement of the same pair did not reproduce the rise (${second.verdict}): the first was noise.` }
+    return { ...first, confirmed: false }
+  } finally {
+    clearInterval(watch)
+    rmSync(tmpDir, { recursive: true, force: true })
   }
 }
 
@@ -162,7 +192,7 @@ export async function measurePerf({ directory, base, head, git, options, fork = 
  * group of its own (a timeout kills the daemon and terminal processes the script started too), with a scratch directory under
  * the reviewer's data and an environment of its own: no tokens, no API keys.
  */
-export const perfAttribProcess: PerfRunner = async ({ directory, base, head, cacheDir, tmpDir, timeoutMs, rounds }) => {
+export const perfAttribProcess: PerfRunner = async ({ directory, base, head, cacheDir, tmpDir, timeoutMs, rounds, signal }) => {
   const env: Record<string, string> = { PATH: process.env.PATH ?? "/usr/bin:/bin", TMPDIR: tmpDir, CI: "1" }
   for (const name of ["HOME", "BUN_INSTALL", "LANG"]) if (process.env[name]) env[name] = process.env[name]!
   // A review checkout has no dependencies installed, and the script imports the workspace packages: without them it stops at its
@@ -173,15 +203,16 @@ export const perfAttribProcess: PerfRunner = async ({ directory, base, head, cac
   const started = Date.now()
   try {
     if (installed) {
-      const install = await runBun({ argv: ["install", "--frozen-lockfile"], directory, env, timeoutMs })
+      const install = await runBun({ argv: ["install", "--frozen-lockfile"], directory, env, timeoutMs, signal })
       if (install.timedOut || install.code !== 0) return { ...install, out: "", err: `dependencies could not be installed (bun install --frozen-lockfile, exit ${install.code ?? "none"}): ${firstLine(install.err) ?? ""}` }
     }
-    return await runBun({ argv: ["scripts/perf-attrib.ts", "--base", base, "--cand", head, "--markdown", "--cache", cacheDir, ...(rounds ? ["--rounds", String(rounds)] : [])], directory, env, timeoutMs: Math.max(1_000, timeoutMs - (Date.now() - started)) })
+    return await runBun({ argv: ["scripts/perf-attrib.ts", "--base", base, "--cand", head, "--markdown", "--cache", cacheDir, ...(rounds ? ["--rounds", String(rounds)] : [])], directory, env, timeoutMs: Math.max(1_000, timeoutMs - (Date.now() - started)), signal })
   } finally { if (installed) rmSync(modules, { recursive: true, force: true }) }
 }
 
-/** One `bun` process in a group of its own, killed with everything it started when the time runs out. */
-const runBun = ({ argv, directory, env, timeoutMs }: { argv: string[]; directory: string; env: Record<string, string>; timeoutMs: number }) => new Promise<PerfRunResult>((resolve) => {
+/** One `bun` process in a group of its own, killed with everything it started when the time runs out or the charger is unplugged. */
+const runBun = ({ argv, directory, env, timeoutMs, signal }: { argv: string[]; directory: string; env: Record<string, string>; timeoutMs: number; signal?: AbortSignal | undefined }) => new Promise<PerfRunResult>((resolve) => {
+  if (signal?.aborted) return resolve({ code: null, out: "", err: "stopped", timedOut: false })
   const child = spawn("bun", argv, { cwd: directory, env, detached: true, stdio: ["ignore", "pipe", "pipe"] })
   // A measurement nobody waits for: it uses the cores the user's own work leaves free. Both sides run at the same priority.
   try { if (child.pid) setPriority(child.pid, 10) } catch { /* it ended already */ }
@@ -190,10 +221,12 @@ const runBun = ({ argv, directory, env, timeoutMs }: { argv: string[]; directory
   let timedOut = false
   const stop = () => { try { if (child.pid) process.kill(-child.pid, "SIGKILL") } catch { /* already gone */ } }
   const timer = setTimeout(() => { timedOut = true; stop() }, timeoutMs)
+  signal?.addEventListener("abort", stop, { once: true })
+  const ended = () => { clearTimeout(timer); signal?.removeEventListener("abort", stop) }
   child.stdout.on("data", (chunk: Buffer) => { if (out.length < OUTPUT_LIMIT) out += chunk.toString() })
   child.stderr.on("data", (chunk: Buffer) => { err = (err + chunk.toString()).slice(-8 * 1024) })
-  child.on("error", (error) => { clearTimeout(timer); resolve({ code: null, out, err: error.message, timedOut }) })
-  child.on("close", (code) => { clearTimeout(timer); stop(); resolve({ code, out, err, timedOut }) })
+  child.on("error", (error) => { ended(); resolve({ code: null, out, err: error.message, timedOut }) })
+  child.on("close", (code) => { ended(); stop(); resolve({ code, out, err, timedOut }) })
 })
 
 // ── What the review does with the outcome ───────────────────────────────────────────────────────────────────────────────
@@ -209,6 +242,7 @@ export function perfPrompt(outcome: PerfOutcome): string {
       "<perf_attrib>", outcome.markdown, "</perf_attrib>",
     ].join("\n")
   }
+  if (outcome.paused) return `This is a pull request of the MendCode repository. Its cost was not measured because ${outcome.reason}: do not report the missing measurement or ask for one.`
   return [
     "This is a pull request of the MendCode repository. Its cost was NOT measured (see Notes).",
     `${RULE} If this change adds start-up work, per-turn or per-frame work, a timer, a stored row or column, a dependency or an embedded asset and the pull request gives no before/after numbers, report a major performance finding that asks for them.`,

@@ -348,7 +348,9 @@ const acpAgents = createAcpAgents({
 // The directories of daemons that died without stopping are removed once, a while after start, a few at a time.
 setTimeout(() => void sweepHostMcpDirs().catch(() => undefined), 10_000).unref?.()
 // The catalog is only fetched for a daemon with somewhere to use it, and well after the first frame.
-if (engineName === "native") setTimeout(() => { if (providerService.models(true).length > 0 || acpAgents.models().length > 0) void modelsDev.refresh() }, 5_000).unref?.()
+/** Set once the daemon stops: a terminal that hosted it lives on, and no timer of this module may read the closed store. */
+let stopping = false
+if (engineName === "native") setTimeout(() => { if (!stopping && (providerService.models(true).length > 0 || acpAgents.models().length > 0)) void modelsDev.refresh() }, 5_000).unref?.()
 /**
  * The user's own pi over its RPC mode (docs/pi-engine.md). Opt-in twice: the tier must allow it (`full`, or no tier) and the user
  * must ask for it with `<dir>/pi.json` or `/tier pi on`. Its models are listed then; pi itself starts on the first turn of a session that picks one.
@@ -410,7 +412,8 @@ const loadModelDiscovery = () => (discoveryLoading ??= import("./model-discovery
   log: (message) => logLine(`[MODELS]: ${message}`),
 })))
 // The first sweep a minute after start, well after the first frame; it arms the next one itself.
-setTimeout(() => void loadModelDiscovery().then((discovery) => discovery.start(0)), 60_000).unref?.()
+setTimeout(() => stopping ? undefined : void loadModelDiscovery().then((discovery) => { if (!stopping) discovery.start(0) }), 60_000).unref?.()
+const stopModels = () => { stopping = true; modelDiscovery?.stop() }
 let stopClaude: (() => void) | undefined
 let stopAcp: (() => void) | undefined
 
@@ -1269,9 +1272,12 @@ export const daemon = await startDaemon({
     stopAcp?.()
     stopPi?.()
     userBrowser?.stop()
+    stopModels()
     void Promise.allSettled([mcp.stop(), lsp.stop(), formatter.stop()]).finally(() => hosting.active ? hosting.onStopped?.() : process.exit(0))
   },
 }).catch((error: unknown) => {
+  // The store may be closed already, and a terminal that hosted this start lives on.
+  stopModels()
   // A detached daemon's stderr goes nowhere: why it could not start (the data directory held by another process, a broken
   // store) is left where the terminal that started it reads it (launcher.ts `startFailureDetail`).
   if (!hosting.active) recordStartFailure(dir, error)
@@ -1288,6 +1294,7 @@ for (const signal of hosting.active ? [] : ["SIGINT", "SIGTERM"] as const) {
     stopAcp?.()
     stopPi?.()
     userBrowser?.stop()
+    stopModels()
     void Promise.allSettled([daemon.stop(), mcp.stop(), lsp.stop(), formatter.stop()]).then(() => process.exit(0))
   })
 }
@@ -1298,5 +1305,6 @@ export async function stopDaemon() {
   stopAcp?.()
   stopPi?.()
   userBrowser?.stop()
+  stopModels()
   await Promise.allSettled([daemon.stop(), mcp.stop(), lsp.stop(), formatter.stop()])
 }

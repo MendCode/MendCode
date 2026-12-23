@@ -1,11 +1,10 @@
 import type { AgentCommandKind, AgentCommandPolicy, AgentCommandRecord, AgentCommandRequest, AgentCommandsReport, SessionEvent, SessionId, QueueId, TurnId } from "@mendcode/protocol"
 import { startedQueueIds } from "@mendcode/protocol"
-import { replaceSecretMarkers } from "@mendcode/protocol/wire"
 import type { Clock } from "@mendcode/kernel"
 import type { Store } from "@mendcode/store"
 import { memoryStems } from "./memory-duplicates"
 import { asks, leavesOpen } from "@mendcode/protocol/unfinished"
-import { fitAnswer, messageBody, peerMessage, peerProject, peerReply } from "./peers"
+import { fitAnswer, messageBody, peerMessage, peerProject, peerReply, withoutMarkers } from "./peers"
 
 const TERMINAL = new Set(["completed", "rejected", "failed", "expired"])
 const TTL = 30 * 60_000
@@ -81,7 +80,7 @@ export function createAgentCommands(input: {
   }
 
   // Secret numbers belong to one session; forwarding a marker could resolve another session's secret.
-  const sharedText = (sessionId: SessionId, text: string) => replaceSecretMarkers(input.mask(sessionId, text), () => "[redacted:peer-secret]")
+  const sharedText = (sessionId: SessionId, text: string) => withoutMarkers(input.mask(sessionId, text))
 
   function save(record: AgentCommandRecord) {
     records.put(record)

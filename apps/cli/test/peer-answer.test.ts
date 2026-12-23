@@ -99,7 +99,9 @@ describe("an answer that went to another chat", () => {
         expect(rows()).not.toContain("Replied to")
         paged.prepend(events.slice(0, cut))
         expect(rows().includes("Replied to Finance")).toBe(folds)
-        expect(paged.blockLines(said.at(-1)!, 80).filter((line) => line.text.trim()).length === 1).toBe(folds)
+        const shown = paged.blockLines(said.at(-1)!, 80).filter((line) => line.text.trim()).length
+        if (folds) expect(shown).toBe(1)
+        else expect(shown).toBeGreaterThan(1)
       }
     }
   })

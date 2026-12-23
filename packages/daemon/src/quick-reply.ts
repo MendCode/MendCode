@@ -1,6 +1,5 @@
 import { redactSecrets, type QueueId, type SessionEvent, type SessionId } from "@mendcode/protocol"
 import { foldThread } from "./agent-progress"
-import { fileLabel } from "./http-prompt"
 
 /**
  * A short answer to a message written while a turn runs (feature `quick_replies`, docs/sessions.md, "Answers while it works").
@@ -76,12 +75,15 @@ export function quickReplyPrompt(input: { events: readonly Event[]; messages: re
   const read = (itemId: string, shown: string) => {
     const opening = input.events[start]
     const sent = input.events.findLast((event): event is Added => event.type === "queue.added" && (event.messageId === itemId || opening?.type === "turn.started" && event.queueId === opening.queueId))?.text ?? ""
+    // As it stands there, or what the agent read itself: never pieced together from what is shown.
     if (sent.includes(shown)) return shown
-    // Line by line: a file is shown by its name while the agent read its text, and instructions may stand between what is shown.
-    const lines = new Set(sent.split("\n").flatMap((line) => { const file = /^File (.+):$/.exec(line); return file ? [line, fileLabel(file[1]!)] : [line] }))
-    const kept = shown.split("\n").filter((line) => lines.has(line)).join("\n")
-    // Nothing shown is what it read: a command, shown as it was typed.
-    return kept.trim() ? kept : sent
+    if (sent.length <= QUICK_REPLY.taskChars) return sent
+    // Files and instructions stand around the request: the lines of what it read, in its own order, that the chat shows too.
+    const visible = new Set(shown.split("\n"))
+    const request = sent.split("\n").filter((line) => line.trim() && visible.has(line)).join("\n")
+    if (request) return request
+    const half = Math.floor((QUICK_REPLY.taskChars - 3) / 2)
+    return `${sent.slice(0, half).replace(/[\uD800-\uDBFF]$/, "")}\n…\n${sent.slice(-half).replace(/^[\uDC00-\uDFFF]/, "")}`
   }
   const facts = foldThread(own.map((event) => event.type === "item.completed" && event.authorityText !== undefined ? { ...event, text: read(event.itemId, event.text ?? "") } : event))
   const began = start >= 0 ? input.events[start]!.at : facts.startedAt

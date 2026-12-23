@@ -81,6 +81,28 @@ describe("new models show by themselves", () => {
     expect(clock.timer.run).toBeUndefined()
   })
 
+  test("once stopped nothing is read again, also mid-sweep, and a failure of its own is a line in the log", async () => {
+    // A terminal that hosted the daemon lives on after it: its store is closed and every read throws.
+    const closed = () => { throw new Error("Database has closed") }
+    const clock = fakeTimer(), log: string[] = []
+    let reads = 0, release = () => {}
+    const discovery = createModelDiscovery({ dir: temp(), sources: () => [{ name: "slow", refresh: () => new Promise((resolve) => { release = () => resolve(true) }) }], models: () => { reads += 1; return closed() }, notify: () => {}, setTimer: clock.setTimer })
+    discovery.start(1)
+    await clock.fire()
+    discovery.stop()
+    release()
+    await Bun.sleep(0)
+    await discovery.refresh()
+    expect(reads).toBe(0)
+    expect(clock.timer.run).toBeUndefined()
+    const broken = createModelDiscovery({ dir: temp(), sources: closed, models: () => [], notify: () => {}, log: (line) => log.push(line), setTimer: clock.setTimer })
+    broken.start(1)
+    await clock.fire()
+    expect(log).toEqual(["model lists not refreshed: Database has closed"])
+    expect(clock.timer.armed).toBe(DISCOVERY_RETRY_MS)
+    broken.stop()
+  })
+
   test("every provider is covered: an API provider's new model is said; one connected for the first time is not announced in full", async () => {
     const dir = temp()
     const openrouter = liveProvider("openrouter", [model("openrouter:google/gemini-3-pro", "Gemini 3 Pro · OpenRouter", "openrouter")])
