@@ -51,9 +51,9 @@ test("an answer is read back as its notice brings it: whole up to the limit, els
 })
 
 test("an answer read from history is the one its notice brings, also after a restart", async () => {
-  const text = `${"x".repeat(20_000)} the conclusion`
+  const text = `${"x".repeat(200_000)} the conclusion`
   const seen: string[] = []
-  const threads = createThreads({ clock: { now: () => 0 } as never, busy: () => false, state: () => "idle", store: { sessionInfo: (id: string) => ({ directory: "/work/app", title: id, updatedAt: 0 }), listSessions: () => [], sessionTree: { forkOf: () => undefined }, recall: { page: () => [{ kind: "agent_message", itemId: "i" }], chunks: () => [text.slice(0, 9_000), text.slice(9_000)] } } as never,
+  const threads = createThreads({ clock: { now: () => 0 } as never, busy: () => false, state: () => "idle", store: { sessionInfo: (id: string) => ({ directory: "/work/app", title: id, updatedAt: 0 }), listSessions: () => [], sessionTree: { forkOf: () => undefined }, recall: { page: () => [{ kind: "agent_message", itemId: "i" }], chunks: () => ["\n", ...text.match(/[^]{1,9000}/g)!] } } as never,
     peers: () => ({ list: () => [], resolve: (ref: string) => ref, answerRead: (_: string, answer: string) => void seen.push(answer) }) as never } as never)
   const result = await threads.port(from).wait({ sessionId: other })
   expect(result.ok && result.output).toEndWith("the conclusion")
@@ -64,11 +64,14 @@ test("the answers of many projects are kept up to one limit; an older one says i
   const id = (n: number) => `session_${n}` as SessionId
   const threads = createThreads({ clock: { now: () => 0 } as never, state: () => "idle", store: { sessionInfo: (ref: string) => ({ directory: `/work/${ref}`, title: ref, updatedAt: 0 }), listSessions: () => [] } as never, peers: () => ({ list: () => [], tell: async () => ({ ok: true, message: "" }), answerRead: () => undefined }) as never } as never)
   const read = async (n: number) => { const result = await threads.port(from).read({ sessionId: id(n) }); return result.ok ? result.output : result.message }
-  for (let n = 0; n <= KEPT_REPLIES; n++) {
+  const ask = async (n: number) => {
     await threads.port(from).message({ sessionId: id(n), text: "a question", elsewhere: true } as never)
     for (const event of [{ type: "turn.started" }, { type: "item.started", itemId: `i${n}`, kind: "agent_message" }, { type: "item.completed", itemId: `i${n}`, status: "ok", text: `answer ${n}.` }]) threads.observe({ sessionId: id(n), ...event } as unknown as SessionEvent)
   }
+  for (let n = 0; n <= KEPT_REPLIES; n++) await ask(n)
   expect(await read(0)).toContain("no longer kept here")
+  // Asking one project again and again takes one place, not one per answer.
+  for (let n = 0; n < KEPT_REPLIES; n++) await ask(KEPT_REPLIES)
   expect(await read(1)).toContain("answer 1.")
   expect(await read(KEPT_REPLIES)).toContain(`answer ${KEPT_REPLIES}.`)
 })

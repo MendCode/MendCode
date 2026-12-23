@@ -21,10 +21,19 @@ const TOOL_CHARS = 300
 /** Answers kept, and answers to messages sent to other projects, whoever sent them. */
 const KEPT_ANSWERS = 128
 export const KEPT_REPLIES = 64
-/** An answer as its notice brings it. A long one is redacted before it is cut, so no cut leaves half a secret. */
-const asNotice = (text: string) => {
-  const own = withoutMarkers(text.trim())
-  return fitAnswer(own.length > 8_000 ? redactSecrets(own).text : own)
+/** What is read of a long answer: enough that a secret cut at its start never reaches the part that is shown. */
+const ANSWER_TAIL = 32_000
+/** An answer as its notice brings it, from its pieces and without holding more than its end. */
+function asNotice(pieces: Iterable<string>) {
+  let text = "", before = 0
+  for (const piece of pieces) {
+    text = text ? text + piece : piece.trimStart()
+    if (text.length <= 2 * ANSWER_TAIL) continue
+    before += text.length - ANSWER_TAIL
+    text = text.slice(-ANSWER_TAIL)
+  }
+  const own = withoutMarkers(text.trimEnd())
+  return fitAnswer(own.length > 8_000 ? redactSecrets(own).text : own, before)
 }
 const DEFAULT_WAIT = 60
 const MAX_WAIT = 120
@@ -118,10 +127,17 @@ export function createThreads(input: ThreadsInput) {
   const wrote = new Map<SessionId, Map<SessionId, Written>>()
   function remember(from: SessionId, target: SessionId, at: number) {
     const map = wrote.get(from) ?? new Map<SessionId, Written>()
+    // An answer nobody can read any more takes no place.
+    const old = map.get(target)
+    if (old) replied.delete(old)
     map.set(target, { at })
     wrote.delete(from)
     wrote.set(from, map)
-    while (wrote.size > MAX_GRANT_SESSIONS) wrote.delete(wrote.keys().next().value!)
+    while (wrote.size > MAX_GRANT_SESSIONS) {
+      const [sender, sent] = wrote.entries().next().value!
+      for (const entry of sent.values()) replied.delete(entry)
+      wrote.delete(sender)
+    }
   }
   /** The session of another project `ref` names, when `from` wrote to it. */
   function writtenTo(from: SessionId, ref: string): { id: SessionId; title: string } | undefined {
@@ -216,8 +232,8 @@ export function createThreads(input: ThreadsInput) {
     if (seen) return redactSecrets(seen).text
     for (const item of store.recall.page(id, Number.MAX_SAFE_INTEGER, 12)) {
       if (item.kind !== "agent_message") continue
-      const text = [...store.recall.chunks(item)].join("")
-      if (text.trim()) return redactSecrets(asNotice(text)).text
+      const text = asNotice(store.recall.chunks(item))
+      if (text) return redactSecrets(text).text
     }
     return undefined
   }
@@ -288,7 +304,7 @@ export function createThreads(input: ThreadsInput) {
     noteAnswer(from: string, sessionId: string, text: string) {
       const key = deviceKey(from, sessionId)
       deviceAnswers.delete(key)
-      deviceAnswers.set(key, asNotice(text))
+      deviceAnswers.set(key, asNotice([text]))
       while (deviceAnswers.size > KEPT_ANSWERS) deviceAnswers.delete(deviceAnswers.keys().next().value!)
     },
     /** Follows turn starts (for `wait`) and each session's latest answer (a message turn is a notice, which history recall hides). */
@@ -305,7 +321,7 @@ export function createThreads(input: ThreadsInput) {
         answerItems.delete(event.itemId)
         if (typeof event.text === "string" && event.text.trim()) {
           answers.delete(sessionId)
-          const answer = asNotice(event.text)
+          const answer = asNotice([event.text])
           answers.set(sessionId, answer)
           // The last answer of the first turn that began after a message from another project is that message's reply (what the model said on the way
           // to it gives way to it); the answers of later turns are not.
