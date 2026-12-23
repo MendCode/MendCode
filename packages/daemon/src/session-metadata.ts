@@ -47,6 +47,8 @@ export function cleanTitle(raw: string): string {
 }
 
 const isJson = (text: string) => { try { return typeof JSON.parse(text) !== "string" } catch { return false } }
+/** Whether an answer is a code block or JSON. */
+const structured = (answer: string) => /^(?:```|\[\s*["{[\]])/.test(answer) || isJson(answer)
 /** What the second request asks the model to write in front of the name. */
 const TITLE_MARK = "Title:"
 
@@ -58,9 +60,10 @@ const TITLE_MARK = "Title:"
 export function shortTitle(raw: string, last = false): string | undefined {
   // Looked at before the first line is taken: a fenced answer would leave its language ("json") as the title.
   let answer = raw.replace(/<think>[\s\S]*?<\/think>/g, "").trim()
-  if (/^(?:```|\[\s*["{[\]])/.test(answer) || isJson(answer)) return undefined
+  if (structured(answer)) return undefined
   const mark = last ? answer.lastIndexOf(TITLE_MARK) : answer.startsWith(TITLE_MARK) ? 0 : -1
-  if (mark >= 0) answer = answer.slice(mark + TITLE_MARK.length)
+  if (mark >= 0) answer = answer.slice(mark + TITLE_MARK.length).trim()
+  if (structured(answer)) return undefined
   const title = cleanTitle(answer).replace(/[.\s]+$/, "")
   return !title || title.length > TITLE_MAX_CHARS || title.split(/\s+/).length > TITLE_MAX_WORDS || /[{}]/.test(title) || isJson(title) || NOT_A_NAME.test(title.replaceAll("’", "'")) ? undefined : title
 }
