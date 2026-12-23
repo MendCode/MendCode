@@ -23,7 +23,7 @@ export const QUIET_LIMITS = {
   recheckMs: 10 * 60_000,
 } as const
 
-const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"])
+export const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"])
 /** Programs whose whole job is to wait, or that only pass on what the rest of their pipe prints. */
 const WAITERS = new Set(["sleep", "tail", "caffeinate", "fswatch", "inotifywait", "wait4path", "watch", "watchman", "docker", "podman", "tmux", "screen", "ssh-agent", "gpg-agent", "cat", "tee", "grep", "egrep", "rg", "ugrep", "head", "sed", "awk", "gawk", "cut", "tr", "sort", "uniq", "wc", "less"])
 /** A browser a script drives keeps animating its page while the script hangs: its CPU and its helpers say nothing about progress. */
@@ -58,7 +58,7 @@ async function ps(args: string[]): Promise<string> {
   }
 }
 
-const readTable = async () => parseProcesses(await ps(["-A", "-o", "pid=,ppid=,time=,comm="]))
+export const readProcesses = async () => parseProcesses(await ps(["-A", "-o", "pid=,ppid=,time=,comm="]))
 async function readArgs(pids: number[]): Promise<Map<number, string>> {
   const found = new Map<number, string>()
   if (!pids.length) return found
@@ -85,7 +85,7 @@ export function createQuietCommands(options: {
   checkMs?: number
 }) {
   const now = options.now ?? Date.now
-  const table = options.table ?? readTable
+  const table = options.table ?? readProcesses
   const args = options.args ?? readArgs
   const sockets = options.sockets ?? hasTcpSockets
   const marks = new Map<number, Mark>()

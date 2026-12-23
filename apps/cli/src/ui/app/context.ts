@@ -180,6 +180,8 @@ export type AppState = {
   environmentPage?: import("../../view/environment-page").EnvironmentPageState | undefined
   /** A connected daemon older than this terminal that could not be restarted yet: one standing line above the prompt. */
   daemonNotice?: string | undefined
+  /** The machine cannot keep up with its work (`host.load`): one line above the prompt until it can. */
+  hostLoad?: import("../../view/host-load").HostLoadView | undefined
   /** A newer build was installed under this terminal: one right-aligned line above the prompt until it restarts into it. */
   updateReady?: boolean
   /** This run is the newer build an open terminal restarted into: said on the prompt's top rule until the first key. */

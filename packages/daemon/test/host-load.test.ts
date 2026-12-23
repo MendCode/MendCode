@@ -1,0 +1,173 @@
+import { describe, expect, test } from "bun:test"
+import { spawn } from "node:child_process"
+import os from "node:os"
+import { mkdtempSync, rmSync } from "node:fs"
+import path from "node:path"
+import { createClient } from "@mendcode/client"
+import { createFauxEngine } from "@mendcode/engine-faux"
+import type { GlobalEvent, SessionId } from "@mendcode/protocol"
+import { startDaemon } from "../src"
+import { CALM, commandProcesses, createHostLoad, createLoadReader, HOST_LOAD, nextLevels, type LoadReport, type LoadSample } from "../src/host-load"
+import type { ProcessRow, WatchedProcess } from "../src/quiet-commands"
+
+const calm: LoadSample = { loadPerCpu: 0.5, cpuIdle: 0.6, macMemory: 1, heat: 0 }
+const row = (pid: number, parent: number, name: string, cpuMs = 0): ProcessRow => ({ pid, parent, name, cpuMs })
+
+describe("levels", () => {
+  test("the processor is short only with a high load and no idle time, and is left well below where it was entered", () => {
+    expect(nextLevels(CALM, { loadPerCpu: 2, cpuIdle: 0.5 }).cpu).toBe("none")
+    expect(nextLevels(CALM, { loadPerCpu: 1.4, cpuIdle: 0 }).cpu).toBe("none")
+    const elevated = nextLevels(CALM, { loadPerCpu: 1.6, cpuIdle: 0.02 })
+    expect(elevated.cpu).toBe("elevated")
+    expect(nextLevels(elevated, { loadPerCpu: 1.2, cpuIdle: 0.15 }).cpu).toBe("elevated")
+    expect(nextLevels(elevated, { loadPerCpu: 0.5, cpuIdle: 0.15 }).cpu).toBe("none")
+    expect(nextLevels(elevated, { loadPerCpu: 3.2, cpuIdle: 0 }).cpu).toBe("severe")
+  })
+
+  test("memory, heat and disk follow what the system says; a missing reading is calm", () => {
+    expect(nextLevels(CALM, {})).toEqual(CALM)
+    expect([1, 2, 4].map((macMemory) => nextLevels(CALM, { macMemory }).memory)).toEqual(["none", "elevated", "severe"])
+    expect([0, 1, 2, 3].map((heat) => nextLevels(CALM, { heat }).heat)).toEqual(["none", "none", "elevated", "severe"])
+    expect(nextLevels(CALM, { memorySome: 40, memoryFull: 20, memoryAvailable: 0.5 }).memory).toBe("none")
+    expect(nextLevels(CALM, { memorySome: 40, memoryFull: 2, memoryAvailable: 0.05 }).memory).toBe("elevated")
+    expect(nextLevels(CALM, { diskFree: 4 * 1024 ** 3, diskTotal: 1024 ** 4 }).disk).toBe("severe")
+    expect(nextLevels(CALM, { diskFree: 40 * 1024 ** 3, diskTotal: 1024 ** 4 }).disk).toBe("none")
+  })
+})
+
+test("a chat owns what its commands started, never the engine, its helpers or another chat's engine", () => {
+  const rows = [row(10, 1, "claude"), row(11, 10, "zsh"), row(12, 11, "tsc"), row(13, 10, "node"), row(20, 1, "sh"), row(21, 20, "cargo"), row(22, 21, "claude"), row(30, 1, "Safari")]
+  const watched: WatchedProcess[] = [{ pid: 10, sessionId: "a", runs: "engine" }, { pid: 20, sessionId: "b", runs: "command" }, { pid: 22, sessionId: "c", runs: "engine" }]
+  expect([...commandProcesses(watched, rows)]).toEqual([[11, "a"], [12, "a"], [20, "b"], [21, "b"]])
+})
+
+function setup(rowsAt: (tick: number) => ProcessRow[] = () => []) {
+  let sample = calm
+  let at = 0
+  let tick = 0
+  let reads = 0
+  const reports: LoadReport[] = []
+  const nice = new Map<number, number>()
+  const load = createHostLoad({
+    read: () => sample, working: () => true, now: () => at,
+    processes: () => [{ pid: 20, sessionId: "b", runs: "command" }],
+    table: async () => { reads++; return rowsAt(tick) },
+    publish: (report) => reports.push(report),
+    priority: { get: (pid) => nice.get(pid) ?? 0, set: (pid, value) => { nice.set(pid, value) } },
+  })
+  const next = async (value: LoadSample) => { sample = value; at += HOST_LOAD.checkMs; tick++; await load.check() }
+  return { load, next, reports, nice, reads: () => reads, wait: (ms: number) => { at += ms } }
+}
+
+describe("the watch", () => {
+  const busy = (tick: number) => [row(20, 1, "sh"), row(21, 20, "tsc", tick * 30_000), row(22, 20, "tail", tick * 10), row(30, 1, "Game", tick * 12_000)]
+  const severe: LoadSample = { ...calm, loadPerCpu: 4, cpuIdle: 0 }
+
+  test("a calm machine reads no process, says nothing and changes nothing", async () => {
+    const { load, next, reports, nice, reads } = setup(busy)
+    for (let index = 0; index < 4; index++) await next(calm)
+    expect([reads(), reports.length, nice.size, load.note("b")]).toEqual([0, 0, 0, undefined])
+  })
+
+  test("only a chat's heavy commands get a lower priority; the terminals hear once who uses the most, and once that it ended", async () => {
+    const { next, reports, nice } = setup(busy)
+    for (let index = 0; index < 4; index++) await next(severe)
+    expect([...nice]).toEqual([[21, HOST_LOAD.nice]])
+    expect(reports).toHaveLength(1)
+    expect(reports[0]).toMatchObject({ level: "severe", kinds: ["cpu"], top: { sessionId: "b", name: "tsc", cores: 3 } })
+    await next(calm)
+    expect(reports.slice(1)).toMatchObject([{ level: "none", kinds: [] }])
+  })
+
+  test("one bad reading is not enough for the agent; it is told once, again after a while, and each chat on its own", async () => {
+    const { load, next, reports, wait } = setup(busy)
+    const elevated: LoadSample = { ...calm, macMemory: 2 }
+    await next(elevated)
+    expect(load.note("b")).toBeUndefined()
+    await next(elevated)
+    expect(load.note("b")).toContain("low on memory")
+    expect(load.note("b")).toBeUndefined()
+    expect(load.note("c")).toContain("one at a time")
+    wait(HOST_LOAD.tellAgainMs)
+    expect(load.note("b")).toContain("[load]")
+    // An ordinary memory warning is for the agents, not a line on the user's screen.
+    expect(reports).toEqual([])
+  })
+
+  test("the watch ends when no chat works, and takes back what it showed", async () => {
+    let working = true
+    const reports: LoadReport[] = []
+    const load = createHostLoad({ read: () => ({ macMemory: 4 }), working: () => working, processes: () => [], publish: (report) => reports.push(report), checkMs: 5 })
+    load.arm()
+    try {
+      while (!reports.length) await Bun.sleep(5)
+      working = false
+      while (reports.length < 2) await Bun.sleep(5)
+      await Bun.sleep(30)
+      expect(reports.map((report) => report.level)).toEqual(["severe", "none"])
+    } finally { load.stop() }
+  }, 5_000)
+})
+
+test.skipIf(process.platform === "win32")("this machine is read, and a real busy command ends at the lower priority while this process keeps its own", async () => {
+  const read = createLoadReader({ folder: os.tmpdir() })
+  read()
+  await Bun.sleep(50)
+  const sample = read()
+  expect(sample.loadPerCpu).toBeGreaterThan(0)
+  expect(sample.cpuIdle).toBeGreaterThanOrEqual(0)
+  expect(sample.diskFree).toBeGreaterThan(0)
+  if (process.platform === "darwin") expect([1, 2, 4]).toContain(sample.macMemory!)
+  const child = spawn("/bin/sh", ["-c", `"${process.execPath}" -e "for(;;);"; true`], { stdio: "ignore" })
+  try {
+    const before = os.getPriority(process.pid)
+    let heavy: number | undefined
+    const load = createHostLoad({
+      read: () => ({ loadPerCpu: 4, cpuIdle: 0 }), working: () => true, publish: () => {},
+      processes: () => [{ pid: child.pid!, sessionId: "busy", runs: "command" }],
+      priority: { get: (pid) => { heavy = pid; return os.getPriority(pid) }, set: os.setPriority },
+    })
+    // A machine that is itself overloaded may give the loop less than half a core in one reading.
+    for (let index = 0; index < 12 && heavy === undefined; index++) { await load.check(); await Bun.sleep(700) }
+    expect(heavy).toBeGreaterThan(1)
+    // A test run that is itself at a lower priority hands it down: it is never raised.
+    expect(os.getPriority(heavy!)).toBe(Math.max(before, HOST_LOAD.nice))
+    expect(os.getPriority(process.pid)).toBe(before)
+    process.kill(heavy!, "SIGKILL")
+  } finally { child.kill("SIGKILL") }
+}, 20_000)
+
+test("in the daemon: terminals hear of it while a turn runs, one that opens later too, its agent once, and nobody once it is off", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "mendd-load-"))
+  const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), engine: ({ clock }) => createFauxEngine({ clock, deltaMs: 1 }), hostLoad: { read: () => ({ macMemory: 4 }), checkMs: 10 } })
+  const open = async (globals: GlobalEvent[]) => {
+    const client = createClient({ socketPath: daemon.socketPath, name: "owner", capabilities: ["extension-dialogs"], onGlobal: (event) => void globals.push(event) })
+    await client.connect()
+    return client
+  }
+  const heard = (globals: GlobalEvent[]) => globals.flatMap((event) => event.type === "host.load" ? [event.kinds.join()] : [])
+  const until = async (check: () => boolean) => { const end = Date.now() + 6_000; while (!check()) { if (Date.now() > end) throw new Error("timed out"); await Bun.sleep(10) } }
+  const first: GlobalEvent[] = []
+  const second: GlobalEvent[] = []
+  const clients = [await open(first)]
+  try {
+    const created = await clients[0]!.send({ type: "session.create", directory: dir, title: "t" })
+    const sessionId = (created.ok ? created.result?.sessionId : undefined) as SessionId
+    expect(daemon.loadNote(sessionId)).toBeUndefined()
+    await clients[0]!.send({ type: "user.submit", sessionId, text: "/hang", attachments: [] })
+    await until(() => heard(first).length === 1)
+    clients.push(await open(second))
+    await until(() => heard(second).length === 1)
+    expect([heard(first), heard(second)]).toEqual([["memory"], ["memory"]])
+    expect(daemon.loadNote(sessionId)).toContain("low on memory")
+    expect(daemon.loadNote(sessionId)).toBeUndefined()
+    await clients[0]!.send({ type: "settings.set", patch: { features: { load_watch: false } } })
+    await until(() => heard(first).length === 2)
+    expect(heard(first)).toEqual(["memory", ""])
+    expect(daemon.loadNote("another")).toBeUndefined()
+  } finally {
+    for (const client of clients) client.close()
+    await daemon.stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 15_000)

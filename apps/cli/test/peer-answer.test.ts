@@ -29,7 +29,7 @@ function chat(parts: Array<{ user?: string; notice?: string; say?: string }>, en
   const t = createTranscript()
   for (const event of events) t.apply(event)
   const text = () => t.viewport(80, 200, 0).map((line) => line.text).join("\n")
-  return { t, said, text }
+  return { t, said, text, events }
 }
 
 describe("an answer that went to another chat", () => {
@@ -79,6 +79,24 @@ describe("an answer that went to another chat", () => {
 
   test("the chat is named as it is called, with its signs", () => {
     for (const title of ["C#", "Issue #123", "2 * 3 `ok`"]) expect(chat([{ notice: notice(title) }, { say: ANSWER }]).text()).toContain(`Replied to ${title} · The report`)
+  })
+
+  test("the first words keep the signs that are theirs and lose the marks of Markdown", () => {
+    const start = (say: string) => chat([{ notice: notice() }, { say }]).text()
+    expect(start("Use C# for issue #123; calculate 2 * 3 and 2**3**2.")).toContain("Replied to Finance · Use C# for issue #123; calculate 2 * 3 and 2**3**2.")
+    expect(start("## Result\n\n**Done:** run `a * b` #1")).toContain("Replied to Finance · Result Done: run a * b #1")
+  })
+
+  test("is judged again when the older page brings what the user wrote in that turn", () => {
+    const { events, said } = chat([{ user: "hi" }, { notice: notice() }, { say: ANSWER }])
+    const cut = events.findIndex((event) => event.type === "item.completed") + 1
+    const paged = createTranscript()
+    for (const event of events.slice(cut)) paged.apply(event)
+    const rows = () => paged.blockLines(said[0]!, 80).map((line) => line.text).join("\n")
+    expect(rows()).toContain("Replied to Finance")
+    paged.prepend(events.slice(0, cut))
+    expect(rows()).not.toContain("Replied to")
+    expect(rows()).toContain("Second paragraph with the details.")
   })
 
   test("what the agent said on the way stays in view; only what was sent is folded", () => {

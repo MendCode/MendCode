@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { splitLongText, TEXT_PUT_MAX_BYTES } from "@mendcode/protocol"
+import { attachmentPlacementProblem, inlineTexts, splitLongText, TEXT_PUT_MAX_BYTES, type BlobRef } from "@mendcode/protocol"
 import { fitPrompt, MAX_ATTACHMENTS, type PromptPiece } from "../src/http-prompt"
 import { remoteTokens } from "../src/remote"
 import { boot, openSession, stop, type NativeHarness, type Step } from "./native-harness"
@@ -137,6 +137,15 @@ test("what is over the limit names the field and the limit, and only a prompt ma
   expect(shell.status).toBe(413)
   expect((await shell.json()).error.message).toBe("The request body is over the 256 KiB limit")
   expect(t.h.requests).toHaveLength(0)
+})
+
+test("a file goes where it stood, also when the message names it with the same words", async () => {
+  const put = async (_name: string, bytes: Uint8Array) => ({ sha256: "0".repeat(64), bytes: bytes.length, mime: "text/plain" }) as BlobRef
+  const said = `see [file a.txt] ${"w".repeat(60_000)}`
+  const fitted = await fitPrompt([{ text: "Be brief.", model: true, shown: true }, { text: said, model: true, shown: true }, { text: "one", file: "a.txt", model: true, shown: true }, { text: "two", file: "a.txt", model: true, shown: true }], put)
+  expect(attachmentPlacementProblem(fitted.text, fitted.attachments)).toBeUndefined()
+  const read = inlineTexts(fitted.text, fitted.attachments, new Map(fitted.attachments.map((_, index) => [index, `<${index}>`]))).text
+  expect(read).toBe(`Be brief.\n${said}\n[file a.txt]<0>\n[file a.txt]<1>`)
 })
 
 test("small files stay in the message when moving them would take more room than it gives", async () => {

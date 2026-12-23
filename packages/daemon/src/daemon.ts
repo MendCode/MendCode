@@ -524,6 +524,8 @@ export type DaemonOptions = RemoteListenerOptions & {
   interactive?: { driver?: PtyDriver }
   /** Shorter times for the watch on commands that hang, for tests. */
   quietCommands?: { checkMs: number; quietMs: number }
+  /** This machine's readings and how often they are taken, for tests. */
+  hostLoad?: { read(): import("./host-load").LoadSample; checkMs: number }
   http?: HttpOptions
   /** The chats the machine's ACP agents keep themselves (`acp.chats`): whether an agent exists here, its list and one chat's replay. Loaded on first use. */
   acpChats?: { known(agent: string): boolean; list(input: { agent: string; cwd?: string; cursor?: string }): Promise<{ supported: boolean; chats: Array<{ id: string; title?: string; cwd?: string; updatedAt?: number }>; next?: string }>; read(input: { agent: string; chatId: string; cwd?: string }): Promise<{ supported: boolean; messages: Array<{ role: "user" | "assistant" | "tool"; text: string }>; truncated: boolean }> }
@@ -879,6 +881,35 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       void actorFor(sessionId)?.notify(quietNotice(quiet, (text) => secrets.mask(sessionId, text)), undefined, false, "steer", true, () => !quietCommands.stillQuiet(quiet))
     },
   })
+
+  /** This machine's load while chats work (docs/host-load.md): the module loads with the first turn while `load_watch` is on. */
+  const loadWatchOn = () => featureOn(store.settings.get(), "load_watch", { safeMode: options.safeMode === true })
+  let hostLoad: import("./host-load").HostLoad | undefined
+  let hostLoadLoading: Promise<void> | undefined
+  let hostLoadShown: GlobalEvent | undefined
+  function watchHostLoad() {
+    if (!loadWatchOn()) return
+    if (hostLoad) return hostLoad.arm()
+    hostLoadLoading ??= import("./host-load").then(({ createHostLoad, createLoadReader }) => {
+      if (stopped) return
+      hostLoad = createHostLoad({
+        read: options.hostLoad?.read ?? createLoadReader({ folder: options.dir }),
+        ...(options.hostLoad ? { checkMs: options.hostLoad.checkMs } : {}),
+        working: () => loadWatchOn() && ([...actors.values()].some(actorWorking) || background.listAll().some((task) => task.status === "running")),
+        processes: () => agentProcesses.running(),
+        publish: ({ top, ...report }) => {
+          const sessionId = top?.sessionId as SessionId | undefined
+          const title = sessionId && store.hasSession(sessionId) ? store.sessionInfo(sessionId)?.title?.trim().slice(0, 200) : undefined
+          const body: GlobalEvent = { type: "host.load", gseq: 0, at: clock.now(), ...report, ...(top ? { top: { name: top.name.slice(0, 200), cores: top.cores, ...(sessionId ? { sessionId } : {}), ...(title ? { title } : {}) } } : {}) }
+          hostLoadShown = report.kinds.length ? body : undefined
+          if (report.kinds.length) logLine("warn", `[DAEMON]: the machine is overloaded (${report.kinds.join(", ")})${report.load !== undefined ? `, load ${report.load} on ${report.cores} cores` : ""}${top ? `, most by ${top.name}` : ""}`)
+          publishServerEvent(body)
+          for (const connection of connections) if (isHumanTerminal(connection)) send(connection, { v: PROTOCOL_VERSION, kind: "global", body })
+        },
+      })
+      hostLoad.arm()
+    }).catch((error) => { hostLoadLoading = undefined; logLine("warn", `[DAEMON]: the load watch did not start: ${error instanceof Error ? error.message : String(error)}`) })
+  }
 
   /** Where extensions are found for a project: what ships with MendCode, enabled profiles, then the user's and the project's own folders. */
   const builtin = builtinDir(options.dir)
@@ -2513,6 +2544,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   /** What follows an event the store appended: live tracking, usage, observers and the clients watching the session. */
   function broadcast(event: SessionEvent) {
     if (event.type === "turn.started") {
+      watchHostLoad()
       try { snapshots.begin(event.sessionId, event.turnId, store.sessionDirectory(event.sessionId) ?? "") }
       catch (error) { logLine("warn", `[DAEMON]: could not capture ${event.turnId}: ${error instanceof Error ? error.message : String(error)}`) }
     }
@@ -5238,6 +5270,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       // The PR reviews running now, for a terminal that opens while one does.
       const reviewing = isHumanTerminal(connection) ? prReview?.activity() ?? [] : []
       if (reviewing.length) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: reviewActivityEvent(reviewing) })
+      if (hostLoadShown && isHumanTerminal(connection)) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: hostLoadShown })
       const update = releases.notice()
       if (update) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: { type: "release.available", gseq: 0, at: clock.now(), ...update } })
       return
@@ -9125,6 +9158,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     release(() => elevation?.stop())
     release(() => childApprovals?.stop())
     release(() => quietCommands.stop())
+    release(() => hostLoad?.stop())
     release(() => background.stop())
     release(() => interactive.stop())
     release(() => statusLines.stop())
@@ -9230,6 +9264,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
      * to that step, never "another session's work" (one-tree.ts). Any other reader (a session of the user, another run) and a
      * step still working are still told.
      */
+    /** The line about an overloaded machine a session's agent gets with a tool result, once in a while. */
+    loadNote: (sessionId: string) => loadWatchOn() ? hostLoad?.note(sessionId) : undefined,
     workflowStepFinished: (sessionId: SessionId, reader: SessionId) => {
       const run = workflows.execution(sessionId)?.workflowId
       return run !== undefined && workflows.execution(reader)?.workflowId === run && !live.has(sessionId) && writerIdle(sessionId)

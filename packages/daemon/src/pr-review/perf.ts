@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process"
+import { setPriority } from "node:os"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs"
 import path from "node:path"
 import type { PrFinding } from "@mendcode/protocol"
@@ -182,6 +183,8 @@ export const perfAttribProcess: PerfRunner = async ({ directory, base, head, cac
 /** One `bun` process in a group of its own, killed with everything it started when the time runs out. */
 const runBun = ({ argv, directory, env, timeoutMs }: { argv: string[]; directory: string; env: Record<string, string>; timeoutMs: number }) => new Promise<PerfRunResult>((resolve) => {
   const child = spawn("bun", argv, { cwd: directory, env, detached: true, stdio: ["ignore", "pipe", "pipe"] })
+  // A measurement nobody waits for: it uses the cores the user's own work leaves free. Both sides run at the same priority.
+  try { if (child.pid) setPriority(child.pid, 10) } catch { /* it ended already */ }
   let out = ""
   let err = ""
   let timedOut = false
