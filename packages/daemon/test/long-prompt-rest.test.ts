@@ -47,6 +47,19 @@ test("a long message with a Markdown file of 111,249 characters reaches the mode
   expect(stored.includes(`${text}\n[file plan.md]`)).toBe(true)
 })
 
+test("a small file beside a long message goes apart, and the message stays whole in the chat", async () => {
+  const text = long(60_000, "END-OF-TEXT")
+  for (const files of [["a.txt"], ["a.txt", "b.txt"]]) {
+    const t = await rest([stop("read")])
+    const parts = files.map((filename) => ({ type: "file", mime: "text/plain", filename, url: dataUrl(long(100, filename)) }))
+    expect((await t.post(`/session/${t.sessionId}/message`, { parts: [{ type: "text", text }, ...parts] })).status).toBe(200)
+    expect(t.read(0)).toContain(text)
+    for (const name of files) expect(t.read(0)).toContain(long(100, name))
+    const stored = t.h.store.readAfter(t.sessionId, 0, 50).flatMap((event) => event.type === "item.completed" && "text" in event && typeof event.text === "string" ? [event.text] : [])
+    expect(stored.includes([text, ...files.map((name) => `[file ${name}]`)].join("\n"))).toBe(true)
+  }
+})
+
 test("a message of one million characters is read whole, on both message routes; the chat keeps its beginning and a label", async () => {
   const t = await rest([stop("one"), stop("two")])
   const text = long(1_000_000, "END-OF-TEXT")
