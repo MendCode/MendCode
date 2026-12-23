@@ -251,17 +251,19 @@ const usedHere = (session: MultiSession, input: Pick<MultiInput, "now" | "visits
 const hiddenEmpty = (session: MultiSession, input: Pick<MultiInput, "now" | "visits">) => (unused(session) && !usedHere(session, input)) || restingWorkflow(session as never)
 
 /**
- * The first `limit` sessions in the list's own order. An open session further down takes the last place instead of adding a row,
- * so the group is as tall whichever session is open; a busy one further down adds none either (its header counts it). `holds`: the
+ * The first `limit` sessions in the list's own order, and the ones a person wrote in today (`today`) past them, up to a page of
+ * those in all. An open session further down takes the last place of its kind instead of adding a row, so the group is as tall
+ * whichever session is open (one of another day adds a row only where every row is of today); a busy one further down adds none either (its header counts it). `holds`: the
  * session is the open one, or the open one is under it.
  */
 function preview(list: readonly MultiSession[], limit: number, holds: (session: MultiSession) => boolean, today: (session: MultiSession) => boolean = () => false): MultiSession[] {
-  // The chats a person wrote in today show past the limit too, up to a page.
-  const past = limit < 1 ? [] : list.slice(limit).filter(today).slice(0, Math.max(0, REVEAL_PAGE - limit))
-  if (past.length) return list.filter((session, at) => at < limit || past.includes(session) || holds(session))
+  if (limit < 1) return []
   const first = list.slice(0, limit)
+  const chosen = [...first, ...list.slice(limit).filter(today).slice(0, Math.max(0, REVEAL_PAGE - first.filter(today).length))]
   const open = list.find(holds)
-  return !open || limit < 1 || first.includes(open) ? first : [...first.slice(0, -1), open]
+  if (!open || chosen.includes(open)) return chosen
+  const gives = chosen.findLast((session) => today(session) === today(open))
+  return list.filter((session) => session === open || (session !== gives && chosen.includes(session)))
 }
 
 /** The right side of a folding header: how many of its sessions work or wait out of sight, then how many it holds. */
