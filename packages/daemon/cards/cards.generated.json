@@ -1,5 +1,5 @@
 {
- "revision": "484e4281eec1d343",
+ "revision": "3764206b1279fbcd",
  "cards": [
   {
    "topic": "agents",
@@ -69,7 +69,7 @@
   },
   {
    "topic": "backlog",
-   "summary": "project backlog: the user's own pending items, kept across sessions",
+   "summary": "the user's own pending items, kept across sessions",
    "aliases": [
     "pending",
     "later",
@@ -182,7 +182,7 @@
   },
   {
    "topic": "compaction",
-   "summary": "context getting full: compaction, snip, context window, prompt cache",
+   "summary": "context getting full: compaction, snip, prompt cache",
    "aliases": [
     "compact",
     "context-full",
@@ -380,7 +380,7 @@
   },
   {
    "topic": "host-load",
-   "summary": "an overloaded computer: who uses the most, lower priority, the [load] line",
+   "summary": "a slow, overloaded computer; the [load] line",
    "aliases": [
     "load-watch",
     "overloaded",
@@ -675,7 +675,7 @@
   },
   {
    "topic": "sessions",
-   "summary": "reopen, fork, undo, export, search, tidy sessions; queue and drafts",
+   "summary": "reopen, fork, undo, export, search, tidy; queue and drafts",
    "aliases": [
     "session",
     "resume",
@@ -762,7 +762,7 @@
   },
   {
    "topic": "threads",
-   "summary": "list, message and open sessions in any project; hand off; side chat",
+   "summary": "message and open sessions in any project; hand off; side chat",
    "aliases": [
     "peers",
     "thread",

@@ -52,5 +52,5 @@ The performance runs of the [pull request reviewer](pr-review-setup.md) always s
 - Nothing while no chat works. The module loads with the first turn.
 - While one works: a few system calls every 10 seconds. The process table is read only while the processor is short or the
   computer is hot.
-- Tokens: about 60 for the line, only on an overloaded machine. The system prompt is untouched.
+- Tokens: about 60 for the line, only on an overloaded machine. The system prompt is no longer than before.
 - Nothing is stored.
