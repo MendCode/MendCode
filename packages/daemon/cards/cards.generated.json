@@ -1,5 +1,5 @@
 {
- "revision": "d88135857166e795",
+ "revision": "58fad0a1df34646b",
  "cards": [
   {
    "topic": "agents",
@@ -52,7 +52,7 @@
   },
   {
    "topic": "background",
-   "summary": "long commands, servers and watchers in the background",
+   "summary": "long commands, servers, watchers and programs in the background",
    "aliases": [
     "bg-shell",
     "jobs",
@@ -69,7 +69,7 @@
   },
   {
    "topic": "backlog",
-   "summary": "project backlog: the user's pending items, kept across sessions",
+   "summary": "the user's own pending items, kept across sessions",
    "aliases": [
     "pending",
     "later",
@@ -139,7 +139,7 @@
   },
   {
    "topic": "codegraph",
-   "summary": "symbols and callers by graph, language servers, the code map",
+   "summary": "symbols and callers by graph, language servers, the code map card",
    "aliases": [
     "graph",
     "callers",
@@ -380,7 +380,7 @@
   },
   {
    "topic": "host-load",
-   "summary": "an overloaded computer: what uses the most, the [load] line",
+   "summary": "a slow, overloaded computer; the [load] line",
    "aliases": [
     "load-watch",
     "overloaded",
@@ -465,7 +465,7 @@
   },
   {
    "topic": "memory",
-   "summary": "what the agent remembers: memory tool, /memory center, CLI",
+   "summary": "what the agent remembers: the memory tool, the /memory center, CLI",
    "aliases": [
     "memories",
     "dream",
@@ -630,7 +630,7 @@
   },
   {
    "topic": "screen-parts",
-   "summary": "every screen part and the customize key that changes it",
+   "summary": "every part of the screen and the customize key that changes it",
    "aliases": [
     "parts",
     "chrome",
@@ -679,7 +679,7 @@
   },
   {
    "topic": "sessions",
-   "summary": "reopen, fork, undo, export, search, tidy sessions; queue and drafts",
+   "summary": "reopen, fork, undo, export, search, tidy; queue and drafts",
    "aliases": [
     "session",
     "resume",
@@ -699,7 +699,7 @@
   },
   {
    "topic": "settings",
-   "summary": "where settings files live, and who may change what",
+   "summary": "where settings and config files live, and who may change what",
    "aliases": [
     "config",
     "configuration",
@@ -766,7 +766,7 @@
   },
   {
    "topic": "threads",
-   "summary": "list, message and open sessions in any project; hand off; side chat",
+   "summary": "message and open sessions in any project; hand off; side chat",
    "aliases": [
     "peers",
     "thread",
@@ -848,7 +848,7 @@
   },
   {
    "topic": "usage",
-   "summary": "context, tokens and provider quota windows on screen",
+   "summary": "context, tokens and provider quota windows, and how to show them",
    "aliases": [
     "quota",
     "quotas",
@@ -858,7 +858,7 @@
     "tokens"
    ],
    "text": "MendCode's own readings are the only source of usage and quota. Never read another program's cache or login files (~/.codex, ~/.claude, ~/.pi) for it. A window MendCode has no reading for is unknown: show n/a, never 0% or 100%.\n\nWhere the numbers come from:\n  context and tokens: this session's own calls (ctx.stats).\n  quota windows: only what a provider itself reports. A ChatGPT login on the native engine sends the 5h and weekly windows and their reset time with every response; the Codex engine and Claude Code report theirs in events; an API key reports none. A reading belongs to its provider: ChatGPT does not refresh Claude's.\n  A window that already reset is n/a. A reading older than 15 minutes in a live window is stale: show it dimmed with a compact age (62% left ~2d).\n  quotaRefresh [{\"provider\":\"codex\",\"everyMinutes\":15}] (/customize; off by default; min 5 minutes) has the daemon ask for the windows: one request per listed provider while a terminal is open, skipped after a fresh turn, paused at a limit, stopped after 3 failures. Each probe spends some of the quota it measures (free on the Codex engine); a Claude probe is one minimal Claude Code turn on Haiku (its own prompt plus one word). Set it if the user asks for it.\n\nWithout code: footer segment quota (quotaView used|left, quotaColor pressure|accent), the limits card of the right panel (/panel). More: {{program}} docs footer.\nIn an extension, ctx.usage in a slot and api.usage() (read-only, free) are\n  { context?: {usedPercent, tokens, limit}, tokens: {input, output, reasoning, cacheRead, cacheWrite}, costMicros?, quota: [{provider, window, usedPercent, leftPercent, resetsAt?, observedAt, ageMs, stale}] }\nusedPercent + leftPercent = 100. A window not in quota is unknown. A statusline.json script gets the list in the env MENDCODE_USAGE_JSON; a shell: {{program}} usage --quota [--json] (read-only, sends nothing).\n\nMinimal quota footer, two rows (a .ts file in extensions):\n  export default { name: \"quota-footer\", tui(api) {\n    const span = (ms) => { const m = Math.floor(ms / 60000)\n      return m >= 1440 ? Math.floor(m / 1440) + \"d\" + Math.floor(m / 60) % 24 + \"h\" : m >= 60 ? Math.floor(m / 60) + \"h\" + m % 60 + \"m\" : m + \"m\" }\n    api.slot(\"footer.right\", ({ usage, now }) => [\"codex\", \"claude\"].map((provider) => {\n      const row = [{ text: provider.toUpperCase() + \"  \", fg: \"primary\" }]\n      for (const window of [\"7d\", \"5h\"]) {\n        const q = usage.quota.find((r) => r.provider === provider && r.window === window)\n        const ended = !q || (q.resetsAt && q.resetsAt <= now)\n        const text = ended ? window + \" n/a\" : window + \" \" + q.leftPercent + \"% left\" + (q.stale ? \" ~\" + span(q.ageMs).replace(/(\\d+[dhm]).*/, \"$1\") : q.resetsAt ? \" · reset \" + span(q.resetsAt - now) : \"\")\n        row.push({ text: text + \"  \", fg: ended || q.stale ? \"muted\" : \"text\" })\n      }\n      return row\n    }))\n  } }\nSpend limits and prices: {{program}} docs budgets. A paused turn: /limit.",
-   "terms": "accent after age agem already another api ask belong budget cache cacheread cachewrite call card case chatgpt claude code codex color come compact const context cost costmicro ctx customize daemon default dhm dimm doc doe end engine env event everyminute export extension failure file find floor footer free fresh get haiku input itself json key left leftpercent limit list live login map math measure mendcode mendcode_usage_json micro min minimal minute mut name native never none noth now number observ observedat older open output own panel paus percent plus pressure price primary probe program prompt provider push quota quota-footer quotacolor quotarefresh quotaview read read-only reason refresh replace report request reset resetsat response return right row screen script segment send session shell skipp slot source span spend stale stat statusline stopp terminal text their time token touppercase tui turn unknown upper usage usedpercent user view weekly while window without word write"
+   "terms": "accent after age agem already another api ask belong budget cache cacheread cachewrite call card case chatgpt claude code codex color come compact const context cost costmicro ctx customize daemon default dhm dimm doc doe end engine env event everyminute export extension failure file find floor footer free fresh get haiku input itself json key left leftpercent limit list live login map math measure mendcode mendcode_usage_json micro min minimal minute mut name native never none noth now number observ observedat older open output own panel paus percent plus pressure price primary probe program prompt provider push quota quota-footer quotacolor quotarefresh quotaview read read-only reason refresh replace report request reset resetsat response return right row script segment send session shell skipp slot source span spend stale stat statusline stopp terminal text their time token touppercase tui turn unknown upper usage usedpercent user view weekly while window without word write"
   },
   {
    "topic": "viewer",

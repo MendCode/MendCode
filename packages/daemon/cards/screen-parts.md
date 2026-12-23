@@ -1,5 +1,5 @@
 ---
-summary: every screen part and the customize key that changes it
+summary: every part of the screen and the customize key that changes it
 docs: customize-keys, customize, layout
 aliases: parts, chrome, topbar, top-bar, header, placeholder, labels, hide
 ---

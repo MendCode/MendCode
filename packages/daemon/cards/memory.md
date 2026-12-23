@@ -1,5 +1,5 @@
 ---
-summary: what the agent remembers: memory tool, /memory center, CLI
+summary: what the agent remembers: the memory tool, the /memory center, CLI
 docs: memory, dream, evolution
 aliases: memories, dream, remember, wiki
 ---

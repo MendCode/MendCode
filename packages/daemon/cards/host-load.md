@@ -1,5 +1,5 @@
 ---
-summary: an overloaded computer: what uses the most, the [load] line
+summary: a slow, overloaded computer; the [load] line
 docs: host-load, tiers
 aliases: load-watch, overloaded, slow-computer, cpu-load, memory-pressure, thermal, nice, priority
 ---

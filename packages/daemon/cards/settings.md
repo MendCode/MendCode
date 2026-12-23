@@ -1,5 +1,5 @@
 ---
-summary: where settings files live, and who may change what
+summary: where settings and config files live, and who may change what
 docs: resources-config, customize, areas
 aliases: config, configuration, files, paths
 ---

@@ -1,5 +1,5 @@
 ---
-summary: context, tokens and provider quota windows on screen
+summary: context, tokens and provider quota windows, and how to show them
 docs: usage, usage-limit, sidebar, budgets
 aliases: quota, quotas, limits, rate-limits, context, tokens
 ---
