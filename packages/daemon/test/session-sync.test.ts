@@ -1519,8 +1519,7 @@ test("an unattended approval that ends at once, or whose daemon stops, leaves no
   expect(await solo.client.send({ type: "settings.set", patch: { unattendedApprovalTimeout: 7 } } as never)).toMatchObject({ ok: true })
   expect(await solo.client.send({ type: "user.submit", sessionId: id, text: "ask and leave", attachments: [] })).toMatchObject({ ok: true })
   await until(() => requestOf(solo.daemon, id) !== undefined && turnsDone(solo.daemon, id) === 1, "the turn asked and ended")
-  await Bun.sleep(100)
-  expect(waiting.size).toBe(0)
+  await until(() => armed === 1 && waiting.size === 0, "the first request armed its timer and the end of its turn cleared it")
   const before = armed
   expect(await solo.client.send({ type: "user.submit", sessionId: id, text: "ask first", attachments: [] })).toMatchObject({ ok: true })
   await until(() => armed === before + 1 && waiting.size === 1, "the second request waits")

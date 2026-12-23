@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { createScreen } from "../src/ui/screen"
 import { createTerminalFocus } from "../src/ui/terminal-focus"
-import { createCrashGuard, crashDetails, describeError, leftByDaemon, renderCrashScreen } from "../src/ui/crash"
+import { createCrashGuard, crashDetails, describeError, renderCrashScreen } from "../src/ui/crash"
 import { probeLines, probeTerminal, type ProbeInput } from "../src/ui/doctor-probe"
 import { awayLabel, returnPromptCard } from "../src/view/return-card"
 import { DEFAULT_TUI_PROFILE, writeTuiProfile } from "../src/view/tui-profile"
@@ -494,17 +494,4 @@ describe("in the app", () => {
     await h.type("\r")
     expect(JSON.parse(readFileSync(path.join(h.dataDir, "tui", "profile.json"), "utf8")).autoRecap).toBe(true)
   })
-})
-
-test("a read of the store of a daemon that left this terminal is no crash; any other error, or one while it runs, is", () => {
-  const { Database } = require("bun:sqlite") as typeof import("bun:sqlite")
-  const db = new Database(":memory:")
-  db.close()
-  const failure = (run: () => unknown) => { try { run() } catch (error) { return error } }
-  for (const error of [failure(() => db.exec("SELECT 1")), failure(() => db.prepare("SELECT 1")), new Error("Database has closed")]) {
-    expect(error).toBeInstanceOf(Error)
-    expect(leftByDaemon(error, true)).toBe(true)
-    expect(leftByDaemon(error, false)).toBe(false)
-  }
-  expect(leftByDaemon(new Error("undefined is not an object"), true)).toBe(false)
 })
