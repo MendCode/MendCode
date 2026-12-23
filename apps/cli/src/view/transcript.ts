@@ -1335,6 +1335,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
   function markPeerAnswer(turnId: TurnId) {
     let answer: Block | undefined
     let title: string | undefined
+    let chat: string | undefined
     for (let at = blocks.length - 1; at >= 0; at--) {
       const block = blocks[at]!
       if (block.turnId !== turnId) {
@@ -1344,8 +1345,10 @@ export function createTranscript(options: { /** Where the slash command a sent m
       if (block.kind === "agent_message" && !answer && block.text.trim() && block.meta?.subagent !== true && block.meta?.agentEnd !== true) answer = block
       if (block.kind !== "user_message") continue
       const from = block.notice ? answeredChat(block.text) : undefined
-      if (from === undefined) return
-      title = from
+      // Written by the user, or by two chats: each got the answer, and one row names only one of them.
+      if (from === undefined || title !== undefined && from.id !== chat) return
+      title = from.title
+      chat = from.id
     }
     if (!answer || title === undefined || leavesOpen(answer.text)) return
     peerAnswers.set(answer.itemId, title)

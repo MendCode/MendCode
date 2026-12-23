@@ -4,16 +4,16 @@ import { asciiGlyphs, marksOf } from "./tool-frame"
 import { textWidth, truncateEnd } from "./wrap"
 
 /** The daemon's notice that carries another chat's message (packages/daemon/src/peers.ts `peerMessage`). */
-const MESSAGE = /^\[message from session \S+ (".*") (?:in this project|in another project \(|on another machine \()/
+const MESSAGE = /^\[message from session (\S+) (".*") (?:in this project|in another project \(|on another machine \()/
 
-/** The title of the chat a notice's message came from; undefined for any other notice. */
-export function answeredChat(notice: string): string | undefined {
-  const quoted = MESSAGE.exec(notice)?.[1]
-  if (!quoted) return undefined
+/** The chat a notice's message came from; undefined for any other notice. */
+export function answeredChat(notice: string): { id: string; title: string } | undefined {
+  const [, id, quoted] = MESSAGE.exec(notice) ?? []
+  if (!id || !quoted) return undefined
   try {
-    return String(JSON.parse(quoted))
+    return { id, title: String(JSON.parse(quoted)) }
   } catch {
-    return quoted.slice(1, -1)
+    return { id, title: quoted.slice(1, -1) }
   }
 }
 

@@ -26,7 +26,7 @@ export type InboundMessage = { from: string; title: string; permission: string; 
 const RECENT_TURNS = 200
 
 /** Why a message this long is not sent, or undefined when it fits. */
-const tooLong = (text: string) => text.length > MAX_PEER_MESSAGE ? `the message has ${text.length} characters and at most ${MAX_PEER_MESSAGE} fit. Nothing was sent: shorten it, or put the details in a file and name its path` : undefined
+export const tooLong = (text: string) => text.length > MAX_PEER_MESSAGE ? `the message has ${text.length} characters and at most ${MAX_PEER_MESSAGE} fit. Nothing was sent: shorten it, or put the details in a file and name its path` : undefined
 
 /** An answer as it goes back to the sender: whole, or its end with a line that says how much of the start is missing. */
 export function fitAnswer(answer: string): string {
@@ -67,6 +67,9 @@ export function peerMessage(input: { from: SessionId; title: string; text: strin
 export function peerBody(text: string, machine?: string) {
   return machine === undefined ? `> ${text.replace(/\r\n?|\n|\u2028|\u2029/g, "\n> ")}` : text
 }
+
+/** The sender's own words in a `peerMessage` of this machine. */
+export const messageBody = (notice: string) => notice.split("\n").filter((line) => line.startsWith("> ")).map((line) => line.slice(2)).join("\n")
 
 /** The notice the sender gets back: the target's final answer, or why there is none. `project` is the target's folder when it is another project's. */
 export function peerReply(input: { to: SessionId; title: string; answer: string; ended: "completed" | "failed" | "cancelled" | "interrupted" | "refused"; project?: string | undefined; machine?: string | undefined; /** What this answer continues: the message it belongs to, when an earlier answer left the work open. */ follows?: string | undefined; /** More is coming by itself. */ open?: boolean | undefined; assigned?: boolean }) {

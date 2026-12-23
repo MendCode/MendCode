@@ -142,6 +142,12 @@ A prompt from a device (a `--run` or full token) runs on the hub with host-local
 
 Your own app on this machine is not a remote client: an HTTP client with a full token that reaches the loopback port directly and sends the header `x-mendcode-local` with the key in the data folder's `http-local.key` (owner-only, new at each daemon start) gets no limits on its prompts, like the terminal. A desktop or web app that omits the key, a tunnel and every other token keep them.
 
+#### Messages you type in your own app
+
+A message over HTTP counts as sent by a program: the chat keeps its place in the lists and you get no quick answer while a turn runs. That same app (full token, loopback port, `x-mendcode-local`) can say that you typed one by sending `x-mendcode-author: person` with `POST /session/{sessionID}/prompt_async` or `.../command`. It holds for that request only; leave it out of prompts the app writes itself. Any other client, route or value is ignored without an error, and the message counts as a program's.
+
+The daemon takes the app's word for it. A process of the same user that reads both the token and the key, an agent's shell included, could send the header too. So it only moves the chat in the lists and gets a quick answer (one short extra model call); `/command` moves the chat but gets no quick answer, because the command's text is not yours. It never answers an approval, never counts as you at your terminal and lifts no limit. One side effect: a chat you wrote in counts as yours, so while you have a terminal open its approvals wait for you instead of being refused as unattended.
+
 - **Commands a client sends** hold the same limits, not only prompts. Only a full token reaches them (read-only, plain sync and bot tokens are refused; a `--sync --run` token reaches only `workflow.list`/`get`, `workflow.control` on a hub chat's workflows, `task.status cancel` and the chat commands). Your own app (your terminal, or the web app on the loopback port with its full token) adds no limits. What a remote client's command does:
   - **Creating or editing content** (`loop.create`, `loop.draft`, `loop.update`, `workflow.start`, `task.run`) limits what it makes. A loop it created or edited shows `limited: edited from <token>` in `/loops` and its runs hold the limits until your own edit (`loop.update`) or `loop.activate` clears it; a workflow it started shows `limited: started from <token>` in `/workflows`.
   - **Firing or running** (`loop.fire`, `loop.control run`) limits that one run, in every session and turn of it, and never the loop.
