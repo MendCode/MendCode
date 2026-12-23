@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { glyphSet } from "../src/ui/theme"
-import { createProjectProbe, eligibleDirectory, rankProjects, type ProjectInspection } from "../src/view/sidebar-projects"
+import { createProjectProbe, eligibleDirectory, rankProjects, typedFamilies, type ProjectInspection } from "../src/view/sidebar-projects"
 import { groupDirectory, isGroupId, multiStops, renderMultiSidebar, type MultiInput } from "../src/view/sidebar-multi"
 import { plain } from "./session-ui-harness"
 
@@ -240,6 +240,15 @@ describe("the list the sidebar draws", () => {
     }
     // A folder hidden by hand stays hidden: the chat it opened stands in its own project.
     expect(draw("/p/other", new Set(["/work/family"])).filter(isGroupId).map(groupDirectory)).toEqual(["/work/open", "/p/other"])
+  })
+
+  test("what a person wrote in one chat of a family counts for every chat above it, never for a sibling nor past one put away", () => {
+    const list = [{ sessionId: "mother" }, { sessionId: "typed", launchedBy: "mother" }, { sessionId: "working", launchedBy: "mother" }, { sessionId: "deep", parentId: "typed" }, { sessionId: "loop", launchedBy: "loop" }]
+    const found = (typed: string, away = "") => [...typedFamilies({ sessions: list, typed: (session) => session.sessionId === typed, away: (session) => session.sessionId === away })]
+    expect(found("typed")).toEqual(["typed", "mother"])
+    expect(found("deep")).toEqual(["deep", "typed", "mother"])
+    expect(found("deep", "typed")).toEqual(["deep"])
+    expect(found("loop")).toEqual(["loop"])
   })
 
   test("the open chat shows with a fixed number of projects, also under a chat of another folder that opened it", () => {

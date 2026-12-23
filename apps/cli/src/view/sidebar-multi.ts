@@ -14,7 +14,7 @@ import { hubBadge, hubSign, labelSpans, rowLabel, sessionActivityAt, sessionOrde
 import { buttonId, isAway, isButtonId, ICON_SIDEBAR_WIDTH, markSymbol, projectSessions, restingWorkflow, SIDEBAR_WIDTH, sessionMark, untilLabel, waitsOnYou, type SessionMark } from "./sidebar"
 import { agentsSpans, elapsedLabel, isCompacting, prSpans } from "./sidebar-marks"
 import { familiesOf, familyKey, FAMILY_PREVIEW, type Families } from "./sidebar-family"
-import { FRESH_MS, OPEN_MS, projectListsSession, rankProjects, typedWithin, type SidebarProjectsFrom } from "./sidebar-projects"
+import { FRESH_MS, OPEN_MS, projectListsSession, rankProjects, typedFamilies, typedWithin, type SidebarProjectsFrom } from "./sidebar-projects"
 import { sidebarWindowStart, type SidebarScroll } from "./sidebar-window"
 import { QUIET_FOLDED_PROJECTS, truncateName, truncateWords, wholeParts, type SidebarStyle } from "./sidebar-quiet"
 import type { SidebarSection } from "./tui-profile"
@@ -416,12 +416,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   const known = new Map(whole.sessions.map((session) => [session.sessionId, session]))
   const sections = shown(input)
   const botsShown = sections.includes("bots") && (botNames.size > 0 || externalHost.size > 0 || (input.chatBots?.size ?? 0) > 0)
-  /** The chats a person wrote in lately and every one above them: what is written in a chat counts for the ones that opened it. */
-  const typedUnder = new Set<string>()
-  for (const session of input.sessions) {
-    if (!typedWithin(session, input.now, recentWindow(input.recentDays))) continue
-    for (let at: MultiSession | undefined = session; at && !isAway(at) && !typedUnder.has(at.sessionId); at = known.get((at.launchedBy ?? at.parentId) as SessionId)) typedUnder.add(at.sessionId)
-  }
+  const typedUnder = typedFamilies<MultiSession>({ sessions: input.sessions, known, typed: (session) => typedWithin(session, input.now, recentWindow(input.recentDays)), away: isAway })
   /** Whether the list has a place for a session of its own: under its bot, or in a folder the list draws. */
   const stands = (session: MultiSession): boolean => {
     if (session.parentId || (session.sessionId !== input.current && hiddenEmpty(session, input))) return false

@@ -1,7 +1,7 @@
 import type { BotListReport, ExternalBotInfo, ModelChoice, SessionId, SessionSummary } from "@mendcode/protocol"
 import type { GoChats, GoToRequest, HubStart } from "./go-to"
 import { botKey, botMoreName, botName, externalActivityOf, externalBotOf, groupDirectory, hostKey, placeOfId, isBotId, isBotMoreId, isExternalActivityId, isExternalBotId, isExternalGroupId, isGroupId, externalBotId, isMoreId, isMoreProjectsId, isNewChatId, moreDirectory, multiFoldState, multiSectionStarts, multiStops, reachesBot, renderMultiSidebar, REVEAL_PAGE, type MultiInput, type SidebarHold, recentWindow } from "../../view/sidebar-multi"
-import { createProjectProbe, eligibleDirectory, FRESH_MS, projectListsSession, typedWithin, type ProjectInspection } from "../../view/sidebar-projects"
+import { createProjectProbe, eligibleDirectory, FRESH_MS, projectListsSession, typedFamilies, typedWithin, type ProjectInspection } from "../../view/sidebar-projects"
 import { isAway, markAnimates, restingWorkflow, sessionMark, sidebarKind, waitsOnYou } from "../../view/sidebar"
 import { familyKey, familyOfKey } from "../../view/sidebar-family"
 import { createSidebarPlaces } from "./sidebar-places"
@@ -454,7 +454,8 @@ export function createSidebarBots(ctx: AppContext) {
   function moving(): boolean {
     if (!live() || !shown()) return false
     const works = (session: SessionSummary) => !restingWorkflow(session) && markAnimates(sessionMark(session as never, false))
-    if (allProjects() && others.some((session) => works(session) && lists(session))) return true
+    let typed: Set<string> | undefined
+    if (allProjects() && others.some((session) => works(session) && lists(session, (typed ??= typedLately())))) return true
     if (places.rows().some(works)) return true
     if (!botsOn() || !report) return false
     const chatWorks = (bot: { projects?: BotListReport["bots"][number]["projects"] | undefined }) => bot.projects?.some((project) => project.sessions.some((chat) => chat.status === "running" || chat.status === "waiting_approval" || chat.status === "waiting_for_input")) === true
@@ -466,15 +467,15 @@ export function createSidebarBots(ctx: AppContext) {
    * folder, a temp root, a hidden project) has no row, so its session does not keep the activity tick running. One another chat started
    * stands under that one, whatever its own folder; one tucked away or in Later has no row among the projects.
    */
-  function lists(session: SessionSummary, depth = 0, below = false): boolean {
+  function lists(session: SessionSummary, typed: ReadonlySet<string> = typedLately(), depth = 0): boolean {
     if (isAway(session)) return false
     const above = session.launchedBy ?? session.parentId
     const parent = above && depth < 32 ? sessions().find((candidate) => candidate.sessionId === above) : undefined
-    // What a person wrote in a chat counts for the ones that opened it.
-    const typed = below || typedWithin(session, now(), recentWindow(state.tuiProfile.sidebarRecentDays))
-    if (parent && lists(parent, depth + 1, typed)) return true
-    return projectListsSession({ session: { directory: probe.canonical(session.directory), updatedAt: session.updatedAt, lastHumanAt: session.lastHumanAt }, typed: () => typed, opened: probe.canonical(openedDirectory()), now: now(), isProject: probe.isProject, eligible: probe.eligible, hidden: hiddenSet() })
+    if (parent && lists(parent, typed, depth + 1)) return true
+    return projectListsSession({ session: { directory: probe.canonical(session.directory), updatedAt: session.updatedAt, lastHumanAt: session.lastHumanAt }, typed: () => typed.has(session.sessionId), opened: probe.canonical(openedDirectory()), now: now(), isProject: probe.isProject, eligible: probe.eligible, hidden: hiddenSet() })
   }
+  /** What a person wrote lately in any chat of a family counts for the ones above it, as the list draws them. */
+  const typedLately = () => typedFamilies({ sessions: sessions(), typed: (session) => typedWithin(session, now(), recentWindow(state.tuiProfile.sidebarRecentDays)), away: isAway })
 
   /** The folder whose group starts open: the open session's, else the one this terminal was started in. */
   const openedDirectory = () => state.sessions.find((session) => session.sessionId === state.sessionId)?.directory ?? input.directory ?? ""

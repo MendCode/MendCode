@@ -110,6 +110,16 @@ export function projectListsSession({ session, opened, now, isProject, eligible,
   return isProject(directory) || (eligible?.(directory) === true && (now - session.updatedAt <= FRESH_MS || typed()))
 }
 
+/** The sessions a person wrote in lately (`typed`) and every one above them: what is written in a chat counts for the ones that opened it. */
+export function typedFamilies<S extends { sessionId: string; launchedBy?: string | undefined; parentId?: string | undefined }>({ sessions, known = new Map(sessions.map((session) => [session.sessionId, session])), typed, away }: { sessions: readonly S[]; known?: ReadonlyMap<string, S>; typed: (session: S) => boolean; away: (session: S) => boolean }): Set<string> {
+  const found = new Set<string>()
+  for (const session of sessions) {
+    if (!typed(session)) continue
+    for (let at: S | undefined = session; at && !away(at) && !found.has(at.sessionId); at = known.get(at.launchedBy ?? at.parentId ?? "")) found.add(at.sessionId)
+  }
+  return found
+}
+
 /**
  * The projects to draw, the one a person wrote in last first. The opened folder, the ones with a session working or waiting and the ones
  * used today always show; the others fill up to `count` in the same order. Which folder is open never moves a group: the rank is
