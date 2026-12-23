@@ -1272,6 +1272,8 @@ export const daemon = await startDaemon({
     void Promise.allSettled([mcp.stop(), lsp.stop(), formatter.stop()]).finally(() => hosting.active ? hosting.onStopped?.() : process.exit(0))
   },
 }).catch((error: unknown) => {
+  // The store may be closed already, and a terminal that hosted this start lives on.
+  stopModels()
   // A detached daemon's stderr goes nowhere: why it could not start (the data directory held by another process, a broken
   // store) is left where the terminal that started it reads it (launcher.ts `startFailureDetail`).
   if (!hosting.active) recordStartFailure(dir, error)
