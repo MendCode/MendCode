@@ -273,7 +273,7 @@ import { memoryGraph } from "./memory-graph"
 import { checkWindow, dateKey, nextCheckIn, windows } from "./dream-schedule"
 import { dreamMachinery, dreamProjectSkip, hasNewMaterial } from "./dream-projects"
 import { createEvolutionPromotions } from "./evolution-promotion"
-import { createPeers, peerReply } from "./peers"
+import { createPeers, peerReply, answersFrom } from "./peers"
 import { createThreads, threadMentions } from "./threads"
 import { tierDisabledPackages } from "./package-tier"
 import { connectionOrigin, createAgentGate, createPeerOrigin, isHumanTerminal, isProgram, personAnswers, type AgentOrigin } from "./agent-origin"
@@ -4090,11 +4090,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       return plan.ok ? { ok: true, output: plan.text } : plan
     },
     waiting: (sessionId) => agentCommands.waiting(sessionId),
+    // The newest one: the sender may already know of an older answer that still waits with it.
+    unread: (from, to) => store.queueOf(from).findLast((entry) => entry.notice && answersFrom(entry.text, to)),
     openerOf: (sessionId) => store.sessionLauncher(sessionId),
     deliver: async (from, to, text, mode, elsewhere, initial = false) => {
       const waiting = actors.get(to)?.snapshot().foreground !== undefined && actors.get(to)?.snapshot().foreground !== "idle"
       try {
-        const command = await agentCommands.create(from, to, { kind: "peer_message", text: text.slice(0, 4000), ...(mode ? { mode } : {}) }, undefined, { elsewhere: elsewhere === true, deliveryId: initial ? assignments.delivery(to) : undefined })
+        const command = await agentCommands.create(from, to, { kind: "peer_message", text, ...(mode ? { mode } : {}) }, undefined, { elsewhere: elsewhere === true, deliveryId: initial ? assignments.delivery(to) : undefined })
         return command.queueId ? { ok: true, waiting } : { ok: false, message: command.error ?? "Target could not take the message" }
       } catch (error) { return { ok: false, message: String(error) } }
     },

@@ -56,9 +56,9 @@ describe("keybindings.json contexts and mouse", () => {
     const h = await withFile({ contexts: { chat: { f7: "help", y: "key:z", x: null } } })
     await h.key("y")
     await h.key("x")
-    await h.key("a")
-    expect(h.text()).toContain("za")
-    expect(h.text()).not.toContain("xa")
+    for (const key of "a~~") await h.key(key)
+    // The marks tell what was typed from a temporary folder's random name.
+    expect(h.text()).toContain("za~~")
     await h.key("\x1b[18~")
     expect(h.app.page).toBe("help")
   })

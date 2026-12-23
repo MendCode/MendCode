@@ -9,6 +9,22 @@ export function endsUnfinished(text: string): boolean {
   return bare(end.slice(end.lastIndexOf("\n") + 1)) === UNFINISHED
 }
 
+/**
+ * Whether an answer to a peer message leaves the work open: it says so, or it opens or closes with a question, which is what a model
+ * that forgot the line does while it waits for its user.
+ */
+export function leavesOpen(answer: string): "said" | "asked" | undefined {
+  const text = answer.trim()
+  if (endsUnfinished(text)) return "said"
+  return asks(text) ? "asked" : undefined
+}
+
+/** Whether an answer opens or closes with a question, not counting the `UNFINISHED` line. */
+export function asks(answer: string): boolean {
+  const paragraphs = withoutUnfinished(answer).trim().split(/\n\s*\n/)
+  return [paragraphs[0]!, paragraphs.at(-1)!].some((paragraph) => /\?(?=[\s*_`"»)]|$)/.test(paragraph))
+}
+
 /** The answer without that line. `writing`: the text is still arriving, so a last line that may become the mark waits too. */
 export function withoutUnfinished(text: string, writing = false): string {
   const end = text.trimEnd()

@@ -101,6 +101,7 @@ The target may have to ask its user first, or leave something running. Its first
 - After a question, only a turn the user starts continues it. After `[not finished]`, any turn does.
 - A turn the user starts continues it only when its answer is about that work: the sender opened the chat, or the answer shares words with the message or with what was answered before. What the user talks about besides it stays in that chat.
 - It ends with the first answer that leaves nothing open, after five more answers or 24 hours, or when the sender writes to that session again. It survives a daemon restart.
+- In the target's chat, the last answer of a turn that only other chats' messages started is one row, `Replied to <title>`, with its first words. A click or ctrl+o opens it. An answer that leaves the work open (`[not finished]`, or a question), or a turn that the user or a second chat also wrote in, is shown whole.
 - What the target says once the work has ended stays there. Sessions on other machines send back one answer.
 
 ### Delivery modes
@@ -123,8 +124,10 @@ There is no `restart`: a model never interrupts another session. `clientRequestI
 | Other projects | Only through the rules in [Other projects](#other-projects) |
 | Waiting for an answer | At most 3 messages per session |
 | Rate | 20 per hour |
-| Message size | Up to 4,000 characters |
-| Reply size | Last 4,000 characters |
+| Message size | Up to 8,000 characters; a longer one is refused and nothing is sent |
+| First message of `threads start` | Up to 4,000 characters |
+| Reply size | Up to 8,000 characters; a longer one keeps its end and says how much of the start is missing |
+| An answer the sender has not read yet | The next message to that session is refused once, and the sender is told the answer waits in its queue; sending again goes through. An answer it already read with `threads wait` refuses nothing |
 
 Deliveries have a durable command lifecycle. After a restart, queued commands keep their existing queue id and wait for the user to resume.
 

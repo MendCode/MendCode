@@ -1,6 +1,8 @@
 import type { ForegroundState, Goal, ItemId, ItemKind, PermissionMode, QueueId, RenderNode, RequestId, SessionEvent, TurnId } from "@mendcode/protocol"
 import { glyphs as defaultGlyphs, type Glyphs, type Line, type Span } from "../ui/theme"
-import { withoutUnfinished } from "@mendcode/protocol/unfinished"
+import { leavesOpen, withoutUnfinished } from "@mendcode/protocol/unfinished"
+import { answeredChat, peerAnswerRow } from "./peer-answer"
+import { FOLD_ANSWER } from "./tool-frame"
 import { splitGraftTally } from "./graft-tally"
 import type { ToolView, TranscriptHooks } from "../extensions/hooks"
 import type { RunningItem } from "./turn-state"
@@ -422,6 +424,8 @@ export function createTranscript(options: { /** Where the slash command a sent m
   /** The goal's own turns say so once: the marks after the first, until the user writes or a goal card shows, are not drawn. */
   let goalContinuing = false
   const goalRepeats = new Set<ItemId>()
+  /** Answers that went to another chat, and that chat's title: one row until the reader opens it. */
+  const peerAnswers = new Map<ItemId, string>()
   /** The session's open usage-limit pause as the last `usage.limit` left it; undefined when nothing is paused. */
   let usageLimit: UsageLimitView | undefined
   let lastSeq = 0
@@ -653,6 +657,8 @@ export function createTranscript(options: { /** Where the slash command a sent m
   const commentsOpen = (block: Block) => toolsOpenAll && block.kind === "user_message" && appearance.commentFolded && block.text.includes("<mendcode_comments")
   /** Ctrl+O opens every collapsible `<details>` block along with the tool output. */
   const detailsAllOpen = () => toolsExpanded
+  /** Whether an answer that went to another chat shows whole: as it was last clicked, else as ctrl+o left everything. */
+  const answerOpen = (itemId: ItemId) => detailsState.get(`${itemId}:answer`) ?? (toolsOpenAll || detailsOpen())
 
   /**
    * The tool calls that draw no row. Every other call keeps at least its own row in every view: calls are never folded into a
@@ -1016,6 +1022,18 @@ export function createTranscript(options: { /** Where the slash command a sent m
     // The daemon's notice that background children ended is for the model; the chat draws one finished row per child instead.
     const ended = childNoticeOf(block)
     if (ended) return childDoneRows({ entries: ended, width, glyphs: g, mode, modelLabel: shownModel, lookup: childRun })
+    const asker = block.status === "running" ? undefined : peerAnswers.get(block.itemId)
+    if (asker !== undefined) {
+      // `detailsOpen` is never true in the full view, where ctrl+o must open the row too.
+      const open = answerOpen(block.itemId)
+      const header = peerAnswerRow({ title: asker, text: block.text, open, width, glyphs: g })
+      markFold(header, FOLD_ANSWER)
+      return open ? [header, ...messageBody(block, width)] : [header]
+    }
+    return messageBody(block, width)
+  }
+
+  function messageBody(block: Block, width: number): Line[] {
     const role = block.kind === "user_message" && !block.notice ? "user" : block.kind === "agent_message" ? "assistant" : block.kind === "tool_call" ? "tool" : "meta"
     // A custom view of the block's slot comes first (docs/views.md); finished blocks are memoised on their whole input.
     const slot = slotOf(block)
@@ -1089,12 +1107,12 @@ export function createTranscript(options: { /** Where the slash command a sent m
     // mermaidGeneration bumps once, the moment the diagram module finishes loading, so any message
     // rendered with its "loading diagram…" placeholder is recomputed with the real diagram after that.
     const hidden = block.kind === "tool_call" && collapsePlan().has(block.itemId) || goalRepeats.has(block.itemId) || coveredNotice(block)
-    const open = block.kind === "tool_call" ? toolsExpanded : block.kind === "user_message" || block.kind === "compaction" ? detailsOpen() || openItems.has(block.itemId) || commentsOpen(block) : block.kind === "agent_message" ? detailsAllOpen() : false
+    const open = block.kind === "tool_call" ? toolsExpanded : block.kind === "user_message" || block.kind === "compaction" ? detailsOpen() || openItems.has(block.itemId) || commentsOpen(block) : block.kind === "agent_message" ? detailsAllOpen() || openItems.has(block.itemId) : false
     // A tool card's rows also follow how much of it shows and its page.
     const tool = block.kind === "tool_call" || block.kind === "artifact" && block.meta?.memorySaved === true ? `:${levelOf(block)}${isOrientation(block) && mapOpen(block) ? "m" : ""}${toolPage.get(block.itemId) ?? 0}${block.kind === "tool_call" ? densityPlan().get(block.itemId)?.[0] ?? "" : ""}` : ""
     // The latest turn's closing line also follows what still runs.
     const live = block.kind === "status" && timestamps === "bottom" && block.itemId === lastEndId() ? (({ shells, agents }) => `:r${shells},${agents}`)(stillRunning()) : block.kind === "compaction" ? sizeKey(block.turnId) : ""
-    const key =`${doneSymbol}:${reasoningVisibility}:${toolOutput}:${width}:${mode}:${open ? "x" : "c"}${tool}:${mermaidGeneration()}:${hidden ? "h" : "-"}:${block.kind === "reasoning" ? reasoningRows : ""}${live}${hooks ? `:${hooks.generation()}` : ""}${images && block.attachments?.length ? `:i${images.generation()}${generatedPicture(block) ? `:r${roomKey()}` : ""}` : ""}`
+    const key =`${doneSymbol}:${reasoningVisibility}:${toolOutput}:${width}:${mode}:${open ? "x" : "c"}${tool}:${mermaidGeneration()}:${hidden ? "h" : "-"}${peerAnswers.has(block.itemId) ? "p" : ""}:${block.kind === "reasoning" ? reasoningRows : ""}${live}${hooks ? `:${hooks.generation()}` : ""}${images && block.attachments?.length ? `:i${images.generation()}${generatedPicture(block) ? `:r${roomKey()}` : ""}` : ""}`
     const thread = block.meta?.subagent === true ? threads.get(block.itemId) : undefined
     const followedKey = followKey(block) + childKey(block) + commandKey(block) + (quickReplyOf(block) ? ":q" : "") + (block.goal && block.itemId === goalCard ? `:g${goalAt}` : "")
     return { hidden, key: thread ? `${key}:a${thread.tools}${thread.ended ? "e" : ""}${thread.last ?? ""}${followedKey}` : `${key}${followedKey}` }
@@ -1312,11 +1330,44 @@ export function createTranscript(options: { /** Where the slash command a sent m
     return lines
   }
 
+  /**
+   * The last answer of a turn that only messages of other chats started goes to the chat that asked, not to the user. One that leaves
+   * the work open stays in view: it may be waiting for them.
+   */
+  function markPeerAnswer(turnId: TurnId) {
+    // Its start is on an older page: so may be what the user wrote in it. Judged when that page is read.
+    if (!turns.has(turnId) || seededTurns.has(turnId)) return
+    let answer: Block | undefined
+    let title: string | undefined
+    let chat: string | undefined
+    for (let at = blocks.length - 1; at >= 0; at--) {
+      const block = blocks[at]!
+      if (block.turnId !== turnId) {
+        if (block.kind === "status") continue
+        break
+      }
+      if (block.kind === "agent_message" && !answer && block.text.trim() && block.meta?.subagent !== true && block.meta?.agentEnd !== true) answer = block
+      if (block.kind !== "user_message") continue
+      // Nothing was said after the last message: what came before it was not sent as its answer.
+      if (!answer) return
+      const from = block.notice ? answeredChat(block.text) : undefined
+      // Written by the user, or by two chats: each got the answer, and one row names only one of them.
+      if (from === undefined || title !== undefined && from.id !== chat) return
+      title = from.title
+      chat = from.id
+    }
+    if (!answer || title === undefined || leavesOpen(answer.text)) return
+    peerAnswers.set(answer.itemId, title)
+    cache.delete(answer.itemId)
+    invalidateCounts()
+  }
+
   /** A turn ended: close it with v1's completion line (and the error box for a failed turn). Nothing to say → no block. */
   function finishTurn(event: { turnId: TurnId; at: number }, end: Pick<TurnEnd, "outcome" | "reason" | "error">) {
     settledStart = Math.max(settledStart, turns.get(event.turnId)?.startedAt ?? 0)
     if (byItem.has(`status:${event.turnId}` as ItemId)) return
     activeTurn = undefined
+    if (end.outcome === "completed") markPeerAnswer(event.turnId)
     if (turnClock && event.at > 0) turnClock = { ...turnClock, endedAt: event.at }
     const compaction = compactionUpdates.get(event.turnId)
     if (compaction?.state === "writing") {
@@ -2193,6 +2244,8 @@ export function createTranscript(options: { /** Where the slash command a sent m
     goalRepeats.clear()
     usageLimit = undefined
     rebuiltAt = undefined
+    // Judged again with the whole turn: the older page may bring what the user wrote in it.
+    peerAnswers.clear()
     invalidateCounts()
     // The threads stay (an open thread view reads them); their counters are counted again from the replay, and each thread
     // takes the events it has not seen through its own prepend: the older ones, and the rest of an item that starts on the page.
@@ -2614,7 +2667,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
       detailsState.clear()
       toolOpen.clear()
       toolPage.clear()
-      for (const block of blocks) if (block.kind === "tool_call" || block.kind === "user_message" || block.kind === "compaction") cache.delete(block.itemId)
+      for (const block of blocks) if (block.kind === "tool_call" || block.kind === "user_message" || block.kind === "compaction" || peerAnswers.has(block.itemId)) cache.delete(block.itemId)
       invalidateCounts()
     },
     /**
@@ -2625,6 +2678,11 @@ export function createTranscript(options: { /** Where the slash command a sent m
       const block = byItem.get(itemId)
       if (!block) return
       if (block.kind === "tool_call" || block.kind === "artifact" && block.meta?.memorySaved === true) return toggleTool(block, ordinal ?? FOLD_CARD)
+      if (ordinal === FOLD_ANSWER) {
+        detailsState.set(`${itemId}:answer`, !answerOpen(itemId))
+        cache.delete(itemId)
+        return invalidateCounts()
+      }
       if (block.kind === "compaction") {
         if (!openItems.delete(itemId)) openItems.add(itemId)
         cache.delete(itemId)

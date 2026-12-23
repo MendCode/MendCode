@@ -9,21 +9,6 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
-Long messages are sent instead of refused, and an attached file no longer takes room from what you write.
-
-### Changed
-
-- Text typed or pasted in the prompt can be up to 4 MB, up from 64 KB. What does not fit in the message goes as a text attachment that the model reads whole; the chat shows its beginning and a label.
-- An attached text file never counts toward the message's length, in the terminal and in the session API.
-- `run` and `session send` take prompts and text files of up to 4 MB each, up from 200 KB.
-- The session API takes text parts and files of up to 4 MB each, in requests of up to 16 MB.
-- Generated chat titles are short: 2 to 4 words that name the subject, without the folder or a verb such as "design" or "investigate".
-
-### Fixed
-
-- The session API names the field that is too long and its limit, instead of a general error.
-- A chat is no longer named with JSON, a sentence or the model's own notes.
-
 ## v0.0.23 - 2026-12-22
 
 The session list, memory and long chats get most of this release. Chats can be tucked away or left for later, one window opens any chat, bot, project or device, and what waits for you is in one place. A message you write while MendCode works gets a quick answer without stopping the task. Memory merges what repeats and connects by itself, DeepSeek runs through its API, `/context` shows what fills a chat, and every request carries less fixed text.
@@ -34,7 +19,16 @@ The session list, memory and long chats get most of this release. Chats can be t
 
 ## v0.0.23-beta.2 - 2026-12-22
 
-Taps and swipes work in phone terminals that report only presses and drags, and a terminal opened from Kitty no longer shows image codes as text.
+Long messages are sent instead of refused, chat titles are short, and messages between chats arrive whole. Taps and swipes work in phone terminals that report only presses and drags, and a terminal opened from Kitty no longer shows image codes as text.
+
+### Changed
+
+- Text typed or pasted in the prompt can be up to 4 MB, up from 64 KB. What does not fit in the message goes as a text attachment that the model reads whole; the chat shows its beginning and a label.
+- An attached text file never counts toward the message's length, in the terminal and in the session API.
+- `run` and `session send` take prompts and text files of up to 4 MB each, up from 200 KB.
+- The session API takes text parts and files of up to 4 MB each, in requests of up to 16 MB.
+- Generated chat titles are short: 2 to 4 words that name the subject, without the folder or a verb such as "design" or "investigate".
+- An answer to another chat is one row that says who it went to; a click or ctrl+o opens it. One that still waits for something is shown whole.
 
 ### Fixed
 
