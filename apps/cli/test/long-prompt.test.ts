@@ -68,14 +68,24 @@ describe("a prompt or --file over the 64 KiB message limit", () => {
     expect(uploads).toEqual(["big.md.txt"])
   })
 
-  test("250 KB says which field, its size and the limit, and uploads nothing", async () => {
+  test("a 250 KB --file, over what one daemon reply holds, is attached whole too", async () => {
+    h = await boot({ steps: [stop("read")] })
+    const file = text(250_000, "END-OF-FILE")
+    const { submission } = await submitted("summarize this", [file])
+    expect((submission as Extract<CommandInput, { type: "user.submit" }>).attachments[0]).toMatchObject({ mime: "text/plain", label: "[request-0.md]", bytes: Buffer.byteLength(file) })
+    expect((await h.client.send(submission)).ok).toBe(true)
+    await until(() => h!.requests.length === 1)
+    expect((h.requests[0]!.messages.at(-1) as { content?: string }).content).toContain(file)
+  })
+
+  test("5 MB says which field, its size and the limit, and uploads nothing", async () => {
     h = await boot({ steps: [] })
     const sessionId = await openSession(h)
-    writeFileSync(path.join(h.project, "huge.md"), text(250_000, "x"))
+    writeFileSync(path.join(h.project, "huge.md"), text(5_000_000, "x"))
     const asFile = prepareRunSubmission(h.client, parseStartup(["run", "--file", "huge.md"]), sessionId, h.project, "read it")
-    await expect(asFile).rejects.toThrow(/huge\.md is not a supported image and is larger than 200 KB \(250,0\d\d bytes; the limit is 204,800\)/)
-    const asPrompt = prepareRunSubmission(h.client, parseStartup(["run"]), sessionId, h.project, text(250_000, "x"))
-    await expect(asPrompt).rejects.toThrow(new RegExp(`the prompt is 250,0\\d\\d bytes; the limit is ${LONG_TEXT_MAX_BYTES.toLocaleString("en-US")} · put the text in --file files \\(up to 200 KiB each\\)`))
+    await expect(asFile).rejects.toThrow(/huge\.md is not a supported image and is larger than 4 MB \([45],\d{3},\d{3} bytes; the limit is 4,194,304\)/)
+    const asPrompt = prepareRunSubmission(h.client, parseStartup(["run"]), sessionId, h.project, text(5_000_000, "x"))
+    await expect(asPrompt).rejects.toThrow(new RegExp(`the prompt is [45],\\d{3},\\d{3} bytes; the limit is ${LONG_TEXT_MAX_BYTES.toLocaleString("en-US")} · put the text in --file files \\(up to 4 MiB each\\)`))
   })
 })
 

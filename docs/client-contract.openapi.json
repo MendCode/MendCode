@@ -3597,7 +3597,7 @@
                             },
                             "text": {
                               "type": "string",
-                              "maxLength": 32000
+                              "maxLength": 4194304
                             },
                             "synthetic": {
                               "type": "boolean"
@@ -3645,7 +3645,7 @@
                             "url": {
                               "type": "string",
                               "minLength": 6,
-                              "maxLength": 262144
+                              "maxLength": 5593432
                             },
                             "source": {}
                           },
@@ -4868,7 +4868,7 @@
                             },
                             "text": {
                               "type": "string",
-                              "maxLength": 32000
+                              "maxLength": 4194304
                             },
                             "synthetic": {
                               "type": "boolean"
@@ -4916,7 +4916,7 @@
                             "url": {
                               "type": "string",
                               "minLength": 6,
-                              "maxLength": 262144
+                              "maxLength": 5593432
                             },
                             "source": {}
                           },
