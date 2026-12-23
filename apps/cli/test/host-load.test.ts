@@ -23,6 +23,11 @@ test("the line stands above the prompt while the machine is short, whole or cut 
     for (const row of rows) expect(row.trimEnd().length).toBeLessThanOrEqual(width)
     if (process.env.CAPTURE_DIR) console.log(rows.join("\n"))
     expect(show([]).join("\n")).not.toContain("computer overloaded")
+    // Its end can pass while the link is down: what was said before is not kept.
+    show(["cpu"])
+    app.onConnection("reconnecting")
+    app.render()
+    expect(frames.at(-1)!.join("\n")).not.toContain("computer overloaded")
     app.dispose?.()
   }
 })
