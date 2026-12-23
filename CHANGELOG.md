@@ -41,7 +41,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 - An agent that asks again for something already answered is told that the answer waits in its queue.
 - A message you type in a desktop or web app on this computer can get a quick answer while MendCode works, and moves its chat up in the lists. The app has to say that you typed it.
 - The live event stream of the HTTP server (`GET /global/event`) opens with a full token only. A token made for sync between devices is refused, because the stream carries the text of every chat.
-- A terminal that had handed its daemon over no longer shows `Database has closed` up to an hour later: the check for new models stops with the daemon.
+- A terminal that had handed its daemon over no longer shows `Database has closed` later: the check for new models and the wait for unanswered approvals stop with the daemon.
 
 ## v0.0.23-beta.1 - 2026-12-22
 
