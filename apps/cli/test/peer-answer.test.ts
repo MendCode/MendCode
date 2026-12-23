@@ -49,6 +49,17 @@ describe("an answer that went to another chat", () => {
     expect(t.blockLines(said[0]!, 80).map((line) => line.text).join("\n")).toContain("Second paragraph")
   })
 
+  test("ctrl+o opens and closes it in the full view too", () => {
+    const { t, said } = chat([{ notice: notice() }, { say: ANSWER }])
+    t.setMode("full")
+    const rows = () => t.blockLines(said[0]!, 80).filter((line) => line.text.trim()).length
+    expect(rows()).toBe(1)
+    t.toggleTools()
+    expect(rows()).toBeGreaterThan(1)
+    t.toggleTools()
+    expect(rows()).toBe(1)
+  })
+
   test("what the agent said on the way stays in view; only what was sent is folded", () => {
     const { text } = chat([{ notice: notice() }, { say: "Checking the totals first." }, { say: ANSWER }])
     expect(text()).toContain("Checking the totals first.")
@@ -59,6 +70,7 @@ describe("an answer that went to another chat", () => {
     expect(chat([{ notice: notice() }, { user: "and tell me too" }, { say: ANSWER }]).text()).not.toContain("Replied to")
     expect(chat([{ user: "hi" }, { notice: notice() }, { say: ANSWER }]).text()).not.toContain("Replied to")
     expect(chat([{ notice: notice() }, { say: `${ANSWER}\n\n[not finished]` }]).text()).not.toContain("Replied to")
+    expect(chat([{ notice: notice() }, { say: `${ANSWER}\n\nShall I install it?` }]).text()).toContain("Shall I install it?")
     expect(chat([{ notice: notice() }, { say: ANSWER }], "turn.failed").text()).not.toContain("Replied to")
     expect(chat([{ notice: "[background task done] build" }, { say: ANSWER }]).text()).not.toContain("Replied to")
   })

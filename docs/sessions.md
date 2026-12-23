@@ -12,7 +12,7 @@ Enable own-thread metadata with `/tier session_meta on` (balanced); legacy setti
 |---|---|
 | `/title regenerate` | uses the configured title model, a bounded redacted transcript and a 30-second deadline; an intervening rename wins |
 
-A generated title is 2 to 4 words, about 24 characters, in your language, and names the subject without the folder or the task's verb. An answer over 48 characters, or one that is not a title, is asked for once more and then dropped. With `agent.title.prompt` your own prompt decides, length included.
+The model is asked for a title of 2 to 4 words, about 24 characters, in your language, that names the subject without the folder or the task's verb. An answer over six words or 48 characters, or one that is not a title (JSON, a sentence such as "I can't see the image"), is asked for once more and then dropped. With `agent.title.prompt` your own prompt decides, length included.
 
 | Command | Does |
 |---|---|

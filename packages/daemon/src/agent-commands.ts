@@ -4,7 +4,8 @@ import { replaceSecretMarkers } from "@mendcode/protocol/wire"
 import type { Clock } from "@mendcode/kernel"
 import type { Store } from "@mendcode/store"
 import { memoryStems } from "./memory-duplicates"
-import { asks, fitAnswer, leavesOpen, peerMessage, peerProject, peerReply } from "./peers"
+import { asks, leavesOpen } from "@mendcode/protocol/unfinished"
+import { fitAnswer, peerMessage, peerProject, peerReply } from "./peers"
 
 const TERMINAL = new Set(["completed", "rejected", "failed", "expired"])
 const TTL = 30 * 60_000
@@ -13,6 +14,8 @@ const MAX_PENDING = 3
 const RECORD_TEXT = 4_000
 /** A message as its record keeps it: a longer one ends with its size and a digest, so two that start alike are not taken for the same. */
 const recorded = (text: string) => text.length <= RECORD_TEXT ? text : `${text.slice(0, RECORD_TEXT - 100)}\n[${text.length - RECORD_TEXT + 100} more characters · ${Bun.hash(text).toString(36)}]`
+/** The sender's own words in a recorded message, without the line above: its words are no topic of theirs. */
+const ownWords = (text: string) => text.replace(/\n\[\d+ more characters · [0-9a-z]+\]$/, "")
 /** An answer that left the work open is followed by at most this many more, for this long. */
 const MAX_FOLLOW_UPS = 5
 const FOLLOW_TTL = 24 * 60 * 60_000
@@ -162,7 +165,7 @@ export function createAgentCommands(input: {
   function continuesWork(record: AgentCommandRecord, answer: string, said: string, bare: boolean) {
     if (input.store.meta.get(`session.started-by:${record.targetSessionId}`) === record.sourceSessionId) return true
     if (bare) return true
-    const topic = memoryStems(`${record.request.kind === "peer_message" ? record.request.text : ""} ${record.result ?? ""}`)
+    const topic = memoryStems(`${record.request.kind === "peer_message" ? ownWords(record.request.text) : ""} ${record.result ?? ""}`)
     let shared = 0
     for (const word of memoryStems(`${said} ${answer}`)) if (topic.has(word) && ++shared === 2) return true
     return false

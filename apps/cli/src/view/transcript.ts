@@ -1,6 +1,6 @@
 import type { ForegroundState, Goal, ItemId, ItemKind, PermissionMode, QueueId, RenderNode, RequestId, SessionEvent, TurnId } from "@mendcode/protocol"
 import { glyphs as defaultGlyphs, type Glyphs, type Line, type Span } from "../ui/theme"
-import { endsUnfinished, withoutUnfinished } from "@mendcode/protocol/unfinished"
+import { leavesOpen, withoutUnfinished } from "@mendcode/protocol/unfinished"
 import { answeredChat, peerAnswerRow } from "./peer-answer"
 import { FOLD_ANSWER } from "./tool-frame"
 import { splitGraftTally } from "./graft-tally"
@@ -1022,7 +1022,8 @@ export function createTranscript(options: { /** Where the slash command a sent m
     if (ended) return childDoneRows({ entries: ended, width, glyphs: g, mode, modelLabel: shownModel, lookup: childRun })
     const asker = block.status === "running" ? undefined : peerAnswers.get(block.itemId)
     if (asker !== undefined) {
-      const open = detailsOpen() || openItems.has(block.itemId)
+      // `detailsOpen` is never true in the full view, where ctrl+o must open the row too.
+      const open = toolsOpenAll || detailsOpen() || openItems.has(block.itemId)
       const header = peerAnswerRow({ title: asker, text: block.text, open, width, glyphs: g })
       markFold(header, FOLD_ANSWER)
       return open ? [header, ...messageBody(block, width)] : [header]
@@ -1346,7 +1347,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
       if (from === undefined) return
       title = from
     }
-    if (!answer || title === undefined || endsUnfinished(answer.text)) return
+    if (!answer || title === undefined || leavesOpen(answer.text)) return
     peerAnswers.set(answer.itemId, title)
     cache.delete(answer.itemId)
     invalidateCounts()

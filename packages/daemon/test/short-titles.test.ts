@@ -27,6 +27,13 @@ test("JSON, a sentence and a title too long for the list are no titles", () => {
   expect(shortTitle("Diseñar un modo universal de planificación para CLI y MendCode Space")).toBeUndefined()
   expect(shortTitle("Todavía no tengo el resultado de las pruebas en los datos disponibles; te responderé cuando lo compruebe.")).toBeUndefined()
   expect(shortTitle("")).toBeUndefined()
+  for (const json of ['```json\n{"title":"Universal planning"}\n```', '["Universal planning"]', '[{"title":"x"}]', "<think>hm</think>\n```json\n[]\n```"]) expect(shortTitle(json)).toBeUndefined()
+})
+
+test("a short sentence of the model's own, or more words than a list row reads, is no title", () => {
+  for (const said of ["I can't see the image.", "I can’t see the image", "Let me inspect the code.", "I'll check the logs", "Sorry, no context", "No puedo ver la imagen.", "Voy a revisar el código", "One two three four five six seven"]) expect(shortTitle(said)).toBeUndefined()
+  expect(shortTitle("I can't see the image.Review hold expiry")).toBe("Review hold expiry")
+  for (const title of ["Let's Encrypt renewal", "I/O errors", "iOS build", "[WIP] tag filter", "Sorting chats", "Needs you page"]) expect(shortTitle(title)).toBe(title)
 })
 
 async function service(answers: string[], settings: Settings = {}) {
