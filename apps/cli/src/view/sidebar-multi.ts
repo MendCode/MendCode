@@ -14,7 +14,7 @@ import { hubBadge, hubSign, labelSpans, rowLabel, sessionActivityAt, sessionOrde
 import { buttonId, isAway, isButtonId, ICON_SIDEBAR_WIDTH, markSymbol, projectSessions, restingWorkflow, SIDEBAR_WIDTH, sessionMark, untilLabel, waitsOnYou, type SessionMark } from "./sidebar"
 import { agentsSpans, elapsedLabel, isCompacting, prSpans } from "./sidebar-marks"
 import { familiesOf, familyKey, FAMILY_PREVIEW, type Families } from "./sidebar-family"
-import { FRESH_MS, projectListsSession, rankProjects, type SidebarProjectsFrom } from "./sidebar-projects"
+import { FRESH_MS, OPEN_MS, projectListsSession, rankProjects, typedWithin, type SidebarProjectsFrom } from "./sidebar-projects"
 import { sidebarWindowStart, type SidebarScroll } from "./sidebar-window"
 import { QUIET_FOLDED_PROJECTS, truncateName, truncateWords, wholeParts, type SidebarStyle } from "./sidebar-quiet"
 import type { SidebarSection } from "./tui-profile"
@@ -171,6 +171,8 @@ export const REVEAL_PAGE = 8
 export const DEFAULT_PREVIEW = 3
 export const DEFAULT_RECENT_DAYS = 7
 const DAY_MS = 24 * 60 * 60 * 1000
+/** The window of `sidebarRecentDays`; 0 days is every age. */
+export const recentWindow = (days = DEFAULT_RECENT_DAYS) => days > 0 ? days * DAY_MS : Number.POSITIVE_INFINITY
 /** An automatic project count lists at least this many projects, whatever their groups cost in rows. */
 const AUTO_MIN_PROJECTS = 6
 /** An untitled session whose log holds no more than this many events (created, permission mode) was opened and left alone. */
@@ -253,7 +255,10 @@ const hiddenEmpty = (session: MultiSession, input: Pick<MultiInput, "now" | "vis
  * so the group is as tall whichever session is open; a busy one further down adds none either (its header counts it). `holds`: the
  * session is the open one, or the open one is under it.
  */
-function preview(list: readonly MultiSession[], limit: number, holds: (session: MultiSession) => boolean): MultiSession[] {
+function preview(list: readonly MultiSession[], limit: number, holds: (session: MultiSession) => boolean, today: (session: MultiSession) => boolean = () => false): MultiSession[] {
+  // The chats a person wrote in today show past the limit too, up to a page.
+  const past = limit < 1 ? [] : list.slice(limit).filter(today).slice(0, Math.max(0, REVEAL_PAGE - limit))
+  if (past.length) return list.filter((session, at) => at < limit || past.includes(session) || holds(session))
   const first = list.slice(0, limit)
   const open = list.find(holds)
   return !open || limit < 1 || first.includes(open) ? first : [...first.slice(0, -1), open]
@@ -274,7 +279,7 @@ function directoriesOf(input: MultiInput, busy: (session: MultiSession) => boole
   if (input.scope === "folder") return { shown: [input.directory], rest: [], all: [input.directory], always: new Set([input.directory]) }
   // A sub-agent ranks no folder: it is never a row of one (see `projectSessions`).
   const listed = input.sessions.filter((session) => !session.parentId &&(session.sessionId === input.current || !hiddenEmpty(session, input)))
-  return rankProjects({ sessions: listed, opened: input.directory, now: input.now, count: input.projects?.count || Number.POSITIVE_INFINITY, busy: busy as never, ...(input.rankStamps ? { stamps: input.rankStamps } : {}), isProject: input.projects?.isProject ?? (() => true), ...(input.projects?.eligible ? { eligible: input.projects.eligible } : {}), ...(input.projects?.from ? { from: input.projects.from } : {}), ...(input.projects?.hidden ? { hidden: input.projects.hidden } : {}) })
+  return rankProjects({ recentMs: recentWindow(input.recentDays), sessions: listed, opened: input.directory, now: input.now, count: input.projects?.count || Number.POSITIVE_INFINITY, busy: busy as never, ...(input.rankStamps ? { stamps: input.rankStamps } : {}), isProject: input.projects?.isProject ?? (() => true), ...(input.projects?.eligible ? { eligible: input.projects.eligible } : {}), ...(input.projects?.from ? { from: input.projects.from } : {}), ...(input.projects?.hidden ? { hidden: input.projects.hidden } : {}) })
 }
 
 /** Every shown group starts open; a fold or an open by hand wins. */
@@ -414,7 +419,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     if (session.parentId || (session.sessionId !== input.current && hiddenEmpty(session, input))) return false
     if (botsShown && ofBot(session)) return true
     if (!sections.includes("projects")) return sections.includes("sessions") && session.directory === input.directory
-    return input.scope === "folder" ? session.directory === input.directory : !input.projects || projectListsSession({ session, opened: input.directory, now: input.now, isProject: input.projects.isProject, eligible: input.projects.eligible, hidden: input.projects.hidden })
+    return input.scope === "folder" ? session.directory === input.directory : !input.projects || projectListsSession({ session, opened: input.directory, now: input.now, isProject: input.projects.isProject, eligible: input.projects.eligible, hidden: input.projects.hidden, recentMs: recentWindow(input.recentDays) })
   }
   /** Whether a family can hang from this session: it stands in the list, or under one that does. */
   const drawn = new Map<SessionId, boolean>()
@@ -830,7 +835,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       let revealedPast = 0
       const room = input.height - (input.header === false ? 0 : 2) - 1 - (groups.length ? groups.length + 1 : 0)
       const ownBusy = (session: MultiSession) => familyOf(session).some(isBusy)
-      const recentMs = (input.recentDays ?? DEFAULT_RECENT_DAYS) > 0 ? (input.recentDays ?? DEFAULT_RECENT_DAYS) * DAY_MS : Number.POSITIVE_INFINITY
+      const recentMs = recentWindow(input.recentDays)
       let cutAt = -1
       let listed = 0
       let folded = 0
@@ -839,9 +844,11 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         // The opened, busy and used-today folders show past the height cut as they do past the count.
         const forced = input.activeOnly || directory === input.directory || ranked.always.has(directory) || list.some(ownBusy)
         // Quiet, automatic count: past a few folded projects the rest wait behind the more-projects row, so the list never ends in a wall of names.
-        const lately = quiet && (forced || list.some((session) => holds(session) || input.now - lastUsed(session) <= FRESH_MS))
-        if (auto && quiet && cutAt < 0 && !forced && !lately && input.open.get(directory) !== true && folded++ >= QUIET_FOLDED_PROJECTS) cutAt = at
-        if (auto && cutAt >= 0 && !forced) {
+        const lately = quiet && (forced || list.some((session) => holds(session) || input.now - lastUsed(session) <= FRESH_MS || typedWithin(session, input.now, Math.min(OPEN_MS, recentMs))))
+        // A project a person wrote in lately never leaves the list by itself: neither the height nor the number of folded ones hides it.
+        const stays = forced || list.some((session) => typedWithin(session, input.now, recentMs))
+        if (auto && quiet && cutAt < 0 && !stays && !lately && input.open.get(directory) !== true && folded++ >= QUIET_FOLDED_PROJECTS) cutAt = at
+        if (auto && cutAt >= 0 && !stays) {
           if (spare <= 0) continue
           spare--
           revealedPast++
@@ -857,7 +864,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         // Sessions older than the window wait behind the more row; the open and pinned ones show at any age.
         const keep = (session: MultiSession) => holds(session) || session.lifecycle?.pinnedAt !== undefined
         const recent = input.icons || recentMs === Number.POSITIVE_INFINITY ? list : list.filter((session) => keep(session) || input.now - Math.max(lastUsed(session), session.backAt ?? 0) <= recentMs)
-        const collapsed = input.icons || input.activeOnly ? list : preview(recent, limit, holds)
+        const collapsed = input.icons || input.activeOnly ? list : preview(recent, limit, holds, (session) => typedWithin(session, input.now, FRESH_MS))
         const rows = !open ? [] : only ? list.filter((session) => only.has(session.sessionId)) : more > 0 ? reveal(list, collapsed, more) : collapsed
         const planned = plan(rows)
         if (!input.icons) {
@@ -891,7 +898,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
             push([{ text: "    " }, { text: hidden > 0 ? `${quiet ? "" : "+ "}${hidden} ${older ? "older" : "more"}` : "show less", fg: "muted", bold: id === picked }], id)
           }
         }
-        if (auto && cutAt < 0 && !forced && at >= AUTO_MIN_PROJECTS && entries.length > room) {
+        if (auto && cutAt < 0 && !stays && at >= AUTO_MIN_PROJECTS && entries.length > room) {
           cutAt = at
           // A revealed page lifts the cut: the group that would have been taken back stays as the first of the page.
           if (spare > 0) { spare--; revealedPast++ }

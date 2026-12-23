@@ -29,6 +29,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 - The session API takes text parts and files of up to 4 MB each, in requests of up to 16 MB.
 - Generated chat titles are short: 2 to 4 words that name the subject, without the folder or a verb such as "design" or "investigate".
 - An answer to another chat is one row that says who it went to; a click or ctrl+o opens it. One that still waits for something is shown whole.
+- In the list of all projects, a project you wrote in during the last seven days no longer hides by itself, even one from hours ago when the list was long; its chats stay open for three days, and the ones you wrote in today all show, up to eight ([sidebar](docs/sidebar.md)).
 
 ### Fixed
 

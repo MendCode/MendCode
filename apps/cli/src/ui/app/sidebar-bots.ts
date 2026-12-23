@@ -1,6 +1,6 @@
 import type { BotListReport, ExternalBotInfo, ModelChoice, SessionId, SessionSummary } from "@mendcode/protocol"
 import type { GoChats, GoToRequest, HubStart } from "./go-to"
-import { botKey, botMoreName, botName, externalActivityOf, externalBotOf, groupDirectory, hostKey, placeOfId, isBotId, isBotMoreId, isExternalActivityId, isExternalBotId, isExternalGroupId, isGroupId, externalBotId, isMoreId, isMoreProjectsId, isNewChatId, moreDirectory, multiFoldState, multiSectionStarts, multiStops, reachesBot, renderMultiSidebar, REVEAL_PAGE, type MultiInput, type SidebarHold } from "../../view/sidebar-multi"
+import { botKey, botMoreName, botName, externalActivityOf, externalBotOf, groupDirectory, hostKey, placeOfId, isBotId, isBotMoreId, isExternalActivityId, isExternalBotId, isExternalGroupId, isGroupId, externalBotId, isMoreId, isMoreProjectsId, isNewChatId, moreDirectory, multiFoldState, multiSectionStarts, multiStops, reachesBot, renderMultiSidebar, REVEAL_PAGE, type MultiInput, type SidebarHold, recentWindow } from "../../view/sidebar-multi"
 import { createProjectProbe, eligibleDirectory, FRESH_MS, projectListsSession, type ProjectInspection } from "../../view/sidebar-projects"
 import { isAway, markAnimates, restingWorkflow, sessionMark, sidebarKind, waitsOnYou } from "../../view/sidebar"
 import { familyKey, familyOfKey } from "../../view/sidebar-family"
@@ -471,7 +471,7 @@ export function createSidebarBots(ctx: AppContext) {
     const above = session.launchedBy ?? session.parentId
     const parent = above && depth < 32 ? sessions().find((candidate) => candidate.sessionId === above) : undefined
     if (parent && lists(parent, depth + 1)) return true
-    return projectListsSession({ session: { directory: probe.canonical(session.directory), updatedAt: session.updatedAt }, opened: probe.canonical(openedDirectory()), now: now(), isProject: probe.isProject, eligible: probe.eligible, hidden: hiddenSet() })
+    return projectListsSession({ session: { directory: probe.canonical(session.directory), updatedAt: session.updatedAt, lastHumanAt: session.lastHumanAt }, recentMs: recentWindow(state.tuiProfile.sidebarRecentDays), opened: probe.canonical(openedDirectory()), now: now(), isProject: probe.isProject, eligible: probe.eligible, hidden: hiddenSet() })
   }
 
   /** The folder whose group starts open: the open session's, else the one this terminal was started in. */

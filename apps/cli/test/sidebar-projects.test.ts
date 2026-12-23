@@ -199,6 +199,30 @@ describe("the list the sidebar draws", () => {
     expect(groups).not.toContain("/p/g7")
   })
 
+  test("a project a person wrote in within the recent days never leaves the automatic list, git root or not", () => {
+    const typed = (name: string, ago: number, directory = `/p/${name}`) => ({ sessionId: name, title: `${name} chat`, directory, state: "idle", queued: 0, updatedAt: NOW - ago, lastHumanAt: NOW - ago })
+    const crowd = [...Array.from({ length: 9 }, (_, n) => typed(`near${n}`, (n + 2) * 60 * MINUTE)), ...Array.from({ length: 9 }, (_, n) => typed(`days${n}`, 5 * DAY + n * MINUTE)), typed("plain", 4 * DAY, "/work/plain"), typed("old", 9 * DAY), typed("bare", 9 * DAY, "/work/bare")]
+    const input = { ...base, sessions: [sessions[0]!, ...crowd] as never, height: 12, projects: { isProject: (directory: string) => directory.startsWith("/p/"), eligible: () => true, count: 0 } }
+    for (const style of ["classic", "quiet"] as const) {
+      const groups = multiStops({ ...input, style }).filter(isGroupId).map(groupDirectory)
+      for (const { directory } of crowd.slice(0, 19)) expect(groups).toContain(directory)
+      expect(groups).not.toContain("/work/bare")
+    }
+    expect(multiStops({ ...input, style: "classic" }).filter(isGroupId).map(groupDirectory)).not.toContain("/p/old")
+    // Three days open by themselves, the rest of the week by name; by hand a project still hides.
+    const quiet = renderMultiSidebar({ ...input, height: 120, style: "quiet" }).rows.map(plain).join("\n")
+    expect(quiet).toContain("near8 chat")
+    expect(quiet).not.toContain("days0 chat")
+    expect(multiStops({ ...input, projects: { ...input.projects, hidden: new Set(["/p/near0"]) } }).filter(isGroupId).map(groupDirectory)).not.toContain("/p/near0")
+  })
+
+  test("the chats a person wrote in today show past the preview, up to a page", () => {
+    const many = Array.from({ length: 12 }, (_, n) => ({ sessionId: `m${n}`, title: `Mine ${n}.`, directory: "/p/m", state: "idle", queued: 0, updatedAt: NOW - (n + 1) * MINUTE, lastHumanAt: NOW - (n < 5 ? n + 1 : 2 * 24 * 60 + n) * MINUTE }))
+    const shown = (list: unknown) => text({ sessions: [sessions[0]!, ...list as never[]] as never, previewCount: 3 }).filter((row) => row.includes("Mine")).length
+    expect(shown(many)).toBe(5)
+    expect(shown(many.map((session, n) => ({ ...session, lastHumanAt: NOW - n * MINUTE })))).toBe(8)
+  })
+
   test("a group the user folded stays folded; a folded group keeps its count", () => {
     const rows = text({ open: new Map([["/p/a", false]]) })
     expect(rows.join("\n")).toContain("▸ a")
