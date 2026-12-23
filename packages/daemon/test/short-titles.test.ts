@@ -27,17 +27,19 @@ test("JSON, a sentence and a title too long for the list are no titles", () => {
   expect(shortTitle("Diseñar un modo universal de planificación para CLI y MendCode Space")).toBeUndefined()
   expect(shortTitle("Todavía no tengo el resultado de las pruebas en los datos disponibles; te responderé cuando lo compruebe.")).toBeUndefined()
   expect(shortTitle("")).toBeUndefined()
-  for (const json of ['```json\n{"title":"Universal planning"}\n```', '["Universal planning"]', '[{"title":"x"}]', "<think>hm</think>\n```json\n[]\n```"]) expect(shortTitle(json)).toBeUndefined()
+  for (const json of ['```json\n{"title":"Universal planning"}\n```', '["Universal planning"]', '[{"title":"x"}]', "<think>hm</think>\n```json\n[]\n```", "[1, 2]", "[true]", "[null]", "null"]) expect(shortTitle(json)).toBeUndefined()
 })
 
 test("a short sentence of the model's own, or more words than a list row reads, is no title", () => {
   for (const said of ["I can't see the image.", "I can’t see the image", "Let me inspect the code.", "I'll check the logs", "Sorry, no context", "No puedo ver la imagen.", "Voy a revisar el código", "One two three four five six seven"]) expect(shortTitle(said)).toBeUndefined()
   expect(shortTitle("I can't see the image.Review hold expiry")).toBe("Review hold expiry")
+  // More of the same answer, or the end of a dotted name, is no title either.
+  for (const said of ["I can't see the image. Please upload it.", "I can't see the image. Upload it again", "We need look at how the reader uses System.IO", "Rewrite how every reader of the project uses System.IO"]) expect(shortTitle(said)).toBeUndefined()
   for (const title of ["Let's Encrypt renewal", "I/O errors", "iOS build", "[WIP] tag filter", "Sorting chats", "Needs you page"]) expect(shortTitle(title)).toBe(title)
 })
 
-async function service(answers: string[], settings: Settings = {}) {
-  const dir = mkdtempSync(path.join(tmpdir(), "mend-titles-"))
+async function service(answers: string[], settings: Settings = {}, name = "mend-titles-") {
+  const dir = mkdtempSync(path.join(tmpdir(), name))
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
   const daemon = await startDaemon({ dir, socketPath: path.join(dir, "d.sock"), engine: ({ clock }) => createFauxEngine({ clock, deltaMs: 1 }) })
   cleanup.push(() => daemon.stop())
@@ -61,6 +63,14 @@ test("a long answer is asked for once more, and the folder's name goes with the 
   expect(t.title()).toBe("Universal planning")
   expect(t.asked).toHaveLength(2)
   expect(t.asked[0]!.prompt).toStartWith(`Folder, already shown beside the title: ${t.folder}\n`)
+})
+
+test("a folder named with a credential is redacted before the title model reads it", async () => {
+  const key = `ghp_${"a1B2".repeat(9)}`
+  const t = await service(["no title at all, only a very long answer about it", "Universal planning"], {}, `${key}-`)
+  expect(await t.regenerate()).toBe(true)
+  expect(t.asked).toHaveLength(2)
+  for (const { prompt } of t.asked) { expect(prompt).toStartWith("Folder, already shown"); expect(prompt).not.toContain(key) }
 })
 
 test("two bad answers leave the title there was", async () => {
