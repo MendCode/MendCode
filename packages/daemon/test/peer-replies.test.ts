@@ -6,8 +6,8 @@ import { realClock } from "@mendcode/kernel"
 import { createIdFactory, type ItemId, type QueueId, type SessionEvent, type SessionId, type TurnId } from "@mendcode/protocol"
 import { openStore } from "@mendcode/store"
 import { createAgentCommands } from "../src/agent-commands"
-import { asks, leavesOpen, peerMessage, peerReply } from "../src/peers"
-import { UNFINISHED } from "@mendcode/protocol/unfinished"
+import { peerMessage, peerReply } from "../src/peers"
+import { asks, leavesOpen, UNFINISHED } from "@mendcode/protocol/unfinished"
 
 const cleanups: Array<() => void> = []
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup() })
@@ -207,6 +207,15 @@ describe("long messages and answers between chats", () => {
     expect(second.notice.text).toContain("END-TWO")
     expect((await h.ask(`${start}END-TWO`)).record.commandId).toBe(second.record.commandId)
     expect(h.store.agentCommands.get(first.record.commandId)).toBeDefined()
+  })
+
+  test("the words a long message's record adds are no topic: the user's talk about more characters stays in their chat", async () => {
+    const h = boot()
+    const turnId = h.start((await h.ask("login guard ".repeat(600))).notice.queueId)
+    h.say(turnId, "Which branch?")
+    h.end(turnId)
+    h.userTurn("The story has them now.", "add more characters to the story")
+    expect(h.answers()).toHaveLength(1)
   })
 
   test("an answer up to the limit comes back whole; a longer one says how much of its start is missing", async () => {

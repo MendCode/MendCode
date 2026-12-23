@@ -1,5 +1,5 @@
-import { ATTACHMENT_PART_BYTES, PROMPT_BODY_MAX_BYTES, createIdFactory, RestCommand, RestInit, RestModel, RestPartUpdate, RestPrompt, RestReadInput, RestSessionCreate, RestSessionUpdate, RestShell, RestSummarize, RestV2Prompt, RestSessionDto, RestMessageDto, RestAgentViewDto, SessionId, ItemId, RequestId, TurnOptions, type BlobRef, type RestMessage, type RestSession, type RestReadInput as ReadInput } from "@mendcode/protocol"
-import { fitPrompt, tooLong, type PromptPiece } from "./http-prompt"
+import { ATTACHMENT_PART_BYTES, PROMPT_BODY_MAX_BYTES, createIdFactory, RestCommand, RestInit, RestModel, RestPartUpdate, RestPrompt, RestReadInput, RestSessionCreate, RestSessionUpdate, RestShell, RestSummarize, RestV2Prompt, RestSessionDto, RestMessageDto, RestAgentViewDto, SessionId, ItemId, RequestId, TEXT_PUT_MAX_BYTES, TurnOptions, type BlobRef, type RestMessage, type RestSession, type RestReadInput as ReadInput } from "@mendcode/protocol"
+import { fitPrompt, MAX_ATTACHMENTS, PromptTooLong, tooLong, type PromptPiece } from "./http-prompt"
 import type { HttpPeer } from "./http"
 
 const INIT = "Analyze this repository and create or update its AGENTS.md with compact, verified project instructions. Read existing instructions, manifests, build/test configuration and representative entrypoints first. Preserve useful guidance; record only facts supported by the repository."
@@ -134,13 +134,17 @@ export function createHttpSessions(input: {
     const get = async (id: string) => (await read({ operation: "get", sessionId: SessionId.parse(id) })).value as RestSession
     const unsupported = (message: string) => json({ error: { code: "unsupported", message } }, 501)
     /** A `data:` URL's bytes. Local paths and remote URLs are never fetched for a REST client. */
-    const dataUrl = (url: string) => {
+    const dataUrl = (url: string, name: string) => {
       if (!url.startsWith("data:")) throw unsupported("File parts must be data: URLs; the daemon does not read local paths or URLs for REST clients")
       const comma = url.indexOf(",")
       if (comma < 0) throw new Error("invalid data URL")
       const base64 = url.slice(5, comma).endsWith(";base64")
       const payload = url.slice(comma + 1)
-      return base64 ? { base64: payload.replace(/\s+/g, ""), text: undefined } : { base64: undefined, text: decodeURIComponent(payload) }
+      const data = base64 ? { base64: payload.replace(/\s+/g, ""), text: undefined } : { base64: undefined, text: decodeURIComponent(payload) }
+      // The limit is the file's own size, however its URL encodes it.
+      const bytes = data.text === undefined ? Buffer.byteLength(data.base64, "base64") : Buffer.byteLength(data.text)
+      if (bytes > TEXT_PUT_MAX_BYTES) throw new PromptTooLong(`${name} is too long; the limit of a file is ${TEXT_PUT_MAX_BYTES.toLocaleString("en-US")} bytes`)
+      return data
     }
     /** Stores one file of the prompt; one longer than a command goes in pieces. */
     const put = async (name: string, bytes: Uint8Array): Promise<BlobRef> => {
@@ -162,7 +166,7 @@ export function createHttpSessions(input: {
           const text = String(part.text)
           pieces.push({ text, model: !part.ignored, shown: part.ignored === true || !part.synthetic })
         } else if (part.type === "file") {
-          const name = String(part.filename ?? "attachment"), mime = String(part.mime).toLowerCase(), data = dataUrl(String(part.url))
+          const name = String(part.filename ?? "attachment"), mime = String(part.mime).toLowerCase(), data = dataUrl(String(part.url), name)
           if (data.text !== undefined || mime.startsWith("text/") || mime === "application/json") {
             const text = data.text ?? Buffer.from(data.base64!, "base64").toString("utf8")
             pieces.push({ text, file: name, model: true, shown: true })
@@ -175,7 +179,7 @@ export function createHttpSessions(input: {
           pieces.push({ text, model: true, shown: true })
         }
       }
-      const fitted = await fitPrompt(pieces, put)
+      const fitted = await fitPrompt(pieces, put, MAX_ATTACHMENTS - media.length)
       const attachments = [...fitted.attachments, ...media]
       let { text } = fitted
       if (!text.trim() && !attachments.length) throw new Error("empty prompt")

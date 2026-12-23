@@ -2,10 +2,14 @@ import { z } from "zod"
 import { ClientId, CommandId, ItemId, QueueId, SessionId } from "./ids"
 import { PermissionRule } from "./permissions"
 import { lazySchema } from "./lazy"
-import { TEXT_PUT_MAX_BYTES } from "./constants"
+import { PROMPT_BODY_MAX_BYTES, TEXT_PUT_MAX_BYTES } from "./constants"
 
-/** A data URL of the largest file a prompt carries: its base64 and the media type before it. */
-const FILE_URL_MAX = Math.ceil(TEXT_PUT_MAX_BYTES / 3) * 4 + 1_024
+/** A file's data URL is as long as its encoding makes it (`%20` is three characters for one byte): the request bounds it, and the daemon checks the file's own bytes. */
+const FILE_URL_MAX = PROMPT_BODY_MAX_BYTES
+/** A prompt text, limited by its UTF-8 bytes. A character is at most three bytes per UTF-16 unit, so most texts are never encoded to know. */
+const promptText = (min: number) => z.string().min(min).max(TEXT_PUT_MAX_BYTES).superRefine((text, ctx) => {
+  if (text.length <= TEXT_PUT_MAX_BYTES && text.length * 3 > TEXT_PUT_MAX_BYTES && new TextEncoder().encode(text).length > TEXT_PUT_MAX_BYTES) ctx.addIssue({ code: "too_big", origin: "string", maximum: TEXT_PUT_MAX_BYTES, inclusive: true, input: text })
+})
 
 const base = { id: CommandId, clientId: ClientId }
 const timestamp = z.number().int().nonnegative().max(8_640_000_000_000_000)
@@ -19,7 +23,7 @@ const partMetadata = { id: partId, metadata: z.record(z.string(), z.unknown()).o
 /** A file part is a `data:` URL (images, PDFs, small text): the daemon never reads a local path or URL for a REST client. */
 export const RestFilePart = lazySchema(() => z.strictObject({ ...partMetadata, type: z.literal("file"), mime: z.string().min(1).max(100), filename: z.string().min(1).max(255).optional(), url: z.string().min(6).max(FILE_URL_MAX), source: z.unknown().optional() }))
 export const RestPromptPart = lazySchema(() => z.discriminatedUnion("type", [
-  z.strictObject({ ...partMetadata, type: z.literal("text"), text: z.string().max(TEXT_PUT_MAX_BYTES), synthetic: z.boolean().optional(), ignored: z.boolean().optional(), time: z.unknown().optional() }),
+  z.strictObject({ ...partMetadata, type: z.literal("text"), text: promptText(0), synthetic: z.boolean().optional(), ignored: z.boolean().optional(), time: z.unknown().optional() }),
   RestFilePart,
   z.strictObject({ ...partMetadata, type: z.literal("agent"), name: z.string().min(1).max(100), source: z.unknown().optional() }),
   z.strictObject({ ...partMetadata, type: z.literal("subtask"), prompt: z.string().min(1).max(32_000), description: z.string().max(1_000).optional(), agent: z.string().min(1).max(100), model: RestModel.optional(), command: z.string().max(100).optional() }),
@@ -37,7 +41,7 @@ export const RestPrompt = lazySchema(() => z.strictObject({
 }))
 export const RestV2Prompt = lazySchema(() => z.strictObject({
   prompt: z.strictObject({
-    text: z.string().min(1).max(TEXT_PUT_MAX_BYTES),
+    text: promptText(1),
     files: z.array(z.strictObject({ uri: z.string().min(6).max(FILE_URL_MAX), mime: z.string().min(1).max(100), name: z.string().min(1).max(255).optional(), description: z.string().max(1_000).optional(), source: z.unknown().optional() })).max(16).optional(),
     agents: z.array(z.strictObject({ name: z.string().min(1).max(100), source: z.unknown().optional() })).max(16).optional(),
   }),

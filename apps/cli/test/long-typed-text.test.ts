@@ -47,6 +47,25 @@ describe("typed text over 64 KB", () => {
     expect(moved.text.length).toBeLessThan(65_536)
   })
 
+  test("a shorter text full of quotes and line breaks is moved too: escaped, it would not fit in a stored message", async () => {
+    const daemon = uploads()
+    const text = '"a":1,\n'.repeat(8_500)
+    const moved = await moveLongText({ send: daemon.send, text, pastes: [], typed: true, labels: [] })
+    if (!moved || "error" in moved) throw new Error("not moved")
+    expect(JSON.stringify(moved.text).length).toBeLessThan(76_000)
+    expect(daemon.read(composeSubmission(moved.text, moved.attachments)).replace(moved.attachments[0]!.label!, "")).toBe(text)
+  })
+
+  test("two stretches of the same length around an image each keep their own label and text", async () => {
+    const daemon = uploads()
+    const text = `${"a".repeat(80_000)}[Image #1]${"b".repeat(80_000)}`
+    const moved = await moveLongText({ send: daemon.send, text, pastes: [], typed: true, labels: ["[Image #1]"] })
+    if (!moved || "error" in moved) throw new Error("not moved")
+    const labels = moved.attachments.map((item) => item.label!)
+    expect(new Set(labels).size).toBe(2)
+    expect(labels.reduce((read, label) => read.replace(label, ""), daemon.read(composeSubmission(moved.text, moved.attachments)))).toBe(text)
+  })
+
   test("where nothing can be attached (a shell line, an answer) it is refused with its size", async () => {
     const daemon = uploads()
     expect(await moveLongText({ send: daemon.send, text: "x".repeat(70_000), pastes: [], typed: false, labels: [] })).toEqual({ error: "the typed text alone is 69 KB; here it can be at most 64 KB · trim it, or save it to a file and mention it with @" })
@@ -56,6 +75,8 @@ describe("typed text over 64 KB", () => {
   test("over 4 MB it says how much it is and the limit", async () => {
     const daemon = uploads()
     expect(await moveLongText({ send: daemon.send, text: "x".repeat(5 * 1024 * 1024), pastes: [], typed: true, labels: [] })).toEqual({ error: "the message is 5.0 MB, over the 4 MB limit · save it to a file and mention it with @" })
+    // The beginning that would stay in the prompt counts too.
+    expect(await moveLongText({ send: daemon.send, text: "x".repeat(4 * 1024 * 1024 + 1), pastes: [], typed: true, labels: [] })).toHaveProperty("error")
   })
 })
 

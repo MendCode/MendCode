@@ -73,10 +73,45 @@ test("small text and files stay in the message, with nothing stored apart", asyn
   expect(t.read(0)).not.toContain("<pasted>")
 })
 
-test("text only the chat shows never reaches the model, however long", async () => {
+test("text only the chat shows stays whole in it and never reaches the model; more than the chat holds is refused, not cut", async () => {
   const t = await rest([stop("read")])
-  expect((await t.post(`/session/${t.sessionId}/message`, { parts: [{ type: "text", text: "go" }, { type: "text", text: long(90_000, "HIDDEN-END"), ignored: true }] })).status).toBe(200)
-  expect(JSON.stringify(t.h.requests[0]!.messages)).not.toContain("HIDDEN-END")
+  const notes = ["ONE", "TWO"].map((end) => ({ type: "text", text: "n".repeat(16_000 - end.length) + end, ignored: true }))
+  expect((await t.post(`/session/${t.sessionId}/message`, { parts: [{ type: "text", text: "go" }, ...notes] })).status).toBe(200)
+  expect(await t.shown()).toEqual([["go", ...notes.map((note) => note.text)].join("\n")])
+  expect(JSON.stringify(t.h.requests[0]!.messages)).not.toContain("nnn")
+  const over = await t.post(`/session/${t.sessionId}/message`, { parts: [{ type: "text", text: "go" }, { type: "text", text: long(90_000, "HIDDEN-END"), ignored: true }] })
+  expect(over.status).toBe(400)
+  expect((await over.json()).error.message).toContain("ignored text cannot be shortened")
+  expect(t.h.requests).toHaveLength(1)
+})
+
+test("as many long parts as a request takes are all read whole, with instructions and an empty file among them", async () => {
+  const t = await rest([stop("one"), stop("two"), stop("three")])
+  const parts = (count: number, chars: number) => Array.from({ length: count }, (_, index) => ({ type: "text", text: `${"x".repeat(chars)}END-${index}.` }))
+  const system = `${"s".repeat(3_000)}END-SYSTEM`
+  expect((await t.post(`/session/${t.sessionId}/message`, { system, parts: parts(32, 3_000) })).status).toBe(200)
+  for (const end of [...Array.from({ length: 32 }, (_, index) => `END-${index}.`), "END-SYSTEM"]) expect(t.read(0)).toContain(end)
+  // Quotes and line breaks are stored escaped, so they take more room than their length says.
+  const code = '"a":1,\n'.repeat(8_500)
+  expect((await t.post(`/session/${t.sessionId}/message`, { parts: [{ type: "text", text: `${code}END-CODE` }] })).status).toBe(200)
+  expect(t.read(1)).toContain("END-CODE")
+  const empty = { type: "file", mime: "text/plain", filename: "empty.txt", url: "data:text/plain;base64," }
+  expect((await t.post(`/session/${t.sessionId}/message`, { parts: [...parts(1, 64_000), empty] })).status).toBe(200)
+  expect(t.read(2)).toContain("END-0.")
+  expect(t.read(2)).toContain("File empty.txt:")
+})
+
+test("a text and a file are limited by their own bytes: accents count as two, and a percent-encoded file as what it decodes to", async () => {
+  const t = await rest([stop("read")])
+  const over = "é".repeat(TEXT_PUT_MAX_BYTES / 2 + 1)
+  const text = await t.post(`/session/${t.sessionId}/message`, { parts: [{ type: "text", text: over }] })
+  expect((await text.json()).error.message).toBe("parts.0.text is too long; the limit is 4,194,304")
+  expect((await (await t.post(`/api/session/${t.sessionId}/prompt`, { prompt: { text: over } })).json()).error.message).toBe("prompt.text is too long; the limit is 4,194,304")
+  const file = (url: string) => t.post(`/session/${t.sessionId}/message`, { parts: [{ type: "file", mime: "text/plain", filename: "big.txt", url }] })
+  expect((await (await file(dataUrl(over))).json()).error.message).toBe("big.txt is too long; the limit of a file is 4,194,304 bytes")
+  expect(t.h.requests).toHaveLength(0)
+  expect((await file(`data:text/plain,${"%20".repeat(2 * 1024 * 1024)}END`)).status).toBe(200)
+  expect(t.read(0)).toContain("END")
 })
 
 test("what is over the limit names the field and the limit, and only a prompt may be that large", async () => {

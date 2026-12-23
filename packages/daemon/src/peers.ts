@@ -1,5 +1,5 @@
 import { permissionRank, type PermissionMode, type QueueId, type SessionEvent, type SessionId, type TurnId } from "@mendcode/protocol"
-import { endsUnfinished, UNFINISHED, withoutUnfinished } from "@mendcode/protocol/unfinished"
+import { UNFINISHED,withoutUnfinished } from "@mendcode/protocol/unfinished"
 import type { Clock } from "@mendcode/kernel"
 import type { PeerPort, PeerScope, PeerSession, RemoteSession } from "@mendcode/tools"
 import { expandSuffix, MIN_SHORT_ID, shortSuffix } from "./session-list-text"
@@ -66,22 +66,6 @@ export function peerMessage(input: { from: SessionId; title: string; text: strin
 /** The message quoted line by line, so nothing in it can pass for the notice's own words. */
 export function peerBody(text: string, machine?: string) {
   return machine === undefined ? `> ${text.replace(/\r\n?|\n|\u2028|\u2029/g, "\n> ")}` : text
-}
-
-/**
- * Whether an answer to a peer message leaves the work open: it says so, or it opens or closes with a question, which is what a model
- * that forgot the line does while it waits for its user.
- */
-export function leavesOpen(answer: string): "said" | "asked" | undefined {
-  const text = answer.trim()
-  if (endsUnfinished(text)) return "said"
-  return asks(text) ? "asked" : undefined
-}
-
-/** Whether an answer opens or closes with a question, not counting the `UNFINISHED` line. */
-export function asks(answer: string): boolean {
-  const paragraphs = withoutUnfinished(answer).trim().split(/\n\s*\n/)
-  return [paragraphs[0]!, paragraphs.at(-1)!].some((paragraph) => /\?(?=[\s*_`"»)]|$)/.test(paragraph))
 }
 
 /** The notice the sender gets back: the target's final answer, or why there is none. `project` is the target's folder when it is another project's. */

@@ -4126,7 +4126,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       return plan.ok ? { ok: true, output: plan.text } : plan
     },
     waiting: (sessionId) => agentCommands.waiting(sessionId),
-    unread: (from, to) => store.queueOf(from).find((entry) => entry.notice && entry.text.startsWith(replyHead(to)))?.queueId,
+    // The newest one: the sender may already know of an older answer that still waits with it.
+    unread: (from, to) => store.queueOf(from).findLast((entry) => entry.notice && entry.text.startsWith(replyHead(to)))?.queueId,
     openerOf: (sessionId) => store.sessionLauncher(sessionId),
     deliver: async (from, to, text, mode, elsewhere, initial = false) => {
       const waiting = actors.get(to)?.snapshot().foreground !== undefined && actors.get(to)?.snapshot().foreground !== "idle"

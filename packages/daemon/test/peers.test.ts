@@ -260,5 +260,10 @@ describe("peers", () => {
     expect(await port(a).tell(b, "which port, again?")).toMatchObject({ ok: false, message: expect.stringContaining("waits in your queue") })
     expect(notices(of(b))).toHaveLength(1)
     expect(await port(a).tell(b, "now the host too")).toMatchObject({ ok: true })
+    // A second answer waits behind the first, which the sender already knows of: it is told about this one as well, once.
+    await until(() => notices(of(a)).length === 2)
+    const again = await port(a).tell(b, "which host?")
+    expect(!again.ok && again.message).toContain("waits in your queue")
+    expect(await port(a).tell(b, "and the user")).toMatchObject({ ok: true })
   })
 })
