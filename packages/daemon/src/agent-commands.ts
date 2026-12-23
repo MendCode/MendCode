@@ -12,10 +12,11 @@ const TTL = 30 * 60_000
 const MAX_PENDING = 3
 /** What a record keeps of a message or an answer. The text itself travels whole. */
 const RECORD_TEXT = 4_000
-/** A message as its record keeps it: a longer one ends with its size and a digest, so two that start alike are not taken for the same. */
-const recorded = (text: string) => text.length <= RECORD_TEXT ? text : `${text.slice(0, RECORD_TEXT - 100)}\n[${text.length - RECORD_TEXT + 100} more characters · ${Bun.hash(text).toString(36)}]`
+const DIGEST = /\n\[\d+ more characters · [0-9a-z]+\]$/
+/** A message as its record keeps it: a longer one ends with its size and a digest, so two that start alike are not taken for the same. So does one that ends like such a record. */
+const recorded = (text: string) => text.length <= RECORD_TEXT && !DIGEST.test(text) ? text : `${text.slice(0, RECORD_TEXT - 100)}\n[${Math.max(0, text.length - RECORD_TEXT + 100)} more characters · ${Bun.hash(text).toString(36)}]`
 /** The sender's own words in a recorded message, without the line above: its words are no topic of theirs. */
-const ownWords = (text: string) => text.replace(/\n\[\d+ more characters · [0-9a-z]+\]$/, "")
+const ownWords = (text: string) => text.replace(DIGEST, "")
 /** An answer that left the work open is followed by at most this many more, for this long. */
 const MAX_FOLLOW_UPS = 5
 const FOLLOW_TTL = 24 * 60 * 60_000
