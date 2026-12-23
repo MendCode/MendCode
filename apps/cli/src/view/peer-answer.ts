@@ -19,7 +19,8 @@ export function answeredChat(notice: string): { id: string; title: string } | un
 
 /** The text on one row without the marks of Markdown: headings, fences, code spans and bold. The same signs in the text itself stay. */
 const oneLine = (text: string) => text
-  .replace(/^\s*(?:`{3,}.*|#{1,6}\s+)/gm, "")
+  // Indentation only: a class that also takes line ends would scan a run of blank lines again from each of them.
+  .replace(/^[^\S\r\n\u2028\u2029]*(?:`{3,}.*|#{1,6}\s+)/gm, "")
   .replace(/`([^`\n]+)`|(?<![\w*])\*\*(?=\S)([^*\n]+?)(?<=\S)\*\*(?![\w*])/g, (_, code?: string, bold?: string) => code ?? bold ?? "")
   .replace(/\s+/g, " ").trim()
 
