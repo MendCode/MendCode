@@ -1,0 +1,34 @@
+import { withoutUnfinished } from "@mendcode/protocol/unfinished"
+import type { Glyphs, Line } from "../ui/theme"
+import { asciiGlyphs, marksOf } from "./tool-frame"
+import { textWidth, truncateEnd } from "./wrap"
+
+/** The daemon's notice that carries another chat's message (packages/daemon/src/peers.ts `peerMessage`). */
+const MESSAGE = /^\[message from session \S+ (".*") (?:in this project|in another project \(|on another machine \()/
+
+/** The title of the chat a notice's message came from; undefined for any other notice. */
+export function answeredChat(notice: string): string | undefined {
+  const quoted = MESSAGE.exec(notice)?.[1]
+  if (!quoted) return undefined
+  try {
+    return String(JSON.parse(quoted))
+  } catch {
+    return quoted.slice(1, -1)
+  }
+}
+
+const oneLine = (text: string) => text.replace(/[*`#]+/g, "").replace(/\s+/g, " ").trim()
+
+/** The row of an answer that went to another chat: who it went to and, while it is folded, how it starts. */
+export function peerAnswerRow(input: { title: string; text: string; open: boolean; width: number; glyphs: Glyphs }): Line {
+  const { width, glyphs: g } = input
+  const lead = `${g.tool} `
+  const head = truncateEnd(`Replied to ${oneLine(input.title) || "another chat"}`, Math.max(8, width - textWidth(lead)))
+  const room = width - textWidth(lead) - textWidth(head) - 3
+  const start = input.open ? "" : oneLine(withoutUnfinished(input.text))
+  return [
+    { text: lead, fg: "muted" },
+    { text: head, fg: "muted" },
+    ...(start && room >= 8 ? [{ text: ` ${marksOf(asciiGlyphs()).dot} ${truncateEnd(start, room)}`, fg: "muted" as const, dim: true }] : []),
+  ]
+}

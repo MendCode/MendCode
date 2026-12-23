@@ -193,6 +193,36 @@ describe("every message between chats gets its answer", () => {
   })
 })
 
+describe("long messages and answers between chats", () => {
+  test("a message longer than its record travels whole, and one that starts the same is another message", async () => {
+    const h = boot()
+    const start = "word ".repeat(1_200)
+    const first = await h.ask(`${start}END-ONE`)
+    expect(first.notice.text).toContain("END-ONE")
+    const kept = (first.record.request as { text: string }).text
+    expect(kept).toContain("more characters")
+    expect(kept.length).toBeLessThanOrEqual(4_000)
+    const second = await h.ask(`${start}END-TWO`)
+    expect(second.record.commandId).not.toBe(first.record.commandId)
+    expect(second.notice.text).toContain("END-TWO")
+    expect((await h.ask(`${start}END-TWO`)).record.commandId).toBe(second.record.commandId)
+    expect(h.store.agentCommands.get(first.record.commandId)).toBeDefined()
+  })
+
+  test("an answer up to the limit comes back whole; a longer one says how much of its start is missing", async () => {
+    const h = boot()
+    for (const [size, whole] of [[7_000, true], [20_000, false]] as const) {
+      const turnId = h.start((await h.ask(`report ${size}`)).notice.queueId)
+      h.say(turnId, `START ${"x".repeat(size)} END`)
+      h.end(turnId)
+      const answer = h.answers().at(-1)!
+      expect(answer).toEndWith(" END")
+      expect(answer.includes("START")).toBe(whole)
+      expect(answer.includes("characters of this answer are left out")).toBe(!whole)
+    }
+  })
+})
+
 test("an answer is open when it says so or opens or closes with a question, not for a question inside it or in a link", () => {
   expect(leavesOpen(`Waiting for the build.\n**${UNFINISHED}**`)).toBe("said")
   expect(leavesOpen("Obed, ¿autorizas el cambio?\n\nNo publicaré nada.")).toBe("asked")
