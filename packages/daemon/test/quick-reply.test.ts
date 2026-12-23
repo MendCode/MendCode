@@ -84,6 +84,8 @@ describe("the request", () => {
     const repeats = `File log.txt:\n${"OK\n".repeat(400)}`
     expect(turn(`${repeats}\nOK\nExplain the failing deployment`, "[file log.txt]\nOK\nExplain the failing deployment")).toContain("Your task:\nOK\nExplain the failing deployment\n\n")
     expect(turn(`OK\nExplain it\n${repeats}`, "OK\nExplain it\n[file log.txt]\nSHOWN-ONLY")).toContain("Your task:\nOK\nExplain it\n\n")
+    // A line only the chat shows is not the request, also when a file has that line.
+    expect(turn(`Explain the failure\n${repeats}`, "OK\nExplain the failure\n[file log.txt]")).toContain("Your task:\nExplain the failure\n\n")
     // Nothing of it is shown: its beginning and its end.
     expect(turn(`${file}\nsummarize it`, "/sum")).toMatch(/Your task:\nFile notes \[1\]\.md:\n[^]*\n…\n[^]*\nsummarize it\n\n/)
     // Its lines are all in what the agent read, in another order: still not what it was asked.
