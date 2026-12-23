@@ -2629,7 +2629,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
   function observeQuickReplies(event: SessionEvent) {
     asked.observe(event)
-    if (event.type === "queue.added" && event.messageId && quickRepliesOn()) {
+    if (event.type === "queue.added" && event.messageId) {
       const request = requestOf.get(authoredKey(event.sessionId, event.messageId))
       if (request) asked.add(event.sessionId, event.messageId, { queueId: event.queueId, request })
     }
