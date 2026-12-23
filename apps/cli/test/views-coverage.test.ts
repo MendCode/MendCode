@@ -101,7 +101,6 @@ const COVERAGE: Record<string, Entry> = {
   "peer-answer.ts": { allow: "the fold row over an answer that went to another chat, with a click region the terminal measures to open it; the opened answer still draws through message.assistant" },
   "image-actions.ts": { allow: "the generated picture's button row (open, folder, copy path) is click geometry the terminal measures, like a code block's copy header; the card itself draws through the tool-card slot" },
   "agent-cue.ts": { allow: "the context line, prompt tint and open-row fill of a sub-agent's view: chat chrome the terminal measures (the border, the strip rows and the prompt rules it overlays); the strip itself draws through bar.agents" },
-  "peer-answer.ts": { allow: "the folded row of an answer that went to another chat, drawn inside the transcript with a click region the terminal measures to open it" },
   "links.ts": { allow: "post-processes rows that were already drawn (adds hyperlinks); it has no pixels of its own" },
   "stat-parts.ts": { allow: "the registry of named session figures (labels, formatters, thresholds); the footer, the activity status, the top bar and the sidebar stats card draw them through their own slots" },
   "overlay.ts": { allow: "composites already drawn rows over each other; it has no content of its own" },
