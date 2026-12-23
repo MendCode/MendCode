@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
+import { existsSync } from "node:fs"
 import path from "node:path"
 import type { SessionId } from "@mendcode/protocol"
 import { readPlanReviews, remotePlanReply } from "../src/plan-review"
@@ -52,6 +53,42 @@ test("applying with a chosen access keeps it, and the durable reply records it",
   await settled(h, sessionId)
   expect(h.store.permissionModeOf(sessionId)).toBe("edits")
   expect(readPlanReviews(h.store, sessionId)[0]).toMatchObject({ reply: { action: "apply", permission: "edits" } })
+})
+
+test("al aplicar un plan sin cambiar de destino el chat sigue en su bot", async () => {
+  const h = await start({ steps: [callTool("plan_review", { markdown: "# Plan\n\n1. Fix reconnect" }), stop("done")] })
+  put(path.join(h.dir, "agents", "helper.md"), file("permission: full\nbot:\n  shape: circle\n  color: success"))
+  const sessionId = await openSession(h)
+  expect((await h.client.send({ type: "session.agent.set", sessionId, agent: "helper" })).ok).toBe(true)
+  const request = await pending(h, sessionId)
+  expect(request.planReview?.destination).toBe("helper")
+  expect((await h.client.reviewPlan(sessionId, request.requestId, { action: "apply" })).ok).toBe(true)
+  await settled(h, sessionId)
+  expect(h.store.sessionAgent(sessionId)).toBe("helper")
+})
+
+for (const cap of ["plan", "ask"] as const) test(`a plan approved in a session kept on an agent limited to ${cap} leaves it on that agent`, async () => {
+  const h = await start({ steps: [callTool("plan_review", { markdown: "# Plan\n\n1. Fix reconnect" }), callTool("write", { path: "new.txt", content: "x" }), stop("done")] })
+  put(path.join(h.dir, "agents", "limited.md"), file(`permission: ${cap}`))
+  const sessionId = await openSession(h)
+  await h.client.send({ type: "session.agent.set", sessionId, agent: "limited" })
+  await h.client.send({ type: "session.permission.set", sessionId, mode: "plan" })
+  const request = await pending(h, sessionId)
+  expect(request.planReview?.destination).toBe("limited")
+  const before = h.events.length
+  expect((await h.client.reviewPlan(sessionId, request.requestId, { action: "apply" })).ok).toBe(true)
+  const asked = () => h.events.slice(before).find((event) => event.type === "server.request")
+  // Full access was chosen on the plan: the agent's limit still asks for the write, or refuses it.
+  if (cap === "ask") {
+    await until(() => asked() !== undefined)
+    const write = asked()!
+    if (write.type !== "server.request") throw new Error("missing approval")
+    expect(write.tool).toBe("write")
+    await h.client.send({ type: "request.resolve", sessionId, requestId: write.requestId, decision: { kind: "deny" } })
+  }
+  await settled(h, sessionId)
+  expect(existsSync(path.join(h.project, "new.txt"))).toBe(false)
+  expect(h.store.sessionAgent(sessionId)).toBe("limited")
 })
 
 for (const action of ["accept", "edit", "reject", "close"] as const) test(`${action} remains read-only and has a durable reply`, async () => {
@@ -126,15 +163,46 @@ test("a restart abandons a pending plan durably without applying it", async () =
   expect(restarted.requests).toHaveLength(0)
 })
 
-test("plan_review can open from build; acceptance enters read-only planning and never selects a destination", async () => {
+test("plan_review can open from build; the turn stays read-only and its end gives back the mode the user had", async () => {
   const h = await start({ steps: [callTool("plan_review", { markdown: "# Plan\n\nReview first" }), stop("accepted")] })
   const sessionId = await openSession(h)
+  await h.client.send({ type: "session.permission.set", sessionId, mode: "edits" })
   const request = await pending(h, sessionId)
   expect(h.store.permissionModeOf(sessionId)).toBe("plan")
+  const before = h.events.length
   await h.client.reviewPlan(sessionId, request.requestId, { action: "accept" })
   await settled(h, sessionId)
-  expect(h.store.permissionModeOf(sessionId)).toBe("plan")
+  expect(h.store.permissionModeOf(sessionId)).toBe("edits")
   expect(h.store.sessionAgent(sessionId)).toBeUndefined()
+  const after = h.events.slice(before).map((event) => event.type)
+  expect(after.indexOf("session.permission")).toBeGreaterThan(after.indexOf("server.request.resolved"))
+})
+
+test("a review opened from build and closed keeps the turn read-only, then the next question gets an answer and no plan", async () => {
+  const h = await start({ steps: [callTool("plan_review", { markdown: "# Spec\n\n1. Review first" }), callTool("write", { path: "early.txt", content: "x" }), stop("closed"), stop(`Here is what I would do:\n\n- ${"first ".repeat(12)}\n- ${"second ".repeat(12)}\n- ${"third ".repeat(12)}`)] })
+  const sessionId = await openSession(h)
+  await h.client.send({ type: "session.permission.set", sessionId, mode: "full" })
+  const request = await pending(h, sessionId)
+  await h.client.reviewPlan(sessionId, request.requestId, { action: "close" })
+  await settled(h, sessionId)
+  expect(existsSync(path.join(h.project, "early.txt"))).toBe(false)
+  expect(h.store.permissionModeOf(sessionId)).toBe("full")
+  await h.client.send({ type: "session.permission.set", sessionId, mode: "plan" })
+  await h.client.send({ type: "user.submit", sessionId, text: "What do you have in mind?", attachments: [] })
+  await until(() => h.events.filter((event) => event.type === "turn.completed").length === 2)
+  expect(readPlanReviews(h.store, sessionId)).toHaveLength(1)
+  expect(h.store.permissionModeOf(sessionId)).toBe("plan")
+})
+
+test("a restart during a review opened from build gives back the mode the user had", async () => {
+  const h = await start({ steps: [callTool("plan_review", { markdown: "Never apply automatically" })] })
+  const sessionId = await openSession(h)
+  await h.client.send({ type: "session.permission.set", sessionId, mode: "edits" })
+  await pending(h, sessionId)
+  await h.client.send({ type: "settings.set", patch: { resumeAfterRestart: false } })
+  await h.daemon.stop()
+  const restarted = await start({ dir: h.dir, project: h.project })
+  expect(restarted.store.permissionModeOf(sessionId)).toBe("edits")
 })
 
 test("an explicit destination overrides the default durably; revoked project trust keeps the review pending", async () => {

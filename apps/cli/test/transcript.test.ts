@@ -44,6 +44,23 @@ describe("transcript view model", () => {
     expect(t.blocks().length).toBe(3)
   })
 
+  test("the mark an answer to another chat ends with is never drawn, finished or while it arrives", () => {
+    const { events, push } = log()
+    const turnId = ids("turn"), itemId = ids("item")
+    push({ type: "turn.started", turnId, queueId: ids("queue") })
+    push({ type: "item.started", turnId, itemId, kind: "agent_message" })
+    push({ type: "item.delta", itemId, text: "Shall I publish it?\n\n[not fin" })
+    const t = createTranscript()
+    const drawn = () => t.viewport(80, 20, 0).map((line) => line.text).join("\n")
+    events.forEach(t.apply)
+    expect(drawn()).toContain("Shall I publish it?")
+    expect(drawn()).not.toContain("[not")
+    push({ type: "item.completed", itemId, status: "ok", text: "Shall I publish it?\n\n[not finished]" })
+    t.apply(events.at(-1)!)
+    expect(drawn()).toContain("Shall I publish it?")
+    expect(drawn()).not.toContain("not finished")
+  })
+
   test("the viewport returns exactly `height` rows ending at the bottom, and scrolls by offset", () => {
     const { events } = turnWithMessages(200)
     const t = createTranscript()

@@ -118,6 +118,8 @@ export function createDraftSync(input: {
         return false
       }
       queued = { sessionId, content, key }
+      // The first save of a prompt does not wait for a pause: the daemon gets a slow external agent ready while the rest is typed.
+      if (timer !== undefined && (saved.get(sessionId) ?? EMPTY_KEY) === EMPTY_KEY) return typed.text.length > MAX_DRAFT_CHARS
       if (timer !== undefined) clearTimer(timer)
       timer = setTimer(flush, delayMs)
       return typed.text.length > MAX_DRAFT_CHARS

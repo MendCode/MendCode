@@ -186,7 +186,8 @@ mendcode --dir /tmp/mend-data cache disable --global --project-path /work/privat
 | Selector | Rule |
 |---|---|
 | `--model` | Requires `--provider` |
-| Project targets | Require `--global`; cannot combine with other targets |
+| `--scope session` or `--scope project` | Choose the scope of a smart cache key, not where the policy is saved. ChatGPT OAuth keeps a session key. |
+| `--project-path PATH` | Requires `--global`; cannot combine with other targets |
 | Session targets | Cannot combine with provider/model |
 | `--global` | Edits the data directory's policy; without it only the current project is edited |
 

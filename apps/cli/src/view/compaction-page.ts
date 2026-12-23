@@ -1,6 +1,6 @@
 import type { TurnId } from "@mendcode/protocol"
 import type { Line } from "../ui/theme"
-import type { createEditor } from "./editor"
+import { editorTop, fieldRow, type createEditor } from "./editor"
 import type { Compaction } from "./compaction-panel"
 import { compactionHeading, compactionStages } from "./compaction-panel"
 import { appearancePage } from "./appearance-layout"
@@ -38,8 +38,8 @@ export function renderCompactionPage(input: { data?: Compaction; state: Compacti
   }
   const compactHead: Line[] = compact ? [...stages, ...(stages.length ? [[]] : []), memoryTitle, ...summary(scratchWidth), []] : []
   const noteRows = Math.max(1, scratchHeight - 5 - compactHead.length - (state.error ? 2 : 0))
-  const first = Math.max(0, cursorAt - noteRows + 1)
-  const note: Line[] = editing ? visual.slice(first, first + noteRows).map((line, index) => [{ text: line.text, fg: "text" }, ...(visual.length > noteRows ? [{ text: " ".repeat(Math.max(0, scratchWidth - 1 - textWidth(line.text))) }, { text: first + index === cursorAt ? "┃" : "│", fg: "primary" as const }] : [])]) : data.followUp.split("\n").flatMap((line) => wrapSpans([{ text: line, fg: "text" }], scratchWidth)).slice(0, noteRows)
+  const first = editing ? editorTop(state.editor, visual, noteRows) : 0
+  const note: Line[] = editing ? visual.slice(first, first + noteRows).map((line, index) => [...fieldRow(state.editor, line, { row: index, rows: noteRows }), ...(visual.length > noteRows ? [{ text: " ".repeat(Math.max(0, scratchWidth - 1 - textWidth(line.text))) }, { text: first + index === cursorAt ? "┃" : "│", fg: "primary" as const }] : [])]) : data.followUp.split("\n").flatMap((line) => wrapSpans([{ text: line, fg: "text" }], scratchWidth)).slice(0, noteRows)
   const scratchBody: Line[] = [...compactHead, ...(scratch ? [[{ text: editing ? "Typing · autosave" : data.followUpQueueId ? "Follow-up queued" : editable ? "e edit follow-up" : input.readOnly && writing ? "Read-only terminal" : "Saved follow-up", fg: "muted" as const }], ...note] : []), ...(state.error ? [[], ...wrapSpans([{ text: state.error, fg: "error" }], scratchWidth)] : [])]
   const body = panelGrid({ rows: compact ? [[{ title: compactionHeading(data.state), body: scratchBody, active: editing }]] : [
     [{ title: `Progress · ${data.idle ? "idle" : data.reason}`, body: stages, weight: 1 }, { title: compactionHeading(data.state), body: (w) => [memoryTitle, ...summary(w)], weight: 2 }],
@@ -47,8 +47,10 @@ export function renderCompactionPage(input: { data?: Compaction; state: Compacti
   ], width: inner, heights: compact ? [room] : scratch ? [topHeight, scratchHeight] : [room], compact: false, padding: true, maxColumns: compact ? 1 : 2 })
   const hints = editing ? "arrows move · enter newline · esc leave" : width < 110 ? `${editable ? "e edit · " : ""}m fold · ↑↓ · esc back` : `${editable ? "e edit · " : ""}m memory · ↑↓ scroll · [ ] previous/next · esc back`
   const rows = appearancePage({ title: "Compaction", hints, body, width, height })
-  if (!editing) return { rows }
+  // Scrolled away from it there is no caret: the row shown is not where typing goes.
+  if (!editing || cursorAt < first || cursorAt >= first + noteRows) return { rows }
   const current = visual[cursorAt]!
   const before = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(current.text)].slice(0, state.editor.cursorOffset - current.start).map((cell) => cell.segment).join("")
-  return { rows, cursor: { row: 2 + (compact ? 0 : topHeight + 1) + 3 + compactHead.length + cursorAt - first, col: Math.min(width - 4, 4 + textWidth(before)) } }
+  const top = 2 + (compact ? 0 : topHeight + 1) + 3 + compactHead.length
+  return { rows, cursor: { row: top + cursorAt - first, col: Math.min(width - 4, 4 + textWidth(before)) } }
 }

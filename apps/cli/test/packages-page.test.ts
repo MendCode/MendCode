@@ -282,7 +282,7 @@ const RETRO_ROWS: ActivationLive["result"]["rows"] = [
   { part: "profile", key: "density", package: "user:retro", value: "compact", base: "comfortable", kept: true, mine: "spacious" },
   { part: "profile", key: "slashCommands", package: "user:retro", value: [{ name: "retro-crt", pinned: true }], base: [], kept: false },
   { part: "profile", key: "sidebarWidgets", package: "user:retro", value: [{ type: "text", title: "RETRO", options: { text: "phosphor edition" } }], base: [], kept: false },
-  { part: "keybinding", key: "alt+g", package: "user:retro", value: "panel.toggle", kept: false },
+  { part: "keybinding", key: "alt+w", package: "user:retro", value: "panel.toggle", kept: false },
   { part: "keybinding", key: "ctrl+t", package: "user:retro", value: "messages.open", kept: true },
   { part: "view", key: "message.assistant", package: "user:retro", value: "message-assistant", kept: false },
   { part: "view", key: "tool.card", package: "user:retro", value: "tool-card", kept: false },
@@ -354,12 +354,12 @@ describe("profiles page: what a profile overrides", () => {
     expect([...columns][0]!).toBeLessThan(60)
   })
   test("keys read as key → action, with the built-in action or unbound before; views as slot → the profile's view", () => {
-    expect(builtinKeyAction("alt+g")).toBeUndefined()
+    expect(builtinKeyAction("alt+w")).toBeUndefined()
     expect(builtinKeyAction("ctrl+t")).toBe("dock")
     expect(slotLabel("message.assistant")).toBe("assistant message")
     expect(slotLabel("tool.card")).toBe("tool card")
     const text = plain(overridesAt(0)).join("\n")
-    expect(text).toMatch(/alt\+g\s+none\s+→ toggle the right panel/)
+    expect(text).toMatch(/alt\+w\s+none\s+→ toggle the right panel/)
     expect(text).toMatch(/ctrl\+t\s+session widgets\s+→ open message actions/)
     expect(text).toMatch(/assistant message\s+built-in\s+→ retro view/)
     expect(text).toMatch(/tool card\s+built-in\s+→ retro view/)
@@ -383,7 +383,7 @@ describe("profiles page: what a profile overrides", () => {
     const key = plain(overridesAt(7)).join("\n")
     expect(key).toContain("action panel.toggle")
     // Keeping a key restores the user's own keybindings.json entry when there is one, so the line never promises "unbound".
-    expect(key).toContain("k  keep alt+g as yours: your keybindings.json entry, else nothing")
+    expect(key).toContain("k  keep alt+w as yours: your keybindings.json entry, else nothing")
   })
 
   test("the Keys panel scrolls with ] so every key is reachable on a small terminal", () => {

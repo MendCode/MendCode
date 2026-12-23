@@ -33,7 +33,9 @@ test("B60: legacy pushes shrink the footer, other projects are ignored, shell hi
   await h.app.onKey("\x1b")
   expect(h.text().at(-1)).toContain("queue: 1")
   h.status({ left: [{ text: "legacy" }], right: [{ text: "single" }] })
-  expect(h.text().at(-1)).toMatch(/Build.*legacy +single$/)
+  expect(h.text().at(-1)).toMatch(/legacy +single$/)
+  // The normal agent is never named in the footer.
+  expect(h.text().at(-1)).not.toContain("Build")
   expect(h.text().join("\n")).not.toContain("queue: 1")
   expect(h.cursors.at(-1)?.row).toBe(27)
 })

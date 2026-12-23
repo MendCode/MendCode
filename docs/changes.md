@@ -20,6 +20,12 @@ Changes selection and comments are shared with the model through the daemon (`re
 
 The session and message sources do not use the current Git diff. Historical views are read-only. `r` refreshes the same source; navigation uses the existing panel grid and compact tabs below 70 columns.
 
+### Large working trees
+
+The working-tree report has room for 300 files. Tracked changes get the spaces first, then untracked files. The resulting list is sorted by path, so an untracked folder cannot crowd out tracked edits.
+
+The first report includes up to 60,000 bytes of diff per file and 120,000 bytes total. Select a shortened text diff to request up to 180,000 bytes for that file. Untracked files larger than 200,000 bytes are listed without their contents.
+
 ### Choose a review order
 
 In balanced/full, `o` previews a local suggested order and `O` applies it:
@@ -95,7 +101,7 @@ A comment keeps the diff rows it is about, so it is found again after a refresh 
 `<mendcode_review_context>` block (`MendCode review workspace:` and `user comment <path>:<line>`), with the diff excerpt and
 the comment added:
 
-```
+````
 <mendcode_review_context>
 MendCode review workspace:
 - Comments: 2 on 1 file (branch main)
@@ -116,7 +122,7 @@ MendCode review workspace:
    ```
    comment: Split this hunk
 </mendcode_review_context>
-```
+````
 
 | Location | Means |
 |---|---|

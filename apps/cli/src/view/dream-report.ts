@@ -6,14 +6,10 @@ import { truncateEnd } from "./session-list"
 /**
  * The safety report of one Dream run (docs/dream.md): what it read, proposed and refused and why, the secrets it
  * redacted, what the model cost and whether the token budget stopped it. Pure rows; the row count depends on the run
- * and the detail level only, never on the width (rows are cut, not wrapped), so callers can size a scroll from it.
+ * only, never on the width (rows are cut, not wrapped), so callers can size a scroll from it.
  */
 
-export type ReportDetail = "summary" | "full"
-
 const LABEL = 10
-const SUMMARY_PROPOSALS = 3
-const SUMMARY_REFUSALS = 2
 const KIND_MARK: Record<DreamReport["proposed"][number]["kind"], { mark: string; fg: ColorName }> = { new: { mark: "+", fg: "success" }, update: { mark: "~", fg: "warning" }, archive: { mark: "-", fg: "error" } }
 const OUTCOME_TONE: Record<DreamReport["proposed"][number]["outcome"], ColorName> = { saved: "success", pending: "warning", dropped: "muted" }
 const TRIGGER_NOTE: Record<NonNullable<DreamRun["trigger"]>, string> = {
@@ -42,41 +38,36 @@ function joined(parts: Line[]): Line {
   return out
 }
 
-function readRows(report: DreamReport, detail: ReportDetail, width: number): Line[] {
+function readRows(report: DreamReport, width: number): Line[] {
   const { read } = report
   const reused = read.sessions.filter((session) => session.digest === "reused").length
   const sessions = `${plural(read.sessions.length, "session")}${reused ? ` (${reused} reused)` : ""}`
   const rows: Line[] = [labelled("read", joined([[{ text: sessions, fg: "text" }], [{ text: memories(read.memories), fg: "text" }], [{ text: `${tokenCount(read.promptChars)} chars sent`, fg: "muted" }]]), width)]
-  if (detail === "full")
-    for (const session of read.sessions) {
-      const facts = [`${plural(session.messages, "msg")}`, session.digest, ...(session.redactions ? [`${session.redactions} redacted`] : [])].join(" · ")
-      rows.push(continued([{ text: "· ", fg: "muted" }, { text: truncateEnd(session.title || session.sessionId, Math.max(8, width - LABEL - facts.length - 5)), fg: "body" }, { text: ` — ${facts}`, fg: session.redactions ? "warning" : "muted" }], width))
-    }
+  for (const session of read.sessions) {
+    const facts = [`${plural(session.messages, "msg")}`, session.digest, ...(session.redactions ? [`${session.redactions} redacted`] : [])].join(" · ")
+    rows.push(continued([{ text: "· ", fg: "muted" }, { text: truncateEnd(session.title || session.sessionId, Math.max(8, width - LABEL - facts.length - 5)), fg: "body" }, { text: ` — ${facts}`, fg: session.redactions ? "warning" : "muted" }], width))
+  }
   return rows
 }
 
-function proposedRows(report: DreamReport, detail: ReportDetail, width: number): Line[] {
+function proposedRows(report: DreamReport, width: number): Line[] {
   const { proposed } = report
   const count = (outcome: string) => proposed.filter((item) => item.outcome === outcome).length
   const summary = proposed.length === 0 ? [{ text: "nothing", fg: "muted" as const }] : [{ text: String(proposed.length), fg: "text" as const }, ...(["saved", "pending", "dropped"] as const).flatMap((outcome) => (count(outcome) ? [dot, { text: `${count(outcome)} ${outcome}`, fg: OUTCOME_TONE[outcome] }] : []))]
   const rows: Line[] = [labelled("proposed", summary, width)]
-  const shown = detail === "full" ? proposed : proposed.slice(0, SUMMARY_PROPOSALS)
-  for (const item of shown) {
+  for (const item of proposed) {
     const { mark, fg } = KIND_MARK[item.kind]
     const where = `${item.category || "other"}${item.scope ? `/${item.scope}` : ""}`
     const left: Line = [{ text: `${mark} `, fg, bold: true }, { text: where, fg: "muted" }, { text: "  " }, { text: item.text.replace(/\s+/g, " "), fg: "body" }]
     rows.push(continued(spread(left, [{ text: item.outcome, fg: OUTCOME_TONE[item.outcome] }], width - LABEL), width))
   }
-  if (shown.length < proposed.length) rows.push(continued([{ text: `+${proposed.length - shown.length} more · v shows the full report`, fg: "muted", dim: true }], width))
   return rows
 }
 
-function refusedRows(report: DreamReport, detail: ReportDetail, width: number): Line[] {
+function refusedRows(report: DreamReport, width: number): Line[] {
   const { refused } = report
   const rows: Line[] = [labelled("refused", refused.length === 0 ? [{ text: "nothing", fg: "muted" }] : [{ text: String(refused.length), fg: "warning" }, { text: " the model suggested, Dream did not take", fg: "muted" }], width)]
-  const shown = detail === "full" ? refused : refused.slice(0, SUMMARY_REFUSALS)
-  for (const item of shown) rows.push(continued([{ text: "! ", fg: "warning", bold: true }, { text: truncateEnd(item.item.replace(/\s+/g, " "), Math.max(10, Math.floor((width - LABEL) * 0.5))), fg: "body" }, { text: ` — ${item.reason}`, fg: "muted" }], width))
-  if (shown.length < refused.length) rows.push(continued([{ text: `+${refused.length - shown.length} more · v shows the full report`, fg: "muted", dim: true }], width))
+  for (const item of refused) rows.push(continued([{ text: "! ", fg: "warning", bold: true }, { text: truncateEnd(item.item.replace(/\s+/g, " "), Math.max(10, Math.floor((width - LABEL) * 0.5))), fg: "body" }, { text: ` — ${item.reason}`, fg: "muted" }], width))
   return rows
 }
 
@@ -132,14 +123,14 @@ function evolutionRows(report: DreamReport, width: number): Line[] {
   return rows
 }
 
-/** The report's rows; `summary` caps proposals and refusals, `full` lists every session, proposal and refusal. */
-export function reportRows(input: { run: DreamRun; detail: ReportDetail; width: number }): Line[] {
-  const { run, detail, width } = input
+/** The report's rows: every session, proposal and refusal, then the costs. */
+export function reportRows(input: { run: DreamRun; width: number }): Line[] {
+  const { run, width } = input
   const report = run.report
   if (!report) return [[{ text: run.status === "running" ? "the report appears when the run ends" : "no safety report for this run (recorded before reports, or it ended before one was made)", fg: "muted", dim: true }]]
   const rows: Line[] = []
   if (run.trigger) rows.push(labelled("trigger", [{ text: run.trigger, fg: run.trigger === "recovered" ? "warning" : "text", bold: run.trigger === "recovered" }, { text: ` · ${TRIGGER_NOTE[run.trigger]}`, fg: "muted" }], width))
-  rows.push(...readRows(report, detail, width), ...proposedRows(report, detail, width), ...refusedRows(report, detail, width), redactionRows(report, width), modelRow(report, width), budgetRow(report, width), ...consolidationRows(report, width), ...evolutionRows(report, width))
+  rows.push(...readRows(report, width), ...proposedRows(report, width), ...refusedRows(report, width), redactionRows(report, width), modelRow(report, width), budgetRow(report, width), ...consolidationRows(report, width), ...evolutionRows(report, width))
   for (const failure of report.failures) rows.push(labelled("failed", [{ text: truncateEnd(failure, Math.max(10, width - LABEL)), fg: "error" }], width))
   return rows
 }

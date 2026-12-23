@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { clampWindow, ContextLimits, ContextReport, modelRef, Settings, type ModelInfo, type ModelsReport } from "@mendcode/protocol"
+import { clampWindow, ContextLimits, ContextReport, modelContextOf, modelRef, Settings, type ModelInfo, type ModelsReport } from "@mendcode/protocol"
 import { contextLimits, globalTrigger, compactPoint, modelCompactAt } from "../src/context-limits"
-import { windowOverride } from "../src/session-context-window"
+import { sessionContextWindow } from "../src/model-context-window"
+import { lastMeasuredContext, windowOverride } from "../src/session-context-window"
 import { boot, openSession, say, stop, type NativeHarness } from "./native-harness"
 
 const astra: ModelInfo = { id: "gpt-6-astra", name: "Astra", efforts: [], contextWindow: 272_000, maxContextWindow: 872_000 }
@@ -10,6 +11,36 @@ const facts = (entries: Record<string, string> = {}) => ({ get: (key: string) =>
 const sessionId = "ses_model_context" as never
 
 describe("the modelContext setting", () => {
+  test("a pinned Claude version follows its family's entry; an exact entry, another provider or another engine does not", () => {
+    const family = { window: 1_000_000, compactAt: 272_000 }
+    const settings = { modelContext: { "claude/claude-opus": family } }
+    for (const id of ["claude-opus-5-6", "claude-opus-4-5-20251101"]) expect(modelContextOf(settings, { id, engine: "claude" })).toEqual(family)
+    expect(modelContextOf({ modelContext: { ...settings.modelContext, "claude/claude-opus-5-6": { compactAt: 90_000 } } }, { id: "claude-opus-5-6", engine: "claude" })).toEqual({ compactAt: 90_000 })
+    expect(modelContextOf(settings, { id: "claude-sonnet-5-6", engine: "claude" })).toBeUndefined()
+    expect(modelContextOf(settings, { id: "claude-opus-5-6", provider: "anthropic" })).toBeUndefined()
+  })
+
+  test("--always on a pinned Claude version keeps its family's compaction point, and leaves the family as it was", () => {
+    const family = { window: 1_000_000, compactAt: 272_000 }
+    let settings = Settings.parse({ modelContext: { "claude/claude-opus": family } })
+    const model: ModelInfo = { id: "claude-opus-5-6", name: "Opus 5.6", efforts: [], engine: "claude" }
+    const change = (tokens: number | null) => sessionContextWindow({ meta: { set: () => {} }, settings: { get: () => settings, set: (patch) => (settings = Settings.parse({ ...settings, ...patch })) }, sessionId, tokens, always: true, model, modelId: model.id })
+    expect(change(500_000)).toMatchObject({ ok: true })
+    expect(settings.modelContext).toEqual({ "claude/claude-opus": family, "claude/claude-opus-5-6": { window: 500_000, compactAt: 272_000 } })
+  })
+
+  test("the last measured context counts only while no compaction came after it", () => {
+    const usage = { type: "usage", seq: 5, context: 300_000, inputTokens: 1, outputTokens: 1 }
+    const store = (after: unknown[], calls: unknown[] = [usage]) => ({ recentUsage: () => calls, readAfter: () => after }) as never
+    expect(lastMeasuredContext(store([]), sessionId)).toBe(300_000)
+    expect(lastMeasuredContext(store([{ type: "compaction.updated", state: "packed" }]), sessionId)).toBeUndefined()
+    expect(lastMeasuredContext(store([], []), sessionId)).toBeUndefined()
+    // However much was recorded between the call and the compaction, a page at a time.
+    const log = [...Array.from({ length: 1_200 }, (_, index) => ({ type: "item.started", seq: 6 + index })), { type: "compaction.updated", state: "packed", seq: 1_206 }]
+    const paged = { recentUsage: () => [usage], readAfter: (_: string, seq: number, limit: number) => log.filter((event) => event.seq > seq).slice(0, limit) } as never
+    expect(lastMeasuredContext(paged, sessionId)).toBeUndefined()
+  })
+
   test("is keyed by the reference mendcode models prints, 1,000 to 10,000,000 tokens, with a window or a compaction point", () => {
     expect(modelRef(astra)).toBe("chatgpt/gpt-6-astra")
     expect(modelRef({ id: "openai:gpt-6-astra", provider: "openai" })).toBe("openai/gpt-6-astra")

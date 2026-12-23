@@ -15,8 +15,8 @@ describe("tokenCount", () => {
 })
 
 describe("the safety report rows", () => {
-  test("a summary names what was read, proposed and refused with reasons, the redactions, the usage and the budget", () => {
-    const out = text(reportRows({ run: run(), detail: "summary", width: 100 }))
+  test("it names what was read, proposed and refused with reasons, the redactions, the usage and the budget", () => {
+    const out = text(reportRows({ run: run(), width: 100 }))
     expect(out).toContain("trigger   manual")
     expect(out).toContain("read      2 sessions (1 reused) · 14 memories · 18.2k chars sent")
     expect(out).toContain("proposed  4 · 1 saved · 2 pending · 1 dropped")
@@ -31,21 +31,16 @@ describe("the safety report rows", () => {
     expect(out).toContain("nothing recurred in 2 sessions yet")
   })
 
-  test("the summary caps proposals and refusals and points to the full report; the full one lists every session, proposal and refusal", () => {
-    const summary = text(reportRows({ run: run(), detail: "summary", width: 100 }))
-    expect(summary).toContain("+1 more · v shows the full report")
-    expect(summary).not.toContain("Always deploy on Friday")
-    expect(summary).not.toContain("Fix the login redirect")
-    const full = text(reportRows({ run: run(), detail: "full", width: 100 }))
+  test("it lists every session, proposal and refusal", () => {
+    const full = text(reportRows({ run: run(), width: 100 }))
     expect(full).toContain("Always deploy on Friday — unknown memory id")
     expect(full).toContain("Run bun test apps/cli before a commit")
     expect(full).toContain("Fix the login redirect — 12 msgs · built")
     expect(full).toContain("Move the store to sqlite — 40 msgs · reused · 2 redacted")
-    expect(full).not.toContain("more ·")
   })
 
   test("a recovered run says so and why; a run the budget stopped says that in red with its reason", () => {
-    const rows = reportRows({ run: run({ trigger: "recovered", report: { ...REPORT, budget: { limit: 60_000, used: 59_000, stopped: true, reason: "the evolution call would not fit" } } }), detail: "summary", width: 110 })
+    const rows = reportRows({ run: run({ trigger: "recovered", report: { ...REPORT, budget: { limit: 60_000, used: 59_000, stopped: true, reason: "the evolution call would not fit" } } }), width: 110 })
     const out = text(rows)
     expect(out).toContain("trigger   recovered · a missed window, run late")
     expect(out).toContain("59k / 60k tokens (98%) · stopped: the evolution call would not fit")
@@ -57,16 +52,16 @@ describe("the safety report rows", () => {
 
   test("a semantic cleanup names the model, its usage and what was left for review; a fallback is said", () => {
     const consolidation: NonNullable<DreamReport["consolidation"]> = { policy: "auto-consolidate", pendingBefore: 4, pendingAfter: 1, applied: 2, archived: 1, mode: "semantic", decisions: [{ memoryId: "m1", outcome: "kept", reason: "Model: ask", by: "model" }], semantic: { model: "judge", calls: 2, inputTokens: 1_200, outputTokens: 90, estimated: false, fallback: "budget gone" } }
-    const out = text(reportRows({ run: run({ report: { ...REPORT, consolidation } }), detail: "summary", width: 120 }))
+    const out = text(reportRows({ run: run({ report: { ...REPORT, consolidation } }), width: 120 }))
     expect(out).toContain("cleanup   semantic auto-consolidate · judge · 2 calls · 1.2k in 90 out · 2 applied · 1 archived · 1 left for review")
     expect(out).toContain("host gates only for a batch: budget gone")
-    expect(text(reportRows({ run: run({ report: { ...REPORT, consolidation: { ...consolidation, policy: "disabled" } } }), detail: "summary", width: 120 }))).not.toContain("cleanup")
+    expect(text(reportRows({ run: run({ report: { ...REPORT, consolidation: { ...consolidation, policy: "disabled" } } }), width: 120 }))).not.toContain("cleanup")
   })
 
   test("a run with nothing to report says so plainly; failures are listed", () => {
     const { evolution: _evolution, ...rest } = REPORT
     const empty: DreamReport = { ...rest, read: { sessions: [], memories: 0, promptChars: 0 }, proposed: [], refused: [], redactions: { evidence: 0, proposals: 0 }, model: { calls: 0, inputTokens: 0, outputTokens: 0, estimated: false }, failures: ["evolution: model timed out"] }
-    const out = text(reportRows({ run: run({ report: empty }), detail: "summary", width: 100 }))
+    const out = text(reportRows({ run: run({ report: empty }), width: 100 }))
     expect(out).toContain("read      0 sessions · 0 memories")
     expect(out).toContain("proposed  nothing")
     expect(out).toContain("refused   nothing")
@@ -77,12 +72,12 @@ describe("the safety report rows", () => {
   })
 
   test("no report: running, or recorded before reports existed", () => {
-    expect(text(reportRows({ run: run({ report: undefined, status: "running" } as never), detail: "summary", width: 100 }))).toContain("the report appears when the run ends")
-    expect(text(reportRows({ run: run({ report: undefined } as never), detail: "summary", width: 100 }))).toContain("no safety report for this run")
+    expect(text(reportRows({ run: run({ report: undefined, status: "running" } as never), width: 100 }))).toContain("the report appears when the run ends")
+    expect(text(reportRows({ run: run({ report: undefined } as never), width: 100 }))).toContain("no safety report for this run")
   })
 
   test("rows never exceed the width", () => {
-    for (const width of [20, 40, 60, 100]) for (const row of plain(reportRows({ run: run(), detail: "full", width }))) expect(Bun.stringWidth(row)).toBeLessThanOrEqual(width)
+    for (const width of [20, 40, 60, 100]) for (const row of plain(reportRows({ run: run(), width }))) expect(Bun.stringWidth(row)).toBeLessThanOrEqual(width)
   })
 })
 
@@ -122,10 +117,11 @@ describe("dream tab: budget, report and full view", () => {
     expect(plain(renderDreamTab({ runs: RUNS, state: typed("5").state, pending: 0, width: 100, height: 20, now: NOW }))[0]!).toContain("1k to 2M tokens")
   })
 
-  test("the selected run's report sits under the list; an older run without one says so", () => {
-    const out = plain(renderDreamTab({ runs: RUNS, state: createDreamTabState(), pending: 0, width: 100, height: 30, now: NOW })).join("\n")
-    expect(out).toContain("safety report")
-    expect(out).toContain("read      2 sessions")
+  test("the selected run's journal entry sits under the list; an older run without a report says so", () => {
+    const out = plain(renderDreamTab({ runs: RUNS, state: createDreamTabState(), pending: 0, width: 100, height: 34, now: NOW })).join("\n")
+    expect(out).toContain("It read 2 chats and 14 memories, saved 1 and left 2 for you to review.")
+    expect(out).toContain("v full safety report")
+    expect(out).not.toContain("read      2 sessions")
     const older = plain(renderDreamTab({ runs: RUNS, state: { selected: 1 }, pending: 0, width: 100, height: 30, now: NOW })).join("\n")
     expect(older).toContain("no safety report for this run")
     expect(older).toContain("nothing new")

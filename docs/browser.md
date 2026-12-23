@@ -4,8 +4,9 @@ The model can use a headless Chromium to check your local dev server, a deployed
 
 The `browser` tool is **off by default**. To enable it:
 
-1. Start the daemon with `MENDCODE_BROWSER=1` and an explicit `--dir`. The `browser` tool is registered; it is also a core tool under [tool discovery](tool-discovery.md).
-2. Set `MENDCODE_BROWSER_PATH` if you want to pick the executable. Without a browser, the tool says so.
+1. Use the full tier, or enable the feature with `/tier browser on` in a lower tier. An install with no tier already permits it.
+2. Start the daemon with `MENDCODE_BROWSER=1`. Set `MENDCODE_BROWSER_PATH` if you want to pick the executable. Without a browser, the tool says so.
+3. Ask the model to open a page. With the lean catalog, it finds `browser` through [tool discovery](tool-discovery.md).
 
 To disable it again per project, use `tools: { browser: false }` or `permission: { browser: "deny" }`.
 
@@ -50,15 +51,15 @@ Refs come from the latest snapshot and stop working when the page navigates or t
 
 ## Isolation and limits
 
-One browser process serves the daemon. Each chat session gets its own context (own cookies, storage and cache) and one page. A chat cannot see another's pages.
+One browser process serves the daemon. Each tab gets its own context (cookies, storage and cache), even within one chat. A chat cannot see another's pages.
 
 | Limit or event | Behavior |
 |---|---|
 | Concurrent chats | At most 4 hold a browser; the next is refused until one closes |
 | Calls from one chat | Never overlap |
-| Idle browser | Closes after 10 minutes |
+| Idle tab | Closes after 10 minutes |
 | Page lifetime | At most an hour |
-| Deleting the session, `close`, or stopping the daemon | Closes the context |
+| Deleting the session, `close`, or stopping the daemon | Closes all the chat's tabs |
 | Last page closes | The process exits |
 | Browser crashes | Relaunched on the next call |
 
@@ -72,22 +73,22 @@ The tool has its own approval class, `browser`.
 
 | Actions | Approval |
 |---|---|
-| `snapshot`, `screenshot`, `console`, `scroll`, `wait`, `close` | `read`: looking at the open page |
-| `navigate`, `click`, `type`, `press`, `back` | `execute`: plan mode refuses; ask mode asks first; edits and smart modes treat it as any `execute` tool |
+| `snapshot`, `screenshot`, `console`, `scroll`, `wait`, `close`, `tabs`, `select_tab`, `close_tab` | `read`: inspect, select or close existing pages |
+| `navigate`, `open_tab`, `click`, `type`, `press`, `back` | `execute`: plan mode refuses; ask mode asks first; edits and smart modes treat it as any `execute` tool |
 
 The approval shows the URL, or the element and the text to type.
 
-Permission rules match a navigation by its URL and other steps by their action name (`click`, `type`...). A pattern rule saved from a click approval never covers opening pages.
+Permission rules match `navigate` by URL. Every other action, including `open_tab`, matches by action name. A rule for `click` does not approve `navigate`.
 
-Approving "for this session" is, as for `shell`, a grant for the whole tool:
+For example, to deny direct HTTPS navigation and opening new tabs while allowing direct navigation to a local server:
 
 ```json
-{ "permission": { "browser": { "https://*": "deny", "http://localhost:*": "allow" } } }
+{ "permission": { "browser": { "https://*": "deny", "open_tab": "deny", "http://localhost:*": "allow" } } }
 ```
 
 Rules are matched last-wins; a lone `"*": "deny"` disables the whole tool.
 
-**Note:** Navigation is the approval boundary. Once a page is open, links it contains are followed by `click` under the click approval. Use `https://*` deny rules, or ask mode, when that matters.
+**Warning:** This is not a site allowlist. Following a link uses the `click` approval, not a new URL check. Choose **Allow once** if you want to review later actions rather than grant the tool for the session.
 
 The browser is reachable only from a model turn. There is no HTTP route, wire command or ticket for it, so remote and peer clients have no way to drive it. Nothing was added to `READ_ONLY_COMMANDS`.
 
@@ -98,8 +99,7 @@ The browser is reachable only from a model turn. There is no HTTP route, wire co
 - Opt-in by environment variable, like `MENDCODE_COMPUTER`; no new setting or key. Tests use a fake DevTools
   endpoint and a loopback WebSocket; `MENDCODE_BROWSER_E2E=1 bun test packages/daemon/test/browser-e2e.test.ts`
   drives a real installed Chromium against a loopback page.
-- No arbitrary JavaScript evaluation, file upload, downloads, cross-origin iframe content, shadow DOM or
-  multi-tab control. These need a separate, stronger approval class than this conservative first version.
+- No arbitrary JavaScript evaluation, file upload, downloads, cross-origin iframe content or shadow DOM. Use [tab actions](#work-with-tabs) to switch pages.
 - The browser's own Chromium sandbox is on; `--no-sandbox` is passed only when the daemon runs as root.
 
 ## Your own browser (extension)

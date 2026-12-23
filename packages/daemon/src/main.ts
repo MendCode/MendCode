@@ -2,6 +2,7 @@
 import "@mendcode/protocol/zod-config"
 import { dataDirFromEnv, defaultDataDirNow, isDefaultDataDir, mendEnv, recordStartFailure, sameDir } from "@mendcode/program/data-dir"
 import { engineEnvironment } from "./engine-environment"
+import { createNeedsYouTool } from "./needs-you-tool"
 import { instructionControls, projectSources } from "./project-control"
 import { remoteInstructions } from "./remote-instructions"
 import { createWebfetchResources } from "./webfetch-resources"
@@ -63,7 +64,7 @@ import {
 import { createModelsDev } from "./models-dev"
 import { acpAgentName } from "./acp-registry"
 import { BUILTIN_TOOLS, sandboxPolicy, canonicalDir, shellSession, createToolDefine, createWebSearchTool, loopTool, worktreeTool, prWatchTool, createComputerTools, browserTool, createUserBrowserTool, type Tool, aiConfigTool, agentProcesses, imageSetupProblem } from "@mendcode/tools"
-import { createDaemonImageGenTool, imageGenImplicit, imageGenSearchHint } from "./image-generation"
+import { createDaemonImageGenTool, hostedImageNeeded, imageGenImplicit, imageGenSearchHint } from "./image-generation"
 import { ptyAvailable } from "./pty-native"
 import { createAcpAgents } from "../../engine-acp/src/agents"
 import { connectorAgents, connectorBot, lazyHermesConnector } from "./bot-connector-agents"
@@ -114,7 +115,7 @@ import { createPromptModes, graphAutopilotPart, graphLocatePart, visiblePlanPart
 import { renderingFor, renderingText, selfKnowledgeText, visiblePlanText } from "./prompt-guidance"
 import { foreignEngine, imageRefusal, invalidChoice, modelEngine, resolveModel, unusableRoles, usableEffort, type ModelCatalog } from "./models"
 import { withRunLimitGuard } from "./run-limit-guard"
-import { claudeAlias, claudeCompactEnv, claudeSubagentEnv, createClaudeDetection, createClaudeModelCatalog, probeClaude } from "./claude-models"
+import { claudeAlias, claudeCompactPolicy, claudeSubagentEnv, createClaudeDetection, createClaudeModelCatalog, probeClaude } from "./claude-models"
 import { createEngineRouter } from "./engine-router"
 import { withCodexEngine } from "./codex-router"
 import { threadMcpEnabled } from "./thread-mcp-policy"
@@ -122,7 +123,7 @@ import { createProviderService } from "./providers"
 import { createProviderAuth } from "./provider-auth"
 import { createCacheTtl } from "./cache-ttl"
 import { readUsageProfile } from "./usage-profile"
-import { windowOverride } from "./session-context-window"
+import { lastMeasuredContext, readContextWindow, windowOverride } from "./session-context-window"
 import { memoryExtractionPrompt } from "./memory-extract-prompt"
 import { wellFormed } from "./well-formed"
 import { createResumeSource } from "./memory-resume"
@@ -549,7 +550,7 @@ export const daemon = await startDaemon({
   ...(hosting.log ? { log: hosting.log } : {}),
   release: { version: packageJson.version },
   // Experimental bots: the Hermes connector loads with the first `bot.list` that runs with the flag on, never at start.
-  botConnectors: [lazyHermesConnector({ dir })],
+  botConnectors: [lazyHermesConnector({ dir, agents: () => acpAgents.load().agents })],
   trace: argv.includes("--trace") || process.env.MENDCODE_TRACE === "1",
   ...(otlp ? { otlp } : {}),
   ...(arg("mflow-listen") ? { mflowListen: arg("mflow-listen")! } : {}),
@@ -659,7 +660,12 @@ export const daemon = await startDaemon({
     let replyLanguageLine: Promise<ReturnType<typeof import("./reply-language").createReplyLanguage>> | undefined
     const replyLanguage = async (sessionId: import("@mendcode/protocol").SessionId, text: string) => {
       const line = await (replyLanguageLine ??= import("./reply-language").then(({ createReplyLanguage }) => createReplyLanguage()))
-      const language = line(sessionId, runLimits.get(sessionId)?.responseLanguage ?? store.settings.get().language, text)
+      const spoken = line(sessionId, runLimits.get(sessionId)?.responseLanguage ?? store.settings.get().language, text)
+      // Bots of another app, once listed, and a message that names them: how to reach them, on that message only (bot-mention.ts). An ACP
+      // agent has no shell of ours to run it from.
+      const botIds = Object.keys(connectorAgents()).map((agent) => agent.slice(agent.indexOf("-") + 1))
+      const aboutBots = botIds.length > 0 && store.sessionModel(sessionId)?.model.startsWith("acp:") !== true ? await import("./bot-mention").then((module) => module.mentionsBots(text, botIds) ? module.BOTS_NOTE : "") : ""
+      const language = aboutBots ? [spoken, aboutBots].filter(Boolean).join(" ") : spoken
       // `fanout` in the message, or automatic workflows: the model is told to write a workflow script, and it starts without a prompt.
       // Only where the tier offers `workflow_script` (`fanoutOffered`): minimalist is never told to use a tool it lacks.
       const settings = store.settings.get()
@@ -704,6 +710,7 @@ export const daemon = await startDaemon({
     builtinTools.push(createExtendTool({ dir, extensions: { reload: extensions.reload, report: extensions.report, routeInput: extensions.routeInput, checkTool: extensionToolCheck(extensions) } }))
     builtinTools.push(createSettingsTool({ settings: () => store.settings.get(), check: (patch) => store.settings.check(patch), models: (patch) => unusableRoles(patch, store.settings.get().models, modelCatalog), imageProblem: (cfg) => imageProblem(cfg), write: settingsWrite }))
     builtinTools.push(createMemoryTool(memory))
+    if (!safeMode) builtinTools.push(createNeedsYouTool({ store, mask: (id, text) => secrets.mask(id, text), now: () => clock.now(), changed: (sessionId) => emitGlobal({ type: "session.background.changed", sessionId }) }))
     // `review_config` (pr_review): the PR reviewer's config, `global` or `personal`, never guessed; its modules load on its first call.
     // Listed only while the reviewer is on (the tier permits it and `experimental.pr_review` is set), like the daemon's `pr.review`.
     const prReviewOn = () => featureOn(store.settings.get(), "pr_review", { safeMode }) && effectiveSettings(store.settings.get(), { safeMode }).experimental?.pr_review === true
@@ -829,8 +836,8 @@ export const daemon = await startDaemon({
               },
               ownTools: `mcp__${HOST_MCP_SERVER}__`,
               // The Claude Code process is the session's own: a `mendcode` client run by its tools is agent-origin with this session's mode.
-              onProcess: (sessionId, pid) => { const tracked = agentProcesses.agent(pid, sessionId); return () => tracked.exited() },
-              planApplied: (sessionId, destination) => { const target = agents.planExit?.(sessionId, destination); if (target) agents.select?.(sessionId, target.name) },
+              onProcess: (sessionId, pid) => { const tracked = agentProcesses.agent(pid, sessionId, "engine"); return () => tracked.exited() },
+              planApplied: (sessionId, destination) => { const target = agents.planExit?.(sessionId, destination); if (target?.capped && target.profile?.permission === "plan") return false; if (target) agents.select?.(sessionId, target.name) },
               // The same MendCode docs pointer a native session carries: slash commands, the PR reviewer and other MendCode features
               // are found with `mendcode docs --search`, not guessed from the harness's own tools.
               appendSystem,
@@ -858,14 +865,17 @@ export const daemon = await startDaemon({
                 const settings = store.settings.get()
                 const subagent = claudeSubagentEnv({ model: model.model, subagent: rolesFor(settings, store.sessionDirectory(sessionId) || cwd).subagent, cheap: featureOn(settings, "cheap_subagents", { safeMode }), inherited: process.env.CLAUDE_CODE_SUBAGENT_MODEL })
                 const cache = claudeCacheEnv(settings)
-                // Compaction at MendCode's point (`claude_compact`), not near Claude Code's 1M window.
-                const compact = claudeCompactEnv({ model: model.model, settings, on: featureOn(settings, "claude_compact", { safeMode }) })
                 const limited = claudeRunLimits(runLimits.get(sessionId)).env
                 const leanEnv = lean().env
                 // Claude Code's background Bash is not cut by default: its cap follows `processLimits.lifetimeMinutes` (none unset), unless the user's own environment sets one.
                 const background = claudeBackgroundEnv({ lifetimeMinutes: settings.processLimits?.lifetimeMinutes, inherited: process.env.BASH_MAX_TIMEOUT_MS })
-                return { ...cache, ...subagent, ...compact, ...limited, ...leanEnv, ...background }
+                return { ...cache, ...subagent, ...limited, ...leanEnv, ...background }
               },
+              compactPolicy: (sessionId, model, reportedWindow, context) => {
+                const settings = store.settings.get()
+                return claudeCompactPolicy({ model: model.model, settings, on: featureOn(settings, "claude_compact", { safeMode }), sessionWindow: readContextWindow(store.meta, sessionId), reportedWindow, context })
+              },
+              lastContext: (sessionId) => lastMeasuredContext(store, sessionId),
               environment: credentialsFor,
               // An `/env` save reaches a running Claude Code's next Bash command. Its private updates folder is in the user's temporary
               // folder, one per data directory (never in a copy of the data directory); the next daemon empties what a crash left there.
@@ -1039,8 +1049,9 @@ export const daemon = await startDaemon({
           // A `grep` or a shell grep/rg for identifiers the code graph knows carries its answer above the search's own output.
           ...(searchHint ? { searchHint } : {}),
           // The subscription backend runs web search itself: no API key, no local process. MENDCODE_WEB_SEARCH=0 turns it off.
+          // Pictures go through `image_gen`, found with `tool_search`, in every tier: the provider-run tool added about 300 tokens to each request.
           // The provider-run web search is offered only when no `websearch` tool is registered: the model needs one way to search, and the hosted one has been failing.
-          hostedTools: () => [...(process.env.MENDCODE_WEB_SEARCH === "0" || keyedTools.length ? [] : (["web_search"] as const)), ...(process.env.MENDCODE_IMAGE_GEN === "0" ? [] : (["image_generation"] as const))],
+          hostedTools: () => [...(process.env.MENDCODE_WEB_SEARCH === "0" || keyedTools.length ? [] : (["web_search"] as const)), ...(hostedImageNeeded({ settings: store.settings.get(), credential: imageCredential(), problem: imageProblem }) ? (["image_generation"] as const) : [])],
           blobPath: (ref) => store.blobPath(ref.sha256),
           // Env wins for testing; then the model's `modelContext.compactAt`; then the user's setting; otherwise the engine default.
           compactAtTokens: (_sessionId, model) => {

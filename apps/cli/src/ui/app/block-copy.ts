@@ -12,7 +12,7 @@ export function createBlockCopy(ctx: AppContext, actions: { chatWidth: () => num
     const middle = (rows.length - 1) / 2
     let target: { at: number; text: string; label: string } | undefined
     rows.forEach((row, at) => {
-      const button = row.copy?.[row.copy.length - 1]
+      const button = row.copy?.findLast((region) => region.open !== "goal")
       if (button && (!target || Math.abs(at - middle) <= Math.abs(target.at - middle))) target = { at, text: button.text, label: button.label }
     })
     if (!target) {

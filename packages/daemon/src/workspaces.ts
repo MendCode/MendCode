@@ -3,6 +3,9 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync
 import path from "node:path"
 import type { WorkspaceInfo } from "@mendcode/protocol"
 
+/** Why a folder was not registered, in words a client can show. */
+export class WorkspaceError extends Error {}
+
 /** Local provisioner registers existing directories; removing a workspace never deletes its files. */
 export function createWorkspaces(dir: string, defaultDirectory: string) {
   const file = path.join(dir, "http-workspaces.json")
@@ -29,9 +32,11 @@ export function createWorkspaces(dir: string, defaultDirectory: string) {
     adapters: () => [{ type: "local", name: "Local directory", provision: "existing-directory" }],
     status: () => items.map((item) => ({ workspaceID: item.id, status: existsSync(item.directory) ? "connected" : "disconnected" })),
     create(name: string, directory: string, id?: string): WorkspaceInfo {
-      const resolved = canonical(directory)
-      if (items.length >= 1000) throw new Error("workspace limit reached")
-      if (items.some((item) => item.directory === resolved || item.name === name)) throw new Error("workspace already registered")
+      let resolved: string
+      try { resolved = canonical(directory) } catch { throw new WorkspaceError("the directory does not exist or is not a directory") }
+      if (items.length >= 1000) throw new WorkspaceError("workspace limit reached")
+      // The name is only a label (the ID and the directory identify a workspace): two projects may share one.
+      if (items.some((item) => item.directory === resolved)) throw new WorkspaceError("the directory is already registered")
       if (id && (!/^ws_[a-f0-9]{24}$/.test(id) || items.some((item) => item.id === id))) throw new Error("workspace ID already registered or invalid")
       const item: WorkspaceInfo = { id: id ?? `ws_${randomBytes(12).toString("hex")}`, type: "local", name, directory: resolved }
       items.push(item)

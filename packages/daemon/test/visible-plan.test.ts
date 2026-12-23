@@ -44,8 +44,10 @@ describe("visible plan per tier", () => {
   test("balanced and full list todo with a description that locates the list, and carry the plan line once", async () => {
     for (const tier of ["balanced", "full"] as const) {
       const [first] = await session(tier)
-      expect(named(first!, "todo")?.description).toContain("transcript and Todos dock")
-      expect(named(first!, "todo")?.description).toContain("3+ steps")
+      expect(named(first!, "todo")?.description).toContain("shown live to the user")
+      expect(named(first!, "todo")?.description).toContain("never alone")
+      // A plan for a single fix cost a model call per list update: a third of a short task's tokens.
+      expect(named(first!, "todo")?.description).toContain("not a single fix")
       expect(first!.system.split(LINE).length - 1).toBe(1)
       // The old line that sent the model to tool_search for it is gone.
       expect(first!.system).not.toContain("load it with `tool_search`")

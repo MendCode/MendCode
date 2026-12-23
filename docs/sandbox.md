@@ -6,6 +6,8 @@ Run `/sandbox` to see the setting and whether this system enforces it.
 
 Approvals and `permission` rules are unchanged: they still decide whether a command may run. When the sandbox is on, the model's `shell`, background `shell` and `shell_session` commands start inside it, including commands run by sub-agents.
 
+With `loginShell` on, `shell` runs your login profile inside the sandbox too. It does not reuse an environment snapshot prepared outside it. This also applies to background commands.
+
 ## Use
 
 1. Run `/sandbox` to check the current setting and enforcement.
@@ -63,6 +65,7 @@ Rules that flag a risk still ask (`docs/permissions.md`).
 Only the model's shell commands are sandboxed. These are not:
 
 - Your own `!command`.
+- [Admin commands](permissions.md#commands-that-need-admin-rights) (`shell_admin`), which run as root after a separate approval.
 - Hooks, MCP servers and LSP servers.
 - Formatters, custom tools and extensions.
 

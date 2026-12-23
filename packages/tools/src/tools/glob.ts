@@ -13,14 +13,13 @@ export const GLOB_MAX_ENTRIES_ENV = "MENDCODE_GLOB_MAX_ENTRIES"
 export default defineTool({
   name: "glob",
   description:
-    "Find files by glob (src/**/*.ts, {src,test}/**/*.ts), newest first, at most 1000; `patterns` takes several. " +
-    "Skips node_modules, .git and hidden files unless named (.github/**). A walk stops at 50,000 entries or 5 s.",
+    "Find files by glob ({src,test}/**/*.ts), newest first, at most 1000. Skips node_modules, .git and hidden files unless named (.github/**).",
   permission: "read",
   concurrent: true,
   args: z.object({
-    pattern: z.string().min(1).optional().describe("Glob pattern"),
+    pattern: z.string().min(1).optional(),
     patterns: z.array(z.string().min(1)).min(1).max(MAX_PATTERNS, `max ${MAX_PATTERNS} patterns per call; split them into several calls`).optional(),
-    path: z.string().optional().describe("Directory to search (default: project root)"),
+    path: z.string().optional(),
   }),
   async execute({ pattern, patterns, path }, context) {
     const wanted = [...new Set([...(pattern === undefined ? [] : [pattern]), ...(patterns ?? [])])]

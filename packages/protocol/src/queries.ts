@@ -23,6 +23,7 @@ import { ImageGenerationSettings } from "./image-generation"
 import { VoiceSettings } from "./voice"
 import { lazySchema, lazyValue } from "./lazy"
 import { SessionDraft, SessionLifecycle } from "./session-lifecycle"
+import { SessionLater } from "./session-place"
 
 /**
  * A whole number from `min` to `max`, as one schema with both bounds: `z.number().int().min().max()` builds three more schemas, each with
@@ -33,6 +34,7 @@ const intIn = (min: number, max: number) => z.int().check(z.gte(min), z.lte(max)
 /** Read-only queries answered in the command ack. They read projections; they never scan history. */
 
 export const SessionSummary = lazySchema(() => z.strictObject({
+  pr: z.strictObject({ number: z.number().int().positive(), state: z.enum(["open", "draft", "merged", "closed"]), url: z.string().max(2048), checkedAt: z.number().int().nonnegative() }).optional(),
   lifecycle: SessionLifecycle.optional(),
   summary: z.string().max(500).optional(),
   sessionId: SessionId,
@@ -62,6 +64,12 @@ export const SessionSummary = lazySchema(() => z.strictObject({
   /** True while the running turn compacts the conversation; omitted otherwise. */
   compacting: z.boolean().optional(),
   parentId: SessionId.optional(),
+  /** The session that started this one: the parent of a sub-agent, or the chat that opened it from its shell or with a tool. Absent for a chat a person opened and for a fork. */
+  launchedBy: SessionId.optional(),
+  /** Present while the chat waits in Later. */
+  later: SessionLater.optional(),
+  /** When the chat came back by itself (its hour came, or it needed an answer), so lists put it where it is seen: they order it by the later of this and its own activity. Kept for a week. */
+  backAt: z.number().int().nonnegative().optional(),
   agent: z.string().max(100).optional(),
   model: z.lazy(() => ModelChoice).optional(),
   permission: z.enum(["plan", "ask", "smart", "edits", "full"]).optional(),
@@ -351,6 +359,10 @@ export const ContextReport = lazySchema(() => z.strictObject({
   /** Disjoint estimated slices, retaining the original sections for older clients. */
   categories: z.array(ContextSection).optional(),
   mcpTools: z.array(ContextSection).optional(),
+  /** What each custom agent, skill and instruction file adds, biggest first; at most 200 of each. Only where the engine names them. */
+  agents: z.array(ContextSection).max(200).optional(),
+  skills: z.array(ContextSection).max(200).optional(),
+  memoryFiles: z.array(ContextSection).max(200).optional(),
   /** Estimated tokens each extension adds (its tool schemas, already counted in `tools`), biggest first. */
   extensions: z.array(ContextSection).max(64).optional(),
   /** Per-tool schema cost against observed uses, most expensive first; at most 200. Absent from older daemons and engines. */
@@ -596,8 +608,8 @@ const SharedSettings = lazySchema(() => z.strictObject({
   compactNoticePercent: z.union([z.literal("off"), intIn(10, 99)]).optional(),
   /** Minutes a provider keeps a prompt prefix after the last call, by provider id; replaces the built-in lifetime, and gives one to a provider that has none (compaction while idle stays off for it until then). */
   cacheLifetimeMinutes: z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/), intIn(CACHE_LIFETIME_MINUTES_RANGE.min, CACHE_LIFETIME_MINUTES_RANGE.max)).optional(),
-  /** Optional caps on the commands the agent leaves running (`shell` with `background`, `shell_session`; docs/interactive-tools.md). By default none: a command runs until it ends, the agent or the user stops it, or its chat is deleted. `lifetimeMinutes` stops one that runs longer; `idleMinutes` stops a `shell_session` terminal no tool call touched for that long. 0 or unset is no cap. `goalWaitMinutes` (default 30): how long an active goal waits on commands still running before one turn checks on them; it otherwise continues when one ends or the user writes. */
-  processLimits: z.object({ lifetimeMinutes: intIn(0, 525_600).optional(), idleMinutes: intIn(0, 525_600).optional(), goalWaitMinutes: intIn(1, 525_600).optional() }).optional(),
+  /** Optional caps on the commands the agent leaves running (`shell` with `background`, `shell_session`; docs/interactive-tools.md). By default none: a command runs until it ends, the agent or the user stops it, or its chat is deleted. `lifetimeMinutes` stops one that runs longer; `idleMinutes` stops a `shell_session` terminal no tool call touched for that long. 0 or unset is no cap. `goalWaitMinutes` (default 30): how long an active goal waits on commands still running before one turn checks on them; it otherwise continues when one ends or the user writes. `quietMinutes` (default 5, 0 off): how long a command may do nothing at all before its session is told it may be stuck. */
+  processLimits: z.object({ lifetimeMinutes: intIn(0, 525_600).optional(), idleMinutes: intIn(0, 525_600).optional(), goalWaitMinutes: intIn(1, 525_600).optional(), quietMinutes: intIn(0, 525_600).optional() }).optional(),
   /** How long Anthropic keeps what the native engine caches (docs/prompt-cache.md, "Cache lifetime"): `5m` (default, no `ttl` sent) or `1h` (`ttl: "1h"` on every breakpoint; writes cost 2x the input price instead of 1.25x). Anthropic API and Claude on Vertex only. */
   promptCacheTtl: z.enum(CACHE_TTLS).optional(),
   /** Opt-in: a `promptCacheTtl` of `1h` is also given to Claude Code when it is the engine, as `CLAUDE_CODE_PROMPT_CACHE_TTL` and `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` in its process environment (Claude Code v2.1.242 or later). Off when unset. */
@@ -624,8 +636,8 @@ const SharedSettings = lazySchema(() => z.strictObject({
   disabledExtensions: z.array(z.string().max(64)).max(200).optional(),
   /** Single resources of installed profiles turned off (`user:pkg/skills/foo`, `project:pkg/commands/review`); `profiles.resource` edits it. */
   disabledProfileResources: z.array(z.string().max(300)).max(1000).optional(),
-  /** Daily local time ("HH:MM") for Dream in every project active in the last 24 h; off when unset. */
-  dreamAt: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+  /** Daily local time ("HH:MM") for Dream in every project active in the last 24 h. Unset: 03:00 in full, off in the other tiers; "off" turns it off in any (`dreamTime`). */
+  dreamAt: z.string().regex(/^(off|([01]\d|2[0-3]):[0-5]\d)$/).optional(),
   /** Model tokens one Dream run may spend in all its calls; DREAM_DEFAULT_MAX_TOKENS when unset. The run stops cleanly and its report says so. */
   dreamMaxTokens: intIn(1_000, 2_000_000).optional(),
   /** What Evolution does while Dream runs; `off` when unset. */
@@ -1535,10 +1547,12 @@ export { InteractionReport, MemorySideChatResponse } from "./interaction-http"
  * test. Everything is built on first use, and it lives here (not in a module of its own) so start-up loads no extra module.
  */
 const botName = lazyValue(() => z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/))
+const botDisplayName = () => z.string().min(1).max(40).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u)
 
 const botParts = lazyValue(() => {
   const state = z.enum(["working", "waiting", "idle", "problem"])
   const identity = z.strictObject({
+    displayName: botDisplayName().optional(),
     shape: z.enum(BOT_SHAPES).optional(),
     color: z.enum(BOT_COLORS).optional(),
     avatar: z.string().min(1).max(4096).optional(),
@@ -1553,6 +1567,8 @@ const botParts = lazyValue(() => {
     updatedAt: z.number().int().nonnegative(),
     /** Where the chat stands in a list: when a person last wrote in it, else when it was made. A reply never changes it. */
     orderAt: z.number().int().nonnegative().optional(),
+    /** An external bot's chat through an agent the user set up by hand: it reaches a bot of that name, maybe on another machine. */
+    byHand: z.literal(true).optional(),
   })
   /** One bot's sessions in one project directory. Several folders at once are several groups. */
   const project = z.strictObject({ directory: z.string().max(4096), state, sessions: z.array(session) })
@@ -1606,8 +1622,14 @@ const botParts = lazyValue(() => {
     model: z.string().max(100).optional(),
     /** The model id that starts a chat with it (`acp:hermes-<profile>`); absent when the connector cannot chat. */
     chat: z.string().min(1).max(100).optional(),
+    /** Agents the user set up by hand (`acp:<name>`) that run this same bot: their chats are the bot's too. */
+    also: z.array(z.string().min(1).max(100)).max(20).optional(),
     /** The app the bot lives in, as `open -a` names it, for "Open in <app>". */
     app: z.string().min(1).max(100).optional(),
+    /** Where the bot lives, when its app has some in the user's cloud account: there, or only on this machine. */
+    place: z.enum(["cloud", "local"]).optional(),
+    /** What a working bot is on, in its app's own words, and since when. */
+    doing: z.strictObject({ title: z.string().max(200).optional(), since: z.number().int().nonnegative().optional() }).optional(),
     /** The MendCode sessions on its chat model, by folder, as a MendCode bot's chats are (the daemon fills it; the app's own server-side history is not read). */
     projects: z.array(project).optional(),
     /** The state the app itself reported, before its MendCode chats are counted: it stands whenever those chats are all idle. */
@@ -1616,13 +1638,15 @@ const botParts = lazyValue(() => {
     activity: z.array(appSession).max(8).optional(),
     /** The newest sessions it has finished in its own app (the running ones are in `activity`), newest first (at most 30). Read-only: the app's own history, not MendCode sessions. */
     recent: z.array(appSession).max(30).optional(),
-    /** The app did not answer the last refresh: this is the last list it gave, kept so the bot stays usable; lists mark it. */
+    /** The app did not answer the last refresh: this is the last list it gave, kept so the bot stays usable. What it does now is not known: an `idle` here reads as offline. */
     stale: z.boolean().optional(),
   })
   const report = z.strictObject({
     bots: z.array(info),
     external: z.array(external),
     problems: z.array(z.strictObject({ file: z.string(), message: z.string() })),
+    /** An app's newer answer is on its way: `bot.list` with `fresh` waits for it. */
+    refreshing: z.boolean().optional(),
   })
   return { state, identity, session, project, schedule, info, external, report }
 })
@@ -1641,8 +1665,11 @@ export type BotListReport = z.infer<BotParts["report"]>
 
 const botBase = { id: CommandId, clientId: ClientId }
 
-/** Read-only. Ack: `BotListReport`. */
-export const BotList = lazySchema(() => z.strictObject({ ...botBase, type: z.literal("bot.list") }))
+/**
+ * Read-only. Answers at once with what is known; `fresh` waits for the apps the bots live in (seconds when one is in the cloud), and
+ * `bot` (an external bot's id) also reads that bot's own chats again. Ack: `BotListReport`.
+ */
+export const BotList = lazySchema(() => z.strictObject({ ...botBase, type: z.literal("bot.list"), fresh: z.boolean().optional(), bot: z.string().min(1).max(200).optional() }))
 
 /**
  * Writes `~/.mendcode/agents/<name>.md` with a `bot:` block and `permission: smart`. With `generate` the configured model writes
@@ -1653,7 +1680,8 @@ export const BotCreate = lazySchema(() => z.strictObject({
   ...botBase,
   type: z.literal("bot.create"),
   directory: z.string().min(1).max(4096),
-  name: botName().optional(),
+  name: z.union([botName(), botDisplayName()]).optional(),
+  displayName: botDisplayName().optional(),
   description: z.string().trim().min(1).max(300),
   generate: z.boolean().optional(),
   model: z.string().min(1).max(100).regex(/^\S+$/).optional(),
@@ -1674,6 +1702,7 @@ export const BotSave = lazySchema(() => z.strictObject({
   ...botBase,
   type: z.literal("bot.save"),
   name: botName(),
+  displayName: botDisplayName().optional(),
   create: z.boolean(),
   description: z.string().trim().min(1).max(300).optional(),
   /** The personality: the markdown body of the agent file. */
@@ -1694,7 +1723,7 @@ export const BotDraft = lazySchema(() => z.strictObject({
   ...botBase,
   type: z.literal("bot.draft"),
   directory: z.string().min(1).max(4096),
-  name: botName().optional(),
+  name: z.union([botName(), botDisplayName()]).optional(),
   description: z.string().trim().min(1).max(300),
   model: z.string().min(1).max(100).regex(/^\S+$/).optional(),
 }))

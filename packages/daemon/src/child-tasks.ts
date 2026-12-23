@@ -7,6 +7,12 @@ import { worktreeFooter, type TaskWorktrees } from "./task-worktree"
 import type { ToolLimits } from "./tool-inheritance"
 
 const ACTIVE = new Set(["queued", "running", "needs_input"])
+/** History is bounded, but an older child still running or awaiting input must remain reachable. */
+export function visibleTasks(tasks: TaskRecord[]) {
+  if (tasks.length <= 40) return tasks
+  const first = tasks.length - 40
+  return tasks.filter((task, i) => i >= first || ACTIVE.has(task.state))
+}
 /** Tools whose successful call wrote a file; a task's `stats.files` lists what they named. */
 const EDIT_TOOLS = new Set(["write", "edit", "apply_patch", "notebook_edit"])
 const MAX_FILES = 20
@@ -105,7 +111,7 @@ export function createChildTasks(options: {
   }
   /** `byModel`: the owner's model reads the answer itself, so a finished background child's completion notice would only repeat it. */
   async function status(parentId: SessionId, input: Parameters<TaskPort["status"]>[1], signal: AbortSignal, byModel: boolean) {
-    if (!input.task_id) return store.tasks.list(parentId).slice(-40).map((task) => `${task.taskId} · ${task.state} · ${task.description}`).join("\n") || "No child tasks"
+    if (!input.task_id) return visibleTasks(store.tasks.list(parentId)).map((task) => `${task.taskId} · ${task.state} · ${task.description}`).join("\n") || "No child tasks"
     let task = get(input.task_id)
     if (!task || task.parentId !== parentId) throw new Error("unknown child task for this session")
     if (input.action === "cancel" && ACTIVE.has(task.state)) await options.cancel(task.taskId)
@@ -143,7 +149,7 @@ export function createChildTasks(options: {
       const rootId = parent.rootId
       const settings = store.settings.get()
       if (depth > (settings.subagentDepth ?? 1)) throw new Error("subagent depth limit reached; resume the current task")
-      const active = store.tasks.list().filter((task) => ACTIVE.has(task.state))
+      const active = store.tasks.unsettled(["queued", "running", "needs_input"])
       // The limits name their number and where the user raises them: an agent told only "limit reached" guesses.
       const children = settings.subagentMaxChildren ?? 4
       if (active.filter((task) => task.parentId === parentId).length >= children) throw new Error(`subagent direct-child limit reached: ${children} children of this agent run at once; launch the next when one ends (the user raises it in /settings, Subagents · at once)`)
@@ -244,7 +250,7 @@ export function createChildTasks(options: {
     get,
     /** The tool calls a running child has made so far, from its own session's events (never stored before it ends). */
     liveCalls: (taskId: SessionId) => tallies.get(taskId)?.calls,
-    list: (parentId?: SessionId) => store.tasks.list(parentId).slice(-40),
+    list: (parentId?: SessionId) => parentId ? visibleTasks(store.tasks.list(parentId)) : store.tasks.list().slice(-40),
     detach(parentId: SessionId, taskId: SessionId) {
       const task = get(taskId)
       if (!task || task.parentId !== parentId) throw new Error("unknown child task for this session")

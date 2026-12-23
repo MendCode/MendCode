@@ -62,30 +62,30 @@ describe("the row under the prompt, laid out in groups", () => {
 
   test("groups read left to right behind a divider; nothing is pushed to the right edge", () => {
     const row = renderStatusRow({ width: 100, agent: "Build", model: "GPT-6-Luna", effort: "high", fast: { mark: "fast", applies: true }, provider: "native", loops: 1, segments: [part("forecast", "~9 turns to compact", 1.2)] })
-    expect(plain(row)).toBe("   Build · GPT-6-Luna · high · fast · native │ ↻ 1 loop │ ~9 turns to compact")
+    expect(plain(row)).toBe("   GPT-6-Luna · high · fast · native │ ↻ 1 loop │ ~9 turns to compact")
     expect(row.find((span) => span.text === "fast")).toMatchObject({ fg: "warning" })
     expect(row.find((span) => span.text === " │ ")).toMatchObject({ fg: "muted" })
   })
 
   test("fast that this model never gets says n/a, muted", () => {
     const row = renderStatusRow({ width: 100, agent: "Build", model: "Opus", fast: { mark: "fast", applies: false }, loops: 0 })
-    expect(plain(row).trim()).toBe("Build · Opus · fast n/a")
+    expect(plain(row).trim()).toBe("Opus · fast n/a")
     expect(row.find((span) => span.text === "fast n/a")).toMatchObject({ fg: "muted" })
   })
 
   test("narrow rows give way in rank order: segments, engine, effort, fast, loops, goal, model; the agent and a writing permission stay", () => {
-    const base = { agent: "Build", permission: "full" as const, permissionLabel: "Full access", model: "GPT-6-Luna", effort: "high", fast: { mark: "fast", applies: true }, provider: "native", loops: 1, goal: [{ text: "◎ ship it" }], segments: [part("forecast", "~9 turns to compact", 1.2)] }
+    const base = { agent: "Scout", permission: "full" as const, permissionLabel: "Full access", model: "GPT-6-Luna", effort: "high", fast: { mark: "fast", applies: true }, provider: "native", loops: 1, goal: [{ text: "◎ ship it" }], segments: [part("forecast", "~9 turns to compact", 1.2)] }
     const at = (width: number) => plain(renderStatusRow({ ...base, width })).trim()
-    expect(at(120)).toBe("Build · Full access · GPT-6-Luna · high · fast · native │ ◎ ship it · ↻ 1 loop │ ~9 turns to compact")
-    expect(at(100)).toBe("Build · Full access · GPT-6-Luna · high · fast · native │ ◎ ship it · ↻ 1 loop")
-    expect(at(80)).toBe("Build · Full access · GPT-6-Luna · high · fast │ ◎ ship it · ↻ 1 loop")
-    expect(at(70)).toBe("Build · Full access · GPT-6-Luna · fast │ ◎ ship it · ↻ 1 loop")
-    expect(at(60)).toBe("Build · Full access · GPT-6-Luna │ ◎ ship it · ↻ 1 loop")
-    expect(at(50)).toBe("Build · Full access · GPT-6-Luna │ ◎ ship it")
-    expect(at(40)).toBe("Build · Full access · GPT-6-Luna")
-    expect(at(30)).toBe("Build · Full access")
+    expect(at(120)).toBe("Scout · Full access · GPT-6-Luna · high · fast · native │ ◎ ship it · ↻ 1 loop │ ~9 turns to compact")
+    expect(at(100)).toBe("Scout · Full access · GPT-6-Luna · high · fast · native │ ◎ ship it · ↻ 1 loop")
+    expect(at(80)).toBe("Scout · Full access · GPT-6-Luna · high · fast │ ◎ ship it · ↻ 1 loop")
+    expect(at(70)).toBe("Scout · Full access · GPT-6-Luna · fast │ ◎ ship it · ↻ 1 loop")
+    expect(at(60)).toBe("Scout · Full access · GPT-6-Luna │ ◎ ship it · ↻ 1 loop")
+    expect(at(50)).toBe("Scout · Full access · GPT-6-Luna │ ◎ ship it")
+    expect(at(40)).toBe("Scout · Full access · GPT-6-Luna")
+    expect(at(30)).toBe("Scout · Full access")
     // Eleven cells of room: the permission never gives way, it is cut.
-    expect(at(16)).toBe("Build · Fu…")
+    expect(at(16)).toBe("Scout · Fu…")
   })
 
   test("a compact form comes before giving way, the lowest rank first", () => {
@@ -118,13 +118,13 @@ describe("the row under the prompt, laid out in groups", () => {
 })
 
 describe("plan mode is named once", () => {
-  test("the agent label says Plan, so the permission does not repeat it; every other mode keeps both", () => {
+  test("the agent label says Plan, so the permission does not repeat it; the normal agent is not named and the permission still is", () => {
     const row = (agent: string, permission: "plan" | "edits" | "full" | "smart" | "ask", label: string) => plain(renderStatusRow({ width: 100, agent, permission, permissionLabel: label, model: "GPT-6-Luna", effort: "low", loops: 0 })).trim()
     expect(row("Plan", "plan", "plan mode")).toBe("Plan · GPT-6-Luna · low")
-    expect(row("Build", "edits", "auto edits")).toBe("Build · auto edits · GPT-6-Luna · low")
-    expect(row("Build", "full", "full access")).toBe("Build · full access · GPT-6-Luna · low")
-    expect(row("Build", "smart", "smart approval")).toBe("Build · smart approval · GPT-6-Luna · low")
-    expect(row("Build", "ask", "ask before edits")).toBe("Build · GPT-6-Luna · low")
+    expect(row("Build", "edits", "auto edits")).toBe("auto edits · GPT-6-Luna · low")
+    expect(row("Build", "full", "full access")).toBe("full access · GPT-6-Luna · low")
+    expect(row("Build", "smart", "smart approval")).toBe("smart approval · GPT-6-Luna · low")
+    expect(row("Build", "ask", "ask before edits")).toBe("GPT-6-Luna · low")
   })
 
   test("without the agent label the permission still says it is plan mode", () => {
@@ -150,11 +150,11 @@ describe("the footer by tier in the app", () => {
     for (const width of [60, 100, 160]) expect((await scene({ mode: "minimal", width })).below()).toEqual([""])
   })
 
-  test("balanced: one calm line of mode, model, effort, fast, engine, then the loop and the forecast", async () => {
-    expect((await scene({ mode: "balanced", width: 160 })).below()).toEqual(["   Build · GPT-6-Luna · high · fast · chatgpt │ ↻ 1 loop │ ~12 turns to compact"])
-    expect((await scene({ mode: "balanced", width: 100 })).below()).toEqual(["   Build · GPT-6-Luna · high · fast · chatgpt │ ↻ 1 loop │ ~12 turns to compact"])
+  test("balanced: one calm line of model, effort, fast, engine, then the loop and the forecast", async () => {
+    expect((await scene({ mode: "balanced", width: 160 })).below()).toEqual(["   GPT-6-Luna · high · fast · chatgpt │ ↻ 1 loop │ ~12 turns to compact"])
+    expect((await scene({ mode: "balanced", width: 100 })).below()).toEqual(["   GPT-6-Luna · high · fast · chatgpt │ ↻ 1 loop │ ~12 turns to compact"])
     // At 60 the forecast gives way first; quota, graph and cache are not balanced segments, so they never show here.
-    expect((await scene({ mode: "balanced", width: 60 })).below()).toEqual(["   Build · GPT-6-Luna · high · fast · chatgpt │ ↻ 1 loop"])
+    expect((await scene({ mode: "balanced", width: 60 })).below()).toEqual(["   GPT-6-Luna · high · fast · chatgpt │ ↻ 1 loop"])
   })
 
   test("full: the footer is the line preset until the user chooses one: directory, model, effort, cache, quotas and graph on one row, the loop at the right", async () => {
@@ -202,7 +202,7 @@ describe("the footer by tier in the app", () => {
     expect(chosen[0]).toStartWith("   GPT-6-Luna fast · context 21%")
     const classic = (await scene({ mode: "full", width: 160, profile: { footerDefaultRows: false } })).below()
     expect(classic).toEqual([
-      "   Build · GPT-6-Luna · high · fast · chatgpt │ ↻ 1 loop │ ~12 turns to compact",
+      "   GPT-6-Luna · high · fast · chatgpt │ ↻ 1 loop │ ~12 turns to compact",
       "   GRAPH 2,594 files · indexed │ cache 85% │ codex 7d █░░░░░░░ 8% resets 5d9h  claude 7d █████░░░ 61% resets 1d23h 5h █░░░░░░░ 11% resets 2h",
     ])
     const listed = (await scene({ mode: "full", width: 160, settings: { footer: ["state", "context"] } })).below()
@@ -218,10 +218,10 @@ describe("the footer by tier in the app", () => {
 
   test("ASCII glyphs: a plain bar between groups and no arrow before the loop", async () => {
     const rows = (await scene({ mode: "balanced", width: 100, profile: { glyphs: "ascii" } })).below()
-    expect(rows).toEqual(["   Build - GPT-6-Luna - high - fast - chatgpt | 1 loop | ~12 turns to compact"])
+    expect(rows).toEqual(["   GPT-6-Luna - high - fast - chatgpt | 1 loop | ~12 turns to compact"])
   })
 
   test("showEffort off hides the effort; the tier never forces it back", async () => {
-    expect((await scene({ mode: "balanced", width: 100, profile: { showEffort: false } })).below()).toEqual(["   Build · GPT-6-Luna · fast · chatgpt │ ↻ 1 loop │ ~12 turns to compact"])
+    expect((await scene({ mode: "balanced", width: 100, profile: { showEffort: false } })).below()).toEqual(["   GPT-6-Luna · fast · chatgpt │ ↻ 1 loop │ ~12 turns to compact"])
   })
 })

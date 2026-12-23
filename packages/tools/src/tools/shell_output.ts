@@ -20,12 +20,12 @@ export function describeTask(task: BackgroundTaskInfo, now = Date.now()) {
 export default defineTool({
   name: "shell_output",
   description:
-    "Unread output of a background shell task and whether it still runs. waitMs (max 30000) returns at the first output or the exit; until: \"exit\" waits for the end (waitMs then defaults to 120000, max 600000) and adds the exit status. Exits are announced unasked, so keep working; wait for one only when nothing else can proceed. An exit read here is not announced again. Without id, lists this session's tasks.",
+    "Unread output and state of a background shell task (no id: lists them). waitMs (max 30000) returns at the first output; until: \"exit\" waits for the end (max 600000). Exits are announced unasked: wait only when nothing else can proceed.",
   permission: "read",
   args: z.object({
-    id: z.string().optional().describe("Task id from shell with background: true"),
-    waitMs: z.number().int().min(0).max(MAX_EXIT_WAIT_MS).optional().describe("Wait up to this long (default 0 and at most 30000 for output; default 120000 and at most 600000 with until: \"exit\")"),
-    until: z.enum(["output", "exit"]).optional().describe("What ends the wait: new output or the exit (default), or only the exit"),
+    id: z.string().optional(),
+    waitMs: z.number().int().min(0).max(MAX_EXIT_WAIT_MS).optional(),
+    until: z.enum(["output", "exit"]).optional(),
   }),
   async execute({ id, waitMs, until }, context) {
     if (!context.background) return fail({ title: "shell_output", message: "background tasks are not available here" })

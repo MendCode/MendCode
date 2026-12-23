@@ -10,8 +10,9 @@ versioned, and its OpenAPI 3.1 document is generated from the daemon's own route
 ## Connect
 
 HTTP is off until you start it: `mendcode serve --dir DATA --cwd PROJECT` after `mendcode remote token create --dir DATA --name my-client`.
-Send the token as `Authorization: Bearer TOKEN`. A read-only token reads health and sessions but cannot submit or answer. Loopback
-only; for another machine use an SSH tunnel ([remote](remote.md#http-adapter-b34)).
+Send the token as `Authorization: Bearer TOKEN`. Use a **full token** for the routes below except health. A read-only token can check health, but cannot list sessions through REST or follow global SSE.
+
+For another machine use an SSH tunnel ([remote](remote.md#http-adapter-b34)). A local app can also [identify itself to the daemon](remote.md#http-adapter-b34) with `x-mendcode-local`; this does not replace the token.
 
 ## Routes
 
@@ -20,11 +21,12 @@ only; for another machine use an SSH tunnel ([remote](remote.md#http-adapter-b34
 | Is it there, which build | `GET /global/health` |
 | Follow everything live (SSE) | `GET /global/event` |
 | List, create, read, rename, delete a session | `GET` `POST /session`, `GET` `PATCH` `DELETE /session/{sessionID}`, `GET /session/status` |
-| Read the conversation | `GET /session/{sessionID}/message` (newest first when `limit` is set), `GET .../message/{messageID}` |
+| Read the conversation | `GET /session/{sessionID}/message` (`limit` selects the newest messages, oldest first unless `order=desc`), `GET .../message/{messageID}` |
 | Submit a message | `POST /session/{sessionID}/prompt_async` (returns 204 once admitted; the answer arrives as events), or `POST .../message` to wait for the reply |
 | Stop a turn | `POST /session/{sessionID}/abort`, `POST .../cancel-turn` |
 | Fork, todo list, changes | `POST .../fork`, `GET .../todo`, `GET .../diff` |
 | Answer an approval | `GET /permission`, `POST /permission/{requestID}/reply` with `{"reply": "once" \| "always" \| "reject"}` |
+| Answer an approval in one session | `POST /session/{sessionID}/permissions/{permissionID}` with `{"response":"once"}`. Use `always` for a session grant or `reject` to deny. |
 | Answer a question | `GET /question`, `POST /question/{requestID}/reply` with `{"answers": [["choice"]]}`, `POST .../reject` |
 | What to offer in a picker | `GET /agent`, `GET /provider`, `GET /command` |
 

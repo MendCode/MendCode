@@ -246,7 +246,7 @@ export const UNKNOWN_SKILL_LISTED = 12
 export function createSkillTool(loader: SkillLoader, options: { docs?: string } = {}) {
   return defineTool({
     name: "skill",
-    description: "Load a skill by name, or call with no name to list the skills available. Returns its instructions and the folder holding any files it references.",
+    description: "Load a skill's instructions by name; no name lists the skills available.",
     permission: "read",
     args: z.object({ name: z.string().min(1).max(100).optional() }),
     async execute({ name }, context) {

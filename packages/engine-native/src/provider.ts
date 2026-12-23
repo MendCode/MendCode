@@ -65,6 +65,8 @@ export type ModelRequest = {
   messages: ModelMessage[]
   tools: ToolSpec[]
   hostedTools?: HostedTool[]
+  /** The tools are named only to repeat a cached prefix: the provider may run or call none of them. */
+  noTools?: boolean
   model?: string
   effort?: ReasoningEffort | undefined
   /** This session's `/fast`: true asks for priority processing, false refuses it; undefined follows the provider's `serviceTier`. */

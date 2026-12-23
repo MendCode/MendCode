@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { createNativeEngine, memoryHistory } from "../src/engine"
 import { checkpointOf, compactionDeadline, fingerprint, NativeCompactionError } from "../src/compaction-checkpoint"
 import { historyFingerprint } from "../src/slices"
-import { compactionThreshold, historyTokens, pruneToolOutputs, recentBudget, splitCompaction, SUMMARY_PREFIX } from "../src/compaction-policy"
+import { compactionCeiling, compactionThreshold, historyTokens, pruneToolOutputs, recentBudget, splitCompaction, SUMMARY_PREFIX } from "../src/compaction-policy"
 import { createResponsesProvider } from "../src/openai-responses"
 import { modelParameters } from "../src/model-parameters"
 import { createAnthropicProvider } from "../src/anthropic-messages"
@@ -62,6 +62,164 @@ test("threshold 1 retains its historical 1% meaning at every configuration level
   expect(compactionThreshold({ threshold: 80 }, { contextWindow: 100_000, provider: { threshold: 1 } })).toBe(1000)
   expect(compactionThreshold({ threshold: 80 }, { contextWindow: 200_000, inputLimit: 100_000, provider: { threshold: 90 }, model: { threshold: 1 } })).toBe(1000)
   expect(compactionThreshold({ threshold: 100 }, { contextWindow: 100_000 })).toBe(100_000)
+})
+
+test("the step ceiling uses the effective window and leaves both reserves free", () => {
+  expect(compactionCeiling(400_000, {}, { contextWindow: 500_000 })).toBe(450_000)
+  expect(compactionCeiling(400_000, {}, { contextWindow: 1_000_000 })).toBe(450_000)
+  expect(compactionCeiling(900_000, {}, { contextWindow: 1_000_000 })).toBe(950_000)
+  expect(compactionCeiling(160_000, {}, { contextWindow: 200_000 })).toBe(165_000)
+  expect(compactionCeiling(180_000, {}, { contextWindow: 200_000 })).toBeUndefined()
+  expect(compactionCeiling(160_000, {}, {})).toBeUndefined()
+  expect(compactionCeiling(400_000, { reserved: 55_000 }, { inputLimit: 500_000, contextWindow: 1_000_000 })).toBe(430_000)
+})
+
+function stepFixture(tokens: number, window?: number, tool = false) {
+  const calls: ModelMessage[][] = []
+  const h = fixture({ token_limit: 400_000, tail_turns: 0 }, { contextWindowOverrideFor: () => window }, {
+    compactionLimits: () => window ? { contextWindow: 1_000_000 } : {},
+    async *stream(request): AsyncIterable<ModelEvent> {
+      calls.push(request.messages.slice())
+      yield { type: "usage", usage: { input: calls.length === 1 ? tokens : 100, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 } }
+      if (tool && calls.length === 1) yield { type: "tool_call", call: { callId: "one", name: "missing", args: {} } }
+      else yield { type: "text", delta: "done" }
+      yield { type: "finish", reason: "stop" }
+    },
+  })
+  return { ...h, calls }
+}
+
+test("a short turn starting at 410k finishes before the actor packs once", async () => {
+  const h = stepFixture(410_000, 500_000)
+  await h.history.save(h.sessionId, [user("x".repeat(410_000 * 4))])
+  expect(await h.engine.runTurn(h.input)).toEqual({ status: "ok" })
+  expect(h.calls).toHaveLength(1)
+  expect(h.calls[0]!.at(-1)).toMatchObject(user("next"))
+  expect(h.engine.needsCompaction(h.sessionId)).toBe(true)
+  expect(await h.engine.compact(h.input)).toMatchObject({ compacted: true })
+  expect(h.engine.needsCompaction(h.sessionId)).toBe(false)
+  expect(h.calls).toHaveLength(2)
+})
+
+for (const tokens of [449_999, 450_000]) test(`a tool step at ${tokens} plus its result packs before continuing, once`, async () => {
+  const h = stepFixture(tokens, 500_000, true)
+  expect(await h.engine.runTurn(h.input)).toEqual({ status: "ok" })
+  expect(h.calls).toHaveLength(3)
+  expect(h.calls[2]![0]).toMatchObject({ content: expect.stringContaining(SUMMARY_PREFIX) })
+  expect(h.calls[2]!.slice(-2).map((message) => message.role)).toEqual(["assistant", "tool"])
+  expect(h.engine.needsCompaction(h.sessionId)).toBe(false)
+  expect(checkpointOf((await h.history.load(h.sessionId))!)?.generation).toBe(1)
+})
+
+for (const window of [undefined, 430_000]) test(`no step compaction with window ${window}`, async () => {
+  const h = stepFixture(420_000, window, true)
+  expect(await h.engine.runTurn(h.input)).toEqual({ status: "ok" })
+  expect(h.calls).toHaveLength(2)
+  expect(h.calls[1]!.at(-1)?.role).toBe("tool")
+})
+
+for (const attachment of [false, true]) test(`pack before a large ${attachment ? "attachment" : "message"} without summarizing it`, async () => {
+  const h = stepFixture(390_000, 500_000)
+  await h.engine.runTurn(h.input)
+  const text = attachment ? "paste" : "x".repeat(240_000)
+  const attachments = attachment ? [{ sha256: "a".repeat(64), bytes: 240_000, mime: "text/plain" }] : []
+  expect(await h.engine.runTurn({ ...h.input, turnId: ids("turn"), text, attachments })).toEqual({ status: "ok" })
+  expect(h.calls).toHaveLength(3)
+  expect(h.calls[1]!.some((message) => message.role === "user" && message.content === text)).toBe(false)
+  expect(h.calls[2]![0]).toMatchObject({ content: expect.stringContaining(SUMMARY_PREFIX) })
+  expect((await h.history.load(h.sessionId))!.at(-2)).toMatchObject({ content: text, ...(attachment ? { attachments } : {}) })
+  expect(h.engine.needsCompaction(h.sessionId)).toBe(false)
+})
+
+test("the prepared request includes instructions even without a provider count", async () => {
+  const h = fixture({ token_limit: 40_000, tail_turns: 0 }, { contextWindowFor: () => 100_000, system: () => "s".repeat(24_000) })
+  await h.history.save(h.sessionId, [user("x".repeat(60_000 * 4))])
+  expect(await h.engine.runTurn(h.input)).toEqual({ status: "ok" })
+  expect(h.requests).toHaveLength(2)
+  expect(h.requests[1]!.messages[0]).toMatchObject({ content: expect.stringContaining(SUMMARY_PREFIX) })
+  expect(h.requests[1]!.messages.at(-1)).toMatchObject(user("next"))
+})
+
+test("the existing history estimate also counts saved pastes without a live usage sample", async () => {
+  const h = fixture({ token_limit: 40_000, tail_turns: 0 }, { contextWindowFor: () => 100_000 })
+  await h.history.save(h.sessionId, [{ role: "user", content: "paste", attachments: [{ sha256: "a".repeat(64), bytes: 180_000, mime: "text/plain" }] }])
+  expect(await h.engine.runTurn(h.input)).toEqual({ status: "ok" })
+  expect(h.requests).toHaveLength(2)
+})
+
+test("a request still over the ceiling after packing reaches the provider", async () => {
+  const h = stepFixture(390_000, 500_000)
+  await h.engine.runTurn(h.input)
+  const attachments = [{ sha256: "b".repeat(64), bytes: 1_800_000, mime: "text/plain" }]
+  expect(await h.engine.runTurn({ ...h.input, attachments })).toEqual({ status: "ok" })
+  expect(h.calls).toHaveLength(3)
+  expect(h.engine.needsCompaction(h.sessionId)).toBe(false)
+})
+
+test("a first 170k message fits 200k and a binary PDF is not a text paste", async () => {
+  const h = fixture({ token_limit: 160_000 }, { contextWindowFor: () => 200_000 })
+  expect(await h.engine.runTurn({ ...h.input, text: "x".repeat(680_000) })).toEqual({ status: "ok" })
+  expect(h.requests).toHaveLength(1)
+  const pdf = stepFixture(100, 500_000)
+  await pdf.engine.runTurn(pdf.input)
+  await pdf.engine.runTurn({ ...pdf.input, attachments: [{ sha256: "c".repeat(64), bytes: 2_000_000, mime: "application/pdf" }] })
+  expect(pdf.calls).toHaveLength(2)
+})
+
+for (const fail of [false, true]) test(`one step attempt while usage stays high, then the normal end check (failure: ${fail})`, async () => {
+  let calls = 0, packs = 0
+  const h = fixture({ strategy: "native", token_limit: 400_000 }, { contextWindowFor: () => 500_000 }, {
+    async compact() {
+      if (++packs === 1 && fail) throw new Error("unavailable")
+      return { output: [{ type: "compaction", encrypted_content: "opaque" }] }
+    },
+    async *stream(): AsyncIterable<ModelEvent> {
+      yield { type: "usage", usage: { input: 451_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 } }
+      if (++calls < 4) yield { type: "tool_call", call: { callId: String(calls), name: "missing", args: { calls } } }
+      else yield { type: "text", delta: "done" }
+      yield { type: "finish", reason: "stop" }
+    },
+  })
+  expect(await h.engine.runTurn(h.input)).toEqual({ status: "ok" })
+  expect(calls).toBe(4)
+  expect(packs).toBe(1)
+  expect(h.engine.needsCompaction(h.sessionId)).toBe(true)
+  expect(await h.engine.compact(h.input)).toMatchObject({ compacted: true })
+  expect(packs).toBe(2)
+})
+
+test("a failed step compaction is tried again only after real growth, three times at most", async () => {
+  const sizes = [451_000, 455_000, 465_000, 466_000, 480_000, 496_000, 499_000]
+  const packedAt: number[] = []
+  let calls = 0
+  const h = fixture({ strategy: "native", token_limit: 400_000 }, { contextWindowFor: () => 500_000 }, {
+    async compact() { packedAt.push(sizes[calls - 1]!); throw new Error("unavailable") },
+    async *stream(): AsyncIterable<ModelEvent> {
+      yield { type: "usage", usage: { input: sizes[calls]!, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 } }
+      if (++calls < sizes.length) yield { type: "tool_call", call: { callId: String(calls), name: "missing", args: { calls } } }
+      else yield { type: "text", delta: "done" }
+      yield { type: "finish", reason: "stop" }
+    },
+  })
+  expect(await h.engine.runTurn(h.input)).toEqual({ status: "ok" })
+  expect(calls).toBe(sizes.length)
+  expect(packedAt).toEqual([451_000, 465_000, 480_000])
+})
+
+test("a persistently high prepared estimate cannot trigger a summary at every step", async () => {
+  let calls = 0, packs = 0
+  const h = fixture({ strategy: "native", token_limit: 40_000 }, { contextWindowFor: () => 100_000, system: () => "x".repeat(190_000) }, {
+    async compact() { packs++; throw new Error("unavailable") },
+    async *stream(): AsyncIterable<ModelEvent> {
+      yield { type: "usage", usage: { input: 39_000, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0 } }
+      if (++calls < 4) yield { type: "tool_call", call: { callId: String(calls), name: "missing", args: { calls } } }
+      yield { type: "finish", reason: "stop" }
+    },
+  })
+  await h.history.save(h.sessionId, conversation)
+  expect(await h.engine.runTurn(h.input)).toEqual({ status: "ok" })
+  expect(calls).toBe(4)
+  expect(packs).toBe(1)
 })
 
 test("recent budget honors reserve, explicit zero and v1 default bounds", () => {

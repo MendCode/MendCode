@@ -1,4 +1,4 @@
-import { goalResumeQuestion, parseGoalCommand, shortTokens } from "../../view/goal"
+import { goalActions, goalResumeQuestion, parseGoalCommand, shortTokens } from "../../view/goal"
 import type { AppContext } from "./context"
 
 export function createGoal(ctx: AppContext) {
@@ -108,5 +108,32 @@ export function createGoal(ctx: AppContext) {
     return updateGoal({ patch: { status: "active" }, done: () => "goal resumed" })
   }
 
-  return { endGoalEdit, saveGoalEdit, goalCommand, confirmGoalPrompt }
+  /** A button of a goal card, clicked or chosen with the keyboard. One the goal no longer offers does nothing: the card was drawn before it changed. */
+  async function goalAction(name: string) {
+    const goal = state.transcript.goal
+    const action = goal && goalActions(goal).find((candidate) => candidate === name)
+    if (!action) return
+    if (action === "resume") await updateGoal({ patch: { status: "active" }, done: () => "goal resumed" })
+    else await goalCommand(action)
+    requestFrame()
+  }
+
+  /** Tab and the arrows walk over the buttons of the `/goal` card, Enter runs the one they stand on; false when the key is not for it. */
+  async function goalCardKey(key: string): Promise<boolean> {
+    const prompt = state.goalPrompt
+    const actions = state.transcript.goal ? goalActions(state.transcript.goal) : []
+    if (prompt?.kind !== "summary" || !actions.length || !editor.isEmpty()) return false
+    const forward = key === "\t" || key === "\x1b[C" || key === "\x1bOC"
+    if (forward || key === "\x1b[Z" || key === "\x1b[D" || key === "\x1bOD") {
+      state.goalPrompt = { kind: "summary", pick: forward ? ((prompt.pick ?? -1) + 1) % actions.length : ((prompt.pick ?? 0) + actions.length - 1) % actions.length }
+      requestFrame()
+      return true
+    }
+    const picked = key === "\r" && prompt.pick !== undefined ? actions[prompt.pick] : undefined
+    if (!picked) return false
+    await goalAction(picked)
+    return true
+  }
+
+  return { endGoalEdit, saveGoalEdit, goalCommand, confirmGoalPrompt, goalAction, goalCardKey }
 }

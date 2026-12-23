@@ -21,7 +21,7 @@ export const AGENT_OPEN_COMMANDS = [
   "goal.get", "draft.get", "draft.list", "prompt.history", "scratchpad.get", "backlog.get", "attachment.read",
   // configuration, as it stands
   "settings.get", "permissions.list", "permissions.status", "permissions.history", "privacy.get", "env.list", "secrets.list", "sandbox.status",
-  "models.list", "models.config.get", "agents.list", "recipes.list", "providers.list", "providers.catalog", "providers.auth.methods", "providers.auth.status",
+  "models.list", "models.config.get", "agents.list", "bot.list", "bot.activity", "recipes.list", "providers.list", "providers.catalog", "providers.auth.methods", "providers.auth.status",
   "providers.auth.plan", "providers.auth.metadata", "plugins.auth-methods", "plugins.metadata", "acp.registry", "reasoning.status", "cache.status",
   "budget.status", "budget.doctor", "setup.status", "setup.plan", "setup.doctor", "release.inspect", "compound.get", "channels.status",
   "prompt.status", "prompt.sources", "prompt.build", "themes.list", "theme.validate", "tui.query", "sidebar.get", "status.watch", "console.get",

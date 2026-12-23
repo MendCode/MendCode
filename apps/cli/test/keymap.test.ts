@@ -2,6 +2,10 @@ import { describe, expect, test } from "bun:test"
 import { keymapHelp, LEADER_KEY, LEADER_TIMEOUT_MS, leaderHint, resolveKey, type LeaderState } from "../src/ui/keymap"
 
 describe("keymap", () => {
+  test("Alt+I opens Needs you and appears in key help", () => {
+    expect(resolveKey({}, "\x1bi", 1000)).toEqual({ kind: "action", action: "attention.open" })
+    expect(keymapHelp().some((entry) => entry.label.startsWith("Needs you"))).toBe(true)
+  })
   test("ctrl+x arms the leader; the next key picks the chord's action and disarms", () => {
     const state: LeaderState = {}
     expect(resolveKey(state, LEADER_KEY, 1_000)).toEqual({ kind: "armed" })

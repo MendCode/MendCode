@@ -160,7 +160,8 @@ export function createSlash(ctx: AppContext, actions: {
   renameSession(title: string): Promise<void>
   titleCommand(args: string): Promise<void>
   pinCommand(args: string): Promise<void>
-  settleCommand(args: string): Promise<void>
+  tuckCommand(args: string): Promise<void>
+  snoozeCommand(args: string): Promise<void>
   prMetadata(args: string): Promise<boolean>
   fanoutCommand(args: string): Promise<void>
   forkCommand: ReturnType<typeof createSession>["forkCommand"]
@@ -336,9 +337,9 @@ export function createSlash(ctx: AppContext, actions: {
         break
       }
       case "new": {
-        // In the chat `/new` asks where first: a card with the devices and the recent folders, whose first row is the open folder (↵ is the blank chat here).
-        // With no open folder to put first there is nothing to ask against, and it makes the blank chat as before.
-        if (state.page === "chat" && !input.screen.inline && input.directory && !parsed.args.trim()) {
+        // In the chat `/new` asks where first: the "Go to" window on its projects, whose first row is the open folder (↵ is the blank chat here).
+        // With no open folder to put first there is nothing to ask against, and it makes the blank chat as before; so does the minimalist tier.
+        if (state.page === "chat" && state.settingsNow.tier !== "minimalist" && !input.screen.inline && input.directory && !parsed.args.trim()) {
           state.sidebarBots ??= (await import("./sidebar-bots")).createSidebarBots(ctx)
           await state.sidebarBots.newChatAnywhere({ switchSession, place: actions.placeNewSession })
           break
@@ -354,6 +355,37 @@ export function createSlash(ctx: AppContext, actions: {
       case "sessions":
         await openSessions()
         break
+      case "needs-you": {
+        if (input.screen.inline) { say("Open the full terminal to use Needs you", "info"); break }
+        const [waiting, notices] = await Promise.all([
+          input.send({ type: "session.list", state: "waiting", archived: true, roots: false, limit: 500 }),
+          input.remote ? undefined : input.send({ type: "needs-you.list" }),
+        ])
+        if (!waiting.ok) { fail(waiting.error.message); break }
+        const rows: import("../../view/go-to").GoRow[] = []
+        for (const chat of (waiting.result?.sessions ?? []) as import("@mendcode/protocol").SessionSummary[]) {
+          rows.push({ id: chat.sessionId, kind: "chat", name: chat.pending || chat.title || "Untitled chat", where: chat.pendingKind ?? "approval", mark: chat.pendingKind ?? "approval" })
+        }
+        // Two notices of one chat are two rows, so a notice's row carries its own id. Opening it is having read it.
+        const noticeOf = new Map<string, { sessionId: SessionId; full: string }>()
+        if (notices?.ok) {
+          for (const item of (notices.result?.items ?? []) as Array<{ id: string; sessionId: SessionId; text: string; createdAt: number; link?: string }>) {
+            const full = item.link ? `${item.text}\n${item.link}` : item.text
+            noticeOf.set(item.id, { sessionId: item.sessionId, full })
+            rows.push({ id: item.id, kind: "chat", name: item.text, where: state.sessions.find((s) => s.sessionId === item.sessionId)?.title || "Agent notice", at: item.createdAt, detail: { fields: [], message: full, whole: true } })
+          }
+        } else if (notices) say("Agent notices unavailable on this daemon", "warning")
+        const picker = state.goTo ??= (await import("./go-to")).createGoTo(ctx)
+        await picker.show({ title: "Needs you", folders: [], base: "", home: "", remote: false, start: async () => {}, attention: { rows, open: async (id) => {
+          const notice = noticeOf.get(id)
+          await switchSession(notice?.sessionId ?? id as SessionId)
+          if (!notice) return
+          // It leaves the inbox now and the chat does not hold it: it is said whole here, and F4 still opens it once this goes.
+          say(notice.full, "info", { title: "Agent notice" })
+          await input.send({ type: "needs-you.dismiss", noticeId: id })
+        } } })
+        break
+      }
       case "approvals": {
         const launcher = [...state.childWaiting.keys()].find((id) => id !== state.sessionId) ?? [...state.childWaiting.keys()][0]
         if (!launcher) say("no child session waits for approval", "info")
@@ -918,7 +950,8 @@ export function createSlash(ctx: AppContext, actions: {
         break
       case "title": await actions.titleCommand(parsed.args); break
       case "pin": await actions.pinCommand(parsed.args); break
-      case "settle": await actions.settleCommand(parsed.args); break
+      case "tuck": await actions.tuckCommand(parsed.args); break
+      case "snooze": await actions.snoozeCommand(parsed.args); break
       case "fanout": await actions.fanoutCommand(parsed.args); break
       case "timeline":
         await actions.sessionTree.open({ filter: "messages" })

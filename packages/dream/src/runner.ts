@@ -1,5 +1,5 @@
 import { DREAM_DEFAULT_MAX_TOKENS, redactSecrets, type DreamReport, type EvolutionMode, type MemoryEntry, type MemoryProfile } from "@mendcode/protocol"
-import { collectEvidence, dreamPrompt, parseDreamOutput, type DreamProposal, type DreamRefusal, type DreamRevision, type DreamSession, type Evidence } from "./dream"
+import { collectEvidence, dreamPrompt, parseDreamOutput, type DreamLink, type DreamProposal, type DreamRefusal, type DreamRevision, type DreamSession, type Evidence } from "./dream"
 import { parseProfile, PROFILE_REASON, profileSources, type ProfileTask } from "./profile"
 import type { DigestCache } from "./digest"
 import { runEvolution, type EvolutionPort } from "./evolution"
@@ -40,7 +40,7 @@ function foldProfile(input: { profile: { task: ProfileTask; at: number; save(pro
 /**
  * One Dream run for a project: read-only over sessions and memories, model calls without tools, then proposals handed to
  * `propose` (the category policy decides there whether each waits, is saved or is dropped). It never edits files, never
- * runs commands and never changes a saved memory (revisions wait for review). Every run ends with a safety report: what
+ * runs commands and never changes a saved memory itself (revisions wait for review, unless the host applies a merge). Every run ends with a safety report: what
  * it read, what it proposed, what it refused and why, secrets redacted, model usage and whether the token budget stopped it.
  */
 export async function runDream(input: {
@@ -51,8 +51,10 @@ export async function runDream(input: {
   complete(prompt: string, signal: AbortSignal): Promise<Completion>
   /** `forceReview`: the text had a secret redacted, so it must not be saved without a person looking (whatever the policy). `cap`: the policy may at most send it to review. */
   propose(entry: { scope: "user" | "project"; directory?: string; text: string; category: string; forceReview?: boolean; cap?: "review"; details?: MemoryEntry["details"] }): ProposalOutcome | void
-  /** A pending update/archive of a saved memory; never applied without the user's review. */
-  revise?(entry: { kind: "update" | "archive"; targetId: string; text: string; reason: string }): void
+  /** A pending update/archive of a saved memory. The host may apply a merge (`keepId`, `merge`) at once, and then answers `saved`. */
+  revise?(entry: DreamRevision): ProposalOutcome | void
+  /** Connects two saved memories; false when the host did not. */
+  link?(link: DreamLink): boolean
   signal: AbortSignal
   /** Cooperative yield between steps (JobScheduler checkpoint: waits while foreground work runs). */
   checkpoint?(): Promise<void>
@@ -138,14 +140,17 @@ export async function runDream(input: {
     else landed++
   }
   const revisions = input.revise ? parsed.revisions : []
+  let merged = 0
   for (const revision of revisions) {
     const target = memories.find((memory) => memory.memoryId === revision.targetId)
     const safe = redactSecrets(revision.text)
     redactions.proposals += safe.count
-    input.revise!(revision)
-    proposed.push({ kind: revision.kind, category: clip(target?.category ?? "other", 64), ...(target && target.scope !== "session" ? { scope: target.scope } : {}), text: clip(safe.text, 160), outcome: "pending" })
+    const outcome = input.revise!(revision) ?? "pending"
+    if (outcome === "saved" && revision.keepId) merged++
+    proposed.push({ kind: revision.kind, category: clip(target?.category ?? "other", 64), ...(target && target.scope !== "session" ? { scope: target.scope } : {}), text: clip(safe.text, 160), outcome })
     landed++
   }
+  const linked = input.link ? parsed.links.filter((link) => input.link!(link)).length : 0
 
   let profileNote = ""
   if (input.profile) {
@@ -180,6 +185,6 @@ export async function runDream(input: {
   }
 
   const snapshot = meter.snapshot()
-  const notes = [parsed.notes, profileNote, snapshot.budget.stopped ? snapshot.budget.reason : ""].filter(Boolean).join(" · ")
+  const notes = [parsed.notes, merged ? `${merged} repeated memories merged` : "", linked ? `${linked} links added` : "", profileNote, snapshot.budget.stopped ? snapshot.budget.reason : ""].filter(Boolean).join(" · ")
   return { status: "done", proposed: landed, notes, proposals: parsed.proposals, revisions, report: report() }
 }

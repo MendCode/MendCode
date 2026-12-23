@@ -276,6 +276,12 @@
                       "bot": {
                         "type": "object",
                         "properties": {
+                          "displayName": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 40,
+                            "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+$"
+                          },
                           "shape": {
                             "type": "string",
                             "enum": [

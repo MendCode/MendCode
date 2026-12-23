@@ -103,7 +103,7 @@ const LABELS: Readonly<Record<string, string>> = {
   graph_map: "Code map",
   graph_find: "Graph find",
   graph_callers: "Graph callers",
-  graph_file_api: "File API",
+  graph_file_api: "Graph file",
   websearch: "Web search",
   bot_note: "Learned",
   bot_skill: "Skill",
@@ -485,6 +485,8 @@ export type ToolCardInput = {
    * by kind (read 3 lines, grep 3 matches, a shell's last 3 lines, a JSON result as its shape). Without it the level decides.
    */
   density?: "line" | "brief"
+  /** The full view: the card of a command it knows (git, gh, tests, installs) shows what it did instead of the raw output (`command-views/`). */
+  commandViews?: boolean
   /** Draw an edit's rows side by side (`splitDiffAt` the transcript's width); a file that only gains or only loses lines stays unified. */
   splitDiff?: boolean
   /** False leaves the rule at the card's left blank (the `toolRail` setting); the body keeps its place. */

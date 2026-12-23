@@ -12,6 +12,7 @@ import { actionHint } from "../keymap"
 import { parseCommentDraft, readableMessage } from "../../view/reply-comments"
 import { customEmojiNames, emojiMentions, endsInShortcode, completedShortcode, findEmojiToken, loadEmojiTable, loadedEmojiTable } from "../../view/emoji-shortcodes"
 import { graphemes } from "../../view/editor"
+import { withoutUnfinished } from "@mendcode/protocol/unfinished"
 import { featureOn } from "@mendcode/protocol/wire"
 import { agentMentions, commandMentions, findMentionToken, findSlashToken, threadMentions, wantsThreads, type MentionEntry } from "../../view/mentions"
 import { worthKeeping, type RecallEntry, type RecallKind } from "../../view/prompt-search"
@@ -386,7 +387,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     const answers = state.transcript.blocks().filter((block) => block.kind === "agent_message" && block.text.trim() !== "")
     const answer = answers[answers.length - nth]
     if (!answer) return say(answers.length === 0 ? "no answer to copy yet" : `only ${answers.length} answer${answers.length === 1 ? "" : "s"} so far`, "warning")
-    const sequence = osc52Copy(answer.text.trim(), { tmux: Boolean(env.TMUX) })
+    const sequence = osc52Copy(withoutUnfinished(answer.text).trim(), { tmux: Boolean(env.TMUX) })
     if (!sequence) return fail("that answer is too long to copy through the terminal")
     input.screen.write?.(sequence)
     say(`${nth === 1 ? "copied the last answer" : `copied answer ${nth} from the end`}${note ? ` · ${note}` : ""}`, "success")
@@ -504,7 +505,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
   function suggestionPool(): SlashCommand[] {
     const commands = [...customCommands, ...(input.diagnostics ? DIAGNOSTIC_COMMANDS.filter((command) => !input.remote?.readOnly || command.name !== "snapshot") : [])]
     if (!state.ext || !extOn()) return commands
-    const own = state.ext.commands().map(({ name, description }): SlashCommand => ({ name, group: "more", aliases: [], summary: description, ext: true }))
+    const own = state.ext.commands().map(({ name, description, hint }): SlashCommand => ({ name, group: "more", aliases: [], summary: description, ext: true, ...(hint ? { hint } : {}) }))
     return [...commands.filter((command) => !own.some((mine) => mine.name === command.name)), ...own]
   }
 
@@ -514,7 +515,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
       if (!input.directory) return
       const reply = await input.send({ type: "commands.list", directory: input.directory })
       const list = reply.ok ? ((reply.result?.commands as Array<{ name: string; description: string; argumentHint: string; source?: string; workflow?: "script" | "plan" }>) ?? []) : []
-      customCommands = list.filter((c) => !(c.source === "builtin" && COMMIT_TEMPLATES.has(c.name))).map((c) => ({ name: c.name, group: "more", aliases: [], summary: [c.argumentHint, c.description].filter(Boolean).join("  "), custom: true as const, ...(c.workflow ? { workflow: c.workflow } : {}), ...(c.source === "mcp" ? { mcp: true as const } : {}) }))
+      customCommands = list.filter((c) => !(c.source === "builtin" && COMMIT_TEMPLATES.has(c.name))).map((c) => ({ name: c.name, group: "more", aliases: [], summary: [c.argumentHint, c.description].filter(Boolean).join("  "), custom: true as const, ...(c.argumentHint ? { hint: c.argumentHint } : {}), ...(c.workflow ? { workflow: c.workflow } : {}), ...(c.source === "mcp" ? { mcp: true as const } : {}) }))
       requestFrame()
       if (!input.remote?.readOnly) void input.send({ type: "commands.discover", directory: input.directory }).then((discovered) => {
         if (!discovered.ok) return
@@ -524,7 +525,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
           const existing = customCommands.find((command) => command.name === prompt.name)
           if (existing && !existing.mcp) continue
           customCommands = customCommands.filter((command) => command.name !== prompt.name)
-          customCommands.push({ name: prompt.name, group: "more", aliases: [], summary: [prompt.argumentHint, prompt.description].filter(Boolean).join("  "), custom: true, ...(existing?.mcp ? { mcp: true as const } : {}) })
+          customCommands.push({ name: prompt.name, group: "more", aliases: [], summary: [prompt.argumentHint, prompt.description].filter(Boolean).join("  "), custom: true, ...(prompt.argumentHint ? { hint: prompt.argumentHint } : {}), ...(existing?.mcp ? { mcp: true as const } : {}) })
         }
         if (state.page === "chat" && /^\/[a-z0-9][a-z0-9:_-]*$/i.test(editor.text)) requestFrame()
       }).catch(() => undefined)

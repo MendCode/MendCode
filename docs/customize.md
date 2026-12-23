@@ -5,7 +5,7 @@ Use these four in-terminal pages to change your terminal, edit daemon settings, 
 | Command | What it does |
 |---|---|
 | `/customize` | Edit the terminal's look with a live preview; every change is saved at once. |
-| `/settings` | Every daemon setting, grouped, plus links to `/customize` and `/extensions`. |
+| `/settings` | [Saved settings](#settings) for appearance, behavior, models, memory, storage, sub-agents, queues and compaction, plus links to other pages. |
 | `/status` | Read-only facts: daemon, engines, session, MCP, extensions, storage, versions. |
 | `/extensions` | What the daemon and this terminal loaded, with errors; trust the project's extensions. |
 
@@ -13,7 +13,7 @@ A profile carrying a look (a theme, profile values, keys, views) overlays what `
 
 Change a key the profile holds to make it yours from then on, kept in `<data dir>/activation.json`. Turning the profile off puts your stored values back.
 
-In `/profiles`, press `o` to list current overrides or `p` for the precedence report. See [profiles](packages.md#how-activation-works-an-overlay-never-an-edit).
+In `/profiles`, press `o` to list current overrides or `p` for the precedence report. See [profiles](profiles.md#how-activation-works-an-overlay-never-an-edit).
 
 ## /customize
 
@@ -224,13 +224,13 @@ Pets occupy only transcript space, above requests, queues, limit bars and bottom
 
 | Section | Controls |
 |---|---|
-| Look | Theme, glyph set, session accent, diff view; Markdown (table and heading style, copy hints, right-to-left, colors), hidden while the chat is raw or plain |
+| Look | Theme, glyph set, session accent, diff view, tool design; Markdown (table and heading style, copy hints, right-to-left, colors), hidden while the chat is raw or plain |
 | Home | Logo: kind (`wordmark`, `mascot`, `both`, `custom`, `none`), then only what that kind draws (the letters and font for a wordmark, your own art for `custom`, the mascot with its motion and size), product name, tagline. Layout: centered/split, where the chat input sits (`homeInput`: `bottom`, `center`, `top`), the panel and what it holds, density, header, tips (listed only when there are tips), footer, the example text in the empty prompt |
-| Prompt & footer | Prompt: chrome preset, border style and glyphs, lead, the status line in the top rule (`promptStatus`), where attachments show. Footer: on/off, preset, rows, texts, icons, separator, the one-row parts (agent, model, provider, effort; hidden while footer rows draw the footer), permissions, hints, today. Segments and Quota. |
-| Chat | Messages (presentation, renderer, labels, icons, leads, tint, username, meta, timestamps), Tools (reasoning, tool layout, output, density, code map card, transcript images), Scrolling (submit scroll, scrollbar, jump to latest, pinned prompt) |
+| Prompt & footer | Prompt: chrome preset, border style and glyphs, lead, the status line in the top rule (`promptStatus`), where attachments show, image preview. Footer: on/off, pack, preset, rows, texts, icons, separator, the one-row parts (agent, model, provider, effort; hidden while footer rows draw the footer), permissions, hints, today. Segments and Quota. |
+| Chat | Messages (presentation, renderer, labels, icons, leads, tint, username, meta, timestamps, [reply language](commands.md#reply-language)), Tools (reasoning, tool layout, output, density, code map card, transcript images), Scrolling (submit scroll, scrollbar, jump to latest, pinned prompt) |
 | Activity | Status (placement, parts, elapsed, tokens, hints, model, completion symbol), Notices, Mascot (activity mascot, phase art and text, the session pet and its size), Image wait, Compaction |
 | Top & side | Top bar (on/off and what it shows), Sidebar & panel, Window title |
-| Input & keys | Typing (vim, Enter, `?` overlay, paste summaries, drafts), Esc, Mouse & keys, Files & links |
+| Input & keys | Typing (vim, Enter, `?` overlay, paste summaries, drafts, [emoji shortcodes](emoji.md)), Esc, Mouse & keys, Files & links |
 | Comments | Reply comments: key, hint, chips, folding, templates |
 | Notifications | Bell, desktop notice, activity sound, recap on return, idle prompt, resume prompts |
 | Advanced | Extensions, Views, Slash menu, Capabilities (prompt context, catalogue, code graph index), Terminal (image protocol, alternate screen, screen reader, processes, usage clock), reset |
@@ -478,7 +478,7 @@ Two pets cannot share a name.
 | Truecolor or 256 colors without an image protocol, and inside tmux, screen, tuios or ssh | Half blocks: two pixels a cell, from the same frames |
 | 16-color theme (`terminal`), `MENDCODE_GLYPHS=ascii`, an ASCII prompt border, `TERM=dumb` | The ASCII Mend |
 
-The detection is the prompt pet's (the Image protocol row of `/customize` Terminal).
+The detection is the prompt pet's (`/customize` > Advanced > Terminal > Images).
 
 With kitty each frame is sent once and placed again by its id; the terminal keeps up to 64 pictures, so a longer animation sends its early frames again on the next loop.
 
@@ -713,7 +713,7 @@ Raw uses plain text and expanded reasoning; minimal uses Markdown and collapsed 
 
 Clear-submit starts the new turn at the top while older turns remain available by scrolling.
 
-`/timestamps`, `/thinking`, `/scrollbar`, `/username`, `/terminal-title` and `/tips` are independent toggles with corresponding bindable actions; leader+H toggles tips.
+`/timestamps`, `/thinking`, `/scrollbar`, `/username`, `/terminal-title` and `/tips` work independently. `ctrl+x h` toggles tips. To bind another key for timestamps, use `command:timestamps`.
 
 Defaults show effort and omit built-in tips.
 
@@ -788,11 +788,28 @@ The wording rows take `\n` for a line break and are refused without their requir
 
 ## /settings
 
-Open `/settings` to edit daemon settings in five groups: Appearance, Behavior, Models, Memory, Storage. The first rows link to `/customize` and `/extensions`.
+Open `/settings` and press `/` to search by row, group or help text. Use Up and Down to choose a row. Left and Right step through choices. Enter opens a link or takes the next choice.
 
-Changes go out as `settings.set` and apply at once. Clear a value to send `null`.
+Changes apply immediately through `settings.set`. Choosing a default can clear an override (`null`). To enter a number, start typing, then press Enter to save or Esc to cancel. A complete, valid Dream time saves immediately.
 
-The profiles list is read-only here. Use `/profiles` to manage it.
+| Group | Rows and actions |
+|---|---|
+| Appearance | **theme**, **view** (`minimal`, `balanced`, `full`) and **motion** (normal or reduced). **pet** opens `/pet`. **footer** resets a custom segment list. To choose segments, use `/footer`. |
+| Behavior | **permission** sets the default for new local chats (`ask`, `edits`, `full`). **onboarded** off offers setup on the next start. |
+| Behavior: context | **compact at** and **idle compact** accept 8,000 to 2,000,000 tokens each (type `200k` or `200000`). **compact notice** changes or disables the warning. |
+| Behavior: providers | **cache ttl** chooses `5m` or `1h` for Anthropic. **claude ttl** extends the hour to Claude Code. **claude context** chooses `lean`, `isolated` or `full`. |
+| Behavior: folders | **areas** is read-only (`mendcode area` edits the rules). **trusted tools** opens `/tools`. **disabled pkgs** opens `/profiles` to manage the list. |
+| Models | **roles** opens `/model` to choose main and helper models. |
+| Memory | **dream at** schedules daily memory consolidation in local time. Type `0315` for `03:15`, or cycle to `off`. |
+| Storage | **retention** keeps idle sessions for 7 to 3,650 days or indefinitely (`off`). **worktree gc** accepts 0 to 3,650 days (14 by default, 0 disables cleanup). **disk usage** opens `/storage`. |
+| More | **customize**, **extensions** and **ACP agents** open `/customize`, `/extensions` and `/acp`. |
+| Subagents | **at once** limits children per agent (default 4). **whole tree** includes nested agents (default 16). **owner wake** notifies the parent when background children finish. |
+| Queue | **prompt policy** waits for the answer (`after-response`, default), joins between tools (`after-tools`) or steers now (`immediate`). |
+| Compaction | **mode** chooses background summaries (`ahead`, default), summaries at the limit (`classic`) or manual `/compact` only (`off`). **kept turns** preserves the latest turns verbatim. |
+| Compaction: background | **ahead start** and **ahead swap** set when to write and use a summary. **ahead turns** limits its age. **ahead on idle** uses a ready summary when the chat goes idle. |
+| Compaction: idle | **on idle** switches compaction before cache expiry on or off. The **idle compact** row in Behavior sets its token threshold. See [compaction](compaction.md). |
+
+For a terminal control, use `/settings` with its exact [customize row name](customize-keys.md), for example `/settings jumpHint`. This opens the control rather than filtering the groups above.
 
 ## /status
 
@@ -904,7 +921,7 @@ The working row adds `no response for 1m 2s` and a warning-colored spinner when 
 
 A model that reasons (one with efforts, at any effort but `none`) often thinks without streaming words: its silence reads `Thinking...` with a normal spinner, and becomes `no response for` only after 5 minutes, Codex's own stream idle limit.
 
-`Limit notices` (on by default) raise one toast per crossing when a provider quota window passes 75 % and 90 %, and when it is reached (with the reset time, `/model` and `/usage`); a window that resets re-arms them.
+`Limit notices` (`usageNotices`, off by default) adds a notice when a provider quota window crosses 75% or 90%. A reset lets the notices appear again. Reaching the limit always shows an error with `/model`, `/usage` and the reset time when known.
 
 The context has its own line in the transcript, the [notice before a compaction](compaction.md#notice-before-a-compaction), which follows the `compact_notice` feature and the `compactNoticePercent` setting rather than this key.
 
@@ -940,14 +957,16 @@ No pack runs code.
 
 The setting `footerPack` chooses one (`/footer pack NAME`, or Prompt & footer > Footer pack in `/customize`); balanced and full draw it, the minimal view has no footer of its own.
 
+The normal state is never named. Plan mode and an agent you chose are, in every pack and only by name: `Plan`, `Reviewer`. Shift+Tab leaves plan mode and `/agent build` goes back to the normal agent. The minimal view writes the same name on its blank last row.
+
 | Pack | What it draws |
 |---|---|
 | `clean` (default) | one quiet row: `~/Code/app · main` on the left, `GPT-6-Luna · high · ◔ 24%` on the right; text only: `ctx 24%` |
 | `powerline` | coloured segments joined by powerline arrows (U+E0B0, U+E0B2, round caps U+E0B6 and U+E0B4), the repo and branch with git's state (`+2` staged, `*3` unstaged, `?1` untracked, `↑1` ahead, `↓2` behind), model and context; needs a Nerd Font, any other glyph set draws flat blocks |
 | `minimal` | `GPT-6-Luna · ◔ 24%` |
-| `badges` | coloured ` BUILD ` and permission badges, then the context against its real limit (`48K/200K`) |
+| `badges` | a coloured badge for plan mode or the chosen agent (` PLAN `) and one for the permission, then the context against its real limit (`48K/200K`) |
 | `bars` | three rows: who answers; the context as a bar (`ctx ▕█▌░░░░▏ 24%`); every quota window as a bar |
-| `plain` | words only, for a screen reader or a font without symbols: `[BUILD] \| dir ~/Code/app \| git main \| model GPT-6-Luna \| ctx 92% near limit`; colour is never the only signal |
+| `plain` | words only, for a screen reader or a font without symbols: `dir ~/Code/app \| git main \| model GPT-6-Luna \| ctx 92% near limit`; colour is never the only signal |
 
 Every pack has a form without symbols: `footerPackSymbols: text` (or `/footer pack clean text`) draws words only; `auto`, the default, follows the terminal's glyph set (`glyphs`: Nerd Font, Unicode or ASCII), and screen-reader mode is always words.
 
@@ -961,7 +980,7 @@ Every pack has a form without symbols: `footerPackSymbols: text` (or `/footer pa
 | Running shells, sub-agents, loops and workflows | Only while there are live ones. |
 | Session cost | Only above zero. |
 | Quota window | Only with less than 20% left: `5h 12% left`, `quotaBelow` in the file. `bars` shows every window. |
-| Agent name | Only when not `Build`; a badge always names it. |
+| Plan mode or an agent | Only while the chat is in it; the normal agent, `build`, is never named. |
 
 A permission that acts without asking and a lost connection always show, even in a pack that leaves them out.
 
@@ -1115,7 +1134,7 @@ Pixel previews use integer scaling, at most 16 terminal rows, centered.
 
 In chat the pet's feet meet the prompt's top edge.
 
-`petSize` (`/pet small`, `medium`, `large`, or Pet size under Pet in `/customize` Terminal) picks the session pet's box: `small` 10 by 5 cells (the default), `medium` 16 by 8, `large` 24 by 12 through an image protocol; 15 by 8, 24 by 13 and 36 by 20 in half blocks.
+`petSize` (`/pet small`, `medium`, `large`, or `/customize` > Activity > Mascot > Pet size) picks the session pet's box: `small` 10 by 5 cells (the default), `medium` 16 by 8, `large` 24 by 12 through an image protocol; 15 by 8, 24 by 13 and 36 by 20 in half blocks.
 
 Every pet is the same height at rest, whatever its sheet's margins: its idle figure stands three quarters of the box (4 of the default 5 rows), and the quarter above is room for the frames that reach past it, a jump or a raised arm.
 
@@ -1147,9 +1166,9 @@ The current-task row has been removed in every tier and density; `/activity` con
 
 Lists remain in the transcript, Todos dock and sidebar.
 
-Top & side > Dock jobs (`dockJobs`, default `false`) opts into the Jobs dock panel in balanced/full; it adds no chrome to minimalist and does not hide `/jobs`.
+Top & side > Dock jobs (`dockJobs`, default `false`) opts into the Jobs dock panel in balanced/full. It adds nothing to minimalist. Use `/ps` to inspect background work with the panel off.
 
-Where the working status ("⠋ Running command… (2m 53s · ↓ 4.3k tokens)") is drawn is one setting, Activity > Activity status (`activityPlacement`, `/activity`):
+Run `/activity` to open **Activity > Activity status** (`activityPlacement`). To place the working status directly, type `/activity` and a value, for example `/activity above`.
 
 | Value | Where | Rows used |
 |---|---|---|
@@ -1158,15 +1177,21 @@ Where the working status ("⠋ Running command… (2m 53s · ↓ 4.3k tokens)") 
 | `inside` | At the right of the prompt's first row | None. The typed text and the cursor stay where they are; the status steps down (all parts, then spinner, phase and time, then spinner and time) and leaves when the text needs the room, never cutting a character of it |
 | `off` | Nothing; only a retry notice and the `[esc again to interrupt]` hint keep their row | None |
 
-`above` and `inside` change nothing on screen when a turn starts or ends.
+`above` and `inside` keep the transcript still when a turn starts or ends. Without a suitable rule for `above` or a rich prompt for `inside`, the status uses its own row instead.
 
-Reduced motion (`/reduced-motion`) draws the same still spinner glyph in every placement.
+With **Appearance > motion** set to reduced in `/settings`, the spinner stays still in every placement.
 
 `Show activity` off still hides the status in all of them.
 
-The default stays `transcript` because it is today's look and the golden frames protect it; `above` is the placement to try first.
+If **Prompt & footer > Status line** is `border`, the working status joins that line instead of drawing a second row. A notice can temporarily take its place.
 
-What the status shows is `activityParts`, an ordered, comma separated list (Activity > Activity parts, or `/activity` with part names in the order wanted; `/activity +tps -model` adds and removes, `/activity reset` restores the default).
+Use commas in **Activity > Activity parts** (`activityParts`), but spaces in a command. Change placement and parts in separate commands.
+
+| Command | Result |
+|---|---|
+| `/activity spinner verb elapsed` | Replace the parts with these three in order. |
+| `/activity +tps -model` | Add speed and remove the model. Put `+` or `-` on every part when editing the existing list. |
+| `/activity reset` | Restore the default parts, not the placement. Removing the last part also restores the defaults. |
 
 The verb says what the model does now and never repeats what the chat already shows: `Thinking…` (also between steps, while it reads a result and picks the next), `Writing…` (a message), a command by what it does (`Running tests…`, `Building…`, `Checking…`, `Committing…`, `Pushing…`, `Installing…`, `Searching…`, else `Running <program>…`, never the command line, which is on its card), or the tool's family (`Reading…`, `Editing…`).
 
@@ -1273,13 +1298,13 @@ add the names to `activityParts` (see above).
 
 ### Scrolling
 
-Three settings under Session chrome (each also has a command) shape what the transcript draws about its own scroll position:
+Open `/customize` > Chat > Scrolling to change the scrollbar and jump button. In [inline mode](layout.md#inline-mode-no-alternate-screen) neither is drawn.
 
 #### Scrollbar
 
 (`scrollbar`, `/scrollbar auto|always|off`; bare `/scrollbar` flips between `off` and `always`).
 
-`off` is the default and today's look.
+`off` is the default. The `/scrollbar` command changes the current session. Choose **Scrollbar** in `/customize` to change the saved default.
 
 `auto` draws a one-cell bar at the right edge of the chat column while the view is off the bottom and for 1.2 s after any wheel, key or drag; `always` draws it whenever the transcript overflows.
 
@@ -1296,17 +1321,18 @@ Inline mode draws no bar.
 The thumb is the theme's `primary` (bold) and the track its `border`, so both light and dark themes follow; `Scrollbar glyphs` (`scrollbarGlyphs`) takes the thumb then an optional track, for instance `█░`, and a thumb alone (`█`) draws no track.
 #### Jump to latest
 
-(`jumpHint`, `/jump-to-latest right|center|left|off`, alias `/jump`).
+Run `/jump-to-latest` (alias `/jump`) to open the **Jump to latest** row (`jumpHint`). `/jump-to-latest right|center|left|off` places or hides the button. To jump now, click the button or press End with an empty prompt.
 
 Whenever the view is off the bottom a pill, an accent arrow on a panel fill, is drawn on the row above the prompt's top rule: `↓ latest · End`, or `↓ 3 new · End` when messages or tool calls arrived below while the reader was away (`· End` only while the prompt is empty, because only then does the key scroll). The same pill shows in a sub-agent's thread.
 
-Clicking it or pressing End follows the newest output.
+The count is of new messages and tool calls, not wrapped lines. With a draft in the prompt, End moves the cursor and clicking the button still follows the newest output.
 
 `right` is the default; the pill is kept inside the chat column, off the scrollbar and any sidebar.
 
 It never covers text: when the last line reaches it, the pill takes a row of its own and the transcript shows one row less while it is up.
 
-`Jump text` (`jumpText`) is a template: `{n}` is the messages and tool calls that arrived below, `{key}` the key while it works (`{n} below · {key}`); empty restores the default.
+`Jump text` (`jumpText`) accepts up to 40 characters. In `{n} below · {key}`, `{n}` is the count and `{key}` is `End` while the prompt is empty, otherwise blank. Clear the template to restore the default.
+
 #### Tool layout
 
 (Chat > Tool layout): one choice that sets the three tool card rows together.
@@ -1334,7 +1360,7 @@ The directory and hub lists are never drawn in the card ([code graph](code-graph
 
 (Chat > Tool density, `toolDensity`): how much of each tool card the full view prints.
 
-`calm` (the default) keeps a short preview for the latest, running and failed calls and draws every other finished call as one row (kind, target, result count, duration) except a call that changed a file (edit, write, patch), whose diff or content always shows, and every call keeps its own row; `standard` gives every call a short preview capped by kind (a read 3 lines, a grep 3 matches, a shell its last 3 lines, a JSON result as `object · 4 keys`); `dense` is the full view as it was, every call with its whole preview.
+`calm` (the default) keeps a short preview for the latest, running and failed calls and draws every other finished call as one row (kind, target, result count, duration) except a call that changed a file (edit, write, patch), whose diff or content always shows, and every call keeps its own row; `standard` gives every call a short preview capped by kind (a read 3 lines, a grep 3 matches, a shell its last 3 lines, a JSON result as `object · 4 keys`); `dense` is the full view as it was, every call with its whole preview. In the full view, `git`, `gh`, package installs and failing tests or type checks draw what they did (files, commits, checks, what failed) instead of their raw output; an opened card shows it as printed.
 
 The balanced and minimal views ignore it; `toolOutput`, `ctrl+o` and a card opened by hand win over it.
 

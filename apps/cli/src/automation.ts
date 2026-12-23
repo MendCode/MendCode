@@ -1486,10 +1486,15 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
     }
     case "agent.list":
     case "agent.create":
-    case "agent.debug":
-    case "agent.bots": {
+    case "agent.debug": {
       const { createAgentAutomation } = await import("./agent-automation")
       return createAgentAutomation({ ...deps, directory: dir, request: daemon, result, fail })(command)
+    }
+    case "agent.bots":
+    case "agent.bot-send":
+    case "agent.bot-read": {
+      const { runBotAutomation } = await import("./bot-automation")
+      return runBotAutomation({ directory: dir, now: deps.now, request: daemon, result, fail, run: (next) => runAutomation(next, deps) }, command)
     }
     case "version":
       out.write(`${versionLine(packageJson.version)}\n`)

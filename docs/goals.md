@@ -33,10 +33,12 @@ Replaced and cleared goals stay in the history: the newest 20 per session.
 | `/goal edit` | puts the objective in the prompt (a long one is read from its file): enter saves, esc drops the edit, ctrl+j adds a line |
 | `/goal pause` | pauses |
 | `/goal resume` | asks ("Resume paused goal?", also for blocked, usage-limited and stalled goals), `y` resumes |
-| `/goal off` or `/goal clear` | removes the goal (it stays in the history) |
+| `/goal cancel`, `/goal off` or `/goal clear` | removes the goal (it stays in the history) |
 | `/goal budget <tokens\|off>` | sets or removes the budget; raising it on a `budget_limited` goal reactivates it |
 
-Only a bare `pause`, `resume`, `off`, `clear`, `edit` or `budget <n>` is a subcommand: "pause the deploy after the tests" is an objective. `resume` refuses a `budget_limited` goal (raise the budget) and a `complete` one (start another).
+Only a bare `pause`, `resume`, `cancel`, `off`, `clear`, `edit` or `budget <n>` is a subcommand: "pause the deploy after the tests" is an objective. `resume` refuses a `budget_limited` goal (raise the budget) and a `complete` one (start another).
+
+`/goal off` removes the objective. `/goal budget off` removes only its token limit. Use `/goal pause` instead if you want to resume the same goal. Clearing a goal does not interrupt a turn already running.
 
 ### Long objectives and secrets
 
@@ -44,11 +46,16 @@ An objective over 4,000 characters is saved to `<data dir>/goals/<goalId>.md`. T
 
 Pasted secrets in an objective become `‹secret:N›` markers first, like any prompt.
 
+Edit a file-backed objective in a local terminal. A remote terminal cannot open the file for `/goal edit`.
+
 ### What you see
 
 - **Indicator** in the status row (balanced), the footer (full) or a line above the prompt (minimal). While it works, `◎ goal 12k/50k · 4m` shows tokens, budget and time including the running turn.
-- **Steering marker**: each automatic turn starts with a thin `◆ goal · continuing` line. The real steering text goes to the model only.
-- **Cards** in the transcript when a goal is set, completes, is blocked, reaches its budget or usage limit, or stops continuing (with the reason). Pause, resume and usage changes only move the indicator. The "Goal set" card ends with how to stop it: `/goal pause` holds it, `/goal off` removes it.
+- **Cards** in the transcript when a goal is set, completes, is blocked, reaches its budget or usage limit, or stops continuing: a line across the chat with the state in its middle and, centered under it, the objective, the time and the tokens, and the reason when there is one.
+- **Buttons** on the last card of the goal in force, which follows it as it changes: `pause` or `resume`, `edit` and `cancel`. A click runs one. From the keyboard, `/goal` opens the summary with the same buttons: Tab or the arrows choose, Enter runs. A completed goal and older cards have none.
+- **`goal · continuing`**: one quiet line across the chat when the goal goes on by itself. It is not repeated on its following turns until you write or a new card shows. Only the model sees the steering text.
+
+The `resume` button resumes directly. Typing `/goal resume` asks first. A goal at its budget shows only `edit` and `cancel`. Raise or remove its budget before saving an edit or continuing.
 
 The indicator can also show `◎ goal · paused`, `· blocked`, `· usage limit`, `· budget reached`, `· complete`, or `· stalled`. The footer shows it even when the `/footer` segments leave `goal` out.
 
@@ -72,10 +79,10 @@ The daemon reads that marker when the turn completes (`goals-signals.ts`). Conti
 
 ## How continuation is triggered
 
-1. Every session event passes the goals service. `observe` (`packages/daemon/src/goals.ts:447`), registered in `packages/daemon/src/daemon.ts:844`, defers to a microtask. Observers run inside `sink.append`; appending from one would make client cursors skip events.
-2. `process` (`goals.ts:283`) follows the turn. `turn.started` and the first user item mark it as a goal turn and set `activeSince`. `usage.recorded` adds `input + output` tokens, excluding cache, and may flip the goal to `budget_limited`; the last agent text is kept for the marker fallback.
-3. On `turn.completed | cancelled | interrupted | failed`, `onTurnEnded` (`goals.ts:249`) adds the turn's wall time and makes the decision below. If work can continue, `next` (`goals.ts:132`) renders the template.
-4. `next` calls `options.steer` (`goals.ts:158`, wired at `daemon.ts:840`), which posts to the session actor. `onSteer` (`packages/kernel/src/session-actor.ts:472`) checks whether the turn can start.
+1. Every session event passes the goals service. `observe` (`packages/daemon/src/goals.ts:658`), registered in `packages/daemon/src/daemon.ts:4204`, defers to a microtask. Observers run inside `sink.append`; appending from one would make client cursors skip events.
+2. `process` (`goals.ts:494`) follows the turn. `turn.started` and the first user item mark it as a goal turn and set `activeSince`. `usage.recorded` adds `input + output` tokens, excluding cache, and may flip the goal to `budget_limited`; the last agent text is kept for the marker fallback.
+3. On `turn.completed | cancelled | interrupted | failed`, `onTurnEnded` (`goals.ts:444`) adds the turn's wall time and makes the decision below. If work can continue, `next` (`goals.ts:280`) renders the template.
+4. `next` calls `options.steer` (`goals.ts:310`, wired at `daemon.ts:4198`), which posts to the session actor. `onSteer` (`packages/kernel/src/session-actor.ts:907`) checks whether the turn can start.
 5. A steering turn is emitted as a `user_message` item with `meta { notice: true, goal: <kind> }` whose text is the label. It is never queued or stored in the queue, so undo treats it as a system notice.
 
 | Turn-end condition | Decision |
@@ -105,7 +112,7 @@ Both counts start over after a turn that acted, a user message, `/goal resume`, 
 
 Every steering message carries a `<goal_plan>` block after the template's text (or where a template puts `{{plan}}`), so the agent keeps one ordered plan for the whole goal instead of writing a fresh list each turn. The daemon keeps it with the goal (`goals.plan`, `packages/daemon/src/goal-plan.ts`), so it survives turns, compactions and restarts. It holds:
 
-- **Steps.** The agent's todo list (any engine's `todo` call) while the goal is active, merged into the plan: the list wins for the steps it names, a step it leaves out stays after the step it followed, and only a step marked cancelled leaves. A step restated in other words counts as the same step.
+- **Steps.** The main agent's `todo` list updates the steps it names. A step it leaves out stays after the step it followed. Mark a step cancelled to remove it. Small additions to a long step can match it, but changing a word like “create” to “delete” keeps the steps separate. A sub-agent's brief and todo list stay out of the plan.
 - **Your messages since the goal was set**, oldest first, one line each (a comment on an answer keeps its quote and your reply). The steering says they come before the objective and the newest wins where they conflict. Messages sent before the goal yield to it.
 - **How the last goal turn ended**, and the next open step.
 
@@ -189,7 +196,7 @@ The paused turn also gets a bar with Resume at reset, which reactivates the goal
 
 ### Daemon restart
 
-Nothing starts at boot. A goal that was `active` when the daemon stopped continues once when a client next opens the session (`goals.opened`, `daemon.ts:982`).
+The goal scheduler waits until a client opens the session to continue a previously `active` goal (`goals.opened`, `daemon.ts:5415`). Separately, [restart recovery](automation.md#resume-after-a-daemon-restart) can resume a turn that an orderly shutdown interrupted.
 
 Several clients opening at once start one turn. The interrupted turn's time up to the stop is kept.
 

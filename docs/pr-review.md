@@ -330,6 +330,8 @@ The local reviewer is **off by default**: it reaches the network through `gh` (o
 
 ### Turn on the local reviewer
 
+For a guided setup, run [`/pr setup` in a local checkout](pr-review-setup.md#one-step-setup). It previews the repository watch and publishing consent together. To enable the reviewer without granting publishing consent, use the steps below.
+
 1. Use the `balanced` tier or above ([tiers](tiers.md): feature `pr_review`, mode `permit`; off with no tier).
 2. Turn on `experimental.pr_review` with `/pr on`. This also turns on [PR watch](pr-watch.md). To enable only the reviewer, use `/experimental pr_review on` alone.
 3. Use a local session. Remote and peer clients are refused.
@@ -351,7 +353,7 @@ The local reviewer is **off by default**: it reaches the network through `gh` (o
   - `review` follows the session's permission mode like a command: full access runs it, other modes ask ("Review a pull
     request"), and a grant for the session or always holds. The repository's filters and the PR claims apply, and the review is posted only as
     `/pr publish` allows; otherwise it stays in the session.
-  - `status` lists the reviewer's jobs of the checkout.
+  - `status` shows posting consent for this checkout and up to 10 recent jobs, newest first. With a watch here it lists this repository's jobs; without one it lists jobs across the daemon.
 
   It is not offered to remote turns or to review children. A session never posts `@mendcode` (or anything else) from your account
   to start a review.
@@ -381,7 +383,7 @@ The local reviewer is **off by default**: it reaches the network through `gh` (o
   or an always-on server ([team setup](pr-review-setup.md)).
 - Cooldown, on by default: a PR is reviewed again only `cooldown.pr_minutes` (10) after its last automatic review; pushes in between
   are one review, at the newest head, when the time is up. A repository starts at most `cooldown.repo_per_hour` (20) automatic reviews
-  an hour; over it the session is told once an hour and the waiting PRs run as the hour frees up. `/pr` lists how many wait.
+  an hour; over it the session is told once an hour and the waiting PRs run as the hour frees up. `/pr repos` lists how many wait.
 - Roles: `/pr watch-repo all` reviews every PR (one reviewer for the whole repository, on a server for example). `/pr watch-repo
   requested` reviews only the PRs that request a review from the daemon's own `gh` login or are assigned to it, and the PRs that
   `.mendcode/reviewers.yaml` routes to that login's personal reviewer by area or label. Each developer runs their own reviewer, and
@@ -406,7 +408,7 @@ The children are hidden sessions on the `explore` agent in plan mode, on the own
 
 - They read with `read`, `grep`, `glob` and the graph tools.
 - `shell` is not offered, since plan mode refuses every command. A model that read with `git show` got only refusals and reported its repository reads as denied.
-- Skills and instruction files (`AGENTS.md`, `CLAUDE.md`, yours or the PR's) are not offered either. The review prompt is the whole brief; a PR cannot steer its own reviewer.
+- MendCode does not load skills or instruction files (`AGENTS.md`, `CLAUDE.md`) for the review. Codex still reads your own instructions as described below.
 
 A user skill once sent a child to files outside the checkout, so its read was refused as a whole.
 
@@ -537,13 +539,15 @@ Quoted lines, code blocks and MendCode's own replies (`<!-- mendcode:reply -->`)
 
 ### Permission checks
 
-Only someone with write, maintain or admin access gets anything but one reply saying only maintainers can run it. Every command is checked in this order:
+For another person's command, the daemon checks these in order:
 
 1. The commenter's permission.
 2. The repository's filters.
 3. The reviewed head and claims.
 
-Someone without write access always gets the one refusal, whatever state the head is in.
+GitHub must report `write`, `maintain` or `admin`. If the permission lookup fails, the daemon accepts the comment's `OWNER`, `MEMBER` or `COLLABORATOR` association instead. An explicit lower permission never falls back. GitLab and Gitea have no association fallback.
+
+The [reviewer list](#who-may-post-and-answer) can exclude a commenter before these checks. A command from someone outside that list is ignored. A failed permission check gets one refusal, whatever state the head is in.
 
 A comment from the daemon's own login is its owner's request. Its `@mendcode review` runs like `/pr review`, and its `@mendcode fix`
 still needs that login's write access. Anything it is refused is said in the session only, never posted on the pull request.
@@ -551,7 +555,7 @@ still needs that login's write access. Anything it is refused is said in the ses
 | Command | What happens |
 |---|---|
 | `@mendcode review` | Reviews what is new: when a full review of an earlier head exists and the config is unchanged, only the commits since it (like a push), re-checking the open findings; otherwise the whole PR. Even a paused PR. A head that already has a review by your login or a counted publisher is not reviewed again: one reply links that review and says "the next push will be reviewed", and the next head is reviewed. A PR the repository's filters keep out of review (an excluded label, branch or author, a bot, `filters.paths`, a draft without `triggers.drafts`, a personal profile's narrowing) gets one reply naming the filter instead, and nothing runs. |
-| `@mendcode review full` | Reviews the whole PR, like `/pr review`. |
+| `@mendcode review full` | Reviews the whole PR, like `/pr review [pr] full`. |
 | `@mendcode pause` / `resume` | New pushes are not reviewed until `resume`; `review` still works. The reply carries `<!-- mendcode:paused=1 -->`, so a hosted runner reads it back. |
 | `@mendcode explain [question]` | As a reply to one of MendCode's review comments: a read-only child reads the code and answers about that finding, and may say it is wrong. |
 | `@mendcode fix [what]` | Held to the same filters as `@mendcode review` (one reply naming the filter). Needs `fixes: true` on the base branch, and a branch in this repository or a fork that allows edits from maintainers. A separate session (the default agent, your normal permission mode, its approvals come to you) edits a throwaway worktree at the head; the base config's checks run on the result; one commit is pushed to the PR's branch only if they pass, never with force. A failing check, no change, or a branch that moved meanwhile pushes nothing and the reply says why. Local daemon only: the hosted workflow's token cannot push. |
@@ -769,7 +773,7 @@ A daemon start counts as catch-up. Its first listing also asks for work routed t
 
 Catch-up leaves alone a PR head whose review failed for good, an error retrying does not change, told once when it happened. Restarting neither queues it again nor repeats the notice.
 
-`/reviews` keeps showing it; retry (`r`) runs it again. A new head is reviewed as usual.
+`/reviews` keeps showing it. Press `R` and give a reason to retry a failed review. Lowercase `r` refreshes the page. A new head is reviewed as usual.
 
 A second review request for a PR whose review is already queued or running (a repeated `/pr review`, `@mendcode review` on a head
 the watch is reviewing) joins that job: the answer names it and no second review runs. `/reviews` shows a running job with its
@@ -804,7 +808,7 @@ first, each with its head, how it ended and, for a failure, its error. A job or 
 checkout does not answer `status` within 3 seconds (a busy git or a hung child process), the page still gets the jobs and the
 answer names the checkout whose reviewers were not read.
 
-The run queue and the waiting records are counted apart (`/pr list` shows `jobs: N queued, M waiting`; `/reviews` groups jobs by
+The run queue and the waiting records are counted apart (`/pr repos` shows `jobs: N queued, M waiting`; `/reviews` groups jobs by
 state):
 
 - The **run queue** is the work this daemon runs itself: `pending`, `running`, `fixing`, `validating`, a backed-off retry, and a
@@ -831,7 +835,7 @@ the markers stop the second post where they can.
 
 ### Which pull requests (eligibility)
 
-Status: in the daemon. Each poll passes every PR event through `eligibility.ts`. A PR it does not take is not queued or announced with a notice; `/pr list` shows the reason.
+Each poll passes every PR event through `eligibility.ts`. A skipped PR is not queued or announced. The report below the table in `/pr repos` counts skipped PRs and shows reasons for up to three per watch, highest PR number first.
 
 A personal reviewer's profile can only narrow eligibility.
 
@@ -842,8 +846,7 @@ A personal reviewer's profile can only narrow eligibility.
 | `labels` | Only a label in `filters.labels.include`. |
 
 Every decision has a reason a person can read
-(`draft: waits for ready for review`, `labels: none of \`review-me\` is on the pull request`, `author @dependabot[bot] is a bot`);
-a draft the watch skips shows that reason in `/pr list` like any other skipped PR, until it is marked ready.
+(`draft: waits for ready for review`, `labels: none of \`review-me\` is on the pull request`, `author @dependabot[bot] is a bot`).
 Exclusions (`filters.*.exclude`) hold for every trigger, a manual request included. An `@mendcode review` or `@mendcode fix`
 comment skips the mode and the `triggers.*` switches (someone asked), but not the filters: the draft rule (`triggers.drafts`), the
 exclusions, the narrowing filters (base branches, authors, bots, changed paths) and, for a personal reviewer, its profile's
@@ -852,9 +855,7 @@ review this pull request: label \`skip-review\` excluded. …`), sent once throu
 job or model turn starts. A comment never overrides a filter, and there is no key that lets it: a maintainer changes the filter on
 the base branch (or removes the label). `/pr review` is the daemon owner's own request in their own session: exclusions hold for it
 (it is refused with the filter's name), the draft rule and the narrowing filters do not. Being a fork never decides whether a PR is
-reviewed, only whether a fix may be pushed to it. Who may ask stays with `reviewers`, `publishers` and write access, as above; an `@mendcode` comment from someone
-without write access changes nothing (one refusal reply, no state change, nothing run). Before a write MendCode reads the asker's
-permission fresh (`GET …/collaborators/{login}/permission`), so a permission revoked a minute ago is seen; a failed read is never a yes.
+reviewed, only whether a fix may be pushed to it. See [permission checks](#permission-checks) for the GitHub lookup (`GET …/collaborators/{login}/permission`) and its fallback. A refused command changes nothing.
 
 ### Reviewers, routing and devices
 
@@ -1012,7 +1013,7 @@ worktree's `AGENTS.md` (see above); only your own `~/.codex/AGENTS.md` still rea
 - The **global** reviewer reads only project memories of the checkout that the user shared (`/memory`, Sharing, `ENABLE PROJECT`),
   and of those only what memory sharing would export (no secret, not `security`, not high sensitivity) and that describes the code
   (`preferences` and `volatile` are left out). Never user-scope or session memory.
-- A **personal** reviewer reads that profile's user memories and the checkout's project memories, only with `memoryUse` on.
+- A **personal** reviewer needs memory enabled and `memoryUse` on. It reads whole rules from the area's [memory profile](memory.md#your-profile) first, then selects user and project memories for the review. A rule that fits replaces its source memories, except pinned ones.
 
 Every left-out memory is listed with its reason. What a review learns comes back only as a Pending proposal (tagged `pr-review`),
 never saved by itself; one that came from memory or from `.mendcode/review-learnings.md`, or restates the context it was given, is
@@ -1133,9 +1134,9 @@ The review details read `Model: reviewed by fallback model X after the reviewer'
 
 ### Budgets, quotas and accounting
 
-Status: in the daemon. A budget stop leaves the job `checkpointed` with its candidates, and the session is told why. `job-retry`
-(with a reason, from the `/reviews` page) resumes from that checkpoint: only the verify pass runs, then the review is published
-once. It runs under the policy on the base branch at that moment, so a budget the repository raised meanwhile applies. A quota or
+When a review stops at its budget, the session says why. Use `/pr review <n>` to [continue a partial review](#a-review-that-reaches-the-cap). The daemon also accepts `job-retry` with a reason for a `checkpointed` job. If only verification remains, it reuses the candidates without repeating the review pass.
+
+The policy on the base branch at that moment applies, including any budget increase. A quota or
 rate limit with `on_quota: wait` puts the job in `waiting` until the reset and then resumes the same way. Every model turn is
 recorded in `accounting.json`, under purpose `resume` for a resumed verify pass.
 
@@ -1222,7 +1223,7 @@ This is a per-device setting, not a `review.yaml` key. The watch's queue is daem
 
 The background job scheduler shared with Dream, loops and workflows also caps how many run: 2 in normal mode, 4 in high. Values above 2 take effect only there.
 
-`/pr watch-repo list`, the `pr_review` status and the `/reviews` page show the value: "running N of M at once".
+`/pr repos`, the `pr_review` tool's `status` action and `/reviews` show the device limit. `/pr list` lists the session's individual [PR watches](pr-watch.md), not repository reviews.
 
 ### Performance of MendCode's own pull requests
 

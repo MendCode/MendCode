@@ -114,6 +114,17 @@ describe("the scheduled run in the daemon", () => {
     expect(h.prompts).toEqual([])
   })
 
+  test("with memory off no chat is read on schedule, for every project or for one", async () => {
+    for (const patch of [{ memoryEnabled: false }, { memoryProjects: { "/active": { memoryEnabled: false } } }]) {
+      const h = await harness("/active", () => true)
+      await h.client.send({ type: "settings.set", patch: { dreamAt: "03:10", ...patch } })
+      h.clock.advance(23 * 3_600_000 + 45 * 60_000)
+      await new Promise((r) => setTimeout(r, 150))
+      expect(h.daemon.store.dreamRuns.list()).toEqual([])
+      expect(h.prompts).toEqual([])
+    }
+  })
+
   test("a scheduled window with nothing new since the last run is skipped without a model call and says why; a manual run still goes", async () => {
     const h = await harness("/active", () => true)
     await h.client.send({ type: "dream.run", directory: "/active" })

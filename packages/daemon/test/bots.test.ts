@@ -361,6 +361,15 @@ describe("a session started with a bot runs as that bot", () => {
     expect(result<{ effective?: { model: string } }>(await h.client.send({ type: "models.list", sessionId })).effective?.model).toBe("script-1")
   })
 
+  test("a bot pinned to a full Claude Code id the catalog lists only by its alias runs on that model, not on the session's", async () => {
+    const h = await start({ extraModels: [{ id: "claude-opus", name: "Claude Opus · Claude Code", engine: "claude", efforts: ["low", "medium", "high"] }] })
+    put(path.join(h.dir, "agents", "calm.md"), modelBot.replace("gpt-6-luna", "claude-opus-5-6"))
+    const sessionId = await openSession(h)
+    await h.client.send({ type: "session.agent.set", sessionId, agent: "calm" })
+    const report = result<{ effective?: { model: string } }>(await h.client.send({ type: "models.list", sessionId }))
+    expect(report.effective?.model).toBe("claude-opus-5-6")
+  })
+
   test("a bot without a model of its own and a bot with the flag off get no identity line", async () => {
     const h = await start({ steps: [stop("a")] }, false)
     put(path.join(h.dir, "agents", "calm.md"), botFile())
@@ -372,6 +381,24 @@ describe("a session started with a bot runs as that bot", () => {
 })
 
 describe("the bot form's commands", () => {
+  test("a display name persists through save, list and edit without renaming the bot", async () => {
+    const h = await start()
+    result(await h.client.send({ type: "bot.save", name: "agil", create: true, displayName: "Ágil Review", prompt: "Review." }))
+    expect((await list(h)).bots[0]).toMatchObject({ name: "agil", identity: { displayName: "Ágil Review" } })
+    result(await h.client.send({ type: "bot.save", name: "agil", create: false, displayName: "Ágil Team", prompt: "Review again." }))
+    expect((await list(h)).bots[0]).toMatchObject({ name: "agil", identity: { displayName: "Ágil Team" } })
+    result(await h.client.send({ type: "bot.save", name: "agil", create: false, prompt: "Review." }))
+    expect((await list(h)).bots[0]!.identity.displayName).toBeUndefined()
+  })
+
+  test("capitalized creation derives the file identifier and preserves the visible name", async () => {
+    const h = await start()
+    const made = result(await h.client.send({ type: "bot.create", directory: h.project, name: "Ágil Review", description: "Reviews code" }))
+    expect(made).toMatchObject({ agent: { name: "agil-review", bot: { displayName: "Ágil Review" } } })
+    expect(existsSync(path.join(h.dir, "agents", "agil-review.md"))).toBe(true)
+    expect(error(await h.client.send({ type: "bot.create", directory: h.project, name: "Ágil Review", description: "Reviews code" })).message).toContain("already")
+  })
+
   const save = (over: Record<string, unknown> = {}) => ({ type: "bot.save", name: "pixel", create: true, prompt: "Calm reviewer, explains briefly.", permission: "smart", ...over }) as never
   const text = (h: NativeHarness, name = "pixel") => readFileSync(path.join(h.dir, "agents", `${name}.md`), "utf8")
 

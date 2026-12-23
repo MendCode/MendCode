@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { explicitMemoryConsent, memoryWrite, restatesRequest } from "../src/memory-consent"
+import { explicitMemoryConsent, memoryWrite, restatesRequest, saysItLasts } from "../src/memory-consent"
 
 test("consent matches exact facts and bounded English/Spanish identity forms", () => {
   expect(explicitMemoryConsent("me llamo Nora recuerda eso", "The user's name is Nora.")).toBe(true)
@@ -30,4 +30,25 @@ test("only native memory mutations are memory approvals", () => {
   expect(memoryWrite("memory_graph", { action: "search" })).toBe(false)
   expect(memoryWrite("memory", { action: "list" })).toBe(false)
   expect(memoryWrite("write", { text: "remember" })).toBe(false)
+})
+
+test("a choice for now is not a rule for later; words that make it last are", () => {
+  for (const request of [
+    "si claro lo apruebo, ah btw usa astra 6.3 si no es algo de ui para ahorrar la sub de claude, la de codex si debo usarla",
+    "use the small model, I am low on quota",
+    "por ahora usa siempre luna",
+    "Always skip the slow suite for now",
+    "guarda el archivo y sigue",
+    "",
+  ]) expect([request, saysItLasts(request)]).toEqual([request, false])
+  for (const request of [
+    "siempre responde en español",
+    "De ahora en adelante usa bun",
+    "no me gusta que abras ventanas",
+    "I don't like long answers",
+    "guárdalo en tu memoria",
+    "guarda esto en la memoria",
+    "Use tabs in all my projects",
+    "Jamás publiques sin preguntar",
+  ]) expect([request, saysItLasts(request)]).toEqual([request, true])
 })

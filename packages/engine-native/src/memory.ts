@@ -1,7 +1,7 @@
 import { MemoryModelInput } from "@mendcode/protocol"
 import type { MemoryModelInput as ModelInput } from "@mendcode/protocol"
 import { checkMemoryCategory, memoryCategoryId, type MemoryEntry, type MemoryId, type MemoryLink, type MemoryLinkKind, type MemoryGraphReport, type MemoryProfile, type SessionId } from "@mendcode/protocol"
-import { defineTool } from "@mendcode/tools"
+import { defineTool, type ToolContext } from "@mendcode/tools"
 import { z } from "zod"
 import { memoryNoticeMeta, memoryNoticeText, type MemoryNoticeAction } from "./memory-notice"
 import { MEMORY_BLOCK_HEAD } from "./system-split"
@@ -232,7 +232,9 @@ export type ProposeResult = string | { memoryId?: string; outcome: "pending" | "
  * `remember`: the agent proposes a durable fact. What happens next follows the category's policy (Memory Center):
  * by default it is stored as pending and only reaches future turns after the user approves it in /memory.
  */
-export function createRememberTool(propose: (entry: { scope: "user" | "project"; directory?: string; text: string; category: string }) => ProposeResult, port?: MemoryModelPort) {
+const userSaid = (context: ToolContext) => context.userApproved === true || context.userInitiated === true
+
+export function createRememberTool(propose: (entry: { scope: "session" | "user" | "project"; directory?: string; sessionId?: SessionId; text: string; category: string }) => ProposeResult, port?: MemoryModelPort) {
   return defineTool({
     name: "remember",
     description:
@@ -240,14 +242,14 @@ export function createRememberTool(propose: (entry: { scope: "user" | "project";
     permission: "write",
     args: z.object({
       text: z.string().min(1).max(2_000).describe("The fact, stated on its own, specific and verbatim where it matters"),
-      scope: z.enum(["project", "user"]).describe("project: this repository only; user: all projects"),
+      scope: z.enum(["session", "project", "user"]).describe("session: this chat only, for a choice that fits the work or limits of now; project: this repository only; user: all projects, only when the user said it always holds"),
       category: z.string().max(64).optional().describe("One of: commands, conventions, preferences, architecture, stack, release, constraints, security, objective, other"),
     }),
     async execute(args, context) {
-      if (port) return memoryResult(port.request(context.cwd, { ...args, action: "add" }, context.sessionId), "remember")
+      if (port) return memoryResult(port.request(context.cwd, { ...args, action: "add" }, context.sessionId, userSaid(context)), "remember")
       const checked = checkMemoryCategory(args.category)
       if ("error" in checked) return { output: checked.error, truncated: false, title: "remember", isError: true }
-      const result = propose({ scope: args.scope, directory: context.cwd, text: args.text, category: checked.category })
+      const result = propose({ scope: args.scope, ...(args.scope === "session" && context.sessionId ? { sessionId: context.sessionId as SessionId } : {}), directory: context.cwd, text: args.text, category: checked.category })
       const outcome = typeof result === "string" ? "pending" : result.outcome
       const output = outcome === "saved" ? "Saved: this category is set to save automatically." : outcome === "dropped" ? "Not kept: the user's policy for this category drops proposals." : "Proposed; the user will review it in /memory."
       return { output, truncated: false, title: `remember: ${args.text.slice(0, 60)}`, isError: false }
@@ -255,7 +257,8 @@ export function createRememberTool(propose: (entry: { scope: "user" | "project";
   })
 }
 
-export type MemoryModelPort = { request(directory: string, input: ModelInput, sessionId?: string): Record<string, unknown> }
+/** `approved`: the user said yes to this write on its card, where its scope shows, so it is saved as asked. */
+export type MemoryModelPort = { request(directory: string, input: ModelInput, sessionId?: string, approved?: boolean): Record<string, unknown> }
 
 function memoryResult(result: Record<string, unknown>, title: string) {
   const memory = result.memory as MemoryEntry | undefined
@@ -275,7 +278,7 @@ export function createMemoryTool(port: MemoryModelPort) {
     args: MemoryModelInput.extend({ action: z.enum(["status", "preview", "categories", "list", "search", "context", "add", "update", "delete", "propose"]) }),
     async execute(args, context) {
       try {
-        const result = port.request(context.cwd, args.action === "propose" ? { ...args, action: "add" } : args, context.sessionId)
+        const result = port.request(context.cwd, args.action === "propose" ? { ...args, action: "add" } : args, context.sessionId, userSaid(context))
         return memoryResult(result, `memory ${args.action}`)
       } catch (error) {
         return { output: error instanceof Error ? error.message : String(error), title: `memory ${args.action}`, truncated: false, isError: true }
@@ -285,7 +288,7 @@ export function createMemoryTool(port: MemoryModelPort) {
 }
 
 export type MemoryGraphPort = {
-  request?(directory: string, input: ModelInput, sessionId?: string): Record<string, unknown>
+  request?(directory: string, input: ModelInput, sessionId?: string, approved?: boolean): Record<string, unknown>
   graph(directory: string): MemoryGraphReport
   link(input: { from: MemoryId; to: MemoryId; kind: MemoryLinkKind }): MemoryLink | undefined
 }
@@ -318,7 +321,7 @@ export function createMemoryGraphTool(port: MemoryGraphPort) {
       if (args.action === "upsert_fact" || args.action === "validate" || args.action === "link" && port.request) {
         try {
           if (!port.request) throw new Error("Memory model API unavailable")
-          const result = port.request(context.cwd, MemoryModelInput.parse(args), context.sessionId)
+          const result = port.request(context.cwd, MemoryModelInput.parse(args), context.sessionId, userSaid(context))
           const link = result.link as MemoryLink | undefined
           const output = memoryResult(result, `memory_graph ${args.action}`)
           return { ...output, ...(link ? { output: `linked ${link.from} ${link.kind} ${link.to}` } : {}), meta: { ...output.meta, graphSnapshot: JSON.stringify(result), memoryAction: args.action } }

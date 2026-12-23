@@ -2,6 +2,8 @@
 
 Speak into the prompt and review the words at the cursor before sending. Dictation works the same with MendCode's own engine, Claude Code, Codex, pi or an ACP agent.
 
+Run `/voice setup` locally to check the provider, whether audio leaves the machine and what is missing. Confirm to enable dictation without recording. If the feature is unavailable, use `/tier full` or `/tier voice on` first.
+
 1. Hold **space** on the prompt, as in Claude Code. Once the key repeats, the spaces it typed are taken back.
 2. Wait for the red dot, then speak while holding the key. An amber dot and `starting… wait to speak` mean the microphone and speech model are still opening.
 3. Let go. The words land at the cursor for review; nothing is sent by itself.
@@ -14,10 +16,12 @@ Speak into the prompt and review the words at the cursor before sending. Dictati
 | `esc` | drops the recording |
 | `/voice on` / `/voice off` | set `voice.enabled` |
 | `/voice status` | shows provider, model and what is missing |
-| `/voice language` | lists `auto` and every language the on-device model hears, by name |
+| `/voice language ` | type the trailing space for suggestions by language name. `/voice language auto` clears the saved language. |
 | `/voice language es` | selects one language |
-| `/voice language es en` | selects two at once; any other ISO code works with an API |
-| `/voice start|stop|cancel` | explicit recording controls |
+| `/voice language es en` | selects two languages on this Mac. `es,en` also works. An API gets the first code. |
+| `/voice start`, `/voice stop`, `/voice cancel` | start recording, finish and transcribe, or discard |
+
+Use one or two codes of two or three letters. This changes what the microphone listens for. To change the language of the answer, use [`/language`](commands.md#reply-language).
 
 ### Readiness and live transcript
 

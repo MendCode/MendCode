@@ -3,7 +3,7 @@ import { glyph, marksFor } from "../ui/theme"
 import type { PermissionMode } from "@mendcode/protocol"
 import { COLOR_NAMES } from "../themes/define"
 import type { ColorName, Line, Span } from "../ui/theme"
-import { META_MARGIN, PROMPT_MARGIN } from "./prompt-chrome"
+import { META_MARGIN, NORMAL_AGENT, PROMPT_MARGIN } from "./prompt-chrome"
 import { truncateEnd } from "./session-list"
 import { lineWidth as widthOf, textWidth } from "./wrap"
 import { aheadSpans, type AheadMark } from "./ahead-mark"
@@ -95,7 +95,7 @@ export type PackFacts = {
   agents?: number
   waiting?: number
   goal?: Line
-  /** The agent that answers (`Build`, `Plan`). */
+  /** Who answers (`Plan`, an agent, a bot). `Build`, the normal state, is never drawn. */
   mode?: string
   modeColor?: Pick<Span, "fg" | "fgHex">
   permission?: PermissionMode
@@ -109,7 +109,7 @@ export type PackFacts = {
 /** A segment the user must always see: an agent that acts without asking, a lost connection. They never give way and are added when a pack leaves them out. */
 const KEPT: ReadonlySet<FooterPackSegment> = new Set(["permission", "connection"])
 /** When a row is too narrow the lowest rank gives way first, the later of equal rank before the earlier. */
-const RANK: Readonly<Record<FooterPackSegment, number>> = { area: 6, hints: 1, cost: 2, diff: 3, effort: 3, jobs: 4, agents: 5, directory: 4, branch: 5, git: 5, quota: 6, goal: 7, mode: 7, model: 8, context: 9, permission: 99, connection: 99 }
+const RANK: Readonly<Record<FooterPackSegment, number>> = { area: 6, hints: 1, cost: 2, diff: 3, effort: 3, jobs: 4, agents: 5, directory: 4, branch: 5, git: 5, quota: 6, goal: 7, model: 8, context: 9, mode: 10, permission: 99, connection: 99 }
 const PERMISSION_COLOR: Record<PermissionMode, ColorName> = { ask: "muted", smart: "info", edits: "warning", full: "error", plan: "heading" }
 const PIE = ["○", "◔", "◑", "◕", "●"] as const
 
@@ -231,9 +231,8 @@ function segment(id: FooterPackSegment, facts: PackFacts, pack: FooterPackFile, 
     case "goal":
       return facts.goal?.length ? { spans: [...facts.goal] } : undefined
     case "mode": {
-      if (!facts.mode) return undefined
-      // The default agent is named only on a badge: a plain row says the agent when it is not the one that always answers.
-      if (!pack.backgrounds?.mode && facts.mode.toLowerCase() === "build") return undefined
+      // Normal is never named: the part shows in plan mode, with an agent or with a bot.
+      if (!facts.mode || facts.mode.toLowerCase() === NORMAL_AGENT) return undefined
       return { spans: [...lead(look, id), { text: facts.mode, fg: color("heading"), ...facts.modeColor, bold: true }] }
     }
     case "permission": {
