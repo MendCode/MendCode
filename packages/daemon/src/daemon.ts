@@ -273,7 +273,7 @@ import { memoryGraph } from "./memory-graph"
 import { checkWindow, dateKey, nextCheckIn, windows } from "./dream-schedule"
 import { dreamMachinery, dreamProjectSkip, hasNewMaterial } from "./dream-projects"
 import { createEvolutionPromotions } from "./evolution-promotion"
-import { createPeers, peerReply, replyHead } from "./peers"
+import { createPeers, peerReply, answersFrom } from "./peers"
 import { createThreads, threadMentions } from "./threads"
 import { tierDisabledPackages } from "./package-tier"
 import { connectionOrigin, createAgentGate, createPeerOrigin, isHumanTerminal, isProgram, personAnswers, type AgentOrigin } from "./agent-origin"
@@ -2624,6 +2624,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     if (event.type !== "queue.added" || event.origin !== "tui" || event.program || event.notice || event.shell || event.compact) return
     // A custom command is no question to answer: its text was written by whoever made it.
     if (event.messageId && expandedCommands.has(event.messageId)) return
+    // Recorded without a model call: a quick answer would be one.
+    if (event.turnOptions?.noReply) return
     if (event.displayText !== undefined && /^\/[\w:.-]+(?:\s|$)/.test(event.displayText)) return
     if (!actors.get(event.sessionId)?.snapshot().turnId || !quickRepliesOn()) return
     quickReplies ??= import("./quick-reply").then(({ createQuickReplies }) => createQuickReplies({
@@ -4095,7 +4097,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     },
     waiting: (sessionId) => agentCommands.waiting(sessionId),
     // The newest one: the sender may already know of an older answer that still waits with it.
-    unread: (from, to) => store.queueOf(from).findLast((entry) => entry.notice && entry.text.startsWith(replyHead(to)))?.queueId,
+    unread: (from, to) => store.queueOf(from).findLast((entry) => entry.notice && answersFrom(entry.text, to))?.queueId,
     openerOf: (sessionId) => store.sessionLauncher(sessionId),
     deliver: async (from, to, text, mode, elsewhere, initial = false) => {
       const waiting = actors.get(to)?.snapshot().foreground !== undefined && actors.get(to)?.snapshot().foreground !== "idle"

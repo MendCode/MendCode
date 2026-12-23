@@ -1,6 +1,6 @@
 import { defineTool, fail, type ToolPermission, type ToolResult } from "@mendcode/tools"
 import { z } from "zod"
-import { MAX_PEER_MESSAGE, tooLong } from "./peers"
+import { MAX_PEER_MESSAGE } from "./peers"
 
 /** The longest first message of a new chat: the user reads it on the approval card (docs/peers.md, "Limits and recovery"). */
 const MAX_START_TEXT = 4_000
@@ -34,7 +34,7 @@ export const threadsTool = defineTool({
   args: z.object({
     action: z.enum(ACTIONS),
     sessionId: z.string().min(4).max(64).optional().describe("Id from list (not needed for list; stats without it is this session)"),
-    text: z.string().min(1).max(MAX_PEER_MESSAGE, { error: (issue) => tooLong(String(issue.input)) }).optional().describe("message (max 8000 characters), start (max 4000): text to send, whole or refused, never cut; search, notes: text to find"),
+    text: z.string().min(1).max(MAX_PEER_MESSAGE, { error: (issue) => `text has ${String(issue.input).length} characters; message takes at most ${MAX_PEER_MESSAGE} and start at most ${MAX_START_TEXT}. Nothing was done: shorten it, or put the details in a file and name its path` }).optional().describe("message (max 8000 characters), start (max 4000): text to send, whole or refused, never cut; search, notes: text to find"),
     mine: z.boolean().optional().describe("list: a bot's own chats in every folder"),
     scope: z.enum(["project", "all"]).optional().describe("list: project (default) or all"),
     directory: z.string().min(1).max(1_024).optional().describe("start: another project's absolute folder (default: this project); list: only that folder"),

@@ -61,6 +61,26 @@ describe("an answer that went to another chat", () => {
     expect(rows()).toBe(1)
   })
 
+  test("a click closes one that ctrl+o opened, and ctrl+o takes the ones opened by hand with it", () => {
+    for (const mode of ["balanced", "full"] as const) {
+      const { t, said } = chat([{ notice: notice() }, { say: ANSWER }])
+      t.setMode(mode)
+      const rows = () => t.blockLines(said[0]!, 80).filter((line) => line.text.trim()).length
+      t.toggleTools()
+      expect(rows()).toBeGreaterThan(1)
+      t.toggleDetails(said[0]!, FOLD_ANSWER)
+      expect(rows()).toBe(1)
+      t.toggleDetails(said[0]!, FOLD_ANSWER)
+      expect(rows()).toBeGreaterThan(1)
+      t.toggleTools()
+      expect(rows()).toBe(1)
+    }
+  })
+
+  test("the chat is named as it is called, with its signs", () => {
+    for (const title of ["C#", "Issue #123", "2 * 3 `ok`"]) expect(chat([{ notice: notice(title) }, { say: ANSWER }]).text()).toContain(`Replied to ${title} · The report`)
+  })
+
   test("what the agent said on the way stays in view; only what was sent is folded", () => {
     const { text } = chat([{ notice: notice() }, { say: "Checking the totals first." }, { say: ANSWER }])
     expect(text()).toContain("Checking the totals first.")

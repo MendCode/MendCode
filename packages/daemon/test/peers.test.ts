@@ -9,7 +9,7 @@ import { runTool, type PeerPort } from "@mendcode/tools"
 import { startDaemon } from "../src"
 import { sessionsTool, tellTool } from "../src/peer-tools"
 import { threadsTool } from "../src/thread-tool"
-import { createPeers, MAX_WAITING_PER_SESSION, peerMessage, peerReply } from "../src/peers"
+import { answersFrom, createPeers, MAX_WAITING_PER_SESSION, peerMessage, peerReply } from "../src/peers"
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -238,11 +238,27 @@ describe("peers", () => {
 
   test("both tools say the size of a message that does not fit, and that nothing was sent", async () => {
     const context = { cwd: "/", signal: new AbortController().signal }
-    for (const [tool, args] of [[tellTool, {}], [threadsTool, { action: "message" }]] as const) {
+    for (const [tool, args, said] of [
+      [tellTool, {}, "8001 characters and at most 8000 fit. Nothing was sent"],
+      // One text field serves every action, so it names both limits: a new chat's first message is shorter.
+      [threadsTool, { action: "message" }, "8001 characters; message takes at most 8000 and start at most 4000. Nothing was done"],
+      [threadsTool, { action: "start" }, "8001 characters; message takes at most 8000 and start at most 4000. Nothing was done"],
+    ] as const) {
       const result = await runTool(tool, { ...args, sessionId: "ses_worker", text: "x".repeat(8_001) }, context)
       expect(result.isError).toBe(true)
-      expect(result.output).toContain("8001 characters and at most 8000 fit. Nothing was sent")
+      expect(result.output).toContain(said)
     }
+  })
+
+  test("only an answer counts as one: not a message that never arrived, nor a turn that failed or was stopped", () => {
+    const reply = (ended: "completed" | "failed" | "cancelled" | "interrupted" | "refused", extra: object = {}) => peerReply({ to: "ses_worker" as SessionId, title: "worker", answer: "x", ended, ...extra })
+    for (const extra of [{}, { project: "/work/other" }, { machine: "studio" }, { follows: "fix it" }]) {
+      expect(answersFrom(reply("completed", extra), "ses_worker")).toBe(true)
+      for (const ended of ["failed", "cancelled", "interrupted", "refused"] as const) expect(answersFrom(reply(ended, extra), "ses_worker")).toBe(false)
+    }
+    expect(answersFrom(reply("completed", { title: "build · not delivered" }), "ses_worker")).toBe(true)
+    expect(answersFrom(reply("completed", { answer: 'it said "x" · not delivered]' }), "ses_worker")).toBe(true)
+    expect(answersFrom(reply("completed"), "ses_other")).toBe(false)
   })
 
   test("asking again while the answer waits unread is refused once per answer, then goes through", async () => {
