@@ -76,6 +76,15 @@ test("the answers of many projects are kept up to one limit; an older one says i
   expect(await read(KEPT_REPLIES)).toContain(`answer ${KEPT_REPLIES}.`)
 })
 
+test("blank space inside an answer that comes in pieces counts as part of it", async () => {
+  const pieces = ["A", " ".repeat(65_000), "B"]
+  const seen: string[] = []
+  const threads = createThreads({ clock: { now: () => 0 } as never, busy: () => false, state: () => "idle", store: { sessionInfo: (id: string) => ({ directory: "/work/app", title: id, updatedAt: 0 }), listSessions: () => [], sessionTree: { forkOf: () => undefined }, recall: { page: () => [{ kind: "agent_message", itemId: "i" }], chunks: () => pieces } } as never,
+    peers: () => ({ list: () => [], resolve: (ref: string) => ref, answerRead: (_: string, answer: string) => void seen.push(answer) }) as never } as never)
+  await threads.port(from).wait({ sessionId: other })
+  expect(seen).toEqual([fitAnswer(pieces.join(""))])
+})
+
 test("blank space after an answer hides none of it, and a secret marker far before its end does not make it another answer", async () => {
   const ask = async (text: string) => { const w = world(); await w.port.message({ sessionId: other, text: "a question", elsewhere: true } as never); w.turn(); w.answer(text); return { out: await w.read(), seen: w.seen } }
   expect((await ask(`Done${" ".repeat(65_000)}`)).out).toEndWith("Done")

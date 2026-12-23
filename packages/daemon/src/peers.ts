@@ -54,13 +54,12 @@ export const withoutMarkers = (text: string) => replaceSecretMarkers(text, () =>
 
 const LEFT_OUT = /^\[The first \d+ characters of this answer are left out; the whole answer is in that session\.\]\n\n/
 
-/** Whether two texts are one answer. Two cuts of a long one may start some characters apart (a secret hidden before or after the cut): their ends decide. */
+/** Whether two texts are one answer. Two cuts of a long one may start some characters apart (a secret hidden before or after the cut): then the shorter is the whole end of the other. */
 function sameAnswer(a: string, b: string) {
   if (a === b) return true
   if (!LEFT_OUT.test(a) || !LEFT_OUT.test(b)) return false
   const [one, two] = [a.replace(LEFT_OUT, ""), b.replace(LEFT_OUT, "")]
-  const shared = Math.min(one.length, two.length) - 1_000
-  return shared > 0 && one.slice(-shared) === two.slice(-shared)
+  return one !== "" && two !== "" && (one.endsWith(two) || two.endsWith(one))
 }
 
 /** Whether a notice (`peerReply`) carries exactly this answer: another one of the same session is still unread. Only what `peerReply` itself adds may differ. */
