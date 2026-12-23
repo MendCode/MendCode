@@ -8,7 +8,7 @@ import { sessionStatsText } from "./session-stats-text"
 import { foreignRef, foreignSourceName, type ForeignLine, type ForeignThreads } from "./thread-foreign"
 import { MAX_PEER_SESSIONS } from "./peers"
 import { compactList, BOTS_ELSEWHERE, sessionListLines, shortSuffix, type ListRow } from "./session-list-text"
-import { fitAnswer } from "./peers"
+import { fitAnswer, withoutMarkers } from "./peers"
 
 /** What `@thread` attaches: the newest messages, each cut, the whole capped by an estimate of 4 characters per token. */
 export const THREAD_SNAPSHOT = { messages: 6, tokens: 3_000, messageChars: 900, requestChars: 1_500, checkpointChars: 3_000 } as const
@@ -18,9 +18,14 @@ const MESSAGE_CHARS = 1_500
 /** One message read on its own (`limit=1`): whole up to this many characters, then `offset` reads on. */
 const WHOLE_CHARS = 24_000
 const TOOL_CHARS = 300
-/** An answer is kept as its notice brings it (`fitAnswer`), and this many of them. */
-const ANSWER_CHARS = 8_000
+/** Answers kept, and answers to messages sent to other projects, whoever sent them. */
 const KEPT_ANSWERS = 128
+export const KEPT_REPLIES = 64
+/** An answer as its notice brings it. A long one is redacted before it is cut, so no cut leaves half a secret. */
+const asNotice = (text: string) => {
+  const own = withoutMarkers(text.trim())
+  return fitAnswer(own.length > 8_000 ? redactSecrets(own).text : own)
+}
 const DEFAULT_WAIT = 60
 const MAX_WAIT = 120
 const MAX_MENTIONS = 3
@@ -107,7 +112,9 @@ export function createThreads(input: ThreadsInput) {
    * of the message, `turn` the tick of the first turn that started after it and `reply` that turn's latest answer). Nothing else of them,
    * and no answer of a later turn.
    */
-  type Written = { at: number; turn?: number; reply?: string }
+  /** `gone`: its answer was one of too many to keep. */
+  type Written = { at: number; turn?: number; reply?: string | undefined; gone?: boolean }
+  const replied = new Set<Written>()
   const wrote = new Map<SessionId, Map<SessionId, Written>>()
   function remember(from: SessionId, target: SessionId, at: number) {
     const map = wrote.get(from) ?? new Map<SessionId, Written>()
@@ -209,8 +216,8 @@ export function createThreads(input: ThreadsInput) {
     if (seen) return redactSecrets(seen).text
     for (const item of store.recall.page(id, Number.MAX_SAFE_INTEGER, 12)) {
       if (item.kind !== "agent_message") continue
-      const value = excerpt(store.recall.chunks(item), ANSWER_CHARS)
-      if (value?.text.trim()) return value.truncated ? `${value.text}\n[The rest of this answer is left out; threads read shows it.]` : value.text
+      const text = [...store.recall.chunks(item)].join("")
+      if (text.trim()) return redactSecrets(asNotice(text)).text
     }
     return undefined
   }
@@ -281,7 +288,7 @@ export function createThreads(input: ThreadsInput) {
     noteAnswer(from: string, sessionId: string, text: string) {
       const key = deviceKey(from, sessionId)
       deviceAnswers.delete(key)
-      deviceAnswers.set(key, fitAnswer(text.trim()))
+      deviceAnswers.set(key, asNotice(text))
       while (deviceAnswers.size > KEPT_ANSWERS) deviceAnswers.delete(deviceAnswers.keys().next().value!)
     },
     /** Follows turn starts (for `wait`) and each session's latest answer (a message turn is a notice, which history recall hides). */
@@ -298,7 +305,7 @@ export function createThreads(input: ThreadsInput) {
         answerItems.delete(event.itemId)
         if (typeof event.text === "string" && event.text.trim()) {
           answers.delete(sessionId)
-          const answer = fitAnswer(event.text.trim())
+          const answer = asNotice(event.text)
           answers.set(sessionId, answer)
           // The last answer of the first turn that began after a message from another project is that message's reply (what the model said on the way
           // to it gives way to it); the answers of later turns are not.
@@ -308,6 +315,15 @@ export function createThreads(input: ThreadsInput) {
             if (!entry || turn <= entry.at || entry.turn !== undefined && entry.turn !== turn) continue
             entry.turn = turn
             entry.reply = answer
+            entry.gone = false
+            replied.delete(entry)
+            replied.add(entry)
+            if (replied.size > KEPT_REPLIES) {
+              const oldest: Written = replied.values().next().value!
+              replied.delete(oldest)
+              oldest.reply = undefined
+              oldest.gone = true
+            }
           }
           while (answers.size > KEPT_ANSWERS) answers.delete(answers.keys().next().value!)
         }
@@ -344,6 +360,7 @@ export function createThreads(input: ThreadsInput) {
         const other = writtenTo(from, ref)
         const entry = other ? wrote.get(from)?.get(other.id) : undefined
         if (!other || !entry) return undefined
+        if (entry.gone) return { ok: true, output: `${head(other.id, other.title)}\n(it answered your message; the answer came to you as a notice and is no longer kept here)` }
         if (entry.reply === undefined) return { ok: true, output: `${head(other.id, other.title)}\n(no answer to your message yet)` }
         input.peers(from).answerRead?.(other.id, entry.reply)
         return { ok: true, output: `${head(other.id, other.title)}\nlast answer:\n${redactSecrets(entry.reply).text}` }
