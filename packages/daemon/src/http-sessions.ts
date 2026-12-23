@@ -282,8 +282,10 @@ export function createHttpSessions(input: {
         const excludeTools = Object.entries(parsed.tools ?? {}).filter(([, enabled]) => !enabled).map(([name]) => name)
         const format = parsed.format?.type === "json_schema" ? { schema: parsed.format.schema, ...(parsed.format.retryCount !== undefined ? { retries: parsed.format.retryCount } : {}) } : undefined
         const turnOptions = TurnOptions.parse({ ...(parsed.noReply ? { noReply: true } : {}), ...(excludeTools.length ? { excludeTools } : {}), ...(format ? { format } : {}) })
-        // A quick answer reads what the transcript shows, and an ignored part is shown but must never reach a model: such a message gets none.
-        if (peer.author && parsed.parts.some((part) => part.type === "text" && part.ignored)) peer = { ...peer, author: "command" }
+        // A quick answer reads what the transcript shows. An ignored part is shown but must never reach a model, and without words the person
+        // typed there is no question, only the transcript's stand-in for it: such a message gets none.
+        const typed = parsed.parts.some((part) => part.type === "text" && !part.synthetic && !part.ignored && part.text.trim())
+        if (peer.author && (!typed || parsed.parts.some((part) => part.type === "text" && part.ignored))) peer = { ...peer, author: "command" }
         const composed = await compose(parsed.parts, parsed.system)
         const model = await withVariant(sessionId, parsed.model, parsed.variant)
         const input = { ...composed, ...(parsed.messageID ? { messageId: parsed.messageID } : {}), ...(parsed.agent ? { agent: parsed.agent } : {}), ...(model ? { model } : {}), ...(Object.keys(turnOptions).length ? { turnOptions } : {}) }
