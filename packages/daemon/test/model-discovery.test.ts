@@ -154,6 +154,17 @@ describe("new models show by themselves", () => {
     expect(batch("N")).not.toBe(batch("M"))
   })
 
+  test("a source that fails while the service stops is still named to who asked for the refresh, and no other is asked", async () => {
+    let fail = () => {}, others = 0
+    const discovery = createModelDiscovery({ dir: temp(), sources: () => [{ name: "ChatGPT", refresh: () => new Promise((resolve) => { fail = () => resolve(false) }) }, { name: "other", refresh: async () => { others++; return true } }], models: () => [], notify: () => {} })
+    const asked = discovery.refresh()
+    await Bun.sleep(0)
+    discovery.stop()
+    fail()
+    expect(await asked).toEqual(["ChatGPT"])
+    expect(others).toBe(0)
+  })
+
   test("a refresh names the sources that could not be asked", async () => {
     const chatgpt = liveProvider("ChatGPT", [model("gpt-6-astra")])
     const discovery = createModelDiscovery({ dir: temp(), sources: () => [chatgpt.source], models: () => chatgpt.state.shown, notify: () => {} })

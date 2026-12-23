@@ -115,9 +115,9 @@ export function createModelDiscovery(options: ModelDiscoveryOptions) {
         options.log?.(`${source.name} model list not refreshed: ${error instanceof Error ? error.message : String(error)}`)
         return false
       })
+      if (!ok) failed.push(source.name)
       // Stopped meanwhile: what the catalog reads may be closed already.
       if (stopped) return failed
-      if (!ok) failed.push(source.name)
     }
     const found = observe()
     if (found.length) {
