@@ -1143,7 +1143,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const watched = (sessionId: SessionId) => syncAttended?.(sessionId) === true || personAnswers({ sessionId, connections, typed: typedIn.has(sessionId), human: store.sessionSummary(sessionId)?.lastHumanAt !== undefined })
   function observeUnattended(event: SessionEvent) {
     if (unattended) return unattended.observe(event)
-    if (event.type !== "server.request" || event.async || (store.settings.get().unattendedApprovalTimeout ?? DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_MINUTES) <= 0) return
+    // Once the module loads, what ends a request waits for it as the request does: an answer it missed would leave a timer behind.
+    if (!unattendedLoading && (event.type !== "server.request" || event.async || (store.settings.get().unattendedApprovalTimeout ?? DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_MINUTES) <= 0)) return
     unattendedLoading ??= import("./unattended-requests").then((module) => {
       unattended = module.createUnattendedRequests({
         minutes: () => store.settings.get().unattendedApprovalTimeout ?? DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_MINUTES,
@@ -1152,11 +1153,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         resolve: async ({ sessionId, requestId, decision }) => { await actorFor(sessionId)?.handle({ id: ids("command"), clientId: taskClientId as never, type: "request.resolve", sessionId, requestId, decision }) },
       })
     })
-    void unattendedLoading.then(() => unattended?.observe(event))
+    void unattendedLoading.then(() => stopped ? undefined : unattended?.observe(event), () => undefined)
   }
   function observeChildApprovals(event: SessionEvent) {
     if (childApprovals) return childApprovals.observe(event)
-    if (event.type !== "server.request" || event.async || !launcherOf(event.sessionId)) return
+    if (!childApprovalsLoading && (event.type !== "server.request" || event.async || !launcherOf(event.sessionId))) return
     childApprovalsLoading ??= import("./child-approvals").then((module) => {
       childApprovals = module.createChildApprovals({
         launcherOf: (child) => launcherOf(child) as SessionId | undefined,
@@ -1186,7 +1187,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         },
       })
     })
-    void childApprovalsLoading.then(() => childApprovals?.observe(event))
+    void childApprovalsLoading.then(() => stopped ? undefined : childApprovals?.observe(event), () => undefined)
   }
   /**
    * Shell command hooks (`hooks.json`): user ones run as configured, project ones only in a directory trusted for project
@@ -2631,7 +2632,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     if (event.turnOptions?.noReply) return
     // What an app says a person typed is no command, also when it starts with a path.
     if (author !== "message" && event.displayText !== undefined && /^\/[\w:.-]+(?:\s|$)/.test(event.displayText)) return
-    if (!actors.get(event.sessionId)?.snapshot().turnId || !quickRepliesOn()) return
+    const turnId = actors.get(event.sessionId)?.snapshot().turnId
+    if (!turnId || !quickRepliesOn()) return
+    // Meant for another model or agent than the ones at work: it waits for its own turn, and these never read it.
+    if (event.selection && !runsAs(event.sessionId, turnId, event.selection)) return
     quickReplies ??= import("./quick-reply").then(({ createQuickReplies }) => createQuickReplies({
       now: () => clock.now(),
       enabled: quickRepliesOn,
@@ -9129,6 +9133,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     release(() => extensionDialogs.stop())
     release(() => elevation?.stop())
     release(() => childApprovals?.stop())
+    release(() => unattended?.stop())
     release(() => quietCommands.stop())
     release(() => background.stop())
     release(() => interactive.stop())

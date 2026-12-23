@@ -1505,6 +1505,29 @@ test("a hub chat a device has open is attended: its approval waits past the unat
   await until(() => texts(events(hub.daemon, seed)).includes("re: ask first (approve)"), "the approved call ran on the hub")
 }, 30_000)
 
+test("an unattended approval that ends at once, or whose daemon stops, leaves no timer to read a closed store", async () => {
+  const { setTimeout: set, clearTimeout: clear } = globalThis
+  const waiting = new Set<unknown>()
+  let armed = 0
+  globalThis.setTimeout = ((handler: never, ms?: number, ...rest: never[]) => { const timer = set(handler, ms, ...rest); if (ms === 7 * 60_000) { waiting.add(timer); armed++ } return timer }) as unknown as typeof setTimeout
+  globalThis.clearTimeout = ((timer: never) => { waiting.delete(timer); clear(timer) }) as typeof clearTimeout
+  cleanups.push(() => { globalThis.setTimeout = set; globalThis.clearTimeout = clear })
+  // "ask and leave" ends its turn in the tick it asks in, before the module that times the request has loaded.
+  const engine = () => { const base = scripted(); return { ...base, runTurn: async (input: Parameters<EnginePort["runTurn"]>[0]) => { if (input.text !== "ask and leave") return base.runTurn(input); void input.ask({ kind: "approval", title: "run it", detail: "echo hi", tool: "bash", permission: "execute" } as never); return { status: "ok" } } } as unknown as EnginePort }
+  const solo = await boot(tempDir("solo"), { engine })
+  const id = await newSession(solo.client, tempDir("solo-project"))
+  expect(await solo.client.send({ type: "settings.set", patch: { unattendedApprovalTimeout: 7 } } as never)).toMatchObject({ ok: true })
+  expect(await solo.client.send({ type: "user.submit", sessionId: id, text: "ask and leave", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => requestOf(solo.daemon, id) !== undefined && turnsDone(solo.daemon, id) === 1, "the turn asked and ended")
+  await Bun.sleep(100)
+  expect(waiting.size).toBe(0)
+  const before = armed
+  expect(await solo.client.send({ type: "user.submit", sessionId: id, text: "ask first", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => armed === before + 1 && waiting.size === 1, "the second request waits")
+  await solo.stop()
+  expect(waiting.size).toBe(0)
+}, 30_000)
+
 test("a hub chat no device has open is rejected after the unattended timeout, and a device closing it starts the wait again", async () => {
   shortMinute()
   const { hub, device, seed } = await runPair({ run: true })
