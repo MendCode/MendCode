@@ -118,7 +118,7 @@ test.skipIf(process.platform === "win32")("this machine is read, and a real busy
   expect(sample.cpuIdle).toBeGreaterThanOrEqual(0)
   expect(sample.diskFree).toBeGreaterThan(0)
   if (process.platform === "darwin") expect([1, 2, 4]).toContain(sample.macMemory!)
-  const child = spawn("/bin/sh", ["-c", `"${process.execPath}" -e "for(;;);"; true`], { stdio: "ignore" })
+  const child = spawn("/bin/sh", ["-c", `"${process.execPath}" -e "for(;;);"; true`], { stdio: "ignore", detached: true })
   try {
     const before = os.getPriority(process.pid)
     let heavy: number | undefined
@@ -133,8 +133,8 @@ test.skipIf(process.platform === "win32")("this machine is read, and a real busy
     // A test run that is itself at a lower priority hands it down: it is never raised.
     expect(os.getPriority(heavy!)).toBe(Math.max(before, HOST_LOAD.nice))
     expect(os.getPriority(process.pid)).toBe(before)
-    process.kill(heavy!, "SIGKILL")
-  } finally { child.kill("SIGKILL") }
+    // Its group, so the busy command never outlives a failed check.
+  } finally { process.kill(-child.pid!, "SIGKILL") }
 }, 20_000)
 
 test("in the daemon: terminals hear of it while a turn runs, one that opens later too, its agent once, and nobody once it is off", async () => {
