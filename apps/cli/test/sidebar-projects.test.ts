@@ -252,6 +252,16 @@ describe("the list the sidebar draws", () => {
     }
   })
 
+  test("the icons column shows the open chat, also when a chat of another folder opened it", () => {
+    const row = (id: string, directory: string, days: number, extra: Record<string, unknown> = {}) => ({ sessionId: id, title: `${id} chat`, directory, state: "idle", queued: 0, updatedAt: NOW - days * DAY, ...extra })
+    for (const mother of ["/work/family", "/p/family", "/p/other"]) {
+      const list = [row("mother", mother, 10), row("child", "/p/other", 2, { launchedBy: "mother", lastHumanAt: NOW - 2 * DAY })]
+      const stops = multiStops({ ...base, icons: true, sessions: list as never, current: "child", directory: "/p/other", projects: { isProject: (path: string) => path.startsWith("/p/"), eligible: () => true, count: 0 } })
+      // Opened from its own folder it is told on that chat's icon.
+      expect(stops).toContain(mother === "/p/other" ? "mother" : "child")
+    }
+  })
+
   test("opening an older chat never adds a row to a preview set above a page", () => {
     const many = Array.from({ length: 15 }, (_, n) => ({ sessionId: `m${n}`, title: `Mine ${n}.`, directory: "/p/m", state: "idle", queued: 0, updatedAt: NOW - (n + 1) * MINUTE, lastHumanAt: NOW - (n < 12 ? n + 1 : 2 * 24 * 60 + n) * MINUTE }))
     const shown = (current: string) => text({ sessions: [sessions[0]!, ...many] as never, previewCount: 12, current }).filter((row) => row.includes("Mine"))

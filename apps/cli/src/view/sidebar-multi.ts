@@ -427,7 +427,8 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     if (session.parentId || (session.sessionId !== input.current && hiddenEmpty(session, input))) return false
     if (botsShown && ofBot(session)) return true
     if (!sections.includes("projects")) return sections.includes("sessions") && session.directory === input.directory
-    return input.scope === "folder" ? session.directory === input.directory : !input.projects || projectListsSession({ session, opened: input.directory, now: input.now, isProject: input.projects.isProject, eligible: input.projects.eligible, hidden: input.projects.hidden, typed: () => typedUnder.has(session.sessionId) })
+    // The icons column draws the opened folder only, whatever the list's scope is.
+    return input.scope === "folder" || input.icons ? session.directory === input.directory : !input.projects || projectListsSession({ session, opened: input.directory, now: input.now, isProject: input.projects.isProject, eligible: input.projects.eligible, hidden: input.projects.hidden, typed: () => typedUnder.has(session.sessionId) })
   }
   /** Whether a family can hang from this session: it stands in the list, or under one that does. */
   const drawn = new Map<SessionId, boolean>()
