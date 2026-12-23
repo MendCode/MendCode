@@ -1,0 +1,74 @@
+import { describe, expect, test } from "bun:test"
+import { createIdFactory, type ItemId, type SessionEvent } from "@mendcode/protocol"
+import { peerMessage } from "../../../packages/daemon/src/peers"
+import { answeredChat } from "../src/view/peer-answer"
+import { FOLD_ANSWER } from "../src/view/tool-frame"
+import { createTranscript } from "../src/view/transcript"
+
+const ids = createIdFactory()
+const sessionId = ids("session")
+const notice = (title = "Finance") => peerMessage({ from: ids("session"), title, text: "What is missing?" })
+const ANSWER = "The report is ready.\n\nSecond paragraph with the details."
+
+/** One finished turn: who wrote in it, and what the agent said, in order. */
+function chat(parts: Array<{ user?: string; notice?: string; say?: string }>, end = "turn.completed") {
+  const turnId = ids("turn")
+  let seq = 0
+  const events: SessionEvent[] = []
+  const push = (event: Record<string, unknown>) => events.push({ sessionId, seq: ++seq, at: 0, ...event } as SessionEvent)
+  const said: ItemId[] = []
+  push({ type: "turn.started", turnId, queueId: ids("queue") })
+  for (const part of parts) {
+    const itemId = ids("item")
+    if (part.say !== undefined) said.push(itemId)
+    push({ type: "item.started", turnId, itemId, kind: part.say !== undefined ? "agent_message" : "user_message", ...(part.notice !== undefined ? { meta: { notice: true } } : {}) })
+    push({ type: "item.completed", itemId, status: "ok", text: part.say ?? part.notice ?? part.user })
+  }
+  push({ type: end, turnId, ...(end === "turn.failed" ? { error: { code: "engine", message: "boom", retryable: false } } : {}) })
+  const t = createTranscript()
+  for (const event of events) t.apply(event)
+  const text = () => t.viewport(80, 200, 0).map((line) => line.text).join("\n")
+  return { t, said, text }
+}
+
+describe("an answer that went to another chat", () => {
+  test("is one row naming the chat, and a click opens and closes it", () => {
+    const { t, said, text } = chat([{ notice: notice() }, { say: ANSWER }])
+    expect(text()).toContain("Replied to Finance · The report is ready.")
+    expect(t.blockLines(said[0]!, 80).filter((line) => line.text.trim())).toHaveLength(1)
+    t.toggleDetails(said[0]!, FOLD_ANSWER)
+    expect(text()).toContain("Second paragraph with the details.")
+    t.toggleDetails(said[0]!, FOLD_ANSWER)
+    expect(t.blockLines(said[0]!, 80).filter((line) => line.text.trim())).toHaveLength(1)
+  })
+
+  test("ctrl+o opens it like the rest", () => {
+    const { t, said } = chat([{ notice: notice() }, { say: ANSWER }])
+    t.blockLines(said[0]!, 80)
+    t.toggleTools()
+    expect(t.blockLines(said[0]!, 80).map((line) => line.text).join("\n")).toContain("Second paragraph")
+  })
+
+  test("what the agent said on the way stays in view; only what was sent is folded", () => {
+    const { text } = chat([{ notice: notice() }, { say: "Checking the totals first." }, { say: ANSWER }])
+    expect(text()).toContain("Checking the totals first.")
+    expect(text().split("\n").filter((line) => line.includes("Replied to"))).toHaveLength(1)
+  })
+
+  test("stays whole when the user wrote in that turn, when it still waits for something, or when the turn failed", () => {
+    expect(chat([{ notice: notice() }, { user: "and tell me too" }, { say: ANSWER }]).text()).not.toContain("Replied to")
+    expect(chat([{ user: "hi" }, { notice: notice() }, { say: ANSWER }]).text()).not.toContain("Replied to")
+    expect(chat([{ notice: notice() }, { say: `${ANSWER}\n\n[not finished]` }]).text()).not.toContain("Replied to")
+    expect(chat([{ notice: notice() }, { say: ANSWER }], "turn.failed").text()).not.toContain("Replied to")
+    expect(chat([{ notice: "[background task done] build" }, { say: ANSWER }]).text()).not.toContain("Replied to")
+  })
+
+  test("the row fits a narrow screen, and the title is read from the daemon's own notice", () => {
+    const { t, said } = chat([{ notice: notice("A title that is much longer than a phone") }, { say: ANSWER }])
+    expect(t.blockLines(said[0]!, 30).filter((line) => line.text.trim())).toHaveLength(1)
+    expect(answeredChat(notice('Say "hi"'))).toBe('Say "hi"')
+    expect(answeredChat(peerMessage({ from: ids("session"), title: "Ops", text: "x", machine: "studio" }))).toBe("Ops")
+    expect(answeredChat(peerMessage({ from: ids("session"), title: "Ops", text: "x", project: "/work/other" }))).toBe("Ops")
+    expect(answeredChat("[reply from session ses_1 \"Ops\"]\nhello")).toBeUndefined()
+  })
+})

@@ -208,4 +208,57 @@ describe("peers", () => {
     expect(answers.filter((answer) => answer.ok)).toHaveLength(MAX_WAITING_PER_SESSION)
     expect(answers.filter((answer) => !answer.ok).every((answer) => !answer.ok && answer.message.includes("already waiting"))).toBe(true)
   })
+
+  /** Two chats of one project, the first writing to the second; `unread` is the answer that waits in its queue. */
+  function pair() {
+    const state: { unread?: string | undefined; sent: string[] } = { sent: [] }
+    const peers = createPeers({
+      clock: { now: () => 0 } as never,
+      sessions: () => [],
+      info: (sessionId) => ({ title: sessionId, directory: "/work/app" }),
+      state: () => "idle",
+      authority: () => "ask",
+      unread: () => state.unread as never,
+      notify: async (_to, text) => { state.sent.push(text); return `que_${state.sent.length}` as never },
+    })
+    return { state, peers, tell: (text: string) => peers.port("ses_asker" as SessionId).tell("ses_worker", text) }
+  }
+
+  test("a message arrives whole up to its limit, and a longer one is refused with its size instead of cut", async () => {
+    const { state, peers, tell } = pair()
+    expect(await tell(`${"x".repeat(7_990)}END`)).toMatchObject({ ok: true })
+    expect(state.sent[0]).toContain("xEND")
+    const long = await tell("x".repeat(8_001))
+    expect(long).toMatchObject({ ok: false })
+    expect(!long.ok && long.message).toContain("8001 characters and at most 8000 fit. Nothing was sent")
+    expect(await peers.receive({ from: "ses_hub", title: "hub", permission: "full", machine: "hub", to: "ses_worker" as SessionId, text: "x".repeat(8_001) }, () => {})).toMatchObject({ ok: false })
+    expect(state.sent).toHaveLength(1)
+  })
+
+  test("asking again while the answer waits unread is refused once per answer, then goes through", async () => {
+    const { state, tell } = pair()
+    state.unread = "que_answer"
+    const again = await tell("which port?")
+    expect(!again.ok && again.message).toContain("the answer waits in your queue")
+    expect(state.sent).toHaveLength(0)
+    expect(await tell("something else")).toMatchObject({ ok: true })
+    state.unread = "que_answer2"
+    expect(await tell("which port?")).toMatchObject({ ok: false })
+    state.unread = undefined
+    expect(await tell("which port?")).toMatchObject({ ok: true })
+  })
+
+  test("a busy sender is told that the answer already waits in its own queue, and the worker is not asked twice", async () => {
+    const { client, create, of, port } = await boot()
+    const a = await create("/work/app", "asker")
+    const b = await create("/work/app", "worker")
+    await client.send({ type: "user.submit", sessionId: a, text: "/hang", attachments: [] })
+    await until(() => of(a).some((event) => event.type === "turn.started"))
+    expect(await port(a).tell(b, `${"x".repeat(6_000)} which port?`)).toMatchObject({ ok: true })
+    await until(() => notices(of(a)).length === 1)
+    expect(notices(of(b))[0]).toContain("which port?")
+    expect(await port(a).tell(b, "which port, again?")).toMatchObject({ ok: false, message: expect.stringContaining("waits in your queue") })
+    expect(notices(of(b))).toHaveLength(1)
+    expect(await port(a).tell(b, "now the host too")).toMatchObject({ ok: true })
+  })
 })

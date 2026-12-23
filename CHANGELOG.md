@@ -9,24 +9,11 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
-Long messages are sent instead of refused, and an attached file no longer takes room from what you write. Ideas can be thought through in a chat before anything is built.
+Ideas can be thought through in a chat before anything is built.
 
 ### New
 
 - Think an idea through in any chat before it is built. Say "I want to think through an idea" and a Blueprint opens at the right with what is decided, what is left and what was dropped. Nothing is built until you press Make a plan or Build. `/blueprints` lists the project's ([Blueprints](docs/blueprints.md)).
-
-### Changed
-
-- Text typed or pasted in the prompt can be up to 4 MB, up from 64 KB. What does not fit in the message goes as a text attachment that the model reads whole; the chat shows its beginning and a label.
-- An attached text file never counts toward the message's length, in the terminal and in the session API.
-- `run` and `session send` take prompts and text files of up to 4 MB each, up from 200 KB.
-- The session API takes text parts and files of up to 4 MB each, in requests of up to 16 MB.
-- Generated chat titles are short: 2 to 4 words that name the subject, without the folder or a verb such as "design" or "investigate".
-
-### Fixed
-
-- The session API names the field that is too long and its limit, instead of a general error.
-- A chat is no longer named with JSON, a sentence or the model's own notes.
 
 ## v0.0.23 - 2026-12-22
 
@@ -38,12 +25,25 @@ The session list, memory and long chats get most of this release. Chats can be t
 
 ## v0.0.23-beta.2 - 2026-12-22
 
-Taps and swipes work in phone terminals that report only presses and drags, and a terminal opened from Kitty no longer shows image codes as text.
+Long messages are sent instead of refused, chat titles are short, and messages between chats arrive whole. Taps and swipes work in phone terminals that report only presses and drags, and a terminal opened from Kitty no longer shows image codes as text.
+
+### Changed
+
+- Text typed or pasted in the prompt can be up to 4 MB, up from 64 KB. What does not fit in the message goes as a text attachment that the model reads whole; the chat shows its beginning and a label.
+- An attached text file never counts toward the message's length, in the terminal and in the session API.
+- `run` and `session send` take prompts and text files of up to 4 MB each, up from 200 KB.
+- The session API takes text parts and files of up to 4 MB each, in requests of up to 16 MB.
+- Generated chat titles are short: 2 to 4 words that name the subject, without the folder or a verb such as "design" or "investigate".
+- An answer to another chat is one row that says who it went to; a click or ctrl+o opens it. One that still waits for something is shown whole.
 
 ### Fixed
 
 - Taps, swipes and drags reach MendCode in terminals that do not report every pointer move, such as Termux on Android.
 - A terminal opened from Kitty is recognized as itself, so pictures are no longer printed as text over the screen.
+- The session API names the field that is too long and its limit, instead of a general error.
+- A chat is no longer named with JSON, a sentence or the model's own notes.
+- A message between chats arrives whole or is refused with its size, up to 8,000 characters. An answer that is too long says how much of it is missing.
+- An agent that asks again for something already answered is told that the answer waits in its queue.
 
 ## v0.0.23-beta.1 - 2026-12-22
 
