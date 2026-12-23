@@ -86,6 +86,29 @@ describe("screen-reader mode", () => {
     expect(writes.join("")).not.toContain("\x1b[?1003h")
   })
 
+  test("a phone terminal that does not know motion reports still gets taps, and every mode is off again on leaving", () => {
+    const writes: string[] = []
+    const out = { write: (data: string) => void writes.push(data), columns: 80, rows: 24, isTTY: true }
+    /** Tracking modes exclude each other and the last one a terminal knows wins; any of them reset turns tracking off (xterm, Termux). */
+    const reports = (known: number[]) => {
+      let tracking: number | undefined, sgr = false
+      for (const [, mode, action] of writes.join("").matchAll(/\x1b\[\?(\d+)([hl])/g)) {
+        const number = Number(mode)
+        if (number === 1006) sgr = action === "h"
+        else if (known.includes(number)) tracking = action === "h" ? number : undefined
+      }
+      return { tracking, sgr }
+    }
+    const termux = [1000, 1002], desktop = [1000, 1002, 1003], pressesOnly = [1000]
+    const screen = createScreen(out, {}, { inline: false })
+    screen.enter()
+    expect(reports(termux)).toEqual({ tracking: 1002, sgr: true })
+    expect(reports(pressesOnly)).toEqual({ tracking: 1000, sgr: true })
+    expect(reports(desktop)).toEqual({ tracking: 1003, sgr: true })
+    screen.leave()
+    for (const known of [termux, pressesOnly, desktop]) expect(reports(known)).toEqual({ tracking: undefined, sgr: false })
+  })
+
   test("a run in the mode shows plain text and no animation or clock, and never saves the look", async () => {
     const { dataDir } = layout()
     const h = await harness({ dataDir, accessible: true })

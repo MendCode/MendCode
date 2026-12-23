@@ -56,6 +56,10 @@ describe("image protocol detection", () => {
       [{ TERM_PROGRAM: "ghostty" }, "kitty"], [{ TERM_PROGRAM: "KITTY" }, "kitty"],
       [{ KITTY_WINDOW_ID: "12" }, "kitty"], [{ TERM: "custom-kitty-256color" }, "kitty"],
       [{ TERM: "xterm-ghostty" }, "kitty"], [{ TERM_PROGRAM: "Apple_Terminal" }, "off"],
+      // Another terminal opened from Kitty inherits its window id; Kitty opened from another terminal inherits that one's name.
+      [{ KITTY_WINDOW_ID: "1", TERM_PROGRAM: "Apple_Terminal", TERM: "xterm-256color" }, "off"],
+      [{ KITTY_WINDOW_ID: "1", TERM_PROGRAM: "iTerm.app", TERM: "xterm-256color" }, "iterm2"],
+      [{ KITTY_WINDOW_ID: "1", TERM_PROGRAM: "Apple_Terminal", TERM: "xterm-kitty" }, "kitty"],
       [{ TERM: "xterm-sixel" }, "off"], [{ TERM: "vt340" }, "off"],
       [{ TERM_PROGRAM: "iTerm.app", TMUX: "socket" }, "off"], [{ TERM_PROGRAM: "kitty", STY: "screen" }, "off"],
       [{ TERM_PROGRAM: "ghostty", SSH_TTY: "/dev/pts/0" }, "off"],
