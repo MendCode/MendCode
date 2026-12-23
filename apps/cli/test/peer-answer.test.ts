@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { createIdFactory, type ItemId, type SessionEvent } from "@mendcode/protocol"
 import { peerMessage } from "../../../packages/daemon/src/peers"
-import { answeredChat } from "../src/view/peer-answer"
+import type { Glyphs } from "../src/ui/theme"
+import { answeredChat, peerAnswerRow } from "../src/view/peer-answer"
 import { FOLD_ANSWER } from "../src/view/tool-frame"
 import { createTranscript } from "../src/view/transcript"
 
@@ -110,6 +111,19 @@ describe("an answer that went to another chat", () => {
     const { text } = chat([{ notice: notice() }, { say: "Checking the totals first." }, { say: ANSWER }])
     expect(text()).toContain("Checking the totals first.")
     expect(text().split("\n").filter((line) => line.includes("Replied to"))).toHaveLength(1)
+  })
+
+  test("what was said before the last message of the chat stays in view when nothing follows it: it was not sent", () => {
+    const { text } = chat([{ notice: notice() }, { say: ANSWER }, { notice: notice() }])
+    expect(text()).not.toContain("Replied to")
+    expect(chat([{ notice: notice() }, { say: "On it." }, { notice: notice() }, { say: ANSWER }]).text()).toContain("Replied to Finance · The report")
+  })
+
+  test("a long run of blank lines does not slow the row down", () => {
+    const started = performance.now()
+    const row = peerAnswerRow({ title: "Finance", text: `Done.${"\n".repeat(100_000)}All paid.`, open: false, width: 80, glyphs: { tool: "*" } as Glyphs })
+    expect(row.map((span) => span.text).join("")).toContain("Done. All paid.")
+    expect(performance.now() - started).toBeLessThan(2_000)
   })
 
   test("stays whole when the user wrote in that turn, when it still waits for something, or when the turn failed", () => {
