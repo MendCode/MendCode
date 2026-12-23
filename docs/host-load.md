@@ -29,14 +29,14 @@ What uses the most may also be a program no chat started; then only its name is 
 | Temperature, macOS | The system's thermal pressure: heavy | Trapping |
 | Disk of the data directory | | Under 5 GB free, or under 5% on a small disk |
 
-A limit must hold for two readings in a row, 10 seconds apart. It is left only well below where it was entered, so the line does
+A limit must hold for two readings in a row, 10 seconds apart; a severe one too, before the line above the prompt shows. It is left only well below where it was entered, so the line does
 not flicker. A machine that is only busy, with nothing at a limit, is left alone. Windows has no load average or pressure
 reading, so only the disk is watched there.
 
 ## Priority
 
-A heavy command is one that uses half a core or more. Only what a chat's shell started is touched: never the engines, MendCode
-itself, a terminal you opened or your other programs. Commands Codex, pi or an ACP agent run are not covered.
+A heavy command is one that uses half a core or more. Only the commands a chat ran are touched: never the engines, their
+hooks and MCP servers, MendCode itself, a terminal you opened or your other programs. Commands Codex, pi or an ACP agent run are not covered.
 
 The system lets only an administrator raise a priority again, so a command keeps the lower one until it ends. On a free machine
 that costs it nothing.

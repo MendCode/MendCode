@@ -1,6 +1,6 @@
 import { readFileSync, statfsSync } from "node:fs"
 import os from "node:os"
-import { readProcesses, SHELLS, type ProcessRow, type WatchedProcess } from "./quiet-commands"
+import { createCommandShells, readProcesses, SHELLS, type ProcessRow, type WatchedProcess } from "./quiet-commands"
 
 /**
  * Notices when this machine cannot keep up while chats work (docs/host-load.md). Nothing waits and nothing is stopped: the heavy
@@ -149,9 +149,15 @@ export function coresUsed(before: ReadonlyMap<number, number>, rows: readonly Pr
   return used
 }
 
-/** The processes of each chat's commands: below a command, or below a shell an engine started. Engines themselves are never in it. */
-export function commandProcesses(watched: readonly WatchedProcess[], rows: readonly ProcessRow[]): Map<number, string> {
-  const names = new Map(rows.map((row) => [row.pid, row.name]))
+/** The shells engines started: a chat's commands, but also hooks, MCP servers and the engine's own git. */
+export function engineShells(watched: readonly WatchedProcess[], rows: readonly ProcessRow[]): number[] {
+  const engines = new Set(watched.filter((entry) => entry.runs === "engine").map((entry) => entry.pid))
+  return rows.filter((row) => engines.has(row.parent) && SHELLS.has(row.name)).map((row) => row.pid)
+}
+
+/** The processes of each chat's commands: below a command, or below one of `shells`, those of an engine that run a command. Engines themselves are never in it. */
+export function commandProcesses(watched: readonly WatchedProcess[], rows: readonly ProcessRow[], shells: ReadonlySet<number>): Map<number, string> {
+  const live = new Set(rows.map((row) => row.pid))
   const children = new Map<number, number[]>()
   for (const row of rows) { const at = children.get(row.parent); if (at) at.push(row.pid); else children.set(row.parent, [row.pid]) }
   const engines = new Set(watched.filter((entry) => entry.runs === "engine").map((entry) => entry.pid))
@@ -162,9 +168,9 @@ export function commandProcesses(watched: readonly WatchedProcess[], rows: reado
     for (const child of children.get(pid) ?? []) walk(child, sessionId)
   }
   for (const entry of watched) {
-    if (!names.has(entry.pid)) continue
+    if (!live.has(entry.pid)) continue
     if (entry.runs === "command") walk(entry.pid, entry.sessionId)
-    else for (const child of children.get(entry.pid) ?? []) if (SHELLS.has(names.get(child)!)) walk(child, entry.sessionId)
+    else for (const child of children.get(entry.pid) ?? []) if (shells.has(child)) walk(child, entry.sessionId)
   }
   return owner
 }
@@ -189,18 +195,22 @@ export function createHostLoad(options: {
   publish(report: LoadReport): void
   now?(): number
   table?(): Promise<ProcessRow[]>
+  args?(pids: number[]): Promise<Map<number, string>>
   priority?: { get(pid: number): number; set(pid: number, nice: number): void }
   checkMs?: number
 }) {
   const now = options.now ?? Date.now
   const table = options.table ?? readProcesses
   const priority = options.priority ?? { get: os.getPriority, set: os.setPriority }
+  const commandShells = createCommandShells(options.args)
   const cores = Math.max(1, os.cpus().length)
   let timer: ReturnType<typeof setTimeout> | undefined
   let stopped = false
   let levels = CALM
   /** Samples in a row each kind has been above calm. */
   const held: Record<LoadKind, number> = { cpu: 0, memory: 0, heat: 0, disk: 0 }
+  /** Samples in a row each kind has been severe. */
+  const severe: Record<LoadKind, number> = { cpu: 0, memory: 0, heat: 0, disk: 0 }
   let last: { at: number; cpu: Map<number, number> } | undefined
   let shown = "none"
   const told = new Map<string, number>()
@@ -214,7 +224,9 @@ export function createHostLoad(options: {
     last = { at, cpu: new Map(rows.map((row) => [row.pid, row.cpuMs])) }
     if (!before || stopped) return undefined
     const used = coresUsed(before.cpu, rows, at - before.at)
-    const owner = commandProcesses(options.processes(), rows)
+    const watched = options.processes()
+    const owner = commandProcesses(watched, rows, await commandShells.of(engineShells(watched, rows), new Set(rows.map((row) => row.pid))))
+    if (stopped) return undefined
     const chats = new Map<string, LoadTop & { most: number }>()
     let other: LoadTop | undefined
     for (const row of rows) {
@@ -235,8 +247,9 @@ export function createHostLoad(options: {
 
   function publish(load: number | undefined, top: LoadTop | undefined) {
     // The agents hear of a busy machine; the user only of one in trouble: a level that is severe, or a processor slowed down by heat.
-    const kinds = strained().filter((kind) => kind === "heat" || levels[kind] === "severe")
-    const level = worst(kinds.map((kind) => levels[kind]))
+    const grave = (kind: LoadKind) => severe[kind] >= HOST_LOAD.sustained
+    const kinds = strained().filter((kind) => kind === "heat" || grave(kind))
+    const level = worst(kinds.map((kind) => grave(kind) ? "severe" : "elevated"))
     // The figures move at every sample; the terminals hear only of another state or another culprit.
     const key = kinds.length ? `${level}:${kinds.join()}:${top?.sessionId ?? top?.name ?? ""}` : "none"
     if (key === shown) return
@@ -247,7 +260,10 @@ export function createHostLoad(options: {
   async function check() {
     const sample = options.read()
     levels = nextLevels(levels, sample)
-    for (const kind of Object.keys(held) as LoadKind[]) held[kind] = levels[kind] === "none" ? 0 : held[kind] + 1
+    for (const kind of Object.keys(held) as LoadKind[]) {
+      held[kind] = levels[kind] === "none" ? 0 : held[kind] + 1
+      severe[kind] = levels[kind] === "severe" ? severe[kind] + 1 : 0
+    }
     const busy = levels.cpu !== "none" || levels.heat !== "none"
     if (!busy) last = undefined
     const top = busy ? await lookAtProcesses() : undefined
@@ -256,7 +272,8 @@ export function createHostLoad(options: {
 
   function calm() {
     levels = CALM
-    for (const kind of Object.keys(held) as LoadKind[]) held[kind] = 0
+    for (const kind of Object.keys(held) as LoadKind[]) held[kind] = severe[kind] = 0
+    commandShells.clear()
     last = undefined
     if (shown !== "none") { shown = "none"; options.publish({ level: "none", kinds: [], cores }) }
   }

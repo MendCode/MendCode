@@ -7,7 +7,7 @@ import { createClient } from "@mendcode/client"
 import { createFauxEngine } from "@mendcode/engine-faux"
 import type { GlobalEvent, SessionId } from "@mendcode/protocol"
 import { startDaemon } from "../src"
-import { CALM, commandProcesses, createHostLoad, createLoadReader, HOST_LOAD, nextLevels, type LoadReport, type LoadSample } from "../src/host-load"
+import { CALM, commandProcesses, createHostLoad, createLoadReader, engineShells, HOST_LOAD, nextLevels, type LoadReport, type LoadSample } from "../src/host-load"
 import type { ProcessRow, WatchedProcess } from "../src/quiet-commands"
 
 const calm: LoadSample = { loadPerCpu: 0.5, cpuIdle: 0.6, macMemory: 1, heat: 0 }
@@ -36,12 +36,14 @@ describe("levels", () => {
 })
 
 test("a chat owns what its commands started, never the engine, its helpers or another chat's engine", () => {
-  const rows = [row(10, 1, "claude"), row(11, 10, "zsh"), row(12, 11, "tsc"), row(13, 10, "node"), row(20, 1, "sh"), row(21, 20, "cargo"), row(22, 21, "claude"), row(30, 1, "Safari")]
+  const rows = [row(10, 1, "claude"), row(11, 10, "zsh"), row(12, 11, "tsc"), row(13, 10, "node"), row(14, 10, "sh"), row(15, 14, "node"), row(20, 1, "sh"), row(21, 20, "cargo"), row(22, 21, "claude"), row(30, 1, "Safari")]
   const watched: WatchedProcess[] = [{ pid: 10, sessionId: "a", runs: "engine" }, { pid: 20, sessionId: "b", runs: "command" }, { pid: 22, sessionId: "c", runs: "engine" }]
-  expect([...commandProcesses(watched, rows)]).toEqual([[11, "a"], [12, "a"], [20, "b"], [21, "b"]])
+  // The engine's other shell runs an MCP server.
+  expect(engineShells(watched, rows)).toEqual([11, 14])
+  expect([...commandProcesses(watched, rows, new Set([11]))]).toEqual([[11, "a"], [12, "a"], [20, "b"], [21, "b"]])
 })
 
-function setup(rowsAt: (tick: number) => ProcessRow[] = () => []) {
+function setup(rowsAt: (tick: number) => ProcessRow[] = () => [], processes: WatchedProcess[] = [{ pid: 20, sessionId: "b", runs: "command" }], args: Record<number, string> = {}) {
   let sample = calm
   let at = 0
   let tick = 0
@@ -50,7 +52,8 @@ function setup(rowsAt: (tick: number) => ProcessRow[] = () => []) {
   const nice = new Map<number, number>()
   const load = createHostLoad({
     read: () => sample, working: () => true, now: () => at,
-    processes: () => [{ pid: 20, sessionId: "b", runs: "command" }],
+    processes: () => processes,
+    args: async (pids) => new Map(pids.map((pid) => [pid, args[pid] ?? ""])),
     table: async () => { reads++; return rowsAt(tick) },
     publish: (report) => reports.push(report),
     priority: { get: (pid) => nice.get(pid) ?? 0, set: (pid, value) => { nice.set(pid, value) } },
@@ -77,6 +80,25 @@ describe("the watch", () => {
     expect(reports[0]).toMatchObject({ level: "severe", kinds: ["cpu"], top: { sessionId: "b", name: "tsc", cores: 3 } })
     await next(calm)
     expect(reports.slice(1)).toMatchObject([{ level: "none", kinds: [] }])
+  })
+
+  test("a shell the engine opens for itself keeps its priority and is no chat's command", async () => {
+    const { next, reports, nice } = setup((tick) => [row(5, 1, "claude", tick * 20_000), row(6, 5, "zsh"), row(7, 6, "tsc", tick * 10_000), row(8, 5, "sh"), row(9, 8, "mcp-server", tick * 30_000)],
+      [{ pid: 5, sessionId: "a", runs: "engine" }], { 6: "/bin/zsh -c source /u/.claude/shell-snapshots/snapshot-zsh-a.sh && eval 'tsc'", 8: "/bin/sh -c mcp-server" })
+    for (let index = 0; index < 3; index++) await next(severe)
+    expect([...nice]).toEqual([[7, HOST_LOAD.nice]])
+    expect(reports.at(-1)!.top).toEqual({ name: "mcp-server", cores: 3 })
+  })
+
+  test("the user hears of a severe level only once it held as well, whatever came before it", async () => {
+    const { next, reports } = setup()
+    for (const macMemory of [2, 2, 4, 2, 4]) await next({ ...calm, macMemory })
+    expect(reports).toEqual([])
+    await next({ ...calm, macMemory: 4 })
+    expect(reports).toMatchObject([{ level: "severe", kinds: ["memory"] }])
+    const heat = setup()
+    for (const value of [2, 3]) await heat.next({ ...calm, heat: value })
+    expect(heat.reports).toMatchObject([{ level: "elevated", kinds: ["heat"] }])
   })
 
   test("one bad reading is not enough for the agent; it is told once, again after a while, and each chat on its own", async () => {
@@ -114,7 +136,8 @@ test.skipIf(process.platform === "win32")("this machine is read, and a real busy
   read()
   await Bun.sleep(50)
   const sample = read()
-  expect(sample.loadPerCpu).toBeGreaterThan(0)
+  // An idle machine can have a load of 0.
+  expect(sample.loadPerCpu).toBeGreaterThanOrEqual(0)
   expect(sample.cpuIdle).toBeGreaterThanOrEqual(0)
   expect(sample.diskFree).toBeGreaterThan(0)
   if (process.platform === "darwin") expect([1, 2, 4]).toContain(sample.macMemory!)
