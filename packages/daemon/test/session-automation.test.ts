@@ -269,3 +269,18 @@ test("a ranked search and rows asked for by id stay in their place", async () =>
   }
   for (const wrong of [{ ranked: true }, { find: "invoice", ranked: true, active: true }, { find: "invoice", ranked: true, state: "busy" }]) expect((await ask(wrong)).ok).toBe(false)
 })
+
+test("a page far into a list reads the store from there, past the chats set aside, and a blank search is refused", async () => {
+  const h = await native()
+  const made = Array.from({ length: 620 }, (_, n) => { const id = ids("session"); h.store.createSession({ id, directory: h.project, title: `Chat ${n}` }); return id }).reverse()
+  expect((await h.client.send({ type: "session.place", items: [{ sessionId: made[3]!, place: "later", until: Date.now() + 3_600_000 }] } as never)).ok).toBe(true)
+  const listed = made.filter((id) => id !== made[3])
+  const offsets: number[] = []
+  const read = h.store.listSessions
+  h.store.listSessions = ((options: { offset?: number; limit?: number }) => { if (options?.limit === 500 && options.offset !== undefined) offsets.push(options.offset); return read.call(h.store, options as never) }) as typeof read
+  const reply = await h.client.send({ type: "session.list", place: "list", offset: 600, limit: 10 })
+  h.store.listSessions = read
+  expect((reply as unknown as { result: { sessions: SessionSummary[] } }).result.sessions.map((session) => session.sessionId)).toEqual(listed.slice(600, 610))
+  expect(offsets).toEqual([600])
+  expect((await h.client.send({ type: "session.list", find: "   ", ranked: true } as never)).ok).toBe(false)
+})

@@ -7657,7 +7657,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         places?.sweep()
         const away = places?.later() ?? []
         if (command.ranked) {
-          if (!command.find || command.ids || command.state !== undefined || command.active !== undefined) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: ranked goes with find, and not with ids, state or active" })
+          if (!command.find?.trim() || command.ids || command.state !== undefined || command.active !== undefined) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: ranked goes with find, and not with ids, state or active" })
           return reply(connection, command.id, { ok: true, result: { sessions: [], ranked: sessionAutomation.rank(command, away).slice(0, 5_000) } })
         }
         const listed = sessionAutomation.list(command, {
