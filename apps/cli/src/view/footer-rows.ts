@@ -49,7 +49,8 @@ function compactToFit(parts: Array<{ id: string; spans: Span[]; compact?: Span[]
 export function renderFooterRows({ input, rows, limit }: { input: FooterInput; rows: readonly (readonly string[])[]; limit: number }): Line[] {
   const separator = input.separator ?? " · "
   return rows.slice(0, Math.max(1, limit)).map((row, index) => {
-    const entries = index === 0 && input.showPermission !== false && input.permission !== "ask" && !row.includes("permission") ? [...row, "permission"] : row
+    const wanted = index === 0 && input.goal && !rows.some((entries) => entries.includes("goal")) ? [...row, "goal"] : row
+    const entries = index === 0 && input.showPermission !== false && input.permission !== "ask" && !wanted.includes("permission") ? [...wanted, "permission"] : wanted
     const parts = entries.map((entry) => ({ id: entry, spans: rowEntry(entry, input), compact: rowEntry(entry, { ...input, width: NARROW_WIDTH }) as Span[] | undefined })).filter((part) => part.spans.length > 0)
     compactToFit(parts, input.width, textWidth(separator))
     dropToFit(parts, input.width, textWidth(separator))

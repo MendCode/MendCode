@@ -31,6 +31,11 @@ export function agentsSpans(session: Live, ascii: boolean | undefined): Array<{ 
   return session.agents ? [{ text: ` ${marksFor(ascii).child}${session.agents}`, fg: "primary" }] : []
 }
 
+/** A chat with a goal has `◎` before its time: it goes on by itself, or (amber) it stopped and waits for you. */
+export function goalMark(session: Partial<Pick<SessionSummary, "goal">>, ascii: boolean | undefined): Array<{ text: string; fg: ColorName }> {
+  return session.goal ? [{ text: ascii ? "@ " : "◎ ", fg: session.goal === "working" ? "primary" : "warning" }] : []
+}
+
 /** The selected row's words for its sub-agents: `2 sub-agents working` (compacting is already said on the row itself). */
 export function liveDetail(session: Live): string[] {
   return session.agents ? [`${session.agents} sub-agent${session.agents === 1 ? "" : "s"} working`] : []

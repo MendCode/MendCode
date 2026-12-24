@@ -269,3 +269,19 @@ test("a ranked search and rows asked for by id stay in their place", async () =>
   }
   for (const wrong of [{ ranked: true }, { find: "invoice", ranked: true, active: true }, { find: "invoice", ranked: true, state: "busy" }]) expect((await ask(wrong)).ok).toBe(false)
 })
+
+test("a chat's row says whether its goal goes on or waits, in the list and as it changes", async () => {
+  const h = await native()
+  const id = await create(h, { title: "With a goal" })
+  const goalId = ids("goal")
+  const listed = async () => ((await h.client.send({ type: "session.list" })) as unknown as { result: { sessions: SessionSummary[] } }).result.sessions.find((session) => session.sessionId === id)!.goal
+  expect(await listed()).toBeUndefined()
+  h.store.goals.insert({ goalId, sessionId: id, objective: "ship it" })
+  expect(await listed()).toBe("working")
+  h.store.goals.update(goalId, { status: "blocked" })
+  expect(await listed()).toBe("waiting")
+  h.store.goals.update(goalId, { status: "active", stalled: "two empty turns" })
+  expect(await listed()).toBe("waiting")
+  h.store.goals.update(goalId, { status: "complete", stalled: null })
+  expect(await listed()).toBeUndefined()
+})

@@ -8,7 +8,7 @@ import { DEFAULT_FOOTER } from "@mendcode/protocol/wire"
 import { glyphs } from "../src/ui/theme"
 import { parseSlash } from "../src/view/commands"
 import { renderFooter, type FooterInput } from "../src/view/footer"
-import { goalActions, goalCardRows, goalElapsedMs, goalPromptAfter, goalResumeQuestion, goalSpans, goalSummaryHint, parseGoalCommand, parseTokenCount, shortElapsed, shortTokens } from "../src/view/goal"
+import { goalActions, goalCardRows, goalElapsedMs, goalLineRows, goalPromptAfter, goalResumeQuestion, goalSpans, goalSummaryHint, goalTitle, parseGoalCommand, parseTokenCount, shortElapsed, shortTokens } from "../src/view/goal"
 import { createTranscript } from "../src/view/transcript"
 import { DEFAULT_TUI_PROFILE, writeTuiProfile } from "../src/view/tui-profile"
 import { appHarness, cleanTemps, conversation, ids, NOW, plain, type HarnessOptions } from "./session-ui-harness"
@@ -300,9 +300,10 @@ describe("/goal in the app", () => {
     chat.emit({ type: "goal.changed", change: "created", goal: goalOf({ objective: "ship the release", tokenBudget: 50_000, note: "started" }, h.sessionId), by: "user" })
     await h.type("/goal\r")
     const rows = h.text().join("\n")
-    expect(rows).toMatch(/objective\s+ship the release/)
-    expect(rows).toMatch(/tokens\s+12k of 50k tokens/)
-    expect(rows).toContain(" pause   edit   cancel ")
+    // Its row over the prompt opens in place; the card is for a view that does not have that row.
+    expect(rows).toMatch(/Ship the release · 3m · 12k of 50k tokens/)
+    expect(rows).toContain("budget 50k tokens")
+    expect(rows).toContain("pause · edit · cancel")
     expect(h.sent.filter((command) => command.type.startsWith("goal."))).toEqual([])
     // Tab walks over the buttons and Enter runs the one it stands on.
     await h.type("\t")
@@ -311,7 +312,9 @@ describe("/goal in the app", () => {
   })
 
   test.each(["minimal", "balanced", "full"] as const)("the %s view shows the indicator once while the session has a goal, and not without one", (mode) => {
-    const h = appHarness({ mode })
+    const dataDir = mkdtempSync(path.join(tmpdir(), "mc-goal-footer-"))
+    writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, goalPlacement: "footer" })
+    const h = appHarness({ mode, dataDir })
     const chat = conversation(h.sessionId, (event) => h.app.onEvent(event))
     chat.exchange("hello", "hi")
     h.app.render()
@@ -382,5 +385,94 @@ describe("/goal in the app", () => {
     await h.type("/goal budget soon\r")
     expect(h.text().join("\n")).toContain("budget needs a token count")
     expect(h.sent.filter((command) => command.type.startsWith("goal."))).toEqual([])
+  })
+})
+
+describe("the goal's row over the prompt", () => {
+  const line = (patch: Partial<Goal>, extra: Partial<Parameters<typeof goalLineRows>[0]> = {}) => goalLineRows({ goal: goalOf(patch), now: NOW, width: 90, inset: 2, glyphs: g, ...extra })
+
+  test("its name is the first clause of the objective", () => {
+    expect(goalTitle(goalOf({ objective: "\n  get the first byte out of the board, and look in the docs if stuck.\nThen stop." }))).toBe("Get the first byte out of the board")
+    expect(goalTitle(goalOf({ objective: "Ship v1.2 today" }))).toBe("Ship v1.2 today")
+    expect(goalTitle(goalOf({ objective: "Fix it. Then the docs, please" }))).toBe("Fix it. Then the docs")
+    expect(goalTitle(goalOf({ objective: "Read the goal objective file at /x before continuing.", objectiveFile: "/x" }))).toBe("Goal kept in a file")
+  })
+
+  test("every state reads as one row: how it goes, or why it stopped, and what can be done", () => {
+    const say = (patch: Partial<Goal>) => text(line(patch).rows[0]!)
+    expect(say({})).toMatch(/^  ◎ Make the tests pass · 3m · 12k tokens +pause · edit · cancel$/)
+    expect(say({ status: "paused" })).toMatch(/^  ⏸ Make the tests pass · paused · 3m +resume · edit · cancel$/)
+    expect(say({ status: "blocked", note: "the network key is missing" })).toMatch(/^  ! Make the tests pass · the network key is missing +resume · edit · cancel$/)
+    expect(say({ stalled: "the last turn failed" })).toContain("! Make the tests pass · the last turn failed")
+    expect(say({ status: "budget_limited" })).toMatch(/budget reached +edit · cancel$/)
+    expect(say({ status: "complete" })).toBe("  ✓ Make the tests pass · done in 3m · 12k tokens")
+  })
+
+  test("it stays in the width, keeps the name and drops the actions first; the clicks are where the words are", () => {
+    for (const width of [20, 34, 50, 70, 120]) {
+      const { rows, hits } = line({ objective: "a very long objective that goes on and on without any comma to cut it at", note: "x" }, { width, open: true })
+      for (const row of rows) expect(text(row).length).toBeLessThanOrEqual(width)
+      expect(text(rows[0]!)).toContain("A very long")
+      for (const hit of hits) if (hit.action !== "toggle") expect(text(rows[0]!).slice(hit.from, hit.to)).toBe(hit.action)
+      expect(hits.length).toBe(width >= 70 ? 4 : 1)
+    }
+  })
+
+  test("open, the whole objective and its limit are under it, cut to the room there is", () => {
+    const { rows } = line({ objective: "one\ntwo\nthree\nfour\nfive", tokenBudget: 50_000 }, { open: true, room: 4 })
+    const shown = rows.slice(1).map((row) => text(row).trim())
+    expect(shown.slice(0, 3)).toEqual(["one", "two", "… 3 more lines"])
+    expect(shown[3]).toMatch(/^budget 50k tokens · started .* · esc closes$/)
+  })
+
+  function app(goalPlacement?: "above" | "footer" | "off") {
+    const dataDir = mkdtempSync(path.join(tmpdir(), "mc-goal-line-"))
+    if (goalPlacement) writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, goalPlacement })
+    const h = appHarness({ dataDir, reply: (command) => (command.type === "goal.update" ? asReply({ ok: true, result: { goal: goalOf() } }) : undefined) })
+    const chat = conversation(h.sessionId, (event) => h.app.onEvent(event))
+    chat.exchange("hello", "hi")
+    const change = (patch: Partial<Goal>, kind: GoalChange = "status") => { chat.emit({ type: "goal.changed", change: kind, goal: goalOf(patch, h.sessionId), by: "user" }); h.app.render() }
+    const at = () => h.text().findIndex((row) => row.includes("◎ Make the tests pass"))
+    return { h, chat, change, at }
+  }
+
+  test("it is right over the prompt by default, once, and the footer does not repeat it", () => {
+    const { h, change, at } = app()
+    change({})
+    expect(at()).toBeGreaterThan(0)
+    expect(h.text()[at() + 1]).toMatch(/─{10}/)
+    expect(h.text().join("\n")).not.toContain("◎ goal")
+  })
+
+  test("the setting moves it to the footer or takes it away", () => {
+    for (const place of ["footer", "off"] as const) {
+      const { h, change, at } = app(place)
+      change({})
+      expect(at()).toBe(-1)
+      expect(h.text().join("\n").includes("◎ goal")).toBe(place === "footer")
+    }
+  })
+
+  test("/goal opens it in place and esc closes it; a click does the same, and one on an action runs it", async () => {
+    const { h, change, at } = app()
+    change({ objective: "make the tests pass, all of them" })
+    const click = async (row: number, col: number) => { await h.type(`\x1b[<0;${col + 1};${row + 1}M`); await h.type(`\x1b[<0;${col + 1};${row + 1}m`) }
+    await h.type("/goal\r")
+    expect(h.text()[at() + 1]).toContain("make the tests pass, all of them")
+    await h.type("\x1b")
+    expect(h.text().join("\n")).not.toContain("esc closes")
+    await click(at(), h.text()[at()]!.indexOf("Make"))
+    expect(h.text().join("\n")).toContain("no token limit")
+    await click(at(), h.text()[at()]!.indexOf("pause"))
+    expect(h.sentOf("goal.update")).toEqual([{ type: "goal.update", sessionId: h.sessionId, status: "paused" }])
+  })
+
+  test("a finished goal stays until the person writes again", () => {
+    const { h, chat, change } = app()
+    change({ status: "complete", updatedAt: 0 })
+    expect(h.text().join("\n")).not.toContain("✓ Make the tests pass")
+    change({ status: "complete", updatedAt: Number.MAX_SAFE_INTEGER })
+    expect(h.text().join("\n")).toContain("✓ Make the tests pass")
+    void chat
   })
 })

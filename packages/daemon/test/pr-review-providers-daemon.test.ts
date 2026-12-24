@@ -203,6 +203,16 @@ describe("publishThroughProvider", () => {
     expect(gitea.resolved).toEqual([])
   })
 
+  test("a fixed finding with no thread to resolve is closed for the next round; one whose threads could not be read is not", async () => {
+    const previous = { ...emptyState(), lastHead: "c".repeat(40), published: { [finding.id]: { finding } } }
+    const after = async (kind: "gitlab" | "gitea", patch: Partial<ReviewProvider> = {}) =>
+      (await publishThroughProvider({ provider: { ...fake(kind).provider, ...patch }, repo: "acme/app", number: 3, result: result([]), previous, resolve: [finding.id] })).state.published[finding.id]!.resolved
+    expect(await after("gitea")).toBe(true)
+    expect(await after("gitlab", { threads: async () => [] })).toBe(true)
+    expect(await after("gitlab", { threads: async () => undefined })).toBeUndefined()
+    expect(await after("gitlab", { resolve: async () => false })).toBeUndefined()
+  })
+
   test("the daemon's matrix: GitHub runs everything; GitLab and Gitea gate off check follow-ups and the hosted runner with a reason", () => {
     expect(Object.values(DAEMON_FEATURES.github).every(Boolean)).toBe(true)
     expect(gatedOff("github")).toEqual([])

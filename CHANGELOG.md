@@ -7,6 +7,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 `### Known limitations` (only the groups that apply). Cutting a stable or beta release renames `## Unreleased` to its tag
 (`## v0.0.2 - 2026-11-03`) and starts a new empty one; nightlies take the items they add to `## Unreleased`.
 
+- The pull request reviewer closes a fixed finding that never got a thread on GitHub, and checks again the ones in files the pull request no longer changes. Before, they kept the review red for good.
+- A session's goal has a row of its own over the prompt: its name, time and tokens, or why it stopped, with pause, edit and cancel. A click or `/goal` opens the whole objective there, and chats with a goal have `◎` in the session list. `goalPlacement` moves it to the footer or hides it.
 ## Unreleased
 
 ### New
