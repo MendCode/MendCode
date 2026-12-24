@@ -444,10 +444,19 @@ describe("the goal's row over the prompt", () => {
   })
 
   test("with little height some of the objective is still read, and nothing goes past the room", () => {
-    for (const width of [34, 50, 90]) for (const room of [2, 3, 4, 8]) {
+    for (const width of [16, 20, 34, 50, 90]) for (const room of [2, 3, 4, 8]) {
       const { rows } = line({ status: "blocked", note: "the build server refuses the key and nobody answers about it yet, so it waits here", objective: "one\ntwo\nthree\nfour" }, { width, open: true, room })
       expect(rows.length - 1).toBeLessThanOrEqual(room)
       expect(rows.slice(1).some((row) => /^one( …)?$/.test(text(row).trim()))).toBe(true)
+    }
+  })
+
+  test("where the actions need more rows than there are, the picked one is always on screen and the clicks follow it", () => {
+    for (const width of [14, 16, 20, 34]) for (const room of [2, 3]) for (const [pick, name] of ["pause", "edit", "cancel"].entries()) {
+      const { rows, hits } = line({}, { width, open: true, room, pick })
+      expect(rows.length - 1).toBeLessThanOrEqual(room)
+      expect(hits.map((hit) => hit.action)).toContain(name)
+      for (const hit of hits) if (hit.action !== "toggle") expect(text(rows[hit.row]!).slice(hit.from, hit.to)).toBe(hit.action)
     }
   })
 

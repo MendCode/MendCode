@@ -212,6 +212,14 @@ export function goalLineRows(input: { goal: Goal; now: number; width: number; in
       put(chosen.at(-1)!, index, start + at, chosen.length)
       at += action.length
     }
+    // More rows of actions than the room leaves beside one of the objective: the ones around the picked action show, and Tab moves them.
+    const shown = Math.max(1, (input.room ?? 8) - 1)
+    if (chosen.length > shown) {
+      const picked = hits.find((hit) => hit.action === actions[input.pick ?? 0])?.row ?? 1
+      const from = Math.min(picked - 1, chosen.length - shown)
+      chosen.splice(0, chosen.length, ...chosen.slice(from, from + shown))
+      hits.splice(0, hits.length, ...hits.flatMap((hit) => hit.row === 0 ? [hit] : hit.row > from && hit.row <= from + shown ? [{ ...hit, row: hit.row - from }] : []))
+    }
   }
   // With little height the objective keeps a row before the limit does, and the limit before the reason, which the first row already says.
   const left = Math.max(1, (input.room ?? 8) - chosen.length)
