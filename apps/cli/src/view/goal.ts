@@ -220,7 +220,7 @@ export function goalLineRows(input: { goal: Goal; now: number; width: number; in
   const most = left - foot.length - reason.length
   const text = goal.objective.trim().split("\n").filter((line) => line.trim()).flatMap((line) => wrapSpans([{ text: line.trim(), fg: "text" }], inner))
   const objective: Line[] = text.length <= most ? text
-    : most === 1 ? [[{ text: `${truncateEnd(text[0]!.map((span) => span.text).join(""), Math.max(1, inner - 2))} …`, fg: "text" }]]
+    : most === 1 ? [[{ text: truncateEnd(`${text[0]!.map((span) => span.text).join("")} …`, inner), fg: "text" }]]
     : [...text.slice(0, most - 1), [{ text: `… ${text.length - most + 1} more lines`, fg: "muted" }]]
   return { rows: [row, ...[...chosen, ...objective, ...reason, ...foot].map(pad)], hits }
 }
