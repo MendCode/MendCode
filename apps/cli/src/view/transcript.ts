@@ -41,7 +41,7 @@ import { generatedImagePath, imageActionRow, shownImagePath } from "./image-acti
 import { carryMeta, copyOf, foldOf, gutterOf, markFold, pictureOf, softWrapOf, type CopyRegion } from "./line-meta"
 import { createUsageNotes, type CompactNoticeConfig, type UsageNote } from "./usage-notes"
 import { modelLabel } from "./model-label"
-import { childDoneRows, parseChildNotice } from "./child-done"
+import { type ChildDone, childDoneRows, parseChildNotice } from "./child-done"
 import { compactionFacts, compactionStyle, legacyCompaction, type Compaction } from "./compaction-panel"
 
 /** Tools whose whole result is one line worth reading collapsed (a web search's queries), instead of a line count. */
@@ -180,8 +180,8 @@ const CHILD_ACTIVE: ReadonlySet<ChildTaskView["state"]> = new Set(["queued", "ru
 const isTurnEnd = (event: SessionEvent): event is TurnEndEvent => TURN_ENDS.has(event.type)
 const bySeq = (a: SessionEvent, b: SessionEvent) => a.seq - b.seq
 /** Blocks named after the event that made them (`note:<seq>:<i>`, `goal:<seq>`, …): the seq the walk in `joinOlder` reads. */
-const SEQ_NAMED = /^(?:note|goal|limit|checkpoint):(\d+)/
-type ThreadState = { transcript: { apply(event: SessionEvent): void; prepend(events: readonly SessionEvent[], missed?: readonly SessionEvent[]): void; setMode(next: PresentationMode): void; setAppearance(next: Partial<TuiProfile> & { reasoning: string; toolOutput: string }): void }; tools: number; last: string | undefined; model: string | undefined; open: Map<ItemId, RunningItem>; steps: number; stepAt: number | undefined; /** The text of its last answer: the result its call's card shows once it ends. */ answer?: string; ended: { status: "ok" | "error" | "interrupted" | "cancelled"; at: number; tools: number; tokens: number; durationMs: number; byUser: boolean; reason?: string } | undefined }
+const SEQ_NAMED = /^(?:note|goal|limit|checkpoint|agent-end):(\d+)/
+type ThreadState = { transcript: { apply(event: SessionEvent): void; prepend(events: readonly SessionEvent[], missed?: readonly SessionEvent[]): void; setMode(next: PresentationMode): void; setAppearance(next: Partial<TuiProfile> & { reasoning: string; toolOutput: string }): void }; tools: number; last: string | undefined; model: string | undefined; open: Map<ItemId, RunningItem>; steps: number; stepAt: number | undefined; /** The text of its last answer: the result its call's card shows once it ends. */ answer?: string | undefined; /** Each time it ended, by the seq of that event: a message sent to it afterwards starts it again. */ ends: Map<number, Pick<ChildDone, "state" | "result" | "model" | "ms">>; ended: { status: "ok" | "error" | "interrupted" | "cancelled"; at: number; tools: number; tokens: number; durationMs: number; byUser: boolean; reason?: string } | undefined }
 
 export type ImageRow = { sha256: string; index: number; row: number; rows: number; cols: number; col: number }
 
@@ -1022,6 +1022,8 @@ export function createTranscript(options: { /** Where the slash command a sent m
     // The daemon's notice that background children ended is for the model; the chat draws one finished row per child instead.
     const ended = childNoticeOf(block)
     if (ended) return childDoneRows({ entries: ended, width, glyphs: g, mode, modelLabel: shownModel, lookup: childRun })
+    const agent = agentEndOf(block)
+    if (agent) return childDoneRows({ entries: [agent], width, glyphs: g, mode, modelLabel: shownModel })
     const asker = block.status === "running" ? undefined : peerAnswers.get(block.itemId)
     if (asker !== undefined) {
       // `detailsOpen` is never true in the full view, where ctrl+o must open the row too.
@@ -1114,7 +1116,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
     const live = block.kind === "status" && timestamps === "bottom" && block.itemId === lastEndId() ? (({ shells, agents }) => `:r${shells},${agents}`)(stillRunning()) : block.kind === "compaction" ? sizeKey(block.turnId) : ""
     const key =`${doneSymbol}:${reasoningVisibility}:${toolOutput}:${width}:${mode}:${open ? "x" : "c"}${tool}:${mermaidGeneration()}:${hidden ? "h" : "-"}${peerAnswers.has(block.itemId) ? "p" : ""}:${block.kind === "reasoning" ? reasoningRows : ""}${live}${hooks ? `:${hooks.generation()}` : ""}${images && block.attachments?.length ? `:i${images.generation()}${generatedPicture(block) ? `:r${roomKey()}` : ""}` : ""}`
     const thread = block.meta?.subagent === true ? threads.get(block.itemId) : undefined
-    const followedKey = followKey(block) + childKey(block) + commandKey(block) + (quickReplyOf(block) ? ":q" : "") + (block.goal && block.itemId === goalCard ? `:g${goalAt}` : "")
+    const followedKey = followKey(block) + childKey(block) + agentEndKey(block) + commandKey(block) + (quickReplyOf(block) ? ":q" : "") + (block.goal && block.itemId === goalCard ? `:g${goalAt}` : "")
     return { hidden, key: thread ? `${key}:a${thread.tools}${thread.ended ? "e" : ""}${thread.last ?? ""}${followedKey}` : `${key}${followedKey}` }
   }
 
@@ -1212,6 +1214,42 @@ export function createTranscript(options: { /** Where the slash command a sent m
     const entries = parseChildNotice(block.text)
     childNotices.set(block.itemId, { text: block.text, entries })
     return entries
+  }
+
+  /**
+   * An engine's background sub-agent ended (Claude Code's): its card, where it was launched, may be far above by then, so the chat gets
+   * the finished row of MendCode's own children here too. One the session waited for ends on its card, and gets none. The daemon names
+   * the agent on the event (`agentTitle`), as its call may be on a page not loaded.
+   */
+  function addAgentEnd(event: SessionEvent) {
+    if (event.type !== "item.completed" || event.meta?.agentEnd !== true) return
+    const parent = threadOf.get(event.itemId)
+    const id = `agent-end:${event.seq}` as ItemId
+    if (!parent || byItem.has(id)) return
+    const call = byItem.get(parent)
+    const named = call ? (call.meta?.background === true ? call.title : undefined) : typeof event.meta.agentTitle === "string" ? event.meta.agentTitle : undefined
+    if (named === undefined) return
+    const previous = blocks[blocks.length - 1]
+    if (previous) cache.delete(previous.itemId)
+    // Of the turn it falls in, not the one that launched the agent: undoing that turn hides it, as the daemon's pages do.
+    add({ itemId: id, turnId: activeTurn ?? all.at(-1)?.turnId ?? (id as unknown as TurnId), kind: "status", text: "", status: "ok", at: event.at, meta: { agentParent: parent, agentTitle: named } })
+    invalidateCounts()
+  }
+
+  /** What the finished row of `addAgentEnd` says; undefined for any other block. */
+  function agentEndOf(block: Block): ChildDone | undefined {
+    if (block.kind !== "status" || typeof block.meta?.agentParent !== "string" || block.seq === undefined) return undefined
+    const parent = block.meta.agentParent as ItemId
+    const ends = threads.get(parent)?.ends
+    const end = ends?.get(block.seq)
+    if (!ends || !end) return undefined
+    return { taskId: parent, generation: [...ends.keys()].indexOf(block.seq) + 1, title: String(block.meta.agentTitle).replace(/^agent\s+/, ""), ...end }
+  }
+
+  /** An older page may bring earlier ends of the same agent, or the model and answer of this one. */
+  function agentEndKey(block: Block): string {
+    const end = agentEndOf(block)
+    return end ? `:e${end.generation}${end.model ?? ""}${end.result.length}` : ""
   }
 
   /** What the open chat knows of a child's latest generation: the finished row of an older notice, which does not say what it ran on. */
@@ -1348,6 +1386,8 @@ export function createTranscript(options: { /** Where the slash command a sent m
       }
       if (block.kind === "agent_message" && !answer && block.text.trim() && block.meta?.subagent !== true && block.meta?.agentEnd !== true) answer = block
       if (block.kind !== "user_message") continue
+      // Nothing was said after the last message: what came before it was not sent as its answer.
+      if (!answer) return
       const from = block.notice ? answeredChat(block.text) : undefined
       // Written by the user, or by two chats: each got the answer, and one row names only one of them.
       if (from === undefined || title !== undefined && from.id !== chat) return
@@ -1440,7 +1480,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
       // A thread opened after the view changed starts the way the conversation reads now.
       const transcript = createTranscript({ ...options, mode })
       if (appearanceChanged) transcript.setAppearance({ ...appearance, reasoning: reasoningVisibility, toolOutput })
-      threads.set(parent, (thread = { transcript, tools: 0, last: undefined, model: undefined, open: new Map(), steps: 0, stepAt: undefined, ended: undefined }))
+      threads.set(parent, (thread = { transcript, tools: 0, last: undefined, model: undefined, open: new Map(), steps: 0, stepAt: undefined, ends: new Map(), ended: undefined }))
     }
     return thread
   }
@@ -1502,6 +1542,14 @@ export function createTranscript(options: { /** Where the slash command a sent m
     if (event.type === "item.completed" && event.meta?.agentEnd === true) {
       const count = (value: unknown) => (typeof value === "number" ? value : 0)
       if (event.text?.trim()) thread.answer = event.text.slice(0, AGENT_ANSWER_CHARS)
+      const reason = typeof event.meta.endReason === "string" ? event.meta.endReason : ""
+      const ms = count(event.meta.durationMs)
+      thread.ends.set(event.seq, {
+        state: event.status === "ok" ? "completed" : event.status === "error" ? "failed" : event.status === "cancelled" ? "cancelled" : "interrupted",
+        // A stopped one gave no answer: what it said last is not its result.
+        result: event.status === "ok" || event.status === "error" ? thread.answer ?? "" : reason,
+        ...(thread.model ? { model: thread.model } : {}), ...(ms ? { ms } : {}),
+      })
       thread.ended = { status: event.status === "ok" ? "ok" : event.status === "error" ? "error" : event.status === "cancelled" ? "cancelled" : "interrupted", at: event.at, tools: count(event.meta.toolCalls) || thread.tools, tokens: count(event.meta.tokens), durationMs: count(event.meta.durationMs), byUser: event.meta.stoppedBy === "user", ...(typeof event.meta.endReason === "string" && event.meta.endReason ? { reason: event.meta.endReason } : {}) }
     }
   }
@@ -1589,7 +1637,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
     // The blocks this event makes carry its seq, whether it is applied live or re-applied when an older page joins.
     applying = event.seq
     // A sub-agent's item is part of the loaded history too: a rebuild for an older page gives the thread its beginning.
-    if (routeAgent(event)) return
+    if (routeAgent(event)) return addAgentEnd(event)
     if (["turn.started", "turn.completed", "turn.cancelled", "turn.interrupted", "turn.failed"].includes(event.type)) usageNotes.apply(event)
     switch (event.type) {
       case "compaction.updated":
@@ -1896,6 +1944,8 @@ export function createTranscript(options: { /** Where the slash command a sent m
           // Without sub-agents on the page, a thread's item is never the page's own: no need to ask whose it is.
           const parent = parents.size ? threadOf.get(event.itemId) ?? subParents.get(event.itemId) : undefined
           if (parent) {
+            // A sub-agent's end cut by the page: its finished row is laid by a replay.
+            if (event.type === "item.completed" && event.meta?.agentEnd === true && subParents.has(event.itemId)) return false
             if (parents.has(parent)) keepFor(threadEvents, parent, event)
             if (subParents.has(event.itemId)) keepFor(handBack, parent, event)
           } else if (items.has(event.itemId)) reapply.push(event)
@@ -2189,6 +2239,8 @@ export function createTranscript(options: { /** Where the slash command a sent m
       thread.open.clear()
       thread.steps = 0
       thread.stepAt = undefined
+      thread.answer = undefined
+      thread.ends.clear()
       thread.ended = undefined
       for (const event of [...own, ...(threadEvents.get(parent) ?? [])].sort(bySeq)) countThread(thread, event)
       cache.delete(parent)
@@ -2253,6 +2305,8 @@ export function createTranscript(options: { /** Where the slash command a sent m
       thread.open.clear()
       thread.steps = 0
       thread.stepAt = undefined
+      thread.answer = undefined
+      thread.ends.clear()
       thread.ended = undefined
     }
     replayed = new Map()

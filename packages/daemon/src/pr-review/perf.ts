@@ -170,7 +170,6 @@ async function measureNow({ directory, from, head, options, battery }: { directo
     const result = await runner({ directory, base: from, head, cacheDir, tmpDir, timeoutMs, rounds: options.rounds, signal })
     if (signal.aborted) return ON_BATTERY
     touchBuilds({ cacheDir, commits: [from, head], now: now() })
-    pruneCache({ cacheDir, now: now() })
     const first = perfOutcome({ result, from, head, timeoutMs })
     if (first.status !== "measured" || !first.rose) return first
     // A rise blocks only when a second measurement of the same pair (the builds are cached, so only the sessions run) rises too, in the time left.
@@ -183,6 +182,7 @@ async function measureNow({ directory, from, head, options, battery }: { directo
     return { ...first, confirmed: false }
   } finally {
     clearInterval(watch)
+    pruneCache({ cacheDir, now: now() })
     rmSync(tmpDir, { recursive: true, force: true })
   }
 }
@@ -222,11 +222,15 @@ const runBun = ({ argv, directory, env, timeoutMs, signal }: { argv: string[]; d
   const stop = () => { try { if (child.pid) process.kill(-child.pid, "SIGKILL") } catch { /* already gone */ } }
   const timer = setTimeout(() => { timedOut = true; stop() }, timeoutMs)
   signal?.addEventListener("abort", stop, { once: true })
-  const ended = () => { clearTimeout(timer); signal?.removeEventListener("abort", stop) }
+  let leftover: ReturnType<typeof setTimeout> | undefined
+  const ended = () => { clearTimeout(timer); clearTimeout(leftover); signal?.removeEventListener("abort", stop) }
+  const finish = (code: number | null) => { ended(); stop(); child.stdout.destroy(); child.stderr.destroy(); resolve({ code, out, err, timedOut }) }
   child.stdout.on("data", (chunk: Buffer) => { if (out.length < OUTPUT_LIMIT) out += chunk.toString() })
   child.stderr.on("data", (chunk: Buffer) => { err = (err + chunk.toString()).slice(-8 * 1024) })
   child.on("error", (error) => { ended(); resolve({ code: null, out, err: error.message, timedOut }) })
-  child.on("close", (code) => { ended(); stop(); resolve({ code, out, err, timedOut }) })
+  child.on("close", finish)
+  // `close` waits for everyone who holds the output: a process that left the group could hold it for ever, and every later measurement with it.
+  child.on("exit", (code) => { leftover = setTimeout(() => finish(code), 2_000) })
 })
 
 // ── What the review does with the outcome ───────────────────────────────────────────────────────────────────────────────

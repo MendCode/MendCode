@@ -295,6 +295,10 @@ describe("peers", () => {
     port.answerRead!("ses_worker", "Done.")
     expect(await tell("one")).toMatchObject({ ok: false })
     expect(carriesAnswer(state.notice, own)).toBe(true)
+    // An answer that is only the line that leaves it open arrives as the words for no text.
+    const bare = peerReply({ to: "ses_worker" as SessionId, title: "w", answer: "[not finished]", ended: "completed", open: true })
+    expect(carriesAnswer(bare, "[not finished]")).toBe(true)
+    expect(carriesAnswer(bare, "Done.")).toBe(false)
     // A secret of the other chat reads the same in both.
     const secret = peerReply({ to: "ses_worker" as SessionId, title: "w", answer: "The key is [redacted:peer-secret].", ended: "completed" })
     expect(carriesAnswer(secret, "The key is ‹secret:3›.")).toBe(true)

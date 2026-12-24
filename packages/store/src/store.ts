@@ -374,6 +374,8 @@ const ACTIVITY_EVENT_TYPES: ReadonlySet<string> = new Set(["session.created", "q
 
 const TERMINAL_TURN_EVENTS =new Set(["turn.completed", "turn.cancelled", "turn.interrupted", "turn.failed"])
 
+/** The words of a `find` that are looked for; the rest of a long pasted text is ignored. */
+const FIND_WORDS = 8
 type SessionRow = { id: SessionId; title: string; directory: string; created_at: number; updated_at: number; last_seq: number; parent_id: string | null; archived_at: number | null; origin: SessionOrigin | null; last_human_at: number | null; launched_by: string | null }
 
 /**
@@ -815,7 +817,10 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     if (event.type === "queue.added") {
       q.queueInsert.run(event.sessionId, event.queueId, event.text, JSON.stringify(event.attachments), event.compact ? "compact" : event.notice ? "notice" : event.shell ? "shell" : "message", event.authorityText ?? null)
       // A queued /compact or system notice is not a prompt: it neither counts as usage nor titles the session.
-      if (!event.compact && !event.notice && ingest) q.autoTitle.run(titleFrom(event.text), event.sessionId)
+      if (!event.compact && !event.notice && ingest) {
+        q.autoTitle.run(titleFrom(event.text), event.sessionId)
+        if (event.origin === "tui" && !event.program) q.markHuman.run(event.at, event.sessionId)
+      }
       else if (!event.compact && !event.notice) {
         q.bumpPrompt.run(dayOf(event.at), wordCount(event.text))
         q.autoTitle.run(titleFrom(event.text), event.sessionId)
@@ -1855,7 +1860,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     archivedCount(directory?: string): number {
       return db.query<{ n: number }, [string | null]>("SELECT COUNT(*) AS n FROM sessions WHERE archived_at IS NOT NULL AND parent_id IS NULL AND directory = COALESCE(?, directory)").get(directory ?? null)?.n ?? 0
     },
-    listSessions(options: { /** Only these (at most 500). */ ids?: readonly SessionId[] | undefined; limit?: number | undefined; offset?: number | undefined; directory?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; agent?: string | undefined; model?: string | undefined; archived?: boolean | undefined; /** Only the archived ones, the one put away last first. */ onlyArchived?: boolean | undefined; hideEmpty?: boolean | undefined } = {}) {
+    listSessions(options: { /** Only these (at most 500). */ ids?: readonly SessionId[] | undefined; limit?: number | undefined; offset?: number | undefined; directory?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; typed?: boolean | undefined; agent?: string | undefined; model?: string | undefined; archived?: boolean | undefined; /** Only the archived ones, the one put away last first. */ onlyArchived?: boolean | undefined; hideEmpty?: boolean | undefined } = {}) {
       const limit = Math.min(options.limit ?? 100, 500)
       const where: string[] = []
       const values: Array<string | number> = []
@@ -1871,7 +1876,13 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       if (options.directory) { where.push("directory = ?"); values.push(options.directory) }
       if (options.since !== undefined) { where.push("MAX(updated_at, created_at) >= ?"); values.push(options.since) }
       if (options.search !== undefined) { where.push("instr(lower(title), lower(?)) > 0"); values.push(options.search) }
-      if (options.find) { where.push("(instr(lower(title), lower(?)) > 0 OR instr(lower(directory), lower(?)) > 0 OR instr(lower(id), lower(?)) > 0)"); values.push(options.find, options.find, options.find) }
+      for (const word of options.find?.split(/\s+/).filter(Boolean).slice(0, FIND_WORDS) ?? []) { where.push("(instr(lower(title), lower(?)) > 0 OR instr(lower(directory), lower(?)) > 0 OR instr(lower(id), lower(?)) > 0)"); values.push(word, word, word) }
+      // The copy of a hub's chat made before copies kept who wrote has no date: it counts as a person's.
+      if (options.typed) {
+        // Only a machine that ever synced has the table of copies.
+        const copies = db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_sessions'").get()
+        where.push(copies ? "(last_human_at IS NOT NULL OR id IN (SELECT session_id FROM sync_sessions WHERE role = 'mirror'))" : "last_human_at IS NOT NULL")
+      }
       if (options.agent !== undefined) { where.push("COALESCE(agent, CASE WHEN permission_mode = 'plan' THEN 'plan' ELSE 'build' END) = ?"); values.push(options.agent) }
       if (options.model !== undefined) { where.push("substr(model, 1, length(?)) = ?"); values.push(options.model, options.model) }
       const rows = db.query<SessionRow, Array<string | number>>(`SELECT id, title, directory, created_at, updated_at, last_seq, parent_id, archived_at, origin, last_human_at, ${LAUNCHED_BY} FROM sessions${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY ${options.onlyArchived ? "archived_at" : "updated_at"} DESC, id DESC LIMIT ? OFFSET ?`).all(...values, limit, options.offset ?? 0)

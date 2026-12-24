@@ -102,6 +102,17 @@ describe("flag off and default settings: today's sidebar, nothing new asked", ()
   })
 })
 
+describe("the chats a person wrote in", () => {
+  test("stay in the list when the newest ones asked for are all others', and an older service that refuses the question changes nothing", async () => {
+    const mine = { sessionId: ids("session"), title: "Written last month", directory: "/other/old", createdAt: NOW - 40 * 1440 * MINUTE, updatedAt: NOW - 30 * 1440 * MINUTE, lastHumanAt: NOW - 30 * 1440 * MINUTE, lastSeq: 9, state: "idle", queued: 0 } as SessionSummary
+    const h = chatApp({ height: 40, extra: (command) => command.type === "session.list" && (command as { typed?: boolean }).typed ? reply({ sessions: [mine] }) : undefined })
+    await until(h, "Written last month")
+    const old = chatApp({ height: 40, extra: (command) => command.type === "session.list" && (command as { typed?: boolean }).typed ? { ok: false, error: { code: "invalid_command", message: "no" } } as never : undefined })
+    await until(old, "Other project")
+    expect(sidebarText(old)).not.toContain("Written last month")
+  })
+})
+
 describe("flag on: the bots section and the bot's icon in its project", () => {
   test("Sessions groups an external chat known only through the report's projects", async () => {
     const externalId = ids("session")
@@ -164,6 +175,8 @@ describe("the first load", () => {
 
 describe("the lists follow pushes without asking", () => {
   const MINUTE_MS = 60_000
+  /** Session lists of one refresh: the newest chats, and the ones a person wrote in. */
+  const REFRESH = 2
   /** The app on a fake clock after its first answers; the requests it made so far are the baseline. */
   async function live() {
     const clock = { at: NOW }
@@ -226,9 +239,9 @@ describe("the lists follow pushes without asking", () => {
     h.size.width = 120
     await frame()
     await frame()
-    expect(count()).toEqual({ lists: base.lists + 1, bots: base.bots + 1 })
+    expect(count()).toEqual({ lists: base.lists + REFRESH, bots: base.bots + 1 })
     await frame()
-    expect(count()).toEqual({ lists: base.lists + 1, bots: base.bots + 1 })
+    expect(count()).toEqual({ lists: base.lists + REFRESH, bots: base.bots + 1 })
   })
 
   test("the slow safety refresh runs only while the sidebar shows, at 60 s", async () => {
@@ -239,13 +252,13 @@ describe("the lists follow pushes without asking", () => {
     clock.at += 1000
     await frame()
     await frame()
-    expect(count()).toEqual({ lists: base.lists + 1, bots: base.bots + 1 })
+    expect(count()).toEqual({ lists: base.lists + REFRESH, bots: base.bots + 1 })
     // Hidden for ten minutes: nothing, even when frames draw.
     h.size.width = 60
     clock.at += 10 * MINUTE_MS
     await frame()
     await frame()
-    expect(count()).toEqual({ lists: base.lists + 1, bots: base.bots + 1 })
+    expect(count()).toEqual({ lists: base.lists + REFRESH, bots: base.bots + 1 })
   })
 
   test("a reconnect asks for both lists whole", async () => {
@@ -254,7 +267,7 @@ describe("the lists follow pushes without asking", () => {
     h.app.onConnection("connected")
     await frame()
     await frame()
-    expect(count()).toEqual({ lists: base.lists + 1, bots: base.bots + 1 })
+    expect(count()).toEqual({ lists: base.lists + REFRESH, bots: base.bots + 1 })
   })
 
   test("a push that comes while a bot list is on its way still lands: the older answer does not bring back the state it replaced", async () => {

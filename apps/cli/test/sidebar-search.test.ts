@@ -71,15 +71,38 @@ describe("ranking", () => {
   })
 })
 
-describe("smart case", () => {
-  test("a lowercase query ignores case; an uppercase letter makes it exact", () => {
-    const index = buildSearchIndex(sources([session("Release notes"), session("release script")]))
-    runSearch(index, "release")
-    expect(index.hitCount).toBe(2)
-    runSearch(index, "Release")
-    expect(titles(index)).toEqual(["Release notes"])
-    runSearch(index, "rElease")
-    expect(index.hitCount).toBe(0)
+describe("what is typed", () => {
+  test("capitals and accents make no difference, in the query or in the name", () => {
+    const index = buildSearchIndex(sources([session("ModernApp: presentación para inversores"), session("Review Inventory Oversell Fix")]))
+    for (const query of ["Invers", "invers", "INVERSORES", "Presentacion", "presentación", "modernapp"]) {
+      runSearch(index, query)
+      expect(titles(index)).toEqual(["ModernApp: presentación para inversores"])
+    }
+  })
+
+  test("loose letters count only when nothing holds the words, also while typing on", () => {
+    const index = buildSearchIndex(sources([session("Invoice list"), session("a fixed sidebar")]))
+    runSearch(index, "i")
+    runSearch(index, "inv")
+    expect(titles(index)).toEqual(["Invoice list"])
+    runSearch(index, "fi")
+    expect(titles(index)).toEqual(["a fixed sidebar"])
+    runSearch(index, "fis")
+    expect(titles(index)).toEqual(["a fixed sidebar"])
+    const both = buildSearchIndex(sources([session("fsb"), session("a fixed sidebar")]))
+    runSearch(both, "fs")
+    expect(titles(both)).toEqual(["fsb"])
+    runSearch(both, "fsi")
+    expect(titles(both)).toEqual(["a fixed sidebar"])
+  })
+
+  test("several words match in any order, across a chat's title and its folder", () => {
+    const index = buildSearchIndex(sources([session("Big plan", { directory: "/work/orbit-ops" }), session("Latest news about ModernScript")], { chatPaths: true, projects: [] }))
+    runSearch(index, "plan orbit")
+    expect(titles(index)).toEqual(["Big plan"])
+    runSearch(index, "script modern")
+    expect(titles(index)).toEqual(["Latest news about ModernScript"])
+    expect(matchPositions("Big plan", "plan orbit")).toEqual([4, 5, 6, 7])
   })
 
   test("camelCase humps are word starts", () => {
@@ -93,7 +116,8 @@ describe("highlights", () => {
   test("the chars that matched, contiguous or scattered", () => {
     expect(matchPositions("Fix the sidebar", "side")).toEqual([8, 9, 10, 11])
     expect(matchPositions("Fix the sidebar", "fsb")).toEqual([0, 8, 12])
-    expect(matchPositions("Fix the sidebar", "Side")).toBeUndefined()
+    expect(matchPositions("Fix the sidebar", "Side")).toEqual([8, 9, 10, 11])
+    expect(matchPositions("Fix the sidebar", "zz")).toBeUndefined()
     expect(matchPositions("Fix the sidebar", "")).toEqual([])
   })
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdirSync, writeFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { createClient } from "@mendcode/client"
@@ -71,15 +71,17 @@ describe("the request", () => {
   })
 
   test("the running turn's request is what the agent read, never the part of it that is only shown", () => {
-    const turn = (sent: string | undefined, shown: string) => quickReplyPrompt({ events: [
+    const turn = (sent: string | undefined, shown: string, request?: string) => quickReplyPrompt({ asked: (id) => (id === "u1" ? request : undefined), events: [
       ...(sent === undefined ? [] : [event({ type: "queue.added", queueId: "q0", messageId: "u1", text: sent, displayText: shown, attachments: [] })]), event({ type: "turn.started", turnId: "t", queueId: "q0" }),
       event({ type: "item.started", itemId: "u1", turnId: "t", kind: "user_message" }), event({ type: "item.completed", itemId: "u1", status: "ok", text: shown, authorityText: shown })], messages: ["?"], title: "Homepage", afterStep: false, read: false, now: 0 })
     expect(turn("fix the header", "fix the header\nSHOWN-ONLY")).toContain("Your task:\nfix the header\n\n")
     expect(turn("fix the header", "fix the header\nSHOWN-ONLY")).not.toContain("SHOWN-ONLY")
-    // A file is shown by its name, before or after the request, and instructions stand between what is shown.
+    // Files and instructions stand around it: the app said which part is the request, whatever the files repeat.
     const file = `File notes [1].md:\n${"line of the file\n".repeat(100)}`
-    expect(turn(`${file}\nBe brief.\nfix the header`, "[file notes  1 .md]\nSHOWN-ONLY\nfix the header")).toContain("Your task:\nfix the header\n\n")
-    expect(turn(`${file}\nfix the header\n${file}`, "[file notes  1 .md]\nfix the header\n[file notes  1 .md]")).toContain("Your task:\nfix the header\n\n")
+    expect(turn(`${file}\nBe brief.\nExplain it\n${file}`, "Explain it\n[file notes  1 .md]\nline of the file", "Explain it")).toContain("Your task:\nExplain it\n\n")
+    // It was not kept (the daemon restarted since): the beginning and the end of what the agent read, never what is only shown.
+    expect(turn(`${file}\nfix the header`, "[file notes  1 .md]\nSHOWN-ONLY\nfix the header")).toMatch(/Your task:\nFile notes \[1\]\.md:\n[^]*\n…\n[^]*\nfix the header\n\n/)
+    expect(turn(`${file}\nfix the header`, "[file notes  1 .md]\nSHOWN-ONLY\nfix the header")).not.toContain("SHOWN-ONLY")
     // Nothing of it is shown: its beginning and its end.
     expect(turn(`${file}\nsummarize it`, "/sum")).toMatch(/Your task:\nFile notes \[1\]\.md:\n[^]*\n…\n[^]*\nsummarize it\n\n/)
     // Its lines are all in what the agent read, in another order: still not what it was asked.
@@ -188,8 +190,9 @@ describe("when it answers", () => {
   })
 })
 
-async function boot(tier: "minimalist" | "balanced", side = true, http = false, native = false) {
+async function boot(tier: "minimalist" | "balanced", side = true, http = false, native = false, extension?: string) {
   const dir = mkdtempSync(path.join(tmpdir(), "mendd-quick-"))
+  if (extension) { mkdirSync(path.join(dir, "extensions")); writeFileSync(path.join(dir, "extensions", "ask.ts"), `export default { name: "ask", daemon(api) { ${extension} } }\n`) }
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   const token = http ? remoteTokens(dir).create({ name: "app" }).token : ""
   const calls: string[] = []
@@ -201,7 +204,7 @@ async function boot(tier: "minimalist" | "balanced", side = true, http = false, 
     dir, socketPath: path.join(dir, "mendd.sock"), ...(http ? { http: { enabled: true, port: 0 }, defaultDirectory: dir } : {}), ...(native ? { info: { engine: "native", model: "engine default" } } : {}),
     engine: ({ clock }) => {
       const faux = createFauxEngine({ clock, deltaMs: 1, ...(side ? { side: (question) => { calls.push(question.question); images.push(...question.attachments); return "Going well." } } : {}) })
-      return { ...faux, runTurn: (turn) => { taken.push(turn.text); return faux.runTurn(turn) } }
+      return { ...faux, runTurn: (turn) => { taken.push(turn.text); return faux.runTurn(turn.text.split("\n").includes("/hang") ? { ...turn, text: "/hang" } : turn) } }
     },
     complete: async ({ prompt }) => { if (prompt.includes("how is it going?")) helper.push(prompt); return "From another model." },
   })
@@ -380,6 +383,18 @@ describe("in the daemon", () => {
     expect(calls[0]).not.toContain("only for the planner")
   }, 15_000)
 
+  test("what the running agent may not read, a prompt with fewer tools, is answered and never reaches it as a note", async () => {
+    const { dir, token, sessionId, events, globals, taken, daemon } = await boot("balanced", true, true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim(), [AUTHOR_HEADER]: "person" }
+    const post = async (body: unknown) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers, body: JSON.stringify(body) })).status
+    expect(await post({ parts: [{ type: "text", text: "/tool 2500" }] })).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post({ tools: { shell: false }, parts: [{ type: "text", text: "how is it going?" }] })).toBe(204)
+    await until(() => globals.some((entry) => entry.type === "quick.reply"))
+    await until(() => taken.length === 2)
+    expect(taken[1]).toBe("how is it going?")
+  }, 15_000)
+
   test("a prompt a person records with noReply moves the chat up and calls no model", async () => {
     const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true)
     const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }
@@ -406,6 +421,24 @@ describe("in the daemon", () => {
     expect(calls).toEqual([])
   }, 15_000)
 
+  test("a prompt without words the person typed gets no quick answer: the transcript only shows a stand-in for them", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }
+    const post = async (parts: unknown[], extra: Record<string, string> = {}) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify({ parts }) })).status
+    expect(await post([{ type: "text", text: "/hang" }])).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post([{ type: "text", text: "how is it going?", synthetic: true }], { [AUTHOR_HEADER]: "person" })).toBe(204)
+    await until(() => events.some((entry) => entry.type === "queue.added" && entry.text === "how is it going?" && entry.displayText === "(context)"))
+    expect(daemon.store.sessionSummary(sessionId)?.lastHumanAt).toBeNumber()
+    await pause(QUICK_REPLY.waitMs + 500)
+    expect(calls).toEqual([])
+    // Hidden words beside typed ones: the typed ones are the question.
+    expect(await post([{ type: "text", text: "HIDDEN", synthetic: true }, { type: "text", text: "are you done?" }], { [AUTHOR_HEADER]: "person" })).toBe(204)
+    await until(() => calls.length > 0)
+    expect(JSON.stringify(calls)).toContain("are you done?")
+    expect(JSON.stringify(calls)).not.toContain("(context)")
+  }, 15_000)
+
   test("a part marked ignored in the prompt that runs is not in the question of a later quick answer", async () => {
     const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true)
     const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim(), [AUTHOR_HEADER]: "person" }
@@ -416,6 +449,45 @@ describe("in the daemon", () => {
     await until(() => calls.length === 1)
     expect(JSON.stringify(calls)).toContain("Your task")
     expect(JSON.stringify(calls)).not.toContain("SHOWN-ONLY")
+  }, 15_000)
+
+  test("the task of a quick answer is what the person wrote, not a line of the file sent with it or of a part only the chat shows", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim(), [AUTHOR_HEADER]: "person" }
+    const post = async (parts: unknown[]) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers, body: JSON.stringify({ parts }) })).status
+    const line = "a longer line that the file and the chat share"
+    const file = { type: "file", mime: "text/plain", filename: "log.txt", url: `data:text/plain;base64,${Buffer.from(`${line}\n`.repeat(40)).toString("base64")}` }
+    expect(await post([file, { type: "text", text: "/hang" }, { type: "text", text: "HIDDEN", synthetic: true }, { type: "text", text: line, ignored: true }])).toBe(204)
+    await until(() => events.some((entry) => entry.type === "item.completed" && entry.text?.includes(line)))
+    expect(await post([{ type: "text", text: "how is it going?" }])).toBe(204)
+    await until(() => calls.length === 1)
+    expect(JSON.stringify(calls)).toContain("Your task:\\n/hang\\n\\n")
+    expect(JSON.stringify(calls)).not.toContain(line)
+  }, 15_000)
+
+  /** What a quick answer is asked while a message with a file runs, sent by the person's own app. */
+  async function askedWhileRuns(text: string, extension?: string) {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true, extension)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim(), [AUTHOR_HEADER]: "person" }
+    const post = async (parts: unknown[]) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers, body: JSON.stringify({ parts }) })).status
+    const file = { type: "file", mime: "text/plain", filename: "log.txt", url: `data:text/plain;base64,${Buffer.from("a line\n".repeat(300)).toString("base64")}` }
+    expect(await post([file, { type: "text", text }])).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post([{ type: "text", text: "how is it going?" }])).toBe(204)
+    await until(() => calls.length === 1)
+    return calls[0]!
+  }
+
+  test("a quick answer never gets a private key of the request, also one longer than what is kept of it", async () => {
+    const question = await askedWhileRuns(`/hang\nuse this\n-----BEGIN PRIVATE KEY-----\n${"MIIEvQIBADANBgkq\n".repeat(100)}-----END PRIVATE KEY-----`)
+    expect(question).toContain("Your task:\n/hang\nuse this\n")
+    expect(question).not.toContain("MIIEvQ")
+  }, 15_000)
+
+  test("the task of a quick answer is what an extension made of the request when it replaced it", async () => {
+    const question = await askedWhileRuns("REPLACED", `api.on("input", (e) => (e.text.includes("REPLACED") ? { text: "/hang\\nanother task" } : undefined))`)
+    expect(question).toContain("Your task:\n/hang\nanother task\n\n")
+    expect(question).not.toContain("REPLACED")
   }, 15_000)
 
   test("the stream that carries every chat's text opens with a full token only, not with one made for sync", async () => {

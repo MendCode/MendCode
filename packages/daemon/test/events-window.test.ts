@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import path from "node:path"
 import { createClient } from "@mendcode/client"
 import { createIdFactory, MAX_FRAME_BYTES, visibleEvents, type EventsWindow, type SessionEvent, type SessionId, type TurnId } from "@mendcode/protocol"
+import { withAgentTitle } from "../src/events-window"
 import { boot, openSession, say, stop, until, type NativeHarness } from "./native-harness"
 
 const harnesses: NativeHarness[] = []
@@ -210,4 +211,27 @@ describe("the newest window of a long turn that recorded no usage yet", () => {
     const wide = windowOf(await h.client.send({ type: "session.events", sessionId, limit: 100 }))
     expect(wide.usage).toBeUndefined()
   })
+})
+
+test("a background sub-agent's end is sent with the title of its call, however far back that is, and stored without it", async () => {
+  const { h, sessionId } = await session(["one"])
+  const turnId = h.store.readAfter(sessionId, 0, 100).find((event) => event.type === "turn.started")!.turnId
+  const ids = createIdFactory()
+  const run = (name: string, background: boolean) => {
+    const [parent, end] = [ids("item"), ids("item")]
+    const meta = { tool: `agent ${name}`, subagent: true, background }
+    h.store.sessionSink.append({ type: "item.started", sessionId, turnId, itemId: parent, kind: "tool_call", meta } as never)
+    h.store.sessionSink.append({ type: "item.completed", sessionId, itemId: parent, status: "ok", text: "", meta } as never)
+    h.store.sessionSink.append({ type: "item.started", sessionId, turnId, itemId: end, kind: "agent_message", meta: { agentParent: parent } } as never)
+    return h.store.sessionSink.append({ type: "item.completed", sessionId, itemId: end, status: "ok", text: "", meta: { agentParent: parent, agentEnd: true } } as never)
+  }
+  run("Far away", true)
+  const newest = windowOf(await h.client.send({ type: "session.events", sessionId, limit: 1 }))
+  expect(newest.events[0]).toMatchObject({ meta: { agentEnd: true, agentTitle: "agent Far away" } })
+  expect(JSON.stringify(h.store.readAfter(sessionId, 0, 100))).not.toContain("agentTitle")
+  // One the session waited for ends on its own card; an end without its call stays as it is.
+  const waited = run("Waited for", false)
+  expect(withAgentTitle(h.store, waited)).toBe(waited)
+  const lost = { ...waited, meta: { agentParent: ids("item"), agentEnd: true } } as SessionEvent
+  expect(withAgentTitle(h.store, lost)).toBe(lost)
 })

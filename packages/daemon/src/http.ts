@@ -19,7 +19,7 @@ import { createHttpConsole, consoleOpenApi } from "./http-console"
 import { DEV_VERSION } from "@mendcode/program"
 
 /** `loopback`: the request came straight from this machine (see `directLoopback`); it is set per request, never stored with the token. */
-export type HttpPeer = { name: string; hash: string; readOnly: boolean; loopback?: boolean; /** The user's own app says a person wrote this request's message (see `personAuthor`); `command`: the message holds text that is not theirs to answer (a custom command they ran, a part marked `ignored`). */ author?: "message" | "command" }
+export type HttpPeer = { name: string; hash: string; readOnly: boolean; loopback?: boolean; /** The user's own app says a person wrote this request's message (see `personAuthor`); `command`: the message holds text that is not theirs to answer (a custom command they ran, a part marked `ignored`). */ author?: "message" | "command"; /** This request's message without its files, instructions and text only the chat shows: what a later quick answer calls the task. */ request?: string }
 /** `person` in this header: the app's user typed the message, the app did not write it. */
 export const AUTHOR_HEADER = "x-mendcode-author"
 const AUTHORED_ROUTE = /^\/session\/[^/]+\/(prompt_async|command)$/

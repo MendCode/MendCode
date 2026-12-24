@@ -1,4 +1,4 @@
-import { ATTACHMENT_PART_BYTES, PROMPT_BODY_MAX_BYTES, createIdFactory, RestCommand, RestInit, RestModel, RestPartUpdate, RestPrompt, RestReadInput, RestSessionCreate, RestSessionUpdate, RestShell, RestSummarize, RestV2Prompt, RestSessionDto, RestMessageDto, RestAgentViewDto, SessionId, ItemId, RequestId, TEXT_PUT_MAX_BYTES, TurnOptions, type BlobRef, type RestMessage, type RestSession, type RestReadInput as ReadInput } from "@mendcode/protocol"
+import { ATTACHMENT_PART_BYTES, PROMPT_BODY_MAX_BYTES, createIdFactory, redactSecrets, RestCommand, RestInit, RestModel, RestPartUpdate, RestPrompt, RestReadInput, RestSessionCreate, RestSessionUpdate, RestShell, RestSummarize, RestV2Prompt, RestSessionDto, RestMessageDto, RestAgentViewDto, SessionId, ItemId, RequestId, TEXT_PUT_MAX_BYTES, TurnOptions, type BlobRef, type RestMessage, type RestSession, type RestReadInput as ReadInput } from "@mendcode/protocol"
 import { fitPrompt, MAX_ATTACHMENTS, PromptTooLong, tooLong, type PromptPiece } from "./http-prompt"
 import type { HttpPeer } from "./http"
 
@@ -59,6 +59,9 @@ export function sessionRestOpenApi() {
   }
   return paths
 }
+
+/** What is kept of a message's own words: a quick answer reads less. */
+const REQUEST_CHARS = 1_000
 
 export function createHttpSessions(input: {
   command(value: Record<string, unknown>, peer: HttpPeer, directory: string, signal: AbortSignal): Promise<Record<string, unknown>>
@@ -185,7 +188,10 @@ export function createHttpSessions(input: {
       if (!text.trim() && !attachments.length) throw new Error("empty prompt")
       if (!text.trim()) text = "See the attached file(s)."
       const { display } = fitted
-      return { text, attachments, ...(display !== text ? { displayText: display || "(context)" } : {}) }
+      if (display === text) return { text, attachments }
+      const request = pieces.filter((piece) => piece.model && piece.shown && piece.file === undefined).map((piece) => piece.text).join("\n").trim()
+      if (request) peer = { ...peer, request: redactSecrets(request).text.slice(0, REQUEST_CHARS) }
+      return { text, attachments, displayText: display || "(context)" }
     }
     type Submission = { text: string; displayText?: string; attachments?: BlobRef[]; messageId?: string; agent?: string; model?: { providerID: string; modelID: string; variant?: string | undefined }; turnOptions?: TurnOptions }
     const submit = async (sessionId: string, payload: Submission, wait: boolean, v2 = false) => {
@@ -282,8 +288,10 @@ export function createHttpSessions(input: {
         const excludeTools = Object.entries(parsed.tools ?? {}).filter(([, enabled]) => !enabled).map(([name]) => name)
         const format = parsed.format?.type === "json_schema" ? { schema: parsed.format.schema, ...(parsed.format.retryCount !== undefined ? { retries: parsed.format.retryCount } : {}) } : undefined
         const turnOptions = TurnOptions.parse({ ...(parsed.noReply ? { noReply: true } : {}), ...(excludeTools.length ? { excludeTools } : {}), ...(format ? { format } : {}) })
-        // A quick answer reads what the transcript shows, and an ignored part is shown but must never reach a model: such a message gets none.
-        if (peer.author && parsed.parts.some((part) => part.type === "text" && part.ignored)) peer = { ...peer, author: "command" }
+        // A quick answer reads what the transcript shows. An ignored part is shown but must never reach a model, and without words the person
+        // typed there is no question, only the transcript's stand-in for it: such a message gets none.
+        const typed = parsed.parts.some((part) => part.type === "text" && !part.synthetic && !part.ignored && part.text.trim())
+        if (peer.author && (!typed || parsed.parts.some((part) => part.type === "text" && part.ignored))) peer = { ...peer, author: "command" }
         const composed = await compose(parsed.parts, parsed.system)
         const model = await withVariant(sessionId, parsed.model, parsed.variant)
         const input = { ...composed, ...(parsed.messageID ? { messageId: parsed.messageID } : {}), ...(parsed.agent ? { agent: parsed.agent } : {}), ...(model ? { model } : {}), ...(Object.keys(turnOptions).length ? { turnOptions } : {}) }

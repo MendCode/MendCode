@@ -1,7 +1,7 @@
 import type { BotListReport, ExternalBotInfo, ModelChoice, SessionId, SessionSummary } from "@mendcode/protocol"
 import type { GoChats, GoToRequest, HubStart } from "./go-to"
 import { botKey, botMoreName, botName, externalActivityOf, externalBotOf, groupDirectory, hostKey, placeOfId, isBotId, isBotMoreId, isExternalActivityId, isExternalBotId, isExternalGroupId, isGroupId, externalBotId, isMoreId, isMoreProjectsId, isNewChatId, moreDirectory, multiFoldState, multiSectionStarts, multiStops, reachesBot, renderMultiSidebar, REVEAL_PAGE, type MultiInput, type SidebarHold, recentWindow } from "../../view/sidebar-multi"
-import { createProjectProbe, eligibleDirectory, FRESH_MS, projectListsSession, typedWithin, type ProjectInspection } from "../../view/sidebar-projects"
+import { createProjectProbe, eligibleDirectory, FRESH_MS, projectListsSession, typedFamilies, typedWithin, type ProjectInspection } from "../../view/sidebar-projects"
 import { isAway, markAnimates, restingWorkflow, sessionMark, sidebarKind, waitsOnYou } from "../../view/sidebar"
 import { familyKey, familyOfKey } from "../../view/sidebar-family"
 import { createSidebarPlaces } from "./sidebar-places"
@@ -51,11 +51,15 @@ const FOLLOW_UPS = 2
 export const KEYS_REST_MS = 400
 const DURING_MAX = 200
 /** The pushed sessions a list keeps (the cap `events.ts` gives this terminal's own list). */
-const PUSHED_MAX = 500
+const PUSHED_MAX = 800
 /** Sessions known not to belong to a bot, so a busy old session does not ask for the list again at every push. */
 const CLASSIFIED_MAX = 2000
 /** How many sessions of every folder the all-projects list asks for. */
 const ALL_LIMIT = 200
+/** What a search in Go to asks for past the chats held here. */
+const FIND_LIMIT = 50
+/** The chats a person wrote in, asked for besides those. */
+const OWN_LIMIT = 500
 /** The list holds still this long after the pointer or the selection left it. */
 const HOLD_AFTER_MS = 2000
 /** A pointer resting on the list without a report for this long no longer holds it (a terminal that reports no motion never says it left). */
@@ -292,17 +296,27 @@ export function createSidebarBots(ctx: AppContext) {
     if (removedWhileLoading) { removedWhileLoading = false; if (shown()) wantBots(); else stale = true }
     requestFrame()
   }
+  /** The chats a person wrote in, on their own: the newest ones can all be an agent's, and none leaves the list for being older. */
+  const askTyped = (place?: "list") => input.send({ type: "session.list", ...(place ? { place } : {}), limit: OWN_LIMIT, hideEmpty: true, typed: true }).then((found) => found.ok ? found.result?.sessions as SessionSummary[] | undefined : undefined, () => undefined)
+  const joined = (first: readonly SessionSummary[], more: readonly SessionSummary[] = []) => {
+    const known = new Set(first.map((session) => session.sessionId))
+    return [...first, ...more.filter((session) => !known.has(session.sessionId))]
+  }
+
   async function loadOthers() {
     if (!allProjects()) return
     loadingOthers = true
     othersLoaded = true
     try {
       const query = { type: "session.list", place: "list", limit: ALL_LIMIT, hideEmpty: true, families: true, counts: true } as const
+      const own = askTyped("list")
       let reply = await input.send(input.remote ? query : { ...query, includePr: true })
       if (!reply.ok && !input.remote && reply.error.code === "invalid_command") reply = await input.send(query)
       if (reply.ok) places.count(reply.result?.counts)
       // A failed ask keeps the other folders' sessions this list already holds (and what pushes added since).
-      const sessions = reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
+      const newest = reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
+      const typed = await own
+      const sessions = newest && joined(newest, typed)
       othersStale = !sessions
       if (sessions) {
         others = sessions
@@ -451,7 +465,7 @@ export function createSidebarBots(ctx: AppContext) {
    * Whether a row this list draws moves on the activity tick: a session of any folder it lists running (sub-agents included) or waiting
    * for you, or a bot's chat doing so. The other folders' sessions live only here, not in the terminal's own list.
    */
-  function moving(): boolean {
+  function moving(lists = listing()): boolean {
     if (!live() || !shown()) return false
     const works = (session: SessionSummary) => !restingWorkflow(session) && markAnimates(sessionMark(session as never, false))
     if (allProjects() && others.some((session) => works(session) && lists(session))) return true
@@ -464,16 +478,24 @@ export function createSidebarBots(ctx: AppContext) {
   /**
    * Whether the projects list draws this session's folder (view/sidebar-projects.ts `projectListsSession`): one it never lists (a dot
    * folder, a temp root, a hidden project) has no row, so its session does not keep the activity tick running. One another chat started
-   * stands under that one, whatever its own folder; one tucked away or in Later has no row among the projects.
+   * stands under that one, whatever its own folder; one tucked away or in Later has no row among the projects. One answer serves one
+   * look at the lists: it is asked again for the next.
    */
-  function lists(session: SessionSummary, depth = 0, below = false): boolean {
-    if (isAway(session)) return false
-    const above = session.launchedBy ?? session.parentId
-    const parent = above && depth < 32 ? sessions().find((candidate) => candidate.sessionId === above) : undefined
-    // What a person wrote in a chat counts for the ones that opened it.
-    const typed = below || typedWithin(session, now(), recentWindow(state.tuiProfile.sidebarRecentDays))
-    if (parent && lists(parent, depth + 1, typed)) return true
-    return projectListsSession({ session: { directory: probe.canonical(session.directory), updatedAt: session.updatedAt, lastHumanAt: session.lastHumanAt }, typed: () => typed, opened: probe.canonical(openedDirectory()), now: now(), isProject: probe.isProject, eligible: probe.eligible, hidden: hiddenSet() })
+  function listing(): (session: SessionSummary) => boolean {
+    // Read when a session's own folder does not settle it, once for all the sessions asked about.
+    let known: Map<string, SessionSummary> | undefined
+    const all = () => (known ??= new Map(sessions().map((session) => [session.sessionId, session])))
+    let typed: Set<string> | undefined
+    /** What a person wrote lately in any chat of a family counts for the ones above it, as the list draws them. */
+    const typedLately = () => (typed ??= typedFamilies({ sessions: [...all().values()], known: all(), typed: (session) => typedWithin(session, now(), recentWindow(state.tuiProfile.sidebarRecentDays)), away: isAway }))
+    const lists = (session: SessionSummary, depth = 0): boolean => {
+      if (isAway(session)) return false
+      if (projectListsSession({ session: { directory: probe.canonical(session.directory), updatedAt: session.updatedAt, lastHumanAt: session.lastHumanAt }, typed: () => typedLately().has(session.sessionId), opened: probe.canonical(openedDirectory()), now: now(), isProject: probe.isProject, eligible: probe.eligible, hidden: hiddenSet() })) return true
+      const above = session.launchedBy ?? session.parentId
+      const parent = above && depth < 32 ? all().get(above) : undefined
+      return parent !== undefined && lists(parent, depth + 1)
+    }
+    return (session) => lists(session)
   }
 
   /** The folder whose group starts open: the open session's, else the one this terminal was started in. */
@@ -741,11 +763,10 @@ export function createSidebarBots(ctx: AppContext) {
   /** The sessions of every folder for the "Go to" window: undefined when the list already holds them fresh, else one bounded ask. */
   function askSessions(): Promise<readonly SessionSummary[]> | undefined {
     if (allProjects() && othersGood && !othersStale && !stale) return undefined
-    return input.send({ type: "session.list", limit: ALL_LIMIT, hideEmpty: true }).then((reply) => {
+    const own = askTyped()
+    return input.send({ type: "session.list", limit: ALL_LIMIT, hideEmpty: true }).then(async (reply) => {
       const asked = reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
-      if (!asked) return sessions()
-      const known = new Set(asked.map((session) => session.sessionId))
-      return [...asked, ...state.sessions.filter((session) => !known.has(session.sessionId))]
+      return asked ? joined(joined(asked, await own), state.sessions) : sessions()
     }, () => sessions())
   }
   /** The bots for that window: undefined when the report is fresh (or there are none to ask for). */
@@ -786,6 +807,7 @@ export function createSidebarBots(ctx: AppContext) {
           const look = host === undefined ? undefined : chatLook(session.sessionId, session)
           return look ? { id: isExternalBotId(host!) ? host! : `bot:${host}`, ...look } : undefined
         },
+        find: (words) => input.send({ type: "session.list", find: words, limit: FIND_LIMIT, hideEmpty: true }).then((reply) => reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined, () => undefined),
         async open(sessionId) {
           state.sidebarFocus = false
           await deps.switchSession(sessionId)
@@ -1109,5 +1131,5 @@ export function createSidebarBots(ctx: AppContext) {
   const searchSources = () => ({ others, bots: botsOn() ? report : undefined })
 
   // The report is kept current only while the list is on screen (hidden, a push sets a flag and patches nothing), so no one else reads it then.
-  return { live, botNames, hosts, releaseChat, rowSession, follow, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, goTo: (deps: SidebarDeps) => goTo(deps), newChatAnywhere: (deps: SidebarDeps) => goTo(deps, "projects"), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, lists, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
+  return { live, botNames, hosts, releaseChat, rowSession, follow, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, goTo: (deps: SidebarDeps) => goTo(deps), newChatAnywhere: (deps: SidebarDeps) => goTo(deps, "projects"), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, listing, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
 }

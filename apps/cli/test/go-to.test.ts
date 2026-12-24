@@ -207,3 +207,28 @@ test("with no bot the section says how to make one, and a remote terminal starts
   await none.goTo.key("\r")
   expect(none.did).toEqual(["start /srv/elsewhere"])
 })
+
+test("typing also finds a chat the terminal does not hold, by its title or its folder, and asks once", async () => {
+  const asked: string[] = []
+  const rows = [chat("ses_ops", "Orbit OPS", "/srv/games/orbit-ops", 50, { hub: "vps", hubDirectory: "/srv/games/orbit-ops" } as never), chat("ses_plan", "Big plan", "/srv/games/orbit-ops", 40, { hub: "vps", hubDirectory: "/srv/games/orbit-ops" } as never)]
+  const { goTo, request, names, type } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, find: async (words) => { asked.push(words); return rows } } })
+  await type("orbit ops")
+  expect(names()).not.toContain("Orbit OPS")
+  for (let turn = 0; turn < 60 && !names().includes("Orbit OPS"); turn++) await Bun.sleep(10)
+  expect(names()).toEqual(expect.arrayContaining(["Orbit OPS", "Big plan"]))
+  expect(asked).toEqual(["orbit ops"])
+})
+
+test("an answer for words no longer typed, or for a closed window, changes nothing", async () => {
+  let answer: (rows: SessionSummary[]) => void = () => {}
+  const { goTo, request, names, type } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, find: () => new Promise((done) => { answer = done }) } })
+  await type("land")
+  await Bun.sleep(200)
+  await type("i")
+  const before = names()
+  answer([chat("ses_late", "Landlord", "/work/late", 10)])
+  await Bun.sleep(5)
+  expect(names()).toEqual(before)
+})
