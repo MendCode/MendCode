@@ -59,6 +59,9 @@ const CLASSIFIED_MAX = 2000
 const ALL_LIMIT = 200
 /** How many chats past the ones held here a search in Go to asks for. */
 const FIND_LIMIT = 50
+/** The same from a service that cannot rank: this many rows a page, this many pages at most. */
+const OLD_FIND_PAGE = 200
+const OLD_FIND_PAGES = 10
 /** The chats a person wrote in, asked for besides those: all of them, this many in a page (what one question may ask for). */
 const OWN_LIMIT = 500
 /** The list holds still this long after the pointer or the selection left it. */
@@ -304,10 +307,10 @@ export function createSidebarBots(ctx: AppContext) {
    * page: one answer holds `OWN_LIMIT` rows at most, or fewer when they fill a frame. `failed`: a page did not come (`rows` has the ones
    * before it); a service that does not know the question is no failure.
    */
-  async function askTyped(): Promise<{ rows: SessionSummary[]; failed: boolean }> {
+  async function askTyped(place?: "list"): Promise<{ rows: SessionSummary[]; failed: boolean }> {
     const rows: SessionSummary[] = []
     while (true) {
-      const reply = await input.send({ type: "session.list", place: "list", hideEmpty: true, typed: true, limit: OWN_LIMIT, ...(rows.length ? { offset: rows.length } : {}) }).catch(() => undefined)
+      const reply = await input.send({ type: "session.list", ...(place ? { place } : {}), hideEmpty: true, typed: true, limit: OWN_LIMIT, ...(rows.length ? { offset: rows.length } : {}) }).catch(() => undefined)
       if (!reply?.ok) return { rows, failed: reply?.error.code !== "invalid_command" }
       const got = (reply.result?.sessions ?? []) as SessionSummary[]
       rows.push(...got)
@@ -318,11 +321,23 @@ export function createSidebarBots(ctx: AppContext) {
   async function askFind(find: string, held: (id: string) => boolean): Promise<SessionSummary[] | undefined> {
     const ask = async (query: object) => await input.send({ type: "session.list", hideEmpty: true, limit: FIND_LIMIT, ...query }).catch(() => undefined)
     const order = await ask({ find, ranked: true })
-    const rowsOf = (reply: typeof order) => reply?.ok ? (reply.result?.sessions ?? []) as SessionSummary[] : undefined
-    // An older service answers with the first rows alone.
-    if (!order?.ok) return order?.error.code === "invalid_command" ? rowsOf(await ask({ find })) : undefined
+    if (!order?.ok) {
+      if (order?.error.code !== "invalid_command") return undefined
+      // An older service only gives rows, the ones held here among them: page after page until enough others came.
+      const others: SessionSummary[] = []
+      for (let page = 0, offset = 0; page < OLD_FIND_PAGES && others.length < FIND_LIMIT; page++) {
+        const reply = await ask({ find, limit: OLD_FIND_PAGE, ...(offset ? { offset } : {}) })
+        const got = reply?.ok ? (reply.result?.sessions ?? []) as SessionSummary[] : []
+        if (!got.length) break
+        offset += got.length
+        others.push(...got.filter((session) => !held(session.sessionId)))
+      }
+      return others
+    }
     const ids = ((order.result?.ranked ?? []) as SessionId[]).filter((id) => !held(id)).slice(0, FIND_LIMIT)
-    return ids.length ? rowsOf(await ask({ ids })) : []
+    if (!ids.length) return []
+    const rows = await ask({ ids })
+    return rows?.ok ? (rows.result?.sessions ?? []) as SessionSummary[] : undefined
   }
   const joined = (first: readonly SessionSummary[], more: readonly SessionSummary[] = []) => {
     const known = new Set(first.map((session) => session.sessionId))
@@ -335,7 +350,7 @@ export function createSidebarBots(ctx: AppContext) {
     othersLoaded = true
     try {
       const query = { type: "session.list", place: "list", limit: ALL_LIMIT, hideEmpty: true, families: true, counts: true } as const
-      const own = askTyped()
+      const own = askTyped("list")
       let reply = await input.send(input.remote ? query : { ...query, includePr: true })
       if (!reply.ok && !input.remote && reply.error.code === "invalid_command") reply = await input.send(query)
       if (reply.ok) places.count(reply.result?.counts)

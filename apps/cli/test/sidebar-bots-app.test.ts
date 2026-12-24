@@ -180,14 +180,27 @@ describe("Go to finds a chat this terminal does not hold", () => {
     expect(asked).toMatchObject([{ find: "ledger", ranked: true }, { ids: [far.sessionId, ...many.slice(0, 49)] }])
   })
 
-  test("an older service that does not rank gives its first rows", async () => {
+  test("an older service that does not rank is asked page after page, past the chats held here", async () => {
+    // The first page brings only a chat the list already has.
     const h = chatApp({ height: 40, extra: (command) => {
-      const ask = command as Ask
+      const ask = command as Ask & { offset?: number }
       if (ask.type !== "session.list" || !ask.find) return undefined
-      return ask.ranked ? { ok: false, error: { code: "invalid_command", message: "no" } } as never : reply({ sessions: [far] })
+      if (ask.ranked) return { ok: false, error: { code: "invalid_command", message: "no" } } as never
+      return reply({ sessions: ask.offset === undefined ? [{ ...far, sessionId: h.sessionId, title: "Chrome" }] : ask.offset === 1 ? [far] : [] })
     } })
     await search(h)
     await until(h, "Quarterly ledger", screenText)
+  })
+
+  test("while the list is not whole, the window asks for the chats of every place, those set aside for later among them", async () => {
+    const h = chatApp({ height: 40, extra: (command) => {
+      const ask = command as Ask & { typed?: boolean; place?: string }
+      if (ask.type !== "session.list" || !ask.typed) return undefined
+      return ask.place ? { ok: false, error: { code: "internal", message: "busy" } } as never : reply({ sessions: [{ ...far, directory: "/other/aside" }] })
+    } })
+    await until(h, "Bots")
+    await h.type("\x0b")
+    await until(h, "aside", screenText)
   })
 })
 
