@@ -79,3 +79,9 @@ test("an accent written as a character of its own is an accent too", () => {
   expect(titles("cafétería")).toEqual(["Cafe\u0301teria"])
   expect(titles("presentación")).toEqual(["Notes"])
 })
+
+test("the start of a word matches in capitals of any script", () => {
+  const store = open()
+  store.createSession({ id: ids("session"), title: "ΟΣΑ ΛΟΓΟΣ", directory: "/p" })
+  for (const find of ["ΟΣ", "ος", "λογος", "ΛΟΓΟΣ"]) expect(store.listSessions({ find })).toHaveLength(1)
+})

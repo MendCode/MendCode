@@ -344,9 +344,9 @@ const HIT: Pick<Span, "fg" | "bold" | "underline"> = { fg: "primary", bold: true
 
 /** `label` cut to `room` cells with the matched chars marked. */
 export function marked(label: string, query: string, room: number, fg: ColorName, bold: boolean): Line {
+  label = whole(label)
   const cut = truncateEnd(label, room)
   const kept = cut === label ? label.length : Math.max(0, cut.length - 1)
-  label = whole(label)
   const positions = matchPositions(label, query) ?? []
   const out: Line = []
   let run = ""

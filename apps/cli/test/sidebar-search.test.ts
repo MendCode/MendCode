@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { BotListReport } from "@mendcode/protocol"
-import { buildSearchIndex, matchPositions, renderSidebarSearch, resultIds, runSearch, SEARCH_TOP, type SearchSession, type SearchSources } from "../src/view/sidebar-search"
+import { buildSearchIndex, marked, matchPositions, renderSidebarSearch, resultIds, runSearch, SEARCH_TOP, type SearchSession, type SearchSources } from "../src/view/sidebar-search"
 import { SIDEBAR_WIDTH } from "../src/view/sidebar"
 
 const NOW = 1_800_000_000_000
@@ -198,4 +198,10 @@ test("a name whose accents are characters of their own is found and marked like 
   runSearch(index, "cafeteria")
   expect(index.hitCount).toBe(1)
   expect(matchPositions("Cafe\u0301teria menu", "teria")).toEqual([4, 5, 6, 7, 8])
+})
+
+test("a name whose accents are characters of their own is drawn whole, in the room it has", () => {
+  const drawn = (room: number) => marked("Cafe\u0301", "caf", room, "text", false).map((span) => span.text).join("")
+  expect(drawn(20)).toBe("Café")
+  expect(drawn(4)).toBe("Café")
 })

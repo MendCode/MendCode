@@ -377,6 +377,8 @@ const TERMINAL_TURN_EVENTS =new Set(["turn.completed", "turn.cancelled", "turn.i
 
 /** The words of a `find` that are looked for; the rest of a long pasted text is ignored. */
 const FIND_WORDS = 8
+/** Which sessions a list holds. */
+type SessionQuery = { /** Only these (at most 500). */ ids?: readonly SessionId[] | undefined; limit?: number | undefined; offset?: number | undefined; directory?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; typed?: boolean | undefined; agent?: string | undefined; model?: string | undefined; archived?: boolean | undefined; /** Only the archived ones, the one put away last first. */ onlyArchived?: boolean | undefined; hideEmpty?: boolean | undefined }
 type FindRow = { id: string; title: string; directory: string }
 /**
  * The ids of the rows that hold every word in the title, the folder or the id, whatever the capitals and accents (SQLite's `lower`
@@ -738,9 +740,39 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       return []
     }
   }
-  /** The ranking of the last search by words, for its further pages. */
-  let lastFind: { key: string; ids: string[] } | undefined
   const emptySessions = createEmptySessions({ db, agents: defaultAgents })
+  function sessionFilter(options: SessionQuery) {
+    const where: string[] = []
+    const values: Array<string | number> = []
+    if (options.hideEmpty) {
+      const empty = emptySessions.condition("sessions", { many: true })
+      where.push(`NOT (${empty.sql})`)
+      values.push(...empty.params)
+    }
+    if (options.ids) { where.push("id IN (SELECT value FROM json_each(?))"); values.push(JSON.stringify(options.ids)) }
+    if (options.onlyArchived) where.push("archived_at IS NOT NULL")
+    else if (!options.archived) where.push("archived_at IS NULL")
+    if (options.roots !== false) where.push("parent_id IS NULL")
+    if (options.directory) { where.push("directory = ?"); values.push(options.directory) }
+    if (options.since !== undefined) { where.push("MAX(updated_at, created_at) >= ?"); values.push(options.since) }
+    if (options.search !== undefined) { where.push("instr(lower(title), lower(?)) > 0"); values.push(options.search) }
+    // The copy of a hub's chat made before copies kept who wrote has no date: it counts as a person's.
+    if (options.typed) {
+      // Only a machine that ever synced has the table of copies.
+      const copies = db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_sessions'").get()
+      where.push(copies ? "(last_human_at IS NOT NULL OR id IN (SELECT session_id FROM sync_sessions WHERE role = 'mirror'))" : "last_human_at IS NOT NULL")
+    }
+    if (options.agent !== undefined) { where.push("COALESCE(agent, CASE WHEN permission_mode = 'plan' THEN 'plan' ELSE 'build' END) = ?"); values.push(options.agent) }
+    if (options.model !== undefined) { where.push("substr(model, 1, length(?)) = ?"); values.push(options.model, options.model) }
+    const filter = where.length ? ` WHERE ${where.join(" AND ")}` : ""
+    const order = `ORDER BY ${options.onlyArchived ? "archived_at" : "updated_at"} DESC, id DESC`
+    return { filter, values, order }
+  }
+  const findWords = (options: SessionQuery) => foldText(options.find ?? "").split(/\s+/).filter(Boolean).slice(0, FIND_WORDS)
+  function ranked(options: SessionQuery): string[] {
+    const { filter, values, order } = sessionFilter(options)
+    return findRows(db.query<FindRow, Array<string | number>>(`SELECT id, title, directory FROM sessions${filter} ${order}`).all(...values), findWords(options))
+  }
   const sessionTree = createSessionTree({ db, now })
   const handoff = createSessionHandoff({ db, now })
   const goals = createGoals({ db, now })
@@ -1889,40 +1921,17 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     archivedCount(directory?: string): number {
       return db.query<{ n: number }, [string | null]>("SELECT COUNT(*) AS n FROM sessions WHERE archived_at IS NOT NULL AND parent_id IS NULL AND directory = COALESCE(?, directory)").get(directory ?? null)?.n ?? 0
     },
-    listSessions(options: { /** Only these (at most 500). */ ids?: readonly SessionId[] | undefined; limit?: number | undefined; offset?: number | undefined; /** With `find`: a further page of the question just answered, cut from the same ranking. */ further?: boolean | undefined; directory?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; typed?: boolean | undefined; agent?: string | undefined; model?: string | undefined; archived?: boolean | undefined; /** Only the archived ones, the one put away last first. */ onlyArchived?: boolean | undefined; hideEmpty?: boolean | undefined } = {}) {
+    /** The ids of every session that holds the words of `find`, the closest titles first: one read of all the titles, for as many pages as wanted. */
+    findSessions(options: SessionQuery): SessionId[] {
+      return ranked(options) as SessionId[]
+    },
+    listSessions(options: SessionQuery = {}) {
       const limit = Math.min(options.limit ?? 100, 500)
-      const where: string[] = []
-      const values: Array<string | number> = []
-      if (options.hideEmpty) {
-        const empty = emptySessions.condition("sessions", { many: true })
-        where.push(`NOT (${empty.sql})`)
-        values.push(...empty.params)
-      }
-      if (options.ids) { where.push("id IN (SELECT value FROM json_each(?))"); values.push(JSON.stringify(options.ids)) }
-      if (options.onlyArchived) where.push("archived_at IS NOT NULL")
-      else if (!options.archived) where.push("archived_at IS NULL")
-      if (options.roots !== false) where.push("parent_id IS NULL")
-      if (options.directory) { where.push("directory = ?"); values.push(options.directory) }
-      if (options.since !== undefined) { where.push("MAX(updated_at, created_at) >= ?"); values.push(options.since) }
-      if (options.search !== undefined) { where.push("instr(lower(title), lower(?)) > 0"); values.push(options.search) }
-      // The copy of a hub's chat made before copies kept who wrote has no date: it counts as a person's.
-      if (options.typed) {
-        // Only a machine that ever synced has the table of copies.
-        const copies = db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_sessions'").get()
-        where.push(copies ? "(last_human_at IS NOT NULL OR id IN (SELECT session_id FROM sync_sessions WHERE role = 'mirror'))" : "last_human_at IS NOT NULL")
-      }
-      if (options.agent !== undefined) { where.push("COALESCE(agent, CASE WHEN permission_mode = 'plan' THEN 'plan' ELSE 'build' END) = ?"); values.push(options.agent) }
-      if (options.model !== undefined) { where.push("substr(model, 1, length(?)) = ?"); values.push(options.model, options.model) }
-      const filter = where.length ? ` WHERE ${where.join(" AND ")}` : ""
-      const order = `ORDER BY ${options.onlyArchived ? "archived_at" : "updated_at"} DESC, id DESC`
+      const { filter, values, order } = sessionFilter(options)
       const columns = `SELECT id, title, directory, created_at, updated_at, last_seq, parent_id, archived_at, origin, last_human_at, ${LAUNCHED_BY} FROM sessions`
-      const words = foldText(options.find ?? "").split(/\s+/).filter(Boolean).slice(0, FIND_WORDS)
       let rows: SessionRow[]
-      if (words.length) {
-        // Every title is read and ranked once per search, not once per page of it.
-        const key = JSON.stringify([filter, order, values, words])
-        if (!options.further || lastFind?.key !== key) lastFind = { key, ids: findRows(db.query<FindRow, Array<string | number>>(`SELECT id, title, directory FROM sessions${filter} ${order}`).all(...values), words) }
-        const ids = lastFind.ids.slice(options.offset ?? 0, (options.offset ?? 0) + limit)
+      if (findWords(options).length) {
+        const ids = ranked(options).slice(options.offset ?? 0, (options.offset ?? 0) + limit)
         const byId = new Map(db.query<SessionRow, [string]>(`${columns} WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)).map((row) => [row.id as string, row]))
         rows = ids.flatMap((id) => byId.get(id) ?? [])
       } else rows = db.query<SessionRow, Array<string | number>>(`${columns}${filter} ${order} LIMIT ? OFFSET ?`).all(...values, limit, options.offset ?? 0)

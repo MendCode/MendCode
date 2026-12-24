@@ -221,15 +221,19 @@ test("fork before a native assistant keeps its prompt and earlier answers withou
   expect(JSON.stringify(h.requests.at(-1)!.messages)).toContain("second prompt")
 })
 
-test("a further page of a search goes on from the ranking of the first, whatever was written since; a new search ranks again", async () => {
+test("the pages of a search hold every match once, past what one read of the store brings, and only what the filters let in", async () => {
   const h = await native()
-  for (let n = 0; n < 3; n++) await create(h, { title: `Invoice ${n}` })
-  const page = async (offset: number) => {
-    const reply = await h.client.send({ type: "session.list", find: "invoice", limit: 2, offset })
-    return (reply as unknown as { result: { sessions: SessionSummary[] } }).result.sessions.map((session) => session.title)
+  for (let n = 0; n < 520; n++) h.store.createSession({ id: ids("session"), directory: h.project, title: `Invoice ${n}` })
+  const page = async (offset: number, limit = 200) => {
+    const reply = await h.client.send({ type: "session.list", find: "invoice", limit, offset })
+    return (reply as unknown as { result: { sessions: SessionSummary[] } }).result.sessions
   }
-  expect(await page(0)).toEqual(["Invoice 2", "Invoice 1"])
-  await create(h, { title: "Invoice new" })
-  expect(await page(2)).toEqual(["Invoice 0"])
-  expect(await page(0)).toEqual(["Invoice new", "Invoice 2"])
+  const titles: string[] = []
+  for (let got = await page(0); got.length; got = await page(titles.length)) titles.push(...got.map((session) => session.title))
+  expect(titles).toEqual(Array.from({ length: 520 }, (_, n) => `Invoice ${519 - n}`))
+  // Another search in between changes nothing, and what was archived since is out.
+  const [last] = await page(519)
+  await h.client.send({ type: "session.list", find: "something else" })
+  expect((await h.client.send({ type: "session.archive", sessionId: last!.sessionId })).ok).toBe(true)
+  expect(await page(519)).toEqual([])
 })

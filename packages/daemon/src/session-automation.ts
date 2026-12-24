@@ -70,11 +70,14 @@ export function createSessionAutomation(input: {
     let skip = options.offset ?? 0
     const away = new Set(options.place === "list" ? around.away : [])
     const { place, offset: _offset, ...filters } = options
+    const scope = { ...filters, directory: options.project ?? options.directory }
+    // A list in an order of its own: the chats set aside, or a search, ranked once for all its pages.
+    const placed = { ...scope, ...(place ? { archived: false, onlyArchived: place === "tucked" } : {}) }
+    const order = place === "later" ? around.away : options.find?.trim() ? store.findSessions(placed) : undefined
     const page = (offset: number) => {
-      if (place !== "later") return store.listSessions({ ...filters, ...(place ? { archived: false, onlyArchived: place === "tucked" } : {}), directory: options.project ?? options.directory, limit: 500, offset, further: offset > 0 || (options.offset ?? 0) > 0 })
-      // The same questions as in the list, in the order they come back.
-      const ids = around.away.slice(offset, offset + 500)
-      const found = new Map(store.listSessions({ ...filters, directory: options.project ?? options.directory, ids, limit: 500 }).map((row) => [row.sessionId, row]))
+      if (!order) return store.listSessions({ ...placed, limit: 500, offset })
+      const ids = order.slice(offset, offset + 500)
+      const found = new Map(store.listSessions({ ...(place === "later" ? scope : { archived: true, roots: false }), ids, limit: 500 }).map((row) => [row.sessionId, row]))
       return ids.flatMap((id) => found.get(id) ?? [])
     }
     // Bytes of `JSON.stringify(sessions)`, kept as entries are added: "[", "]" and a comma before every entry after the first.
@@ -117,7 +120,7 @@ export function createSessionAutomation(input: {
         sessions.push(session)
         if (sessions.length === limit) break
       }
-      if (place === "later" ? offset + 500 >= around.away.length : candidates.length < 500) break
+      if (order ? offset + 500 >= order.length : candidates.length < 500) break
     }
     return withFamilies()
   }

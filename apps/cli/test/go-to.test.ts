@@ -264,6 +264,7 @@ test("a full answer keeps its best chat, also when an earlier search had brought
   await goTo.show({ ...request, chats: { ...request.chats!, find: async (words) => answers[words] } })
   await type("ledge")
   for (let turn = 0; turn < 100 && !names().includes("Ledger"); turn++) await Bun.sleep(5)
+  expect(names()).toContain("Ledger")
   await type("r")
   for (let turn = 0; turn < 100 && !names().some((name) => name.includes("second")); turn++) await Bun.sleep(5)
   expect(names()[0]).toBe("Ledger")
