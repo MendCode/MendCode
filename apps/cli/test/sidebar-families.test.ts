@@ -106,6 +106,13 @@ describe("a family", () => {
     expect(rows(mixed, { revealed: new Map([[familyKey("mother"), 8]]) }).filter((row) => /Chat c\d/.test(row))).toHaveLength(12)
   })
 
+  test("the open chat keeps its row at the last step, where the chat that started it stands beside it", () => {
+    const list = [chat("mother"), chat("child", { launchedBy: "mother" }), ...[1, 2, 3].map((n) => chat(`g${n}`, { launchedBy: "child", createdAt: NOW - n * MINUTE })), chat("mine", { launchedBy: "g1", createdAt: NOW - 9 * MINUTE })]
+    const drawn = rows(list, { current: "mine" })
+    expect(rowOf(drawn, "Chat mine")).toHaveLength(1)
+    expect(drawn.filter((row) => /Chat (g\d|mine)/.test(row))).toHaveLength(3)
+  })
+
   test("folded, the chat's row counts the others and moves while one works; only one that waits for you keeps its row", () => {
     const open = new Map([[familyKey("mother"), false]])
     const working = rows(five({ c2: { state: "generating" } }), { open, spinner: "⠴" })
@@ -151,6 +158,13 @@ describe("Later and Tucked away", () => {
     expect(rowOf(list, "Chat soon")[0]).toMatch(/in 2h/)
     expect(rowOf(list, "Chat done")).toHaveLength(1)
     expect(list.join("\n")).toContain("+ 39 more")
+  })
+
+  test("the open chat of a tucked family keeps its branch, though its first three children come before it", () => {
+    const away = { archivedAt: NOW }
+    const held = [chat("top", away), ...[1, 2, 3, 4].map((n) => chat(`k${n}`, { launchedBy: "top", createdAt: NOW - n * MINUTE, ...away })), chat("mine", { launchedBy: "k4", ...away })]
+    const drawn = rows([chat("mother")], { current: "mine", open: new Map([[placeId("tucked"), true]]), places: { later: { count: 0, rows: [] }, tucked: { count: held.length, rows: held as never } } })
+    for (const title of ["Chat k4", "Chat mine"]) expect(rowOf(drawn, title)).toHaveLength(1)
   })
 
   test("the open chat in a closed group marks that group's row and takes no row among the projects", () => {

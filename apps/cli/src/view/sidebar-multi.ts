@@ -602,7 +602,11 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       const open = !inFolded && (input.open.get(key) ?? (active || under.some((member) => !member.parentId || isBusy(member))))
       const extra = input.expanded?.has(key) === true ? Number.POSITIVE_INFINITY : input.revealed?.get(key) ?? 0
       // Chosen as a project's preview is: the first ones, those a person wrote in today up to a page, and the open one in the last place of its kind.
-      const chosen = new Set(only || !open ? [] : active ? kids : preview(kids, FAMILY_PREVIEW, holds, (kid) => typedIn(kid, FRESH_MS)))
+      const family = (kid: MultiSession) => [kid, ...from.under(kid.sessionId)]
+      // At the last step the chats under a child stand beside it: the row that holds the open one is the nearest to it, and each answers for what was written in itself.
+      const holder = kids.filter((kid) => any(kid, (member) => member.sessionId === input.current)).map((kid) => ({ kid, size: from.under(kid.sessionId).length })).sort((a, b) => a.size - b.size)[0]?.kid
+      const today = (kid: MultiSession) => (children === under ? [kid] : family(kid)).some((member) => typedWithin(member, input.now, FRESH_MS))
+      const chosen = new Set(only || !open ? [] : active ? kids : preview(kids, FAMILY_PREVIEW, (kid) => kid === holder, today))
       const first = kids.filter((kid) => only ? any(kid, (member) => only.has(member.sessionId)) : chosen.has(kid) || asks(kid))
       // A page reveals that many of the ones not shown already, so pressing the row always brings some.
       const seen = only || !open ? first : reveal(kids, first, extra)
