@@ -9,22 +9,6 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
-### New
-
-- When your computer cannot keep up with the work of your chats, MendCode keeps it usable without stopping anyone: heavy commands give way to your other programs, each agent is told to run heavy work one at a time, and a line above the prompt says what is short and what uses the most. `/tier load_watch off` turns it off ([load watch](docs/host-load.md)).
-
-### Changed
-
-- When a background sub-agent of a Claude chat ends, the chat shows one row at that moment among the tool calls, as it already did for MendCode's own: how it ended, its title, the model, a line of its answer and how long it ran. A click opens it, and older chats show it too.
-- The performance runs of the pull request reviewer use only the processor time your other work leaves free, run one at a time, and never run on battery.
-
-### Fixed
-
-- **All** no longer loses your chats: the ones you wrote in stay listed however old they are and however many chats your agents opened since. The limit of seven days is off by default (`/customize` › Top & side › Recent days sets one) ([sidebar](docs/sidebar.md)).
-- [Go to](docs/sidebar.md#go-to) (`ctrl+k`, `⌘K`) searches every chat, not only the newest 200, by title or folder, including the copies of the chats on your hub. A capital or an accent no longer hides a match, and scattered letters fill the list only when nothing holds what you typed.
-- A new chat, with a bot or without, can start in any of your folders by typing its name: also those whose chats are old, and those beside your projects with no chat yet.
-- Shell commands in Claude chats no longer crash or print "job table full or recursion limit exceeded" after the MendCode service was started from inside a chat.
-
 ## v0.0.23 - 2026-12-22
 
 The session list, memory and long chats get most of this release. Chats can be tucked away or left for later, one window opens any chat, bot, project or device, and what waits for you is in one place. A message you write while MendCode works gets a quick answer without stopping the task. Memory merges what repeats and connects by itself, DeepSeek runs through its API, `/context` shows what fills a chat, and every request carries less fixed text.
@@ -45,10 +29,13 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 - The session API takes text parts and files of up to 4 MB each, in requests of up to 16 MB.
 - Generated chat titles are short: 2 to 4 words that name the subject, without the folder or a verb such as "design" or "investigate".
 - An answer to another chat is one row that says who it went to; a click or ctrl+o opens it. One that still waits for something is shown whole.
-- In the list of all projects, a project you wrote in during the last seven days no longer hides by itself, even one from hours ago when the list was long; its chats stay open for three days, and the ones you wrote in today show past the preview number, up to eight ([sidebar](docs/sidebar.md)).
+- In the list of all projects, a project you wrote in no longer hides by itself, even one from hours ago when the list was long; its chats stay open for three days, and the ones you wrote in today show past the preview number, up to eight ([sidebar](docs/sidebar.md)).
 
 ### Fixed
 
+- **All** no longer loses your chats: the ones you wrote in stay listed however old they are and however many chats your agents opened since. The limit of seven days is off by default (`/customize` › Top & side › Recent days sets one) ([sidebar](docs/sidebar.md)).
+- [Go to](docs/sidebar.md#go-to) (`ctrl+k`, `⌘K`) searches every chat, not only the newest 200, by title or folder, including the copies of the chats on your hub. A capital or an accent no longer hides a match, and scattered letters fill the list only when nothing holds what you typed.
+- A new chat, with a bot or without, can start in any of your folders by typing its name: also those whose chats are old, and those beside your projects with no chat yet.
 - Taps, swipes and drags reach MendCode in terminals that do not report every pointer move, such as Termux on Android.
 - A terminal opened from Kitty is recognized as itself, so pictures are no longer printed as text over the screen.
 - The session API names the field that is too long and its limit, instead of a general error.
