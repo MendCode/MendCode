@@ -152,7 +152,7 @@ import { readSessionHistory } from "./session-reader"
 import { loadSystemPrompt, createSkillLoader, type SkillLoader } from "@mendcode/engine-native"
 import { systemPartsWith } from "./extensions/prompt-files"
 import { packageContextCost } from "./package-context"
-import { createSessionAutomation } from "./session-automation"
+import { createSessionAutomation, goalPlace } from "./session-automation"
 import { lastMeasuredContext, readContextWindow, windowOverride } from "./session-context-window"
 import { sessionContextWindow } from "./model-context-window"
 import { createMentionRouting, expandAgentMentions, leadingMention } from "./agent-mentions"
@@ -2824,7 +2824,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     if (syncHubOf?.(sessionId)) state = mirrorForeground(sessionId)
     const launchedBy = info.parentId ? info.parentId as SessionId : store.sessionLauncher(sessionId)
     const { later = null, backAt = null } = places?.fields(sessionId) ?? {}
-    activity.push({ sessionId, ...(info.parentId ? { parentId: info.parentId as SessionId } : {}), ...(launchedBy ? { launchedBy } : {}), directory: info.directory, title: info.title, state,updatedAt: info.updatedAt, archivedAt: info.archivedAt, later, backAt, lifecycle: lifecycleOf(store, sessionId), ...(queued ? { queued } : {}), ...(draft !== undefined ? { draft } : {}), ...(syncHubOf?.(sessionId) ?? {}), ...liveInfo(sessionId), ...(state === "waiting_approval" && syncHubOf?.(sessionId) ? mirrorPending(sessionId) : {}) }, { force })
+    activity.push({ sessionId, goal: goalPlace(store, sessionId) ?? null, ...(info.parentId ? { parentId: info.parentId as SessionId } : {}), ...(launchedBy ? { launchedBy } : {}), directory: info.directory, title: info.title, state,updatedAt: info.updatedAt, archivedAt: info.archivedAt, later, backAt, lifecycle: lifecycleOf(store, sessionId), ...(queued ? { queued } : {}), ...(draft !== undefined ? { draft } : {}), ...(syncHubOf?.(sessionId) ?? {}), ...liveInfo(sessionId), ...(state === "waiting_approval" && syncHubOf?.(sessionId) ? mirrorPending(sessionId) : {}) }, { force })
   }
   const scheduler = createJobScheduler({ clock, scope: root.child("jobs"), sink: globalSink, ids })
 
@@ -4640,7 +4640,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     clock,
     ids,
     dir: options.dir,
-    emit: (event) => void sessionSink.append(event),
+    emit: (event) => {
+      sessionSink.append(event)
+      // A goal set, paused or stopped with no turn around it still changes the chat's row in every list.
+      if (event.type === "goal.changed" && event.change !== "progress") publishActivity(event.sessionId, actors.get(event.sessionId)?.snapshot().foreground ?? "idle", true)
+    },
     steer: async (sessionId, steering) => (await actorFor(sessionId)?.steer(steering)) ?? false,
     prompts: createGoalPrompts({ layersFor, enabled: extensionsEnabled }),
     waiting: (sessionId) => background.listAll(sessionId).filter((task) => task.status === "running").length,

@@ -13,7 +13,7 @@ import { fallbackUsed, newFallbackState, withFallbacks, type FallbackSource, typ
 import { dedupeInherited, lineReader } from "./fingerprint"
 import { resolveReviewLanguage, withReviewLanguage } from "./language"
 import { parsePartPhase, phaseFacts, phasesBefore, planPhases } from "./phases"
-import { isMeasuredRise, measurePerf, perfBody, perfFinding, perfNote, perfPrompt, type PerfOptions, type PerfOutcome } from "./perf"
+import { isMeasuredRise, measurePerf, perfBody, perfFinding, perfNote, perfPrompt, pullRequestFiles, type PerfOptions, type PerfOutcome } from "./perf"
 import { commitStatus } from "./commit-status"
 import { publishReview, publishThroughProvider, type GhCall, type PublishReport, type ReviewInfo } from "./publish"
 import type { PublishCheck } from "./publishers"
@@ -591,7 +591,10 @@ async function reviewRun(input: RunPrReviewInput, status?: ReturnType<typeof com
     // An explicit full review re-checks the open findings too: otherwise asking again after a fix could never close their threads.
     const rechecked = complete && !nothingLeft && (incremental || !!input.full)
     const recheckFactory = (factory: ReviewSessionFactory) => meteredSessions({ factory, account: input.account, calling: input.calling, resuming: false, failures: [], language: config.template.language })
-    const byModel = rechecked && asked.length ? await fixedFindings({ sessionFactory: withFallbacks({ primary: recheckFactory(input.sessionFactory), sources: fallbackSources.map((source) => ({ model: source.model, factory: recheckFactory(source.factory) })), state: fallbackState }), previous: asked, context, language: config.template.language }) : []
+    // Asked of git only when an open finding is in a file this review's diff does not have.
+    const whole = rechecked && asked.some((finding) => !context.files.some((file) => file.path === finding.path)) ? await pullRequestFiles({ git, directory: input.directory, base: input.base, head: input.head }) : undefined
+    const left = whole ? (file: string) => !whole.files.includes(file) : undefined
+    const byModel = rechecked && asked.length ? await fixedFindings({ sessionFactory: withFallbacks({ primary: recheckFactory(input.sessionFactory), sources: fallbackSources.map((source) => ({ model: source.model, factory: recheckFactory(source.factory) })), state: fallbackState }), previous: asked, context, left, language: config.template.language }) : []
     // Any complete review that measured this head settles them, incremental or not (a force push, `coverage: full`).
     const byMeasure = complete && perf?.status === "measured" && !perf.rose ? previous.filter(isMeasuredRise).map((finding) => finding.id) : []
     const fixed = [...byModel, ...byMeasure]

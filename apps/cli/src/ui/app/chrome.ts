@@ -275,6 +275,8 @@ export function createChrome(ctx: AppContext, actions: {
   }
 
   /** The rows the footer draws now: the user's, else the `rows` preset in the full view while nothing was chosen (footer-rows.ts `footerRowsOf`). */
+  /** The goal for the footer's short indicator: only where the profile puts it there (over the prompt it has a row of its own). */
+  const footerGoal = () => state.tuiProfile.goalPlacement === "footer" ? state.transcript.goal : undefined
   const rowsNow = () => footerRowsOf({ mode: state.mode, profile: state.tuiProfile, list: state.customFooter })
   const rowsOn = () => rowsNow().rows.length > 0
 
@@ -376,7 +378,7 @@ export function createChrome(ctx: AppContext, actions: {
         ...(id ? { model: modelLabel(id, state.modelReport) } : {}),
         ...(usage?.contextTokens !== undefined && threshold > 0 ? { context: { tokens: usage.contextTokens, threshold, ...aheadOf() } } : {}),
         ...(state.gitBranch ? { branch: state.gitBranch } : {}),
-        ...(state.transcript.goal ? { goal: state.transcript.goal } : {}),
+        ...(footerGoal() ? { goal: footerGoal()! } : {}),
         // Adaptive reasoning applies to the daemon's own generations only (docs/reasoning.md): a Claude Code, Codex or pi model keeps its own level, unmarked.
         ...(featureOn(state.settingsNow, "jev") && !externalEngine(state.effectiveModel?.model ?? id, state.modelReport) ? { adaptive: true } : {}),
     }
@@ -498,7 +500,7 @@ export function createChrome(ctx: AppContext, actions: {
       ...(state.tuiProfile.showPermission && !thinking() ? { permission: state.transcript.permissionMode } : {}),
       permissionLabel: PERMISSION_LABEL[state.transcript.permissionMode],
       ...(areaName() !== DEFAULT_AREA ? { area: areaName() } : {}),
-      ...(state.transcript.goal && !state.shellMode ? { goal: goalSpans(state.transcript.goal, now(), g) } : {}),
+      ...(footerGoal() && !state.shellMode ? { goal: goalSpans(footerGoal()!, now(), g) } : {}),
       loops: state.liveLoops.size,
       ...(state.loops.some((loop) => loop.state === "needs_input" && state.liveLoops.has(loop.loopId)) ? { loopsWaiting: state.loops.filter((loop) => loop.state === "needs_input" && state.liveLoops.has(loop.loopId)).length } : {}),
       workflows: { live: state.liveWorkflows.size, waiting: [...state.liveWorkflows.values()].filter(Boolean).length },
@@ -672,7 +674,7 @@ export function createChrome(ctx: AppContext, actions: {
       agents: state.liveTasks?.filter((task) => task.parentId === state.sessionId && task.state === "running").length ?? 0,
       waiting: loopsWaiting + flowsWaiting + childrenWaitingElsewhere(),
       ...(childrenWaitingElsewhere() ? { childApprovals: childrenWaitingElsewhere() } : {}),
-      ...(state.transcript.goal ? { goal: goalSpans(state.transcript.goal, now(), g) } : {}),
+      ...(footerGoal() ? { goal: goalSpans(footerGoal()!, now(), g) } : {}),
       ...(profile.showAgent ? botSeen ? { mode: `${botSeen.glyph} ${botSeen.name}`, modeColor: { fg: botSeen.color } } : { mode: name.charAt(0).toUpperCase() + name.slice(1), modeColor: agentColor(state.agentReport?.agents.find((agent) => agent.name === name)) } : {}),
       ...(profile.showPermission && !thinking() ? { permission: state.transcript.permissionMode, permissionLabel: PERMISSION_LABEL[state.transcript.permissionMode] } : {}),
       connection: state.connection,

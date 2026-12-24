@@ -15,4 +15,4 @@ Plan mode (read-only until approved): the user types /plan (/ultraplan: critique
 
 Limits: one goal per session (replacing an unfinished one needs the user's yes); objective up to 60,000 characters (over 4,000 it is saved to a file the goal reads); the newest 20 goals per session are kept; a goal stalls, still active, after a failed or cancelled turn, two turns with no output, three turns with no progress (no new successful tool call; a repeated check is no progress) or 100 goal turns in a row without the user, and restarts when the user sends a message or types /goal resume.
 
-Check: get_goal returns status and tokens; the status row shows the goal indicator. Say when you cannot see it.
+Check: get_goal returns status and tokens; the goal has a row over the prompt ([[setting:goalPlacement]] above|footer|off). Say when you cannot see it.

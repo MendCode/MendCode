@@ -12,7 +12,7 @@ import { relativeTime, truncateEnd } from "./session-list"
 import { botStateMark, shownState, STATE_FG, STATE_WORD, type ShownState } from "./bot-state-mark"
 import { hubBadge, hubSign, labelSpans, rowLabel, sessionActivityAt, sessionOrderAt } from "./session-label"
 import { buttonId, isAway, isButtonId, ICON_SIDEBAR_WIDTH, markSymbol, projectSessions, restingWorkflow, SIDEBAR_WIDTH, sessionMark, untilLabel, waitsOnYou, type SessionMark } from "./sidebar"
-import { agentsSpans, elapsedLabel, isCompacting, prSpans } from "./sidebar-marks"
+import { agentsSpans, elapsedLabel, goalMark, isCompacting, prSpans } from "./sidebar-marks"
 import { familiesOf, familyKey, FAMILY_PREVIEW, type Families } from "./sidebar-family"
 import { FRESH_MS, OPEN_MS, projectListsSession, rankProjects, typedFamilies, typedWithin, type SidebarProjectsFrom } from "./sidebar-projects"
 import { sidebarWindowStart, type SidebarScroll } from "./sidebar-window"
@@ -28,7 +28,7 @@ import { lineWidth, textWidth, wrap } from "./wrap"
  *
  * Every row that can be picked has an id: a session's own id, `group:<directory>` or `bot:<name>`.
  */
-export type MultiSession = Pick<SessionSummary, "sessionId" | "title" | "state" | "queued" | "updatedAt" | "directory"> & Partial<Pick<SessionSummary, "archivedAt" | "lifecycle" | "draft" | "parentId" | "tool" | "paused" | "lastSeq" | "agent" | "model" | "since" | "pending" | "pendingKind" | "origin" | "lastHumanAt" | "agents" | "compacting" | "named" | "createdAt" | "hub" | "launchedBy" | "later" | "backAt">> & { /** A bot's chat known only from the bot list: where it stands in the order (see `sessionOrderAt`). */ orderAt?: number | undefined }
+export type MultiSession = Pick<SessionSummary, "sessionId" | "title" | "state" | "queued" | "updatedAt" | "directory"> & Partial<Pick<SessionSummary, "archivedAt" | "goal" | "lifecycle" | "draft" | "parentId" | "tool" | "paused" | "lastSeq" | "agent" | "model" | "since" | "pending" | "pendingKind" | "origin" | "lastHumanAt" | "agents" | "compacting" | "named" | "createdAt" | "hub" | "launchedBy" | "later" | "backAt">> & { /** A bot's chat known only from the bot list: where it stands in the order (see `sessionOrderAt`). */ orderAt?: number | undefined }
 
 /**
  * The rows held still while the pointer or the selection is in the list (docs/sidebar.md "A list that holds still"). The first
@@ -557,7 +557,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       // Folded, the row counts the chats under it, in the color of the most urgent; open, they are right there. With no row of theirs, the count of its sub-agents at work stands.
       const kids: Line = fold === "folded" ? [{ text: ` ${mk.child}${row.under.length}`, fg: row.under.some((member) => waitsOnYou(mark(member))) ? "warning" : row.under.some(isBusy) ? "primary" : "muted" }] : fold === "open" ? [] : agentsSpans(session, input.ascii)
       if (count > 1) kids.unshift({ text: ` ${count}`, fg: symbol(value).fg ?? "muted" })
-      const metaOf = (withNumber: boolean): Line => quiet ? [...remote, clock, ...kids, ...(pr ? prSpans(pr, withNumber) : [])] : [clock, ...remote, ...kids, ...(pr ? prSpans(pr, withNumber) : [])]
+      const metaOf = (withNumber: boolean): Line => quiet ? [...goalMark(session, input.ascii), ...remote, clock, ...kids, ...(pr ? prSpans(pr, withNumber) : [])] : [...goalMark(session, input.ascii), clock, ...remote, ...kids, ...(pr ? prSpans(pr, withNumber) : [])]
       const used = textWidth(branch) + 2
       // The PR state word keeps its place; when the title would be left with under ten cells the number goes first.
       const meta = pr && inner - used - lineWidth(metaOf(true)) - 2 < 10 ? metaOf(false) : metaOf(true)

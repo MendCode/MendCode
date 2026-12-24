@@ -6,7 +6,8 @@ import { titledRule } from "./chat-blocks"
 import { carryMeta, markCopy, markGutter } from "./line-meta"
 import { wrapSpans } from "./markdown"
 import type { InfoCard } from "./rewind-card"
-import { lineWidth } from "./wrap"
+import { onColor } from "./panel-box"
+import { lineWidth, textWidth, truncateEnd } from "./wrap"
 
 /**
  * Session goals in the terminal (docs/goals.md): the `/goal` command's arguments, the footer indicator, the transcript
@@ -138,6 +139,70 @@ export function goalSpans(goal: Goal, now: number, glyphs: Glyphs): Span[] {
     return [...head, ...(used ? [{ text: ` ${used}`, fg: "text" as const }] : []), { text: ` · ${shortElapsed(goalElapsedMs(goal, now))}`, fg: "muted" }]
   }
   return [...head, { text: ` · ${stalled ? "stalled" : STATUS_LABEL[goal.status]}`, fg: color }]
+}
+
+/** A goal's name where there is one row for it: the first clause of what the user wrote. */
+export function goalTitle(goal: Goal): string {
+  if (goal.objectiveFile) return "Goal kept in a file"
+  const first = goal.objective.split("\n").map((line) => line.trim()).find(Boolean) ?? ""
+  const end = /^.{12,}?(?=[.,;:](?:\s|$))/u.exec(first)?.[0] ?? first
+  return end.charAt(0).toUpperCase() + end.slice(1)
+}
+
+/** What a row says of a goal after its name: time and tokens while it works, else why it does not. */
+function goalState(goal: Goal, now: number): { icon: "goal" | "pause" | "warn" | "done"; color: ColorName; text: string } {
+  const time = shortElapsed(goalElapsedMs(goal, now))
+  if (goal.status === "active") return goal.stalled !== undefined ? { icon: "warn", color: "warning", text: goal.stalled } : { icon: "goal", color: "primary", text: `${time} · ${tokenFacts(goal)}` }
+  if (goal.status === "paused") return { icon: "pause", color: "muted", text: `paused · ${time}` }
+  if (goal.status === "complete") return { icon: "done", color: "success", text: `done in ${time} · ${tokenFacts(goal)}` }
+  return { icon: "warn", color: "warning", text: (goal.status === "blocked" ? goal.note : undefined) ?? STATUS_LABEL[goal.status] }
+}
+
+export type GoalLineHit = { row: number; from: number; to: number; action: GoalAction | "toggle" }
+
+/**
+ * The goal's own row over the prompt (`goalPlacement: above`): its name, how it goes and what can be done, the same row in every state.
+ * Open (`/goal`, or a click on it) the whole objective is under it, in at most `room` more rows. `pick` is the action Tab stands on.
+ */
+export function goalLineRows(input: { goal: Goal; now: number; width: number; inset: number; glyphs: Glyphs; ascii?: boolean; open?: boolean; pick?: number | undefined; room?: number }): { rows: Line[]; hits: GoalLineHit[] } {
+  const { goal, now, inset, glyphs } = input
+  const state = goalState(goal, now)
+  const icon = state.icon === "goal" ? glyphs.goal : state.icon === "done" ? glyphs.ok : state.icon === "warn" ? "!" : input.ascii ? "=" : "⏸"
+  const one = (text: string) => text.replace(/\s+/g, " ").trim()
+  const lead: Line = [...(inset ? [{ text: " ".repeat(inset) }] : []), { text: `${icon} `, fg: state.color }]
+  const start = lineWidth(lead)
+  const width = Math.max(start + 1, input.width)
+  const actions = goalActions(goal)
+  const barWidth = actions.reduce((sum, action) => sum + action.length, 0) + Math.max(0, actions.length - 1) * 3
+  // On a narrow row the name and the state stay; the actions are still in `/goal`.
+  const bar = actions.length > 0 && width - start - barWidth - 2 >= 28
+  const room = width - start - (bar ? barWidth + 2 : 0)
+  const facts = one(state.text)
+  const title = truncateEnd(one(goalTitle(goal)), Math.max(12, room - Math.min(textWidth(facts), Math.floor(room / 2)) - 3))
+  const factRoom = room - textWidth(title) - 3
+  const row: Line = [...lead, { text: title, fg: "text", bold: true }, ...(factRoom >= 4 ? [{ text: " · ", fg: "muted" as const }, { text: truncateEnd(facts, factRoom), fg: state.color === "warning" ? "warning" as const : "muted" as const }] : [])]
+  const hits: GoalLineHit[] = [{ row: 0, from: 0, to: lineWidth(row), action: "toggle" }]
+  if (bar) {
+    let at = width - barWidth
+    row.push({ text: " ".repeat(at - lineWidth(row)) })
+    for (const [index, action] of actions.entries()) {
+      if (index) { row.push({ text: " · ", fg: "muted" }); at += 3 }
+      row.push(input.open && input.pick === index ? { text: action, ...onColor("primary"), bold: true } : { text: action, fg: "muted" })
+      hits.push({ row: 0, from: at, to: at + action.length, action })
+      at += action.length
+    }
+  }
+  if (!input.open) return { rows: [row], hits }
+  const inner = Math.max(1, width - start)
+  const pad = (spans: Line): Line => [{ text: " ".repeat(start) }, ...spans]
+  const started = new Date(goal.createdAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
+  const last = wrapSpans([{ text: `${goal.tokenBudget !== undefined ? `budget ${shortTokens(goal.tokenBudget)} tokens` : "no token limit"} · started ${started} · esc closes`, fg: "muted" }], inner)
+  const why = goal.stalled ?? goal.note
+  const noted = why ? wrapSpans([{ text: one(why), fg: state.color === "warning" ? "warning" : "muted" }], inner).slice(0, 2) : []
+  const most = Math.max(1, (input.room ?? 8) - noted.length - last.length)
+  const text = goal.objective.trim().split("\n").filter((line) => line.trim()).flatMap((line) => wrapSpans([{ text: line.trim(), fg: "text" }], inner))
+  const objective = text.length > most ? [...text.slice(0, Math.max(0, most - 1)), [{ text: `… ${text.length - Math.max(0, most - 1)} more lines`, fg: "muted" as const }]] : text
+  return { rows: [row, ...[...objective, ...noted, ...last].map(pad)], hits }
 }
 
 /** The facts under a goal's objective: status, time, tokens. */

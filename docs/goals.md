@@ -50,14 +50,16 @@ Edit a file-backed objective in a local terminal. A remote terminal cannot open 
 
 ### What you see
 
-- **Indicator** in the status row (balanced), the footer (full) or a line above the prompt (minimal). While it works, `◎ goal 12k/50k · 4m` shows tokens, budget and time including the running turn.
+- **A row over the prompt**: the goal's name (the first clause of the objective), time and tokens while it works, or why it stopped, and `pause`, `edit` and `cancel` at the right. A click on it, or `/goal`, opens the whole objective in place; esc closes it. A finished goal stays until you write again.
+- **Where it shows** is the `goalPlacement` setting (`/settings goalPlacement`): `above` the prompt (the default), `footer` for a short indicator there (`◎ goal 12k/50k · 4m`), or `off`. The minimal view keeps the short indicator above the prompt.
+- **`◎` in the session list** before a chat's time: its goal goes on by itself, or, in amber, it stopped and waits for you.
 - **Cards** in the transcript when a goal is set, completes, is blocked, reaches its budget or usage limit, or stops continuing: a line across the chat with the state in its middle and, centered under it, the objective, the time and the tokens, and the reason when there is one.
 - **Buttons** on the last card of the goal in force, which follows it as it changes: `pause` or `resume`, `edit` and `cancel`. A click runs one. From the keyboard, `/goal` opens the summary with the same buttons: Tab or the arrows choose, Enter runs. A completed goal and older cards have none.
 - **`goal · continuing`**: one quiet line across the chat when the goal goes on by itself. It is not repeated on its following turns until you write or a new card shows. Only the model sees the steering text.
 
 The `resume` button resumes directly. Typing `/goal resume` asks first. A goal at its budget shows only `edit` and `cancel`. Raise or remove its budget before saving an edit or continuing.
 
-The indicator can also show `◎ goal · paused`, `· blocked`, `· usage limit`, `· budget reached`, `· complete`, or `· stalled`. The footer shows it even when the `/footer` segments leave `goal` out.
+With `footer`, the indicator can also show `◎ goal · paused`, `· blocked`, `· usage limit`, `· budget reached`, `· complete`, or `· stalled`. It shows even when the `/footer` segments or rows leave `goal` out.
 
 ## Model tools
 

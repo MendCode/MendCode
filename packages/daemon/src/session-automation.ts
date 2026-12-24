@@ -29,6 +29,12 @@ export function sanitizeSession<T>(value: T): T {
 /** Most sub-agents one list carries with its chats. */
 const MAX_FAMILY_ROWS = 60
 
+/** Whether the session's unfinished goal goes on by itself or waits for the user; undefined without one. */
+export function goalPlace(store: Store, id: SessionId): "working" | "waiting" | undefined {
+  const goal = store.goals.current(id)?.goal
+  return !goal || goal.status === "complete" ? undefined : goal.status === "active" && goal.stalled === undefined ? "working" : "waiting"
+}
+
 type ListQuery = { ids?: readonly SessionId[] | undefined; limit?: number | undefined; directory?: string | undefined; project?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; typed?: boolean | undefined; agent?: string | undefined; model?: string | undefined; state?: string | undefined; active?: boolean | undefined; archived?: boolean | undefined; hideEmpty?: boolean | undefined; place?: "list" | "later" | "tucked" | undefined; offset?: number | undefined; families?: boolean | undefined }
 
 export function createSessionAutomation(input: {
@@ -61,9 +67,10 @@ export function createSessionAutomation(input: {
       : last === "completed" ? "completed" : "idle"
     const agent = store.sessionAgent(id)
     const model = store.sessionModel(id)
+    const goal = goalPlace(store, id)
     // The tags and color the user gave the session (its agent-view metadata), for the picker.
     const marks = store.agentCommands.getMetadata(id)
-    return sanitizeSession({ ...summary, ...(store.meta.get(`session.summary:${id}`) ? { summary: store.meta.get(`session.summary:${id}`) } : {}), ...(store.meta.get(`session.title.manual:${id}`) === "true" ? { named: true } : {}), ...(marks?.tags.length ? { tags: marks.tags } : {}), ...(marks?.color ? { color: marks.color } : {}), state, status, permission: store.permissionModeOf(id), ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(store.detached.has(id) ? { detached: true } : {}) })
+    return sanitizeSession({ ...summary, ...(store.meta.get(`session.summary:${id}`) ? { summary: store.meta.get(`session.summary:${id}`) } : {}), ...(store.meta.get(`session.title.manual:${id}`) === "true" ? { named: true } : {}), ...(marks?.tags.length ? { tags: marks.tags } : {}), ...(marks?.color ? { color: marks.color } : {}), ...(goal ? { goal } : {}), state, status, permission: store.permissionModeOf(id), ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(store.detached.has(id) ? { detached: true } : {}) })
   }
 
   /** The questions of a list for the store; a chat in Later is known to `around` alone. */

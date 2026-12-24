@@ -13,6 +13,7 @@ import type { GhCall } from "../src/pr-review/publish"
 import { runPrReview } from "../src/pr-review/run"
 import { findingMarker } from "../src/pr-review/state"
 import { languageInstruction } from "../src/pr-review/template"
+import { statusOf } from "../src/pr-review/commit-status"
 import { fixedFindings } from "../src/pr-review/verify"
 
 /**
@@ -132,6 +133,28 @@ describe("D1b: a fix that inserts a line next to the flagged one", () => {
     // Item 2: the re-check's verify prompt pins the repository's language like every other verify prompt.
     const recheck = kids.prompts.find((prompt) => prompt.includes("These findings were reported on the previous head"))
     expect(recheck).toContain(languageInstruction("Español"))
+  })
+
+  test("a finding in a file the pull request no longer changes, and that never had a thread, is asked about and closed only when it is gone", async () => {
+    const repo = await pullRequest()
+    const old = PrFinding.parse({ ...ELSEWHERE, id: findingId({ path: "README.md", line: 1, category: "correctness", summary: "the readme is wrong" }), path: "README.md", summary: "the readme is wrong", evidence: ["README.md:1"] })
+    const threads = (hasNextPage: boolean): GhCall => async ({ argv }) => argv[1] === "graphql"
+      ? { code: 0, out: JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage }, nodes: [] } } } } }) } : { code: 0, out: "[]" }
+    const review = (verdict: "rejected" | "confirmed", more = false) => runPrReview({
+      repo: "acme/app", number: 8, directory: repo.dir, base: repo.base, head: repo.fix, publish: true, gh: threads(more), sessionFactory: verifier(verdict).factory,
+      state: { version: 1, lastHead: repo.reviewed, published: { [old.id]: { finding: old }, [ELSEWHERE.id]: { finding: ELSEWHERE } } },
+    })
+    const gone = await review("rejected")
+    expect(gone.fixed).toEqual([old.id])
+    expect(gone.state.published[old.id]!.resolved).toBe(true)
+    // other.ts is still part of the pull request and the new commits did not touch it: it waits for a change there.
+    expect(gone.state.published[ELSEWHERE.id]!.resolved).toBeUndefined()
+    expect((await review("confirmed")).state.published[old.id]!.resolved).toBeUndefined()
+    // The next round, which has no `fixed` of its own, does not count it again.
+    const next = { status: "reviewed", state: { ...gone.state, published: { [old.id]: gone.state.published[old.id]! } } } as unknown as Parameters<typeof statusOf>[0]
+    expect(statusOf(next).state).toBe("success")
+    // With more threads than were read, one of them may be its own.
+    expect((await review("rejected", true)).state.published[old.id]!.resolved).toBeUndefined()
   })
 
   test("a finding the round set out to fix but nobody published is re-checked too, and stays open when the verifier still finds it", async () => {
