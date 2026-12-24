@@ -227,6 +227,18 @@ describe("the list the sidebar draws", () => {
     }
   })
 
+  test("what a person wrote in a chat another project's chat opened keeps its own project too, when that one has a row", () => {
+    const row = (id: string, directory: string, days: number, extra: Record<string, unknown> = {}) => ({ sessionId: id, title: `${id} chat`, directory, state: "idle", queued: 0, updatedAt: NOW - days * DAY, ...extra })
+    const crowd = Array.from({ length: 9 }, (_, n) => row(`c${n}`, `/p/c${n}`, 3, { lastHumanAt: NOW - 3 * DAY }))
+    const list = (wrote: number) => [sessions[0]!, ...crowd, row("mother", "/p/a", 10), row("child", "/p/b", wrote, { launchedBy: "mother", origin: "agent", lastHumanAt: NOW - wrote * DAY }), row("alone", "/p/b", 12, { origin: "auto" })]
+    const groups = (wrote: number, over: Record<string, unknown>, count = 0) => multiStops({ ...base, ...over, sessions: list(wrote) as never, height: 12, projects: { isProject: (path: string) => path.startsWith("/p/"), eligible: () => true, count, from: "you" } }).filter(isGroupId).map(groupDirectory)
+    for (const style of ["classic", "quiet"] as const) {
+      expect(groups(2, { style })).toEqual(expect.arrayContaining(["/p/a", "/p/b"]))
+      expect(groups(9, { style })).not.toContain("/p/b")
+      expect(groups(2, { style }, 3).sort()).toEqual(["/p/a", "/p/b", "/work/open"])
+    }
+  })
+
   test("an old chat outside a repository holds the family of a chat it opened and a person wrote in, whichever folder that one is in", () => {
     const row = (id: string, directory: string, days: number, extra: Record<string, unknown> = {}) => ({ sessionId: id, title: `${id} chat`, directory, state: "idle", queued: 0, updatedAt: NOW - days * DAY, ...extra })
     const draw = (directory: string, hidden?: ReadonlySet<string>) => {

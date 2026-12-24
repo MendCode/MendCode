@@ -96,6 +96,10 @@ describe("a family", () => {
     expect(rowOf(rows(five({ c5: { lastHumanAt: NOW - 2 * 24 * 60 * MINUTE } })), "Chat c5")).toEqual([])
     const many = [chat("mother"), ...Array.from({ length: 12 }, (_, n) => chat(`c${n}`, { launchedBy: "mother", createdAt: NOW - n * MINUTE, ...today }))]
     expect(rows(many).filter((row) => /Chat c\d/.test(row))).toHaveLength(8)
+    // Opening one that waits behind the row takes a place, so the family keeps its height whichever chat is open.
+    const opened = rows(many, { current: "c11" })
+    expect(opened.filter((row) => /Chat c\d/.test(row))).toHaveLength(8)
+    expect(rowOf(opened, "Chat c11")).toHaveLength(1)
     // Three first ones, eight of today, one more: a page brings that one instead of counting again those already shown.
     const mixed = many.map((each, at) => at > 0 && (at <= 3 || at === 12) ? { ...each, lastHumanAt: undefined } : each)
     expect(rows(mixed).join("\n")).toMatch(/\+ 1 more/)

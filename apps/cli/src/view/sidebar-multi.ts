@@ -452,6 +452,21 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   const familyOf = (session: MultiSession): MultiSession[] => [session, ...families.under(session.sessionId)]
   /** Whether a person wrote within `ms` in the session or in one under it: its row stands for all of them. */
   const typedIn = (session: MultiSession, ms: number) => familyOf(session).some((member) => typedWithin(member, input.now, ms))
+  /** By folder, what a person wrote in its chats that stand under another chat: `at` as they typed it, `order` by its place in the lists. */
+  let writtenElsewhere: Map<string, { at: number; order: number }> | undefined
+  const elsewhere = (directory: string) => {
+    if (!writtenElsewhere) {
+      writtenElsewhere = new Map()
+      for (const member of input.sessions) {
+        if (member.parentId || member.lastHumanAt === undefined || !families.attached.has(member.sessionId)) continue
+        const held = writtenElsewhere.get(member.directory)
+        writtenElsewhere.set(member.directory, { at: Math.max(held?.at ?? 0, member.lastHumanAt), order: Math.max(held?.order ?? 0, sessionOrderAt(member)) })
+      }
+    }
+    return writtenElsewhere.get(directory)
+  }
+  /** Whether a person wrote within `ms` in a chat of the folder that stands under another one: it counts for the project of both. */
+  const typedElsewhere = (directory: string, ms: number) => typedWithin({ lastHumanAt: elsewhere(directory)?.at }, input.now, ms)
   /** The session is the open one, or the open one is under it. */
   const holds = (session: MultiSession) => session.sessionId === input.current || families.under(session.sessionId).some((member) => member.sessionId === input.current)
   const keep = (session: MultiSession) => !input.activeOnly || holds(session) || familyOf(session).some((member) => {
@@ -586,9 +601,9 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       const asks = (kid: MultiSession) => any(kid, (member) => waitsOnYou(mark(member)))
       const open = !inFolded && (input.open.get(key) ?? (active || under.some((member) => !member.parentId || isBusy(member))))
       const extra = input.expanded?.has(key) === true ? Number.POSITIVE_INFINITY : input.revealed?.get(key) ?? 0
-      // The ones a person wrote in today show past the first ones, up to a page of those in all, as in a project's preview.
-      const fresh = new Set(open && !active && kids.length > FAMILY_PREVIEW ? kids.filter((kid) => typedIn(kid, FRESH_MS)).slice(0, REVEAL_PAGE) : [])
-      const first = kids.filter((kid, at) => only ? any(kid, (member) => only.has(member.sessionId)) : open ? active || at < FAMILY_PREVIEW || fresh.has(kid) || asks(kid) || any(kid, (member) => member.sessionId === input.current) : asks(kid))
+      // Chosen as a project's preview is: the first ones, those a person wrote in today up to a page, and the open one in the last place of its kind.
+      const chosen = new Set(only || !open ? [] : active ? kids : preview(kids, FAMILY_PREVIEW, holds, (kid) => typedIn(kid, FRESH_MS)))
+      const first = kids.filter((kid) => only ? any(kid, (member) => only.has(member.sessionId)) : chosen.has(kid) || asks(kid))
       // A page reveals that many of the ones not shown already, so pressing the row always brings some.
       const seen = only || !open ? first : reveal(kids, first, extra)
       rows.push({ session, depth, last, under, ...(kids.length && !inFolded ? { fold: open ? "open" as const : "folded" as const } : {}) })
@@ -700,9 +715,9 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   }
   const rankedNow = () => (rankedOnce ??= input.icons ? { shown: [input.directory], rest: [] as string[], all: [input.directory], always: new Set([input.directory]) } : withChats(directoriesOf(roomy(), {
     busy: (session) => holds(session) || familyOf(session).some(isBusy),
-    typed: (session) => typedIn(session, recentWindow(input.recentDays)),
+    typed: (session) => typedIn(session, recentWindow(input.recentDays)) || typedElsewhere(session.directory, recentWindow(input.recentDays)),
     // Each by its own place in the lists, which a message that only waits in the queue does not move.
-    writtenAt: (session) => Math.max(0, ...families.under(session.sessionId).map((member) => member.lastHumanAt !== undefined && !member.parentId ? sessionOrderAt(member) : 0)),
+    writtenAt: (session) => Math.max(elsewhere(session.directory)?.order ?? 0, ...families.under(session.sessionId).map((member) => member.lastHumanAt !== undefined && !member.parentId ? sessionOrderAt(member) : 0)),
   })))
   // The button row: New chat (it opens the folder picker, the open folder first) and whatever else the profile lists.
   if (!input.icons && sections.length) {
@@ -861,9 +876,9 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         // The opened, busy and used-today folders show past the height cut as they do past the count.
         const forced = input.activeOnly || directory === input.directory || ranked.always.has(directory) || list.some(ownBusy)
         // Quiet, automatic count: past a few folded projects the rest wait behind the more-projects row, so the list never ends in a wall of names.
-        const lately = quiet && (forced || list.some((session) => holds(session) || input.now - lastUsed(session) <= FRESH_MS || typedIn(session, Math.min(OPEN_MS, recentMs))))
+        const lately = quiet && (forced || list.some((session) => holds(session) || input.now - lastUsed(session) <= FRESH_MS || typedIn(session, Math.min(OPEN_MS, recentMs))) || (list.length > 0 && typedElsewhere(directory, Math.min(OPEN_MS, recentMs))))
         // A project a person wrote in lately never leaves the list by itself: neither the height nor the number of folded ones hides it.
-        const stays = forced || list.some((session) => typedIn(session, recentMs))
+        const stays = forced || list.some((session) => typedIn(session, recentMs)) || (list.length > 0 && typedElsewhere(directory, recentMs))
         if (auto && quiet && cutAt < 0 && !lately && input.open.get(directory) !== true && folded++ >= QUIET_FOLDED_PROJECTS && !stays) cutAt = at
         if (auto && cutAt >= 0 && !stays) {
           if (spare <= 0) continue

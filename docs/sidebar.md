@@ -173,7 +173,7 @@ Siblings stay in creation order, newest first. When a launched chat has no human
 A chat that another chat started (with `mendcode run` or `mendcode bot send` from its shell, or through a bot) has one row, under the chat that started it and indented, and none in its project. What that one started stands one step further in, and the steps stop there.
 
 - The child's folder shows muted when it is not its parent's. A fork is a chat of its own and stays in its project, and so does a chat whose parent the list does not draw.
-- Under a chat its first three children show, and up to eight you wrote in during the last 24 hours, then `+ N more` (Enter or a click opens the rest, `show less` folds them). `←` on the parent folds the family and `→` opens it.
+- Under a chat its first three children show, and up to eight you wrote in during the last 24 hours (the open one takes the last place), then `+ N more` (Enter or a click opens the rest, `show less` folds them). `←` on the parent folds the family and `→` opens it.
 - A waiting child keeps its row. A folded family shows its most urgent mark, and how many share it when it is more than one: waiting, failed, working, then unread. The child count still shows the family size.
 - `Alt+I` (`attention.open` in `/keymap`) or `/needs-you` opens pending approvals, questions, plans and local agent notices. Type to filter and press Enter to open the chat. Opening a request does not answer it; opening an agent notice dismisses it, and says it whole with its link; `F4` shows that again. What a sub-agent asks is listed too. Reopen to refresh.
 - A bot with its own key cannot say which chat started one, so its chats list as any other.
