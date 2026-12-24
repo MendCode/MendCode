@@ -154,6 +154,21 @@ describe("new models show by themselves", () => {
     expect(batch("N")).not.toBe(batch("M"))
   })
 
+  test("a part that finishes loading after the service began to stop asks no source and reads nothing for a refresh already asked", async () => {
+    let stopping = false, asked = 0, reads = 0, loaded = () => {}
+    const clock = fakeTimer(), notices: string[] = []
+    const loading = new Promise<void>((resolve) => { loaded = resolve }).then(() => createModelDiscovery({ dir: temp(), stopping: () => stopping, sources: () => [{ name: "ChatGPT", refresh: async () => { asked++; return true } }], models: () => { reads++; return [] }, notify: (text) => notices.push(text), setTimer: clock.setTimer }))
+    const refreshed = loading.then((discovery) => discovery.refresh())
+    stopping = true
+    loaded()
+    await refreshed
+    const discovery = await loading
+    discovery.start(1)
+    discovery.flush()
+    expect([asked, reads, notices.length]).toEqual([0, 0, 0])
+    expect(clock.timer.run).toBeUndefined()
+  })
+
   test("a source that fails while the service stops is still named to who asked for the refresh, and no other is asked", async () => {
     let fail = () => {}, others = 0
     const discovery = createModelDiscovery({ dir: temp(), sources: () => [{ name: "ChatGPT", refresh: () => new Promise((resolve) => { fail = () => resolve(false) }) }, { name: "other", refresh: async () => { others++; return true } }], models: () => [], notify: () => {} })
