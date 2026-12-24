@@ -7,8 +7,6 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 `### Known limitations` (only the groups that apply). Cutting a stable or beta release renames `## Unreleased` to its tag
 (`## v0.0.2 - 2026-11-03`) and starts a new empty one; nightlies take the items they add to `## Unreleased`.
 
-- The pull request reviewer closes a fixed finding that never got a thread on GitHub, and checks again the ones in files the pull request no longer changes. Before, they kept the review red for good.
-- A session's goal has a row of its own over the prompt: its name, time and tokens, or why it stopped, with pause, edit and cancel. A click or `/goal` opens the whole objective there, and chats with a goal have `◎` in the session list. `goalPlacement` moves it to the footer or hides it.
 ## Unreleased
 
 Ideas can be thought through in a chat before anything is built.
@@ -17,6 +15,7 @@ Ideas can be thought through in a chat before anything is built.
 
 - Think an idea through in any chat before it is built. Say "I want to think through an idea" and a Blueprint opens at the right with what is decided, what is left and what was dropped. Nothing is built until you press Make a plan or Build. `/blueprints` lists the project's ([Blueprints](docs/blueprints.md)).
 - When your computer cannot keep up with the work of your chats, MendCode keeps it usable without stopping anyone: heavy commands give way to your other programs, each agent is told to run heavy work one at a time, and a line above the prompt says what is short and what uses the most. `/tier load_watch off` turns it off ([load watch](docs/host-load.md)).
+- A session's goal has a row of its own over the prompt: its name, time and tokens, or why it stopped, with pause, edit and cancel. A click or `/goal` opens the whole objective there, and chats with a goal have `◎` in the session list. `goalPlacement` moves it to the footer or hides it.
 
 ### Changed
 
@@ -25,6 +24,7 @@ Ideas can be thought through in a chat before anything is built.
 
 ### Fixed
 
+- The pull request reviewer closes a fixed finding that never got a thread on GitHub, and checks again the ones in files the pull request no longer changes. Before, they kept the review red for good.
 - **All** no longer loses your chats: the ones you wrote in stay listed however old they are and however many chats your agents opened since. The limit of seven days is off by default (`/customize` › Top & side › Recent days sets one) ([sidebar](docs/sidebar.md)).
 - [Go to](docs/sidebar.md#go-to) (`ctrl+k`, `⌘K`) searches every chat, not only the newest 200, by title or folder, including the copies of the chats on your hub. A capital or an accent no longer hides a match, and scattered letters fill the list only when nothing holds what you typed.
 - A new chat, with a bot or without, can start in any of your folders by typing its name: also those whose chats are old, and those beside your projects with no chat yet.
