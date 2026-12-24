@@ -12,7 +12,8 @@ function foldedPlaces(text: string): { hay: string; places?: number[] } {
   let at = 0
   for (const char of text) {
     const folded = fold(char)
-    for (let n = 0; n < folded.length; n++) places.push(at)
+    // A character of two halves (an emoji) keeps both places, so a mark never cuts it in two.
+    for (let n = 0; n < folded.length; n++) places.push(folded.length === char.length ? at + n : at)
     out += folded
     at += char.length
   }

@@ -208,8 +208,9 @@ test("a name whose accents are characters of their own is drawn whole, in the ro
 
 test("the terminal finds what the store finds, and marks it where it stands", () => {
   const found = (title: string, query: string) => { const index = buildSearchIndex(sources([session(title)], { projects: [] })); runSearch(index, query); return index.hitCount }
-  expect([found("किताब", "किताब"), found("किताब", "कतब x"), found("x\u0304yz plan", "xyz")]).toEqual([1, 0, 1])
+  expect([found("किताब", "किताब"), found("किताब", "कीताब"), found("x\u0304yz plan", "xyz")]).toEqual([1, 0, 1])
   // The accent of the x is a character of its own that no search sees.
   expect(matchPositions("x\u0304yz plan", "yz")).toEqual([2, 3])
+  expect(matchPositions("x\u0304😀", "😀")).toEqual([2, 3])
   expect(matchPositions("Año nuevo", "nuevo")).toEqual([4, 5, 6, 7, 8])
 })
