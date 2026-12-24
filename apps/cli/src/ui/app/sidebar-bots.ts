@@ -296,22 +296,27 @@ export function createSidebarBots(ctx: AppContext) {
     if (removedWhileLoading) { removedWhileLoading = false; if (shown()) wantBots(); else stale = true }
     requestFrame()
   }
+  /** The chats a person wrote in, on their own: the newest ones can all be an agent's, and none leaves the list for being older. */
+  const askTyped = (place?: "list") => input.send({ type: "session.list", ...(place ? { place } : {}), limit: OWN_LIMIT, hideEmpty: true, typed: true }).then((found) => found.ok ? found.result?.sessions as SessionSummary[] | undefined : undefined, () => undefined)
+  const joined = (first: readonly SessionSummary[], more: readonly SessionSummary[] = []) => {
+    const known = new Set(first.map((session) => session.sessionId))
+    return [...first, ...more.filter((session) => !known.has(session.sessionId))]
+  }
+
   async function loadOthers() {
     if (!allProjects()) return
     loadingOthers = true
     othersLoaded = true
     try {
       const query = { type: "session.list", place: "list", limit: ALL_LIMIT, hideEmpty: true, families: true, counts: true } as const
-      // The newest chats can all be an agent's: the ones a person wrote in come on their own, so none leaves the list for being older.
-      const own = input.send({ type: "session.list", place: "list", limit: OWN_LIMIT, hideEmpty: true, typed: true }).then((found) => found.ok ? found.result?.sessions as SessionSummary[] | undefined : undefined, () => undefined)
+      const own = askTyped("list")
       let reply = await input.send(input.remote ? query : { ...query, includePr: true })
       if (!reply.ok && !input.remote && reply.error.code === "invalid_command") reply = await input.send(query)
       if (reply.ok) places.count(reply.result?.counts)
       // A failed ask keeps the other folders' sessions this list already holds (and what pushes added since).
       const newest = reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
       const typed = await own
-      const listed = new Set(newest?.map((session) => session.sessionId))
-      const sessions = newest && typed ? [...newest, ...typed.filter((session) => !listed.has(session.sessionId))] : newest
+      const sessions = newest && joined(newest, typed)
       othersStale = !sessions
       if (sessions) {
         others = sessions
@@ -758,11 +763,10 @@ export function createSidebarBots(ctx: AppContext) {
   /** The sessions of every folder for the "Go to" window: undefined when the list already holds them fresh, else one bounded ask. */
   function askSessions(): Promise<readonly SessionSummary[]> | undefined {
     if (allProjects() && othersGood && !othersStale && !stale) return undefined
-    return input.send({ type: "session.list", limit: ALL_LIMIT, hideEmpty: true }).then((reply) => {
+    const own = askTyped()
+    return input.send({ type: "session.list", limit: ALL_LIMIT, hideEmpty: true }).then(async (reply) => {
       const asked = reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
-      if (!asked) return sessions()
-      const known = new Set(asked.map((session) => session.sessionId))
-      return [...asked, ...state.sessions.filter((session) => !known.has(session.sessionId))]
+      return asked ? joined(joined(asked, await own), state.sessions) : sessions()
     }, () => sessions())
   }
   /** The bots for that window: undefined when the report is fresh (or there are none to ask for). */

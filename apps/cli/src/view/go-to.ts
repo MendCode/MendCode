@@ -43,7 +43,7 @@ export type GoLine = { head: string; total: number } | { row: GoRow; at: number 
 export type GoList = { lines: GoLine[]; rows: GoRow[]; total: number }
 
 /** What a project or device row says besides its name; by row id. */
-export type GoPlace = { directory: string; shown: string; hub?: string; open?: boolean; at?: number; projects?: number }
+export type GoPlace = { directory: string; shown: string; hub?: string; open?: boolean; at?: number; projects?: number; /** No chat was in it yet: listed only once something is typed. */ fresh?: boolean }
 
 const KIND_OF_TAB: Record<number, number> = { [TAB_CHATS]: KIND_SESSION, [TAB_BOTS]: KIND_BOT, [TAB_PROJECTS]: KIND_PROJECT, [TAB_DEVICES]: KIND_DEVICE }
 const ORDER = [KIND_SESSION, KIND_BOT, KIND_PROJECT, KIND_DEVICE]
@@ -84,6 +84,7 @@ export function goSections(input: GoSources): GoList {
   for (let at = 0; at < index.hitCount; at++) {
     const item = index.hits[at]!
     if (input.scope && index.kind[item] === KIND_PROJECT && input.places.get(index.id[item]!)?.hub !== input.scope.hub) continue
+    if (!index.query && input.places.get(index.id[item]!)?.fresh) continue
     byKind.get(index.kind[item]!)!.push(item)
   }
   const typed = Boolean(index.query)

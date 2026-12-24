@@ -67,6 +67,8 @@ export type SearchIndex = {
   /** Scratch of the last query, reused: the matching items (`hits`, `hitCount`), each one's score, and the best `SEARCH_TOP` in order. */
   hits: Int32Array
   hitCount: number
+  /** How many of `hits` a longer query looks at: also the loose ones `hitCount` leaves out. */
+  scanned: number
   score: Int32Array
   top: Int32Array
   topCount: number
@@ -74,12 +76,16 @@ export type SearchIndex = {
   query: string | undefined
 }
 
-/** Lower case of the same length, so positions agree with the label. */
-function lowerSameLength(text: string): string {
-  const lower = text.toLowerCase()
-  if (lower.length === text.length) return lower
+/** Lower case without accents (`presentacion` finds `presentación`), of the same length so positions agree with the label. */
+function fold(text: string): string {
+  let plain = true
+  for (let at = 0; at < text.length; at++) if (text.charCodeAt(at) > 127) { plain = false; break }
+  if (plain) return text.toLowerCase()
   let out = ""
-  for (const char of text) { const one = char.toLowerCase(); out += one.length === char.length ? one : char }
+  for (const char of text) {
+    const bare = char.normalize("NFD").replace(/\p{M}+/gu, "").toLowerCase()
+    out += bare.length === char.length ? bare : char
+  }
   return out
 }
 
@@ -157,25 +163,26 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
     add({ kind: KIND_PROJECT, id: `${GROUP}${directory}`, label: baseName(directory), recency: at, path: shown })
   }
   const size = id.length
-  const lower = label.map(lowerSameLength)
-  const pathLower = path.map(lowerSameLength)
+  const lower = label.map(fold)
+  const pathLower = path.map(fold)
   const mask = new Int32Array(size)
   for (let at = 0; at < size; at++) mask[at] = maskOf(pathLower[at]!, maskOf(lower[at]!))
   return {
     size, kind: Uint8Array.from(kind), id, label, lower, path, pathLower, mask, recency: Float64Array.from(recency), session, botState, botLook, note,
-    hits: new Int32Array(size), hitCount: 0, score: new Int32Array(size), top: new Int32Array(Math.min(SEARCH_TOP, size)), topCount: 0, query: undefined,
+    hits: new Int32Array(size), hitCount: 0, scanned: 0, score: new Int32Array(size), top: new Int32Array(Math.min(SEARCH_TOP, size)), topCount: 0, query: undefined,
   }
 }
 
-const TIER_PREFIX = 4
-const TIER_WORD = 3
-const TIER_INSIDE = 2
+const TIER_PREFIX = 5
+const TIER_WORD = 4
+const TIER_INSIDE = 3
+const TIER_WORDS = 2
 const TIER_SCATTERED = 1
 const SUB = 65535
 const packed = (tier: number, sub: number) => (tier << 16) | Math.max(0, Math.min(SUB, sub))
 
 /**
- * How well `query` matches `hay` (the lower case, or the label itself for an exact query); 0 for no match. Higher tiers win:
+ * How well `query` matches `hay`, both folded (`raw` is the label itself); 0 for no match. Higher tiers win:
  * a prefix (shorter labels first), a run at a word start, a run inside a word (earlier first), then the chars in order with the
  * fewest gaps and the most word starts. Spaces in the query are skipped for the scattered match.
  */
@@ -210,47 +217,65 @@ function rankIn(hay: string, raw: string, query: string, scattered: boolean): nu
   return begin < 0 ? 0 : packed(TIER_SCATTERED, 32768 + starts * 512 - (end - begin) * 8 - begin)
 }
 
-/** An item's score: its label first; a project's path also matches as a run, one step below the label's own tier. */
-function scoreOf(index: SearchIndex, item: number, query: string, exact: boolean): number {
-  const label = index.label[item]!
-  const own = rankIn(exact ? label : index.lower[item]!, label, query, true)
+/**
+ * An item's score: its label first; its path also matches as a run, one step below the label's own tier. Several words that each
+ * stand in the label or the path, in any order, come after every run and before loose letters.
+ */
+function scoreOf(index: SearchIndex, item: number, query: string, words: readonly string[]): number {
+  const lower = index.lower[item]!
+  const own = rankIn(lower, index.label[item]!, query, true)
   const ownTier = own >>> 16
   let best = own ? packed(ownTier * 2 + 1, own & SUB) : 0
   const path = index.path[item]!
+  const pathLower = index.pathLower[item]!
   if (path && ownTier < TIER_PREFIX) {
-    const other = rankIn(exact ? path : index.pathLower[item]!, path, query, false)
+    const other = rankIn(pathLower, path, query, false)
     if (other && packed((other >>> 16) * 2, other & SUB) > best) best = packed((other >>> 16) * 2, other & SUB)
+  }
+  if (words.length && best < LOOSE) {
+    let inLabel = 0
+    for (const word of words) {
+      if (lower.includes(word)) inLabel++
+      else if (!pathLower.includes(word)) return best
+    }
+    return packed(TIER_WORDS * 2, inLabel)
   }
   return best
 }
+/** Scores under this are letters in order with gaps: kept only when nothing holds the words themselves. */
+const LOOSE = packed(TIER_WORDS * 2, 0)
 
 const better = (index: SearchIndex, a: number, b: number) => index.score[a]! > index.score[b]! || (index.score[a] === index.score[b] && index.recency[a]! > index.recency[b]!)
 
 /**
  * Runs `query` over the index into its scratch arrays: `hitCount` items match, `top[0..topCount)` are the best in order. A query
- * that extends the previous one only rescans the previous matches. Nothing is allocated per item.
+ * that extends the previous one only rescans the previous matches. Letters in order with gaps count only when no item holds the
+ * words themselves. Nothing is allocated per item.
  */
 export function runSearch(index: SearchIndex, query: string): void {
-  const lowerQuery = query.toLowerCase()
-  // Smart case: a query with an uppercase letter matches the label's own case.
-  const exact = lowerQuery !== query
-  const needle = exact ? query : lowerQuery
+  const needle = fold(query)
+  const words = needle.includes(" ") ? needle.split(" ").filter(Boolean) : []
   let qmask = 0
-  for (let at = 0; at < lowerQuery.length; at++) qmask |= charBit(lowerQuery.charCodeAt(at))
+  for (let at = 0; at < needle.length; at++) qmask |= charBit(needle.charCodeAt(at))
   const narrowing = index.query !== undefined && index.query.length > 0 && query.startsWith(index.query)
-  const scan = narrowing ? index.hitCount : index.size
+  const scan = narrowing ? index.scanned : index.size
   const { hits, score, mask } = index
   let count = 0
+  let strong = 0
   for (let k = 0; k < scan; k++) {
     const item = narrowing ? hits[k]! : k
     if (needle.length) {
       if ((qmask & ~mask[item]!) !== 0) continue
-      const value = scoreOf(index, item, needle, exact)
+      const value = scoreOf(index, item, needle, words)
       if (!value) continue
       score[item] = value
-    } else score[item] = 1
-    hits[count++] = item
+    } else score[item] = LOOSE
+    // The ones that hold the words stand first; the others stay behind them for the next key.
+    if (score[item]! >= LOOSE) { hits[count++] = hits[strong]!; hits[strong++] = item }
+    else hits[count++] = item
   }
+  index.scanned = count
+  if (strong) count = strong
   index.hitCount = count
   index.query = query
   // The best few by insertion: a short array, so a match that does not beat the last one costs one comparison.
@@ -274,15 +299,23 @@ export function resultIds(index: SearchIndex): string[] {
   return out
 }
 
-/** The positions of `text` that `query` matched (same rules and smart case as the search); undefined when it does not match. */
+/** The positions of `text` that `query` matched (same rules as the search); undefined when it does not match. */
 export function matchPositions(text: string, query: string): number[] | undefined {
   if (!query) return []
-  const exact = query.toLowerCase() !== query
-  const hay = exact ? text : lowerSameLength(text)
+  const hay = fold(text)
+  query = fold(query)
   let at = hay.indexOf(query)
   if (at >= 0) {
     for (let next = at; next > 0; next = hay.indexOf(query, next + 1)) if (wordStart(text, next)) { at = next; break }
     return Array.from({ length: query.length }, (_, offset) => at + offset)
+  }
+  if (query.includes(" ")) {
+    const held = new Set<number>()
+    for (const word of query.split(" ")) {
+      const start = word ? hay.indexOf(word) : -1
+      if (start >= 0) for (let offset = 0; offset < word.length; offset++) held.add(start + offset)
+    }
+    if (held.size) return [...held].sort((a, b) => a - b)
   }
   const out: number[] = []
   let from = 0

@@ -103,6 +103,8 @@ export function createGoTo(ctx: AppContext) {
   let loading = false
   /** What the daemon found for the words typed, past the chats the terminal holds. */
   let past: SessionSummary[] = []
+  /** The folders beside the projects that hold no chat yet: offered once something is typed. */
+  let nearby: string[] = []
   let finding: ReturnType<typeof setTimeout> | undefined
   /** Changes when the window opens or closes, so an answer for an older one is dropped. */
   let opening = 0
@@ -206,15 +208,16 @@ export function createGoTo(ctx: AppContext) {
     const projects: Array<{ id: string; label: string; path: string; at: number }> = []
     const add = (folders: readonly string[], hub: string | undefined) => folderLabels(folders).forEach((label, at) => {
       const directory = folders[at]!
+      const fresh = !hub && at >= localFolders.length
       const id = `${hub ? "hub" : "here"}:${directory}`
       const shown = hub ? directory.replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, "~") : tilde(directory, from.home)
       const open = !hub && at === 0 && directory === from.folders[0]
       const used = folderAt.get(directory)
-      places.set(id, { directory, shown, ...(hub ? { hub } : {}), ...(open ? { open } : {}), ...(used ? { at: used } : {}) })
+      places.set(id, { directory, shown, ...(hub ? { hub } : {}), ...(open ? { open } : {}), ...(fresh ? { fresh } : {}), ...(used ? { at: used } : {}) })
       // The open folder leads its section whatever was used last; the others keep the order they came in.
       projects.push({ id, label, path: `${shown} ${spaced(baseName(directory))}`, at: open ? Number.MAX_SAFE_INTEGER : used ?? 0 })
     })
-    add(localFolders, undefined)
+    add([...localFolders, ...nearby], undefined)
     if (hubStart) add(hubStart.folders, hubStart.name)
     const here = from.remote ? "Remote computer" : "This computer"
     places.set(HERE, { directory: localFolders[0] ?? from.base, shown: here, projects: localFolders.length })
@@ -275,7 +278,7 @@ export function createGoTo(ctx: AppContext) {
       folders = folderChoices({ folders: localFolders, opened: localFolders[0], query: typed, home: from.home, ...read.found })
     } else {
       prefixed = []
-      if (!index) folders = folderChoices({ folders: localFolders, opened: localFolders[0], query: typed, home: from.home, browseRoot })
+      if (!index) folders = folderChoices({ folders: typed ? [...localFolders, ...nearby] : localFolders, opened: localFolders[0], query: typed, home: from.home, browseRoot })
     }
     choices = new Map()
     if (folders) {
@@ -366,8 +369,12 @@ export function createGoTo(ctx: AppContext) {
     reindex()
     void refresh({ keep })
     const kept = await existing(next)
-    if (mine !== opening || request !== next || kept.length === next.folders.length) return
+    const known = new Set([...next.folders, ...kept])
+    const root = browseRoot && expandTyped({ typed: browseRoot, base: next.base, home: next.home })
+    const beside = root ? (await readDirectories(root)).filter((name) => !name.startsWith(".")).map((name) => join(root, name)).filter((folder) => !known.has(folder)).sort() : []
+    if (mine !== opening || request !== next || (kept.length === next.folders.length && !beside.length)) return
     localFolders = kept
+    nearby = beside
     reindex()
     await refresh({ keep: true })
   }
@@ -401,6 +408,7 @@ export function createGoTo(ctx: AppContext) {
     if (finding !== undefined) clearTimeout(finding)
     finding = undefined
     past = []
+    nearby = []
     hubStart = undefined
     query = ""
     scope = undefined
