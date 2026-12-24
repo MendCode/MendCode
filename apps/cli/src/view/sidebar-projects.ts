@@ -20,7 +20,11 @@ export const FRESH_MS = 24 * 60 * 60 * 1000
 export const OPEN_MS = 3 * FRESH_MS
 
 /** Whether a person wrote in this session within `ms`. */
-export const typedWithin = (session: { lastHumanAt?: number | undefined }, now: number, ms: number) => session.lastHumanAt !== undefined && now - session.lastHumanAt <= ms
+export const typedWithin = (session: { lastHumanAt?: number | undefined; hub?: string | undefined; createdAt?: number | undefined }, now: number, ms: number) => {
+  // A copy of a hub's chat made before copies kept who wrote has no date: it counts from when the chat was made.
+  const at = session.lastHumanAt ?? (session.hub !== undefined ? session.createdAt : undefined)
+  return at !== undefined && now - at <= ms
+}
 
 const trimmed = (directory: string) => directory.length > 1 ? directory.replace(/\/+$/, "") : directory
 const within = (directory: string, root: string) => directory === root || directory.startsWith(`${root}/`)
@@ -110,6 +114,16 @@ export function projectListsSession({ session, opened, now, isProject, eligible,
   return isProject(directory) || (eligible?.(directory) === true && (now - session.updatedAt <= FRESH_MS || typed()))
 }
 
+/** The sessions a person wrote in lately (`typed`) and every one above them: what is written in a chat counts for the ones that opened it. */
+export function typedFamilies<S extends { sessionId: string; launchedBy?: string | undefined; parentId?: string | undefined }>({ sessions, known = new Map(sessions.map((session) => [session.sessionId, session])), typed, away }: { sessions: readonly S[]; known?: ReadonlyMap<string, S>; typed: (session: S) => boolean; away: (session: S) => boolean }): Set<string> {
+  const found = new Set<string>()
+  for (const session of sessions) {
+    if (!typed(session)) continue
+    for (let at: S | undefined = session; at && !away(at) && !found.has(at.sessionId); at = known.get(at.launchedBy ?? at.parentId ?? "")) found.add(at.sessionId)
+  }
+  return found
+}
+
 /**
  * The projects to draw, the one a person wrote in last first. The opened folder, the ones with a session working or waiting and the ones
  * used today always show; the others fill up to `count` in the same order. Which folder is open never moves a group: the rank is
@@ -117,7 +131,7 @@ export function projectListsSession({ session, opened, now, isProject, eligible,
  * projects" row. `stamps` remembers each folder's rank time between frames, so a folder takes a new place only when its latest
  * activity moved by `SETTLE_MS` or more. `sessions` are the listed, non-archived ones; `directory` is the canonical folder.
  */
-export function rankProjects({ sessions, opened, now, count, busy, isProject, eligible, stamps, from = "all", hidden, typed = () => false }: { /** Whether a person wrote lately in a session or in one it opened: its folder stays listed without being a git root, and counts as theirs. */ typed?: (session: Ranked) => boolean; /** `you`: a project with no session a person typed in (see `humanSession`) waits in `rest` unless it is opened or has a session working or waiting. Default `all`. */ from?: SidebarProjectsFrom; /** Folders the user hid by hand: never listed, `rest` included, except the opened one. */ hidden?: ReadonlySet<string>; sessions: readonly Ranked[]; opened: string; now: number; count: number; busy: (session: Ranked) => boolean; isProject: (directory: string) => boolean; /** Whether a folder may be a project by its path alone (see `eligibleDirectory`); with it, a folder used in the last day counts even when it is not a git root. */ eligible?: (directory: string) => boolean; stamps?: Map<string, number> }): { shown: string[]; rest: string[]; /** Every project in rank order, shown or not: the list opened by the more-projects row. */ all: string[]; /** The opened, busy and used-today folders, which show past any cap. */ always: ReadonlySet<string> } {
+export function rankProjects({ sessions, opened, now, count, busy, isProject, eligible, stamps, from = "all", hidden, typed = () => false, writtenAt = () => 0 }: { /** When a person last wrote in the chats under a session: one that hangs from another folder's ranks that folder. */ writtenAt?: (session: Ranked) => number; /** Whether a person wrote lately in a session or in one it opened: its folder stays listed without being a git root, and counts as theirs. */ typed?: (session: Ranked) => boolean; /** `you`: a project with no session a person typed in (see `humanSession`) waits in `rest` unless it is opened or has a session working or waiting. Default `all`. */ from?: SidebarProjectsFrom; /** Folders the user hid by hand: never listed, `rest` included, except the opened one. */ hidden?: ReadonlySet<string>; sessions: readonly Ranked[]; opened: string; now: number; count: number; busy: (session: Ranked) => boolean; isProject: (directory: string) => boolean; /** Whether a folder may be a project by its path alone (see `eligibleDirectory`); with it, a folder used in the last day counts even when it is not a git root. */ eligible?: (directory: string) => boolean; stamps?: Map<string, number> }): { shown: string[]; rest: string[]; /** Every project in rank order, shown or not: the list opened by the more-projects row. */ all: string[]; /** The opened, busy and used-today folders, which show past any cap. */ always: ReadonlySet<string> } {
   const facts = new Map<string, { latest: number; recent: number; busy: boolean; fresh: boolean; human: boolean }>()
   for (const session of sessions) {
     const directory = session.directory
@@ -126,7 +140,7 @@ export function rankProjects({ sessions, opened, now, count, busy, isProject, el
     const fresh = directory !== opened && !isProject(directory) && eligible?.(directory) === true && now - at <= FRESH_MS
     const fact = facts.get(directory) ?? { latest: 0, recent: 0, busy: false, fresh: false, human: false }
     // The rank is the last time a person wrote in the project (else when its newest session was made): an agent at work never lifts a group.
-    fact.latest = Math.max(fact.latest, sessionOrderAt(session))
+    fact.latest = Math.max(fact.latest, sessionOrderAt(session), writtenAt(session))
     if (now - at <= RECENT_MS) fact.recent++
     if (busy(session)) fact.busy = true
     const human = humanSession(session) || typed(session)

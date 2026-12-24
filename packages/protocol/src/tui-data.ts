@@ -244,7 +244,7 @@ export const TUI_DEFAULTS: Readonly<Record<string, unknown>> = {
   "sidebarHiddenProjects": [],
   "sidebarPreviewCount": 3,
   "sidebarProjectCount": 0,
-  "sidebarRecentDays": 7,
+  "sidebarRecentDays": 0,
   "sidebarLayout": "bots-first",
   "sidebarSections": "",
   "images": "auto",

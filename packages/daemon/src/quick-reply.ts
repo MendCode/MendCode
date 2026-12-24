@@ -64,7 +64,7 @@ export const lastModelAt = (events: readonly Event[]) => events.findLast((event)
  * The question for the copy: the rules, what happened since the last thing the copy can see (its conversation ends at the agent's latest
  * request) and the message. About 1,000 tokens at most besides the message.
  */
-export function quickReplyPrompt(input: { events: readonly Event[]; messages: readonly string[]; /** Quick answers the agent has not read, so the copy has not either. */ told?: ReadonlyArray<{ message: string; answer: string }>; title?: string | undefined; afterStep: boolean; read: boolean; now: number }): string {
+export function quickReplyPrompt(input: { events: readonly Event[]; messages: readonly string[]; /** Quick answers the agent has not read, so the copy has not either. */ told?: ReadonlyArray<{ message: string; answer: string }>; /** The request itself of a message stored with more around it (`QuickReplyInput.asked`). */ asked?: ((messageId: string) => string | undefined) | undefined; title?: string | undefined; afterStep: boolean; read: boolean; now: number }): string {
   const start = input.events.findLastIndex((event) => event.type === "turn.started")
   const thread = new Set<string>()
   const own = input.events.slice(Math.max(0, start)).filter((event) => {
@@ -74,14 +74,14 @@ export function quickReplyPrompt(input: { events: readonly Event[]; messages: re
   /** What the agent read of a message whose record shows something else: a part marked `ignored` is only shown and must reach no model. */
   const read = (itemId: string, shown: string) => {
     const opening = input.events[start]
-    const sent = input.events.findLast((event): event is Added => event.type === "queue.added" && (event.messageId === itemId || opening?.type === "turn.started" && event.queueId === opening.queueId))?.text ?? ""
+    const added = input.events.findLast((event): event is Added => event.type === "queue.added" && (event.messageId === itemId || opening?.type === "turn.started" && event.queueId === opening.queueId))
+    const request = added?.messageId === undefined ? undefined : input.asked?.(added.messageId)
+    if (request) return request
+    const sent = added?.text ?? ""
     // As it stands there, or what the agent read itself: never pieced together from what is shown.
     if (sent.includes(shown)) return shown
     if (sent.length <= QUICK_REPLY.taskChars) return sent
-    // Files and instructions stand around the request: the lines of what it read, in its own order, that the chat shows too.
-    const visible = new Set(shown.split("\n"))
-    const request = sent.split("\n").filter((line) => line.trim() && visible.has(line)).join("\n")
-    if (request) return request
+    // Files and instructions stand around the request, and which part it is was not kept (the daemon restarted while it waited): its beginning and its end.
     const half = Math.floor((QUICK_REPLY.taskChars - 3) / 2)
     return `${sent.slice(0, half).replace(/[\uD800-\uDBFF]$/, "")}\n…\n${sent.slice(-half).replace(/^[\uDC00-\uDFFF]/, "")}`
   }
@@ -124,10 +124,15 @@ export type QuickReplyInput = {
   afterStep(sessionId: SessionId): boolean
   queued(sessionId: SessionId, queueId: QueueId): boolean
   told(sessionId: SessionId): ReadonlyArray<{ message: string; answer: string }>
+  /** The words of a message that came with files, instructions or text only the chat shows, without those; undefined when not known. */
+  asked?(sessionId: SessionId, messageId: string): string | undefined
   /** `lastModelAt`: when the agent's model last wrote something. */
   ask(input: { sessionId: SessionId; question: string; signal: AbortSignal; attachments: Added["attachments"]; lastModelAt: number | undefined }): Promise<string | undefined>
-  /** `full`: everything the answer was given to, for the agent's note, and the queue ids of those messages; `message` only names the message it stands under. */
-  publish(reply: { sessionId: SessionId; queueId: QueueId; message: string; sentAt: number; text: string }, full: string, queueIds: readonly string[]): void
+  /**
+   * `note`: everything the answer was given to and the queue ids of those messages, for the agent's note; `message` only names the message
+   * it stands under. Absent when one of them came with options for its own turn: the running agent, with other tools, must not read it.
+   */
+  publish(reply: { sessionId: SessionId; queueId: QueueId; message: string; sentAt: number; text: string }, note: { message: string; queueIds: readonly string[] } | undefined): void
   wait?: { first: number; second: number }
 }
 
@@ -164,7 +169,8 @@ export function createQuickReplies(input: QuickReplyInput) {
       if (!messages.includes(entry.event)) return
       const attachments = messages.flatMap(message => message.attachments.filter(ref => ref.mime.startsWith("image/")))
       const events = input.events.tail(sessionId, QUICK_REPLY.tailEvents)
-      const question = quickReplyPrompt({ events, told: input.told(sessionId), messages: messages.map(message => message.displayText ?? message.text), title: input.title(sessionId), afterStep: input.afterStep(sessionId), read: now === "read", now: input.now() })
+      const ownTurn = messages.some((message) => message.turnOptions !== undefined)
+      const question = quickReplyPrompt({ events, told: input.told(sessionId), asked: (messageId) => input.asked?.(sessionId, messageId), messages: messages.map(message => message.displayText ?? message.text), title: input.title(sessionId), afterStep: !ownTurn && input.afterStep(sessionId), read: now === "read", now: input.now() })
       const text = quickReplyText((await input.ask({ sessionId, question, attachments, lastModelAt: lastModelAt(events), signal: AbortSignal.any([call.signal, AbortSignal.timeout(QUICK_REPLY.timeoutMs)]) })) ?? "")
       // The agent was faster: its own words are the answer.
       if (!text || stopped || state(entry.event) === "settled") return
@@ -172,7 +178,7 @@ export function createQuickReplies(input: QuickReplyInput) {
       const still = messages.filter((message) => state(message) !== "settled")
       if (still.length < messages.length) return await settle(sessionId, { event, messages: still }, second)
       const shown = entry.event.displayText ?? entry.event.text
-      input.publish({ sessionId, queueId: entry.event.queueId, message: shown.slice(0, 200), sentAt: entry.event.at, text }, messages.map((message) => message.displayText ?? message.text).join("\n\n"), messages.map((message) => message.queueId))
+      input.publish({ sessionId, queueId: entry.event.queueId, message: shown.slice(0, 200), sentAt: entry.event.at, text }, ownTurn ? undefined : { message: messages.map((message) => message.displayText ?? message.text).join("\n\n"), queueIds: messages.map((message) => message.queueId) })
     } catch {
       // No answer, no network, over budget, a deleted session: the message waits for the agent as it always did.
     } finally { calls.delete(call) }

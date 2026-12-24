@@ -133,7 +133,7 @@ import { createSessionBackground } from "./session-background"
 import { createAgentRegistry } from "./agents"
 import { createAgentFile } from "./agent-create"
 import { generateAgentContent } from "./agent-generate"
-import { readEventsWindow } from "./events-window"
+import { readEventsWindow, withAgentTitle } from "./events-window"
 import { createSecretsService } from "./secrets"
 import { createEngineHooks, createExtensions, createPromptFiles, forgetSessionEntries, type DaemonExtensions, type PromptFiles } from "./extensions"
 import { foreignCall, OVERLAP_TOOLS } from "./overlap-tools"
@@ -141,7 +141,9 @@ import { createExtensionSessions } from "./extension-sessions"
 import { createExtensionDialogs, DIALOGS_CAPABILITY } from "./extension-dialogs"
 import type { createChildElevation as CreateChildElevation } from "./child-elevation"
 import type { createChildApprovals as CreateChildApprovals } from "./child-approvals"
+import { createPartLoader } from "./part-loader"
 import type { createUnattendedRequests as CreateUnattendedRequests } from "./unattended-requests"
+import { createAskedRequests } from "./asked-requests"
 import { createStatusScripts } from "./status-scripts"
 import { approvalRulePatch, offerFor } from "./approval-rules"
 import { createShellHooks } from "./shell-hooks"
@@ -442,7 +444,7 @@ type Connection = {
   /** The images this client just attached, by hash: it may read them back for the prompt's preview before any message carries them. */
   attached?: Map<string, { bytes: number; mime: string }>
   remoteAddress?: string
-  peer?: { name: string; hash: string; readOnly: boolean; scope?: "sync" | "sync-run" | "bot"; root?: string; loopback?: boolean; author?: "message" | "command" }
+  peer?: { name: string; hash: string; readOnly: boolean; scope?: "sync" | "sync-run" | "bot"; root?: string; loopback?: boolean; author?: "message" | "command"; request?: string }
   /** The client was started by a session's own shell: it reads, and works only inside that session's authority (agent-origin.ts). */
   agent?: AgentOrigin | undefined
   /** What `hello` said of the client: its name and whether it runs inside another agent's shell (`caller:agent`). Only ever lowers the origin from `cli` to `agent`; see `connectionOrigin`. */
@@ -1163,34 +1165,32 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
    * loads when the first such request appears; a daemon whose sessions are all the user's own never loads it.
    */
   let childApprovals: ReturnType<typeof CreateChildApprovals> | undefined
-  let childApprovalsLoading: Promise<void> | undefined
   let launcherOf: (child: string) => string | undefined = () => undefined
   /** Requests of a top-level session nobody has open end after `unattendedApprovalTimeout` minutes (unattended-requests.ts); loaded by the first such request. */
   let unattended: ReturnType<typeof CreateUnattendedRequests> | undefined
-  let unattendedLoading: Promise<void> | undefined
   /** Set with sync, on a hub: whether a connected device has the chat open (a device's screen counts as someone watching). */
   let syncAttended: ((sessionId: SessionId) => boolean) | undefined
   /** Chats a person typed in from their own screen since the daemon started: what these ask waits for them, whichever chat they look at. */
   const typedIn = new Set<SessionId>()
   const watched = (sessionId: SessionId) => syncAttended?.(sessionId) === true || personAnswers({ sessionId, connections, typed: typedIn.has(sessionId), human: store.sessionSummary(sessionId)?.lastHumanAt !== undefined })
-  function observeUnattended(event: SessionEvent) {
-    if (unattended) return unattended.observe(event)
-    // Once the module loads, what ends a request waits for it as the request does: an answer it missed would leave a timer behind.
-    if (!unattendedLoading && (event.type !== "server.request" || event.async || (store.settings.get().unattendedApprovalTimeout ?? DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_MINUTES) <= 0)) return
-    unattendedLoading ??= import("./unattended-requests").then((module) => {
+  const unattendedPart = createPartLoader({
+    load: () => import("./unattended-requests").then((module) => {
       unattended = module.createUnattendedRequests({
         minutes: () => store.settings.get().unattendedApprovalTimeout ?? DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_MINUTES,
         isChild: (sessionId) => launcherOf(sessionId) !== undefined,
         attended: watched,
         resolve: async ({ sessionId, requestId, decision }) => { await actorFor(sessionId)?.handle({ id: ids("command"), clientId: taskClientId as never, type: "request.resolve", sessionId, requestId, decision }) },
       })
-    })
-    void unattendedLoading.then(() => stopped ? undefined : unattended?.observe(event), () => undefined)
+    }),
+    failed: (error) => logLine("error", `[DAEMON]: the time limit of unattended requests failed: ${error instanceof Error ? error.message : String(error)}`),
+  })
+  function observeUnattended(event: SessionEvent) {
+    // Once the module loads, what ends a request waits for it as the request does: an answer it missed would leave a timer behind.
+    if (!unattendedPart.started() && (event.type !== "server.request" || event.async || (store.settings.get().unattendedApprovalTimeout ?? DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_MINUTES) <= 0)) return
+    unattendedPart.run(() => { if (!stopped) unattended?.observe(event) })
   }
-  function observeChildApprovals(event: SessionEvent) {
-    if (childApprovals) return childApprovals.observe(event)
-    if (!childApprovalsLoading && (event.type !== "server.request" || event.async || !launcherOf(event.sessionId))) return
-    childApprovalsLoading ??= import("./child-approvals").then((module) => {
+  const childApprovalsPart = createPartLoader({
+    load: () => import("./child-approvals").then((module) => {
       childApprovals = module.createChildApprovals({
         launcherOf: (child) => launcherOf(child) as SessionId | undefined,
         humanSessions: (launcher) => {
@@ -1218,8 +1218,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           await actorFor(child)?.handle({ id: ids("command"), clientId: (clientId ?? taskClientId) as never, type: "request.resolve", sessionId: child, requestId, decision })
         },
       })
-    })
-    void childApprovalsLoading.then(() => stopped ? undefined : childApprovals?.observe(event), () => undefined)
+    }),
+    failed: (error) => logLine("error", `[DAEMON]: the approvals of sub-sessions failed: ${error instanceof Error ? error.message : String(error)}`),
+  })
+  function observeChildApprovals(event: SessionEvent) {
+    if (!childApprovalsPart.started() && (event.type !== "server.request" || event.async || !launcherOf(event.sessionId))) return
+    childApprovalsPart.run(() => { if (!stopped) childApprovals?.observe(event) })
   }
   /**
    * Shell command hooks (`hooks.json`): user ones run as configured, project ones only in a directory trusted for project
@@ -2568,6 +2572,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       }
     }
     for (const observe of sessionObservers) observe(event)
+    event = withAgentTitle(store, event)
     publishServerEvent(event)
     for (const connection of connections) {
       const cursor = connection.subscriptions.get(event.sessionId)
@@ -2646,6 +2651,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   /** By chat and message: two apps may name a message alike in two chats. */
   const authored = new Map<string, "message" | "command">()
   const authoredKey = (sessionId: SessionId, messageId: string) => `${sessionId}\0${messageId}`
+  /** The request of a message being stored now that came with more around it (`HttpPeer.request`). */
+  const requestOf = new Map<string, string>()
+  const asked = createAskedRequests({ chat: (id) => actors.get(id)?.snapshot() })
   let quickReplies: Promise<ReturnType<typeof import("./quick-reply").createQuickReplies>> | undefined
   const quickRepliesOn = () => rawEngine.sideAnswer !== undefined && featureOn(store.settings.get(), "quick_replies", { safeMode: options.safeMode === true })
   /** Whether the provider still has the conversation in its cache since the model last wrote (`at`): one long step can outlast it. */
@@ -2657,6 +2665,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     return clock.now() - at >= (lifetime?.ms ?? UNKNOWN_CACHE_LIFETIME_MS) ? "cold" : lifetime ? "warm" : "unknown"
   }
   function observeQuickReplies(event: SessionEvent) {
+    asked.observe(event)
+    if (event.type === "queue.added" && event.messageId) {
+      const request = requestOf.get(authoredKey(event.sessionId, event.messageId))
+      if (request) asked.add(event.sessionId, event.messageId, { queueId: event.queueId, request })
+    }
     // An undone message takes with it what was said about it.
     if (event.type === "turn.reverted") return sideNotes.forget(event.sessionId)
     if (event.type === "queue.edited") return sideNotes.withdraw(event.sessionId, event.queueId)
@@ -2680,6 +2693,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       afterStep: (id) => queueModeOf(id) === "after-tools",
       queued: (id, queueId) => actors.get(id)?.snapshot().queue.includes(queueId) ?? false,
       told: sideNotes.pending,
+      asked: asked.of,
       ask: async ({ lastModelAt, ...request }) => {
         // The native engine checks the budget at its own call; another program's side question is checked here, as its turns are.
         const model = turnRuns.get(request.sessionId)?.model ?? modelOfTurn(request.sessionId, undefined)
@@ -2691,8 +2705,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         }
         return answer?.text
       },
-      publish: (reply, full, queueIds) => {
-        sideNotes.add(reply.sessionId, { message: full, answer: reply.text, queueIds })
+      publish: (reply, note) => {
+        if (note) sideNotes.add(reply.sessionId, { ...note, answer: reply.text })
         const body: GlobalEvent = { type: "quick.reply", gseq: 0, at: clock.now(), ...reply }
         publishServerEvent(body)
         for (const connection of connections) if (connection.clientId) send(connection, { v: PROTOCOL_VERSION, kind: "global", body })
@@ -4796,7 +4810,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     connection.subscriptions.set(sessionId, afterSeq)
     for (let cursor = afterSeq; ; ) {
       const page = store.readExactAfter(sessionId, cursor, REPLAY_PAGE)
-      for (const event of page) send(connection, { v: PROTOCOL_VERSION, kind: "event", body: event })
+      for (const event of page) send(connection, { v: PROTOCOL_VERSION, kind: "event", body: withAgentTitle(store, event) })
       if (page.length === 0) break
       cursor = page[page.length - 1]!.seq
       connection.subscriptions.set(sessionId, cursor)
@@ -5029,11 +5043,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
    */
   const programWrote = (connection: Connection) => isProgram(connection) && !(directLocalPeer(connection) && connection.peer?.author)
   /** Hands a client's message or command to its chat, saying where it came from. */
-  async function deliver(connection: Connection, actor: SessionActor, command: Parameters<SessionActor["handle"]>[0], authorityText: string | undefined, attended: boolean) {
+  async function deliver(connection: Connection, actor: SessionActor, command: Parameters<SessionActor["handle"]>[0], authorityText: string | undefined, attended: boolean, request: string | undefined) {
     const author = command.type === "user.submit" && command.messageId && !programWrote(connection) ? connection.peer?.author : undefined
     const key = author && command.type === "user.submit" && command.messageId ? authoredKey(command.sessionId, command.messageId) : undefined
     if (author && key) authored.set(key, author)
-    try { return await actor.handle(command, authorityText, connectionOrigin(connection), attended, programWrote(connection)) } finally { if (key) authored.delete(key) }
+    const asks = request && command.type === "user.submit" && command.messageId ? authoredKey(command.sessionId, command.messageId) : undefined
+    if (asks && request) requestOf.set(asks, request)
+    try { return await actor.handle(command, authorityText, connectionOrigin(connection), attended, programWrote(connection)) } finally { if (key) authored.delete(key); if (asks) requestOf.delete(asks) }
   }
   /** Whether `directory` is, or lies inside, the folder of a session or the daemon's default folder (symlinks resolved, either spelling). */
   function knownProjectDirectory(directory: string): boolean {
@@ -6137,7 +6153,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           // An extension may add text of its own (a file, an environment value): secrets in that are markers too.
           const rewritten = captured(safe.sessionId, routed.text)
           if ("ok" in rewritten) return reply(connection, command.id, rewritten)
-          const result = await deliver(connection, actor, rewritten.text === safe.text ? safe : { ...safe, text: rewritten.text }, safe.displayText ?? safe.text, atOwnTerminal(connection))
+          const result = await deliver(connection, actor, rewritten.text === safe.text ? safe : { ...safe, text: rewritten.text }, safe.displayText ?? safe.text, atOwnTerminal(connection),
+            // One that replaced the text asks for something else than the person's words did; one that added to it does not.
+            routed.text.includes(safe.text) ? connection.peer?.request : undefined)
           if (result.ok && safe.type === "user.submit") { keepBotModel(safe); if (!isProgram(connection) && connectionOrigin(connection) === "tui") typedIn.add(safe.sessionId) }
           const answer = result.ok && routed.notice ? { ok: true as const, result: { ...result.result, notice: routed.notice } } : result
           if (requestKey && answer.ok) rememberRequest(requestKey, answer)
@@ -6145,7 +6163,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         }
         // `attended`: typed in the user's own local terminal; only such a turn may ask to run a command as admin (shell_admin).
         const local = safe.type === "user.submit" || (safe.type === "request.resolve" && interactions.get(safe.requestId)?.tool === "threads")
-        const result = await deliver(connection, actor, safe, safe.type === "user.submit" ? safe.displayText : undefined, local && atOwnTerminal(connection))
+        const result = await deliver(connection, actor, safe, safe.type === "user.submit" ? safe.displayText : undefined, local && atOwnTerminal(connection), connection.peer?.request)
         if (requestKey && result.ok) rememberRequest(requestKey, result)
         if (result.ok && safe.type === "user.submit") { keepBotModel(safe); if (!isProgram(connection) && connectionOrigin(connection) === "tui") typedIn.add(safe.sessionId) }
         if (result.ok && remembered) {

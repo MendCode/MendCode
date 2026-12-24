@@ -371,7 +371,9 @@ const modelCatalog: ModelCatalog = filteredCatalog({
   list: oncePerTurn((readOnly) => { const real = realModels(readOnly); return engineName === "native" ? [...real, ...extensionVirtualModels(real)] : real }),
   refresh: async (fresh) => {
     // Asked for by name (`mendcode models --refresh`): a list that could not be refreshed is an error, not the kept one called fresh.
-    if (fresh && (await (await loadModelDiscovery()).refresh()).includes(CHATGPT_SOURCE)) throw new CatalogRefreshError(`${CHATGPT_SOURCE} model list not refreshed: ${chatgptModels.status().error ?? "no answer"}`)
+    const failed = fresh ? await (await loadModelDiscovery()).refresh() : []
+    if (fresh && stopping) throw new CatalogRefreshError("model lists not refreshed: MendCode is stopping")
+    if (failed.includes(CHATGPT_SOURCE)) throw new CatalogRefreshError(`${CHATGPT_SOURCE} model list not refreshed: ${chatgptModels.status().error ?? "no answer"}`)
     await Promise.all([claudeProbed ? claudeDetection.refresh() : undefined, chatgptModels.settle()])
     // A terminal asks for the list at start and on /model: the new models no terminal was told of yet are said now.
     modelDiscovery?.flush()
@@ -409,6 +411,7 @@ const loadModelDiscovery = () => (discoveryLoading ??= import("./model-discovery
   ],
   models: () => modelCatalog.list(true),
   notify: (text) => announceModels(text),
+  stopping: () => stopping,
   log: (message) => logLine(`[MODELS]: ${message}`),
 })))
 // The first sweep a minute after start, well after the first frame; it arms the next one itself.

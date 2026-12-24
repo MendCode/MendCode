@@ -34,7 +34,7 @@ describe("the sessions at work that the list can show", () => {
 
   test("a working session in a folder the list never draws starts no activity tick at rest; one in a listed project does", () => {
     const unseen = session("gen", "/srv/box/.cache/tool", { state: "generating" })
-    const state = { page: "chat", transcript: { foreground: "idle", blocks: () => [{}] }, agentSessions: new Map(), turnState: {}, reviewActivity: [], reducedMotion: false, pulse: undefined as ReturnType<typeof setInterval> | undefined, pulseOn: true, sessions: [unseen], tuiProfile: { sidebarProjects: "all" }, settingsNow: {}, sidebarBots: { moving: () => false, lists: (listed: { directory: string; updatedAt: number }) => projectListsSession({ session: listed, opened: "/work/app", now: NOW, ...probe }) } }
+    const state = { page: "chat", transcript: { foreground: "idle", blocks: () => [{}] }, agentSessions: new Map(), turnState: {}, reviewActivity: [], reducedMotion: false, pulse: undefined as ReturnType<typeof setInterval> | undefined, pulseOn: true, sessions: [unseen], tuiProfile: { sidebarProjects: "all" }, settingsNow: {}, sidebarBots: { moving: () => false, listing: () => (listed: { directory: string; updatedAt: number }) => projectListsSession({ session: listed, opened: "/work/app", now: NOW, ...probe }) } }
     const ticks = createTicks({ state, schedule() {}, input: { directory: "/work/app", screen: { size: { width: 160 } } } } as never, { chatWidth: () => 100, sessionTitle: () => "", sidebarShown: () => true, render() {} })
     try {
       ticks.syncPulse()

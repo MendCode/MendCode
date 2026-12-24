@@ -196,3 +196,16 @@ test("a remote terminal starts in the path typed, not in a longer one it is the 
   expect(started[0]).toBe("/srv/app")
   expect(started[1]).toStartWith("/srv/app-old")
 })
+
+test("a folder beside the projects that no chat was in yet is offered once its name is typed", async () => {
+  const home = temp()
+  for (const name of ["app", "site", "ModernApp", ".hidden"]) mkdirSync(path.join(home, "Code", name), { recursive: true })
+  const { goTo, request, started } = setup([path.join(home, "Code", "app"), path.join(home, "Code", "site")], { home })
+  await goTo.show(request)
+  for (let turn = 0; turn < 40; turn++) await Bun.sleep(2)
+  expect(goTo.rows().map((row) => row.name)).not.toContain("ModernApp")
+  for (const letter of "modern") await goTo.key(letter)
+  expect(goTo.rows().map((row) => row.name)).toEqual(["ModernApp"])
+  await goTo.key("\r")
+  expect(started).toEqual([path.join(home, "Code", "ModernApp")])
+})

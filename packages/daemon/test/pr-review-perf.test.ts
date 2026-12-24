@@ -5,7 +5,7 @@ import path from "node:path"
 import { gitRun } from "../src/pr-review/context"
 import { linuxOnBattery } from "../src/on-battery"
 import type { ReviewSessionFactory } from "../src/pr-review/engine"
-import { canAffectCost, measurePerf, perfNote, perfOutcome, perfPrompt, pruneCache, type PerfRunInput, type PerfRunResult } from "../src/pr-review/perf"
+import { PERF_CACHE_KEEP, canAffectCost, measurePerf, perfNote, perfOutcome, perfPrompt, pruneCache, type PerfRunInput, type PerfRunResult } from "../src/pr-review/perf"
 import { runPrReview } from "../src/pr-review/run"
 
 /**
@@ -167,6 +167,38 @@ describe("measurePerf", () => {
     for (const pid of readFileSync(pids, "utf8").trim().split(" ")) expect(() => process.kill(Number(pid), 0)).toThrow()
     expect(readdirSync(path.join(dir, "tmp"))).toEqual([])
     expect(await measurePerf({ directory: repo.dir, base: repo.base, head: repo.head, git: gitRun, options: { dir, run: runner({ out: TABLE(SAME) }).run } })).toMatchObject({ status: "measured" })
+  })
+
+  test("a process that left the measurement's group and holds its output does not keep the next one waiting", async () => {
+    const { perfAttribProcess } = await import("../src/pr-review/perf")
+    const bin = temp(), left = path.join(bin, "left"), checkout = temp()
+    mkdirSync(path.join(checkout, "node_modules"))
+    writeFileSync(path.join(bin, "leave.ts"), `const child = require("node:child_process").spawn("sleep", ["20"], { detached: true, stdio: "inherit" }); require("node:fs").writeFileSync(${JSON.stringify(left)}, String(child.pid)); child.unref(); console.log("table")`)
+    writeFileSync(path.join(bin, "bun"), `#!/bin/sh\nexec "${process.execPath}" "${path.join(bin, "leave.ts")}"\n`, { mode: 0o755 })
+    const saved = process.env.PATH
+    process.env.PATH = `${bin}:${saved}`
+    try {
+      const started = Date.now()
+      expect(await perfAttribProcess({ directory: checkout, base: "a", head: "b", cacheDir: temp(), tmpDir: temp(), timeoutMs: 10_000 })).toMatchObject({ code: 0, out: "table\n", timedOut: false })
+      expect(Date.now() - started).toBeLessThan(8_000)
+    } finally {
+      process.env.PATH = saved
+      if (existsSync(left)) try { process.kill(Number(readFileSync(left, "utf8")), "SIGKILL") } catch { /* it ended */ }
+    }
+  }, 30_000)
+
+  test("a measurement the charger's unplugging stopped leaves the build cache pruned too", async () => {
+    const repo = await pullRequest({ changed: { "apps/cli/src/a.ts": "export const a = 1\n" } })
+    const dir = temp()
+    let unplugged = false
+    const run = async ({ cacheDir, signal }: { cacheDir: string; signal?: AbortSignal | undefined }): Promise<PerfRunResult> => {
+      for (let n = 0; n < PERF_CACHE_KEEP + 3; n++) writeFileSync(path.join(cacheDir, `build-${n}`), "x")
+      unplugged = true
+      while (!signal!.aborted) await Bun.sleep(5)
+      return { code: null, out: "", err: "", timedOut: false }
+    }
+    expect(await measurePerf({ directory: repo.dir, base: repo.base, head: repo.head, git: gitRun, options: { dir, run, powerCheckMs: 10, onBattery: async () => unplugged } })).toMatchObject({ paused: true })
+    expect(readdirSync(path.join(dir, "cache"))).toHaveLength(PERF_CACHE_KEEP)
   })
 
   test("two reviews never measure at the same time, also when the first one fails", async () => {
