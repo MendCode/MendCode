@@ -85,3 +85,11 @@ test("the start of a word matches in capitals of any script", () => {
   store.createSession({ id: ids("session"), title: "ΟΣΑ ΛΟΓΟΣ", directory: "/p" })
   for (const find of ["ΟΣ", "ος", "λογος", "ΛΟΓΟΣ"]) expect(store.listSessions({ find })).toHaveLength(1)
 })
+
+test("a vowel written as a mark is part of the word, in the store as in the terminal", () => {
+  const store = open()
+  store.createSession({ id: ids("session"), title: "किताब", directory: "/p" })
+  expect(store.listSessions({ find: "किताब" })).toHaveLength(1)
+  expect(store.listSessions({ find: "कतब" })).toEqual([])
+  expect(store.findSessions({ find: "   " })).toEqual([])
+})
