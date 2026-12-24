@@ -586,7 +586,9 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       const asks = (kid: MultiSession) => any(kid, (member) => waitsOnYou(mark(member)))
       const open = !inFolded && (input.open.get(key) ?? (active || under.some((member) => !member.parentId || isBusy(member))))
       const extra = input.expanded?.has(key) === true ? Number.POSITIVE_INFINITY : input.revealed?.get(key) ?? 0
-      const seen = kids.filter((kid, at) => only ? any(kid, (member) => only.has(member.sessionId)) : open ? active || at < FAMILY_PREVIEW + extra || asks(kid) || any(kid, (member) => member.sessionId === input.current) : asks(kid))
+      // The ones a person wrote in today show past the first ones, up to a page of those in all, as in a project's preview.
+      const fresh = new Set(open && !active && kids.length > FAMILY_PREVIEW ? kids.filter((kid) => typedIn(kid, FRESH_MS)).slice(0, REVEAL_PAGE) : [])
+      const seen = kids.filter((kid, at) => only ? any(kid, (member) => only.has(member.sessionId)) : open ? active || at < FAMILY_PREVIEW + extra || fresh.has(kid) || asks(kid) || any(kid, (member) => member.sessionId === input.current) : asks(kid))
       rows.push({ session, depth, last, under, ...(kids.length && !inFolded ? { fold: open ? "open" as const : "folded" as const } : {}) })
       const hidden = kids.length - seen.length
       const more = open && (hidden > 0 || (!active && extra > 0 && kids.length > FAMILY_PREVIEW))

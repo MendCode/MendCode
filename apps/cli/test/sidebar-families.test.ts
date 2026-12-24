@@ -87,6 +87,17 @@ describe("a family", () => {
     expect(list.join("\n")).toMatch(/\+ 1 more/)
   })
 
+  test("one a person wrote in today shows past the three, itself or through a chat under it, up to eight of them", () => {
+    const today = { lastHumanAt: NOW - 60 * MINUTE }
+    const own = rows(five({ c5: today }))
+    expect(rowOf(own, "Chat c5")).toHaveLength(1)
+    expect(own.join("\n")).toMatch(/\+ 1 more/)
+    expect(rowOf(rows([...five(), chat("under", { launchedBy: "c5", ...today })]), "Chat c5")).toHaveLength(1)
+    expect(rowOf(rows(five({ c5: { lastHumanAt: NOW - 2 * 24 * 60 * MINUTE } })), "Chat c5")).toEqual([])
+    const many = [chat("mother"), ...Array.from({ length: 12 }, (_, n) => chat(`c${n}`, { launchedBy: "mother", createdAt: NOW - n * MINUTE, ...today }))]
+    expect(rows(many).filter((row) => /Chat c\d/.test(row))).toHaveLength(8)
+  })
+
   test("folded, the chat's row counts the others and moves while one works; only one that waits for you keeps its row", () => {
     const open = new Map([[familyKey("mother"), false]])
     const working = rows(five({ c2: { state: "generating" } }), { open, spinner: "⠴" })
