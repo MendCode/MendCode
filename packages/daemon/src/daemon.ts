@@ -7655,6 +7655,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           for (const session of store.listSessions({ directory: command.directory, limit: 500 })) lifecycle.evaluate(session.sessionId)
         }
         places?.sweep()
+        if (command.ranked && command.find) return reply(connection, command.id, { ok: true, result: { sessions: [], ranked: store.findSessions({ ...command, directory: command.project ?? command.directory }).slice(0, 5_000) } })
         const away = places?.later() ?? []
         const listed = sessionAutomation.list(command, {
           away,

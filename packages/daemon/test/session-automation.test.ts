@@ -237,3 +237,22 @@ test("the pages of a search hold every match once, past what one read of the sto
   expect((await h.client.send({ type: "session.archive", sessionId: last!.sessionId })).ok).toBe(true)
   expect(await page(519)).toEqual([])
 })
+
+test("a search answers with every match in order at once, and its rows are asked for by id", async () => {
+  const h = await native()
+  for (let n = 0; n < 520; n++) h.store.createSession({ id: ids("session"), directory: h.project, title: `Old invoice ${n}` })
+  const best = await create(h, { title: "Invoice" })
+  await create(h, { title: "Something else" })
+  const ask = async (query: object) => {
+    const reply = await h.client.send({ type: "session.list", ...query } as never)
+    return (reply as unknown as { result: { sessions: SessionSummary[]; ranked?: SessionId[] } }).result
+  }
+  const { sessions, ranked } = await ask({ find: "invoice", ranked: true })
+  expect(sessions).toEqual([])
+  expect(ranked).toHaveLength(521)
+  expect(ranked![0]).toBe(best)
+  const wanted = [ranked![520]!, ranked![0]!, ranked![3]!]
+  expect((await ask({ ids: wanted })).sessions.map((session) => session.sessionId)).toEqual(wanted)
+  expect((await h.client.send({ type: "session.archive", sessionId: best })).ok).toBe(true)
+  expect((await ask({ ids: wanted })).sessions.map((session) => session.sessionId)).toEqual([wanted[0]!, wanted[2]!])
+})

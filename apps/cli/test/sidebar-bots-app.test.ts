@@ -161,6 +161,36 @@ describe("the chats a person wrote in", () => {
   })
 })
 
+describe("Go to finds a chat this terminal does not hold", () => {
+  const far = { sessionId: ids("session"), title: "Quarterly ledger", directory: "/other/old", createdAt: 1, updatedAt: 1, lastSeq: 9, state: "idle", queued: 0 } as SessionSummary
+  type Ask = { type: string; find?: string; ranked?: boolean; ids?: string[] }
+  const search = async (h: App) => { await until(h, "Bots"); await h.type("\x0b"); await until(h, "Go to", screenText); await h.type("ledger") }
+
+  test("the order of every match comes first, then only the rows that are missing", async () => {
+    const many = Array.from({ length: 700 }, () => ids("session"))
+    const h = chatApp({ height: 40, extra: (command) => {
+      const ask = command as Ask
+      if (ask.type !== "session.list") return undefined
+      if (ask.ranked) return { ok: true, result: { sessions: [], ranked: [far.sessionId, ...many] } } as never
+      return ask.ids ? reply({ sessions: [far] }) : undefined
+    } })
+    await search(h)
+    await until(h, "Quarterly ledger", screenText)
+    const asked = h.sentOf("session.list").map((command) => command as Ask).filter((ask) => ask.ranked || ask.ids)
+    expect(asked).toMatchObject([{ find: "ledger", ranked: true }, { ids: [far.sessionId, ...many.slice(0, 49)] }])
+  })
+
+  test("an older service that does not rank gives its first rows", async () => {
+    const h = chatApp({ height: 40, extra: (command) => {
+      const ask = command as Ask
+      if (ask.type !== "session.list" || !ask.find) return undefined
+      return ask.ranked ? { ok: false, error: { code: "invalid_command", message: "no" } } as never : reply({ sessions: [far] })
+    } })
+    await search(h)
+    await until(h, "Quarterly ledger", screenText)
+  })
+})
+
 describe("flag on: the bots section and the bot's icon in its project", () => {
   test("Sessions groups an external chat known only through the report's projects", async () => {
     const externalId = ids("session")

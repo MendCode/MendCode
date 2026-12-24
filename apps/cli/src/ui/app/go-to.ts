@@ -323,13 +323,11 @@ export function createGoTo(ctx: AppContext) {
     const mine = opening
     finding = setTimeout(() => {
       finding = undefined
-      const held = () => new Set<string>([...request!.chats!.sessions, ...past].map((session) => session.sessionId))
-      const before = held()
-      void ask(words.slice(0, 200), (id) => before.has(id)).then((rows) => {
+      const listed = new Set<string>(request!.chats!.sessions.map((session) => session.sessionId))
+      void ask(words.slice(0, 200), (id) => listed.has(id)).then((rows) => {
         if (mine !== opening || query.trim() !== words || !rows) return
-        const listed = new Set(request!.chats!.sessions.map((session) => session.sessionId))
-        const found = rows.filter((session) => !listed.has(session.sessionId)).slice(0, FOUND_MAX)
-        const known = held()
+        const found = rows.slice(0, FOUND_MAX)
+        const known = new Set(past.map((session) => session.sessionId))
         if (found.every((session) => known.has(session.sessionId))) return
         // The answer to these words first, best title first: what earlier words brought makes room for it, never the other way round.
         const now = new Set(found.map((session) => session.sessionId))

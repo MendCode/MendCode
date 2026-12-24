@@ -57,10 +57,8 @@ const PUSHED_MAX = 800
 const CLASSIFIED_MAX = 2000
 /** How many sessions of every folder the all-projects list asks for. */
 const ALL_LIMIT = 200
-/** A search in Go to asks until it has this many chats past the ones held here, in pages. */
+/** How many chats past the ones held here a search in Go to asks for. */
 const FIND_LIMIT = 50
-const FIND_PAGE = 200
-const FIND_PAGES = 10
 /** The chats a person wrote in, asked for besides those: all of them, this many in a page (what one question may ask for). */
 const OWN_LIMIT = 500
 /** The list holds still this long after the pointer or the selection left it. */
@@ -302,22 +300,30 @@ export function createSidebarBots(ctx: AppContext) {
     requestFrame()
   }
   /**
-   * Every row of a question, page after page: one answer holds `limit` rows at most, or fewer when they fill a frame. `enough` ends it
-   * early. `failed`: a page did not come (`rows` has the ones before it); a service that does not know the question is no failure.
+   * The chats a person wrote in, on their own: the newest ones can all be an agent's, and none leaves the list for being older. Page after
+   * page: one answer holds `OWN_LIMIT` rows at most, or fewer when they fill a frame. `failed`: a page did not come (`rows` has the ones
+   * before it); a service that does not know the question is no failure.
    */
-  async function askPages(query: Omit<Extract<Command, { type: "session.list" }>, "id" | "clientId" | "limit" | "offset">, limit: number, { pages = Number.POSITIVE_INFINITY, enough }: { pages?: number; enough?: (rows: readonly SessionSummary[]) => boolean } = {}) {
+  async function askTyped(): Promise<{ rows: SessionSummary[]; failed: boolean }> {
     const rows: SessionSummary[] = []
-    for (let page = 0; page < pages; page++) {
-      const reply = await input.send({ ...query, limit, ...(rows.length ? { offset: rows.length } : {}) }).catch(() => undefined)
+    while (true) {
+      const reply = await input.send({ type: "session.list", place: "list", hideEmpty: true, typed: true, limit: OWN_LIMIT, ...(rows.length ? { offset: rows.length } : {}) }).catch(() => undefined)
       if (!reply?.ok) return { rows, failed: reply?.error.code !== "invalid_command" }
       const got = (reply.result?.sessions ?? []) as SessionSummary[]
       rows.push(...got)
-      if (!got.length || enough?.(rows) || (got.length < limit && Buffer.byteLength(JSON.stringify(got)) < MAX_FRAME_BYTES / 2)) break
+      if (!got.length || (got.length < OWN_LIMIT && Buffer.byteLength(JSON.stringify(got)) < MAX_FRAME_BYTES / 2)) return { rows, failed: false }
     }
-    return { rows, failed: false }
   }
-  /** The chats a person wrote in, on their own: the newest ones can all be an agent's, and none leaves the list for being older. */
-  const askTyped = (place?: "list") => askPages({ type: "session.list", ...(place ? { place } : {}), hideEmpty: true, typed: true }, OWN_LIMIT)
+  /** The best matches past the chats held here: every match is asked for in order first, then only the rows that are missing. */
+  async function askFind(find: string, held: (id: string) => boolean): Promise<SessionSummary[] | undefined> {
+    const ask = async (query: object) => await input.send({ type: "session.list", hideEmpty: true, limit: FIND_LIMIT, ...query }).catch(() => undefined)
+    const order = await ask({ find, ranked: true })
+    const rowsOf = (reply: typeof order) => reply?.ok ? (reply.result?.sessions ?? []) as SessionSummary[] : undefined
+    // An older service answers with the first rows alone.
+    if (!order?.ok) return order?.error.code === "invalid_command" ? rowsOf(await ask({ find })) : undefined
+    const ids = ((order.result?.ranked ?? []) as SessionId[]).filter((id) => !held(id)).slice(0, FIND_LIMIT)
+    return ids.length ? rowsOf(await ask({ ids })) : []
+  }
   const joined = (first: readonly SessionSummary[], more: readonly SessionSummary[] = []) => {
     const known = new Set(first.map((session) => session.sessionId))
     return [...first, ...more.filter((session) => !known.has(session.sessionId))]
@@ -329,7 +335,7 @@ export function createSidebarBots(ctx: AppContext) {
     othersLoaded = true
     try {
       const query = { type: "session.list", place: "list", limit: ALL_LIMIT, hideEmpty: true, families: true, counts: true } as const
-      const own = askTyped("list")
+      const own = askTyped()
       let reply = await input.send(input.remote ? query : { ...query, includePr: true })
       if (!reply.ok && !input.remote && reply.error.code === "invalid_command") reply = await input.send(query)
       if (reply.ok) places.count(reply.result?.counts)
@@ -832,11 +838,7 @@ export function createSidebarBots(ctx: AppContext) {
           const look = host === undefined ? undefined : chatLook(session.sessionId, session)
           return look ? { id: isExternalBotId(host!) ? host! : `bot:${host}`, ...look } : undefined
         },
-        // The best titles come first, but the ones held here fill the first pages when the word is a common one.
-        find: async (words, held) => {
-          const { rows, failed } = await askPages({ type: "session.list", find: words, hideEmpty: true }, FIND_PAGE, { pages: FIND_PAGES, enough: (rows) => rows.reduce((count, row) => count + (held(row.sessionId) ? 0 : 1), 0) >= FIND_LIMIT })
-          return failed && !rows.length ? undefined : rows
-        },
+        find: askFind,
         async open(sessionId) {
           state.sidebarFocus = false
           await deps.switchSession(sessionId)

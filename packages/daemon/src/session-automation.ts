@@ -64,7 +64,7 @@ export function createSessionAutomation(input: {
     return sanitizeSession({ ...summary, ...(store.meta.get(`session.summary:${id}`) ? { summary: store.meta.get(`session.summary:${id}`) } : {}), ...(store.meta.get(`session.title.manual:${id}`) === "true" ? { named: true } : {}), ...(marks?.tags.length ? { tags: marks.tags } : {}), ...(marks?.color ? { color: marks.color } : {}), state, status, permission: store.permissionModeOf(id), ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(store.detached.has(id) ? { detached: true } : {}) })
   }
 
-  function list(options: { limit?: number | undefined; directory?: string | undefined; project?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; typed?: boolean | undefined; agent?: string | undefined; model?: string | undefined; state?: string | undefined; active?: boolean | undefined; archived?: boolean | undefined; hideEmpty?: boolean | undefined; place?: "list" | "later" | "tucked" | undefined; offset?: number | undefined; families?: boolean | undefined }, around: { /** The chats in Later, in their order. */ away: readonly SessionId[]; /** The sub-agents worth a row. */ children(): readonly SessionId[] } = { away: [], children: () => [] }) {
+  function list(options: { ids?: readonly SessionId[] | undefined; limit?: number | undefined; directory?: string | undefined; project?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; typed?: boolean | undefined; agent?: string | undefined; model?: string | undefined; state?: string | undefined; active?: boolean | undefined; archived?: boolean | undefined; hideEmpty?: boolean | undefined; place?: "list" | "later" | "tucked" | undefined; offset?: number | undefined; families?: boolean | undefined }, around: { /** The chats in Later, in their order. */ away: readonly SessionId[]; /** The sub-agents worth a row. */ children(): readonly SessionId[] } = { away: [], children: () => [] }) {
     const sessions: SessionDetail[] = []
     const limit = options.limit ?? 100
     let skip = options.offset ?? 0
@@ -73,11 +73,11 @@ export function createSessionAutomation(input: {
     const scope = { ...filters, directory: options.project ?? options.directory }
     // A list in an order of its own: the chats set aside, or a search, ranked once for all its pages.
     const placed = { ...scope, ...(place ? { archived: false, onlyArchived: place === "tucked" } : {}) }
-    const order = place === "later" ? around.away : options.find?.trim() ? store.findSessions(placed) : undefined
+    const order = options.ids ? [...options.ids] : place === "later" ? around.away : options.find?.trim() ? store.findSessions(placed) : undefined
     const page = (offset: number) => {
       if (!order) return store.listSessions({ ...placed, limit: 500, offset })
       const ids = order.slice(offset, offset + 500)
-      const found = new Map(store.listSessions({ ...(place === "later" ? scope : { archived: true, roots: false }), ids, limit: 500 }).map((row) => [row.sessionId, row]))
+      const found = new Map(store.listSessions({ ...(options.ids ? placed : place === "later" ? scope : { archived: true, roots: false }), ids, limit: 500 }).map((row) => [row.sessionId, row]))
       return ids.flatMap((id) => found.get(id) ?? [])
     }
     // Bytes of `JSON.stringify(sessions)`, kept as entries are added: "[", "]" and a comma before every entry after the first.
