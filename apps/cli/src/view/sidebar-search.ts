@@ -17,7 +17,7 @@ import { lineWidth, truncateEnd } from "./wrap"
  * longer stays as it is), so a position found in it marks the same char of `label`. `mask` holds one bit per letter, one for the
  * digits and five for the rest: a query whose bits are not all in an item's mask cannot match it and is skipped before any scan.
  */
-export type SearchSession = Pick<SessionSummary, "sessionId" | "title" | "directory" | "updatedAt" | "state" | "queued"> & Partial<Pick<SessionSummary, "archivedAt" | "draft" | "pendingKind" | "paused" | "lifecycle" | "since">>
+export type SearchSession = Pick<SessionSummary, "sessionId" | "title" | "directory" | "updatedAt" | "state" | "queued"> & Partial<Pick<SessionSummary, "archivedAt" | "draft" | "pendingKind" | "paused" | "lifecycle" | "since" | "hubDirectory">>
 
 export type SearchSources = {
   /** Lists of sessions, the first one winning for a session in several (this terminal's own list, then the other folders'). */
@@ -31,6 +31,8 @@ export type SearchSources = {
   projects?: ReadonlyArray<{ id: string; label: string; path: string; at: number }> | undefined
   /** The computers a chat can run on ("Go to" only). */
   devices?: ReadonlyArray<{ id: string; label: string }> | undefined
+  /** Also finds a chat by the folder it is in ("Go to" only). */
+  chatPaths?: boolean | undefined
 }
 
 export const KIND_SESSION = 0
@@ -105,6 +107,9 @@ function wordStart(raw: string, at: number): boolean {
 
 const baseName = (directory: string) => directory.replace(/\/+$/, "").split("/").pop() || directory
 
+/** A folder name with its separators as spaces, so `orbit ops` finds `orbit-ops`. */
+export const spaced = (name: string) => name.replace(/[-_.]+/g, " ").trim()
+
 export function buildSearchIndex(sources: SearchSources): SearchIndex {
   const id: string[] = []
   const label: string[] = []
@@ -128,7 +133,7 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
     const directory = summary.directory
     if (directory && !sources.hidden?.has(directory)) projects.set(directory, Math.max(projects.get(directory) ?? 0, at))
     const title = summary.title.trim()
-    if (title) add({ kind: KIND_SESSION, id: summary.sessionId, label: title, recency: at, session: summary })
+    if (title) add({ kind: KIND_SESSION, id: summary.sessionId, label: title, recency: at, session: summary, ...(sources.chatPaths ? { path: `${baseName(summary.hubDirectory ?? directory)} ${spaced(baseName(summary.hubDirectory ?? directory))}` } : {}) })
   }
   for (const list of sources.sessions) for (const summary of list) addSession(summary)
   for (const bot of sources.bots?.bots ?? []) {

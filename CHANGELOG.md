@@ -9,6 +9,21 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 
 ## Unreleased
 
+### New
+
+- When your computer cannot keep up with the work of your chats, MendCode keeps it usable without stopping anyone: heavy commands give way to your other programs, each agent is told to run heavy work one at a time, and a line above the prompt says what is short and what uses the most. `/tier load_watch off` turns it off ([load watch](docs/host-load.md)).
+
+### Changed
+
+- When a background sub-agent of a Claude chat ends, the chat shows one row at that moment among the tool calls, as it already did for MendCode's own: how it ended, its title, the model, a line of its answer and how long it ran. A click opens it, and older chats show it too.
+- The performance runs of the pull request reviewer use only the processor time your other work leaves free, run one at a time, and never run on battery.
+
+### Fixed
+
+- **All** no longer loses your chats: the ones you wrote in stay listed however old they are and however many chats your agents opened since. The limit of seven days is off by default (`/customize` › Top & side › Recent days sets one) ([sidebar](docs/sidebar.md)).
+- [Go to](docs/sidebar.md#go-to) (`ctrl+k`, `⌘K`) searches every chat, not only the newest 200, by title or folder, including the copies of the chats on your hub.
+- Shell commands in Claude chats no longer crash or print "job table full or recursion limit exceeded" after the MendCode service was started from inside a chat.
+
 ## v0.0.23 - 2026-12-22
 
 The session list, memory and long chats get most of this release. Chats can be tucked away or left for later, one window opens any chat, bot, project or device, and what waits for you is in one place. A message you write while MendCode works gets a quick answer without stopping the task. Memory merges what repeats and connects by itself, DeepSeek runs through its API, `/context` shows what fills a chat, and every request carries less fixed text.

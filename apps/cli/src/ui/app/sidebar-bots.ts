@@ -51,11 +51,15 @@ const FOLLOW_UPS = 2
 export const KEYS_REST_MS = 400
 const DURING_MAX = 200
 /** The pushed sessions a list keeps (the cap `events.ts` gives this terminal's own list). */
-const PUSHED_MAX = 500
+const PUSHED_MAX = 800
 /** Sessions known not to belong to a bot, so a busy old session does not ask for the list again at every push. */
 const CLASSIFIED_MAX = 2000
 /** How many sessions of every folder the all-projects list asks for. */
 const ALL_LIMIT = 200
+/** What a search in Go to asks for past the chats held here. */
+const FIND_LIMIT = 50
+/** The chats a person wrote in, asked for besides those. */
+const OWN_LIMIT = 500
 /** The list holds still this long after the pointer or the selection left it. */
 const HOLD_AFTER_MS = 2000
 /** A pointer resting on the list without a report for this long no longer holds it (a terminal that reports no motion never says it left). */
@@ -298,11 +302,16 @@ export function createSidebarBots(ctx: AppContext) {
     othersLoaded = true
     try {
       const query = { type: "session.list", place: "list", limit: ALL_LIMIT, hideEmpty: true, families: true, counts: true } as const
+      // The newest chats can all be an agent's: the ones a person wrote in come on their own, so none leaves the list for being older.
+      const own = input.send({ type: "session.list", place: "list", limit: OWN_LIMIT, hideEmpty: true, typed: true }).then((found) => found.ok ? found.result?.sessions as SessionSummary[] | undefined : undefined, () => undefined)
       let reply = await input.send(input.remote ? query : { ...query, includePr: true })
       if (!reply.ok && !input.remote && reply.error.code === "invalid_command") reply = await input.send(query)
       if (reply.ok) places.count(reply.result?.counts)
       // A failed ask keeps the other folders' sessions this list already holds (and what pushes added since).
-      const sessions = reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
+      const newest = reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
+      const typed = await own
+      const listed = new Set(newest?.map((session) => session.sessionId))
+      const sessions = newest && typed ? [...newest, ...typed.filter((session) => !listed.has(session.sessionId))] : newest
       othersStale = !sessions
       if (sessions) {
         others = sessions
@@ -794,6 +803,7 @@ export function createSidebarBots(ctx: AppContext) {
           const look = host === undefined ? undefined : chatLook(session.sessionId, session)
           return look ? { id: isExternalBotId(host!) ? host! : `bot:${host}`, ...look } : undefined
         },
+        find: (words) => input.send({ type: "session.list", find: words, limit: FIND_LIMIT, hideEmpty: true }).then((reply) => reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined, () => undefined),
         async open(sessionId) {
           state.sidebarFocus = false
           await deps.switchSession(sessionId)

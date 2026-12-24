@@ -169,7 +169,7 @@ export function externalBotOf(id: string): { origin: string; id: string } | unde
 export const REVEAL_PAGE = 8
 /** Sessions every project and every bot shows before its `+ N more` row: the same for all, so opening one changes no height. */
 export const DEFAULT_PREVIEW = 3
-export const DEFAULT_RECENT_DAYS = 7
+export const DEFAULT_RECENT_DAYS = 0
 const DAY_MS = 24 * 60 * 60 * 1000
 /** The window of `sidebarRecentDays`; 0 days is every age. */
 export const recentWindow = (days = DEFAULT_RECENT_DAYS) => days > 0 ? days * DAY_MS : Number.POSITIVE_INFINITY
