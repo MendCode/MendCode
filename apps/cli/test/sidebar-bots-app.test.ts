@@ -111,6 +111,42 @@ describe("the chats a person wrote in", () => {
     await until(old, "Other project")
     expect(sidebarText(old)).not.toContain("Written last month")
   })
+
+  const written = (title: string, at = 30 * 1440 * MINUTE) => ({ sessionId: ids("session"), title, directory: "/other/old", createdAt: NOW - at, updatedAt: NOW - at, lastHumanAt: NOW - at, lastSeq: 9, state: "idle", queued: 0 }) as SessionSummary
+  type Ask = { type: string; typed?: boolean; offset?: number; limit?: number; find?: string }
+
+  test("come page after page until none is left, however many there are", async () => {
+    const rows = Array.from({ length: 501 }, (_, n) => ({ ...written(`Number ${n}`), directory: n === 500 ? "/other/oldest" : "/other/old" }))
+    const h = chatApp({ height: 60, extra: (command) => {
+      const ask = command as Ask
+      return ask.type === "session.list" && ask.typed ? reply({ sessions: rows.slice(ask.offset ?? 0, (ask.offset ?? 0) + ask.limit!) }) : undefined
+    } })
+    await until(h, "oldest")
+    expect(h.sentOf("session.list").filter((command) => (command as Ask).typed).map((command) => (command as Ask).offset ?? 0)).toEqual([0, 500])
+  })
+
+  test("stay when a later answer does not come, and are asked for again", async () => {
+    let failing = false
+    let asks = 0
+    const h = chatApp({ height: 60, extra: (command) => {
+      if (command.type !== "session.list" || !(command as Ask).typed) return undefined
+      asks++
+      return failing ? { ok: false, error: { code: "internal", message: "busy" } } as never : reply({ sessions: [written("Written last month")] })
+    } })
+    await until(h, "Written last month")
+    failing = true
+    const before = asks
+    h.clock.at += 60 * MINUTE
+    for (let turn = 0; turn < 80 && asks === before; turn++) { h.app.render(); await Bun.sleep(5) }
+    expect(asks).toBeGreaterThan(before)
+    await Bun.sleep(20)
+    h.app.render()
+    expect(sidebarText(h)).toContain("Written last month")
+    const failed = asks
+    h.clock.at += MINUTE
+    for (let turn = 0; turn < 80 && asks === failed; turn++) { h.app.render(); await Bun.sleep(5) }
+    expect(asks).toBeGreaterThan(failed)
+  })
 })
 
 describe("flag on: the bots section and the bot's icon in its project", () => {

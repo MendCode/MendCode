@@ -364,7 +364,7 @@ export const SessionList = lazySchema(() => z.strictObject({
   project: z.string().min(1).max(4096).optional(),
   since: z.number().int().nonnegative().optional(),
   search: z.string().max(200).optional(),
-  /** Words that each stand in the title, the folder path or the id (any case); what a search asks for past the sessions it loaded. */
+  /** Words that each stand in the title, the folder path or the id (capitals and accents aside); the closest titles come first. What a search asks for past the sessions it loaded. */
   find: z.string().min(1).max(200).optional(),
   /** Only the chats a person wrote in, and the copies of a hub's: what a list shows however many others were used since. */
   typed: z.boolean().optional(),

@@ -1,4 +1,5 @@
 import type { BotListReport, SessionSummary } from "@mendcode/protocol"
+import { foldText as fold } from "@mendcode/protocol/wire"
 import { glyphs, marksFor, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
 import { botStateMark, shownState, STATE_FG, STATE_WORD, type ShownState } from "./bot-state-mark"
 import { botIcon } from "./bot-icon"
@@ -74,19 +75,6 @@ export type SearchIndex = {
   topCount: number
   /** The query `hits` answers; undefined before the first. */
   query: string | undefined
-}
-
-/** Lower case without accents (`presentacion` finds `presentación`), of the same length so positions agree with the label. */
-function fold(text: string): string {
-  let plain = true
-  for (let at = 0; at < text.length; at++) if (text.charCodeAt(at) > 127) { plain = false; break }
-  if (plain) return text.toLowerCase()
-  let out = ""
-  for (const char of text) {
-    const bare = char.normalize("NFD").replace(/\p{M}+/gu, "").toLowerCase()
-    out += bare.length === char.length ? bare : char
-  }
-  return out
 }
 
 function charBit(code: number): number {
@@ -244,6 +232,8 @@ function scoreOf(index: SearchIndex, item: number, query: string, words: readonl
 }
 /** Scores under this are letters in order with gaps: kept only when nothing holds the words themselves. */
 const LOOSE = packed(TIER_WORDS * 2, 0)
+/** Whether an item matched the last query by loose letters only. */
+export const isLoose = (index: SearchIndex, item: number) => index.score[item]! < LOOSE
 
 const better = (index: SearchIndex, a: number, b: number) => index.score[a]! > index.score[b]! || (index.score[a] === index.score[b] && index.recency[a]! > index.recency[b]!)
 

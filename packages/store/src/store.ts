@@ -54,6 +54,7 @@ import {
   type SessionOrigin,
   type TurnId,
 } from "@mendcode/protocol"
+import { foldText } from "@mendcode/protocol/wire"
 import type { GlobalEventDraft, SessionEventDraft } from "@mendcode/kernel"
 import { createBlobFiles } from "./blobs"
 import { createCodec, parseEvent, unpackEvent, eventFromRow, eventFromColumns, eventPayload, compactEnvelope, compactProfile, INHERITED_PAYLOAD, type EventRow, type OwnEventRow } from "./compress"
@@ -376,6 +377,32 @@ const TERMINAL_TURN_EVENTS =new Set(["turn.completed", "turn.cancelled", "turn.i
 
 /** The words of a `find` that are looked for; the rest of a long pasted text is ignored. */
 const FIND_WORDS = 8
+type FindRow = { id: string; title: string; directory: string }
+/**
+ * The ids of the rows that hold every word in the title, the folder or the id, whatever the capitals and accents (SQLite's `lower`
+ * knows neither). A title that is the words comes first, then one that starts with them, holds them together, holds each; the
+ * folder's come last. Rows of one kind keep their order.
+ */
+function findRows(rows: readonly FindRow[], words: readonly string[]): string[] {
+  const phrase = words.join(" ")
+  const kinds: string[][] = [[], [], [], [], []]
+  for (const row of rows) {
+    const title = foldText(row.title)
+    let rest = ""
+    let inTitle = true
+    let held = true
+    for (const word of words) {
+      if (title.includes(word)) continue
+      inTitle = false
+      rest ||= `${foldText(row.directory)}\n${row.id.toLowerCase()}`
+      if (!rest.includes(word)) { held = false; break }
+    }
+    if (!held) continue
+    const at = title.indexOf(phrase)
+    kinds[title === phrase ? 0 : at === 0 ? 1 : at > 0 ? 2 : inTitle ? 3 : 4]!.push(row.id)
+  }
+  return kinds.flat()
+}
 type SessionRow = { id: SessionId; title: string; directory: string; created_at: number; updated_at: number; last_seq: number; parent_id: string | null; archived_at: number | null; origin: SessionOrigin | null; last_human_at: number | null; launched_by: string | null }
 
 /**
@@ -1876,7 +1903,6 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       if (options.directory) { where.push("directory = ?"); values.push(options.directory) }
       if (options.since !== undefined) { where.push("MAX(updated_at, created_at) >= ?"); values.push(options.since) }
       if (options.search !== undefined) { where.push("instr(lower(title), lower(?)) > 0"); values.push(options.search) }
-      for (const word of options.find?.split(/\s+/).filter(Boolean).slice(0, FIND_WORDS) ?? []) { where.push("(instr(lower(title), lower(?)) > 0 OR instr(lower(directory), lower(?)) > 0 OR instr(lower(id), lower(?)) > 0)"); values.push(word, word, word) }
       // The copy of a hub's chat made before copies kept who wrote has no date: it counts as a person's.
       if (options.typed) {
         // Only a machine that ever synced has the table of copies.
@@ -1885,7 +1911,17 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       }
       if (options.agent !== undefined) { where.push("COALESCE(agent, CASE WHEN permission_mode = 'plan' THEN 'plan' ELSE 'build' END) = ?"); values.push(options.agent) }
       if (options.model !== undefined) { where.push("substr(model, 1, length(?)) = ?"); values.push(options.model, options.model) }
-      const rows = db.query<SessionRow, Array<string | number>>(`SELECT id, title, directory, created_at, updated_at, last_seq, parent_id, archived_at, origin, last_human_at, ${LAUNCHED_BY} FROM sessions${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY ${options.onlyArchived ? "archived_at" : "updated_at"} DESC, id DESC LIMIT ? OFFSET ?`).all(...values, limit, options.offset ?? 0)
+      const filter = where.length ? ` WHERE ${where.join(" AND ")}` : ""
+      const order = `ORDER BY ${options.onlyArchived ? "archived_at" : "updated_at"} DESC, id DESC`
+      const columns = `SELECT id, title, directory, created_at, updated_at, last_seq, parent_id, archived_at, origin, last_human_at, ${LAUNCHED_BY} FROM sessions`
+      const words = foldText(options.find ?? "").split(/\s+/).filter(Boolean).slice(0, FIND_WORDS)
+      let rows: SessionRow[]
+      if (words.length) {
+        const found = db.query<FindRow, Array<string | number>>(`SELECT id, title, directory FROM sessions${filter} ${order}`).all(...values)
+        const ids = findRows(found, words).slice(options.offset ?? 0, (options.offset ?? 0) + limit)
+        const byId = new Map(db.query<SessionRow, [string]>(`${columns} WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)).map((row) => [row.id as string, row]))
+        rows = ids.flatMap((id) => byId.get(id) ?? [])
+      } else rows = db.query<SessionRow, Array<string | number>>(`${columns}${filter} ${order} LIMIT ? OFFSET ?`).all(...values, limit, options.offset ?? 0)
       return rows.map((row) => ({
         sessionId: row.id,
         title: row.title,

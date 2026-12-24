@@ -209,3 +209,17 @@ test("a folder beside the projects that no chat was in yet is offered once its n
   await goTo.key("\r")
   expect(started).toEqual([path.join(home, "Code", "ModernApp")])
 })
+
+test("a folder found beside the projects is listed as one of them when the full answer knows it", async () => {
+  const home = temp()
+  const at = (name: string) => path.join(home, "Code", name)
+  for (const name of ["app", "site", "older"]) mkdirSync(at(name), { recursive: true })
+  const { goTo, request } = setup([at("app"), at("site")], { home, title: "Go to", tab: "projects", chats: { sessions: [], current: "", folderAt: new Map(), visits: NO_VISITS, botOf: () => undefined, async open() {}, async chatWith() {} } as never })
+  let full: (next: GoToRequest) => void = () => {}
+  await goTo.show(request, new Promise((done) => { full = done }))
+  await Bun.sleep(40)
+  expect(goTo.rows().map((row) => row.name)).not.toContain("older")
+  full({ ...request, folders: [at("app"), at("site"), at("older")] })
+  await Bun.sleep(40)
+  expect(goTo.rows().filter((row) => row.name === "older")).toHaveLength(1)
+})

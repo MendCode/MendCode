@@ -221,14 +221,37 @@ test("typing also finds a chat the terminal does not hold, by its title or its f
 })
 
 test("an answer for words no longer typed, or for a closed window, changes nothing", async () => {
-  let answer: (rows: SessionSummary[]) => void = () => {}
+  const answers: Array<(rows: SessionSummary[]) => void> = []
+  const late = [chat("ses_late", "Landings list", "/work/late", 10)]
   const { goTo, request, names, type } = setup()
-  await goTo.show({ ...request, chats: { ...request.chats!, find: () => new Promise((done) => { answer = done }) } })
+  const shown = { ...request, chats: { ...request.chats!, find: () => new Promise<SessionSummary[]>((done) => { answers.push(done) }) } }
+  const asked = async (count: number) => { for (let turn = 0; turn < 100 && answers.length < count; turn++) await Bun.sleep(5); expect(answers).toHaveLength(count) }
+  await goTo.show(shown)
   await type("land")
-  await Bun.sleep(200)
+  await asked(1)
+  // The late row matches the new words too, so only the check of what was asked keeps it out.
   await type("i")
-  const before = names()
-  answer([chat("ses_late", "Landlord", "/work/late", 10)])
+  answers[0]!(late)
   await Bun.sleep(5)
-  expect(names()).toEqual(before)
+  expect(names()).not.toContain("Landings list")
+  await asked(2)
+  goTo.close()
+  await goTo.show(shown)
+  await type("landi")
+  answers[1]!(late)
+  await Bun.sleep(5)
+  expect(names()).not.toContain("Landings list")
+  await asked(3)
+  answers[2]!(late)
+  await Bun.sleep(5)
+  expect(names()).toContain("Landings list")
+})
+
+test("loose letters still find a chat in its tab when only another tab holds the word", async () => {
+  const { goTo, request, names, type } = setup({ folders: ["/work/app", "/work/lpc"] })
+  await goTo.show(request)
+  await type("lpc")
+  expect(names()).toEqual(["lpc"])
+  await goTo.key(TAB)
+  expect(names()).toEqual(["Landing page copy"])
 })
