@@ -207,3 +207,66 @@ test("with no bot the section says how to make one, and a remote terminal starts
   await none.goTo.key("\r")
   expect(none.did).toEqual(["start /srv/elsewhere"])
 })
+
+test("typing also finds a chat the terminal does not hold, by its title or its folder, and asks once", async () => {
+  const asked: string[] = []
+  const rows = [chat("ses_ops", "Orbit OPS", "/srv/games/orbit-ops", 50, { hub: "vps", hubDirectory: "/srv/games/orbit-ops" } as never), chat("ses_plan", "Big plan", "/srv/games/orbit-ops", 40, { hub: "vps", hubDirectory: "/srv/games/orbit-ops" } as never)]
+  const { goTo, request, names, type } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, find: async (words) => { asked.push(words); return rows } } })
+  await type("orbit ops")
+  expect(names()).not.toContain("Orbit OPS")
+  for (let turn = 0; turn < 60 && !names().includes("Orbit OPS"); turn++) await Bun.sleep(10)
+  expect(names()).toEqual(expect.arrayContaining(["Orbit OPS", "Big plan"]))
+  expect(asked).toEqual(["orbit ops"])
+})
+
+test("an answer for words no longer typed, or for a closed window, changes nothing", async () => {
+  const answers: Array<(rows: SessionSummary[]) => void> = []
+  const late = [chat("ses_late", "Landings list", "/work/late", 10)]
+  const { goTo, request, names, type } = setup()
+  const shown = { ...request, chats: { ...request.chats!, find: () => new Promise<SessionSummary[]>((done) => { answers.push(done) }) } }
+  const asked = async (count: number) => { for (let turn = 0; turn < 100 && answers.length < count; turn++) await Bun.sleep(5); expect(answers).toHaveLength(count) }
+  await goTo.show(shown)
+  await type("land")
+  await asked(1)
+  // The late row matches the new words too, so only the check of what was asked keeps it out.
+  await type("i")
+  answers[0]!(late)
+  await Bun.sleep(5)
+  expect(names()).not.toContain("Landings list")
+  await asked(2)
+  goTo.close()
+  await goTo.show(shown)
+  await type("landi")
+  answers[1]!(late)
+  await Bun.sleep(5)
+  expect(names()).not.toContain("Landings list")
+  await asked(3)
+  answers[2]!(late)
+  await Bun.sleep(5)
+  expect(names()).toContain("Landings list")
+})
+
+test("loose letters still find a chat in its tab when only another tab holds the word", async () => {
+  const { goTo, request, names, type } = setup({ folders: ["/work/app", "/work/lpc"] })
+  await goTo.show(request)
+  await type("lpc")
+  expect(names()).toEqual(["lpc"])
+  await goTo.key(TAB)
+  expect(names()).toEqual(["Landing page copy"])
+})
+
+test("a full answer keeps its best chat, also when an earlier search had brought it", async () => {
+  const best = chat("ses_best", "Ledger", "/work/old", 1)
+  const many = (word: string, count: number) => Array.from({ length: count }, (_, n) => chat(`ses_${word}_${n}`, `Old ledger ${word} ${n}`, "/work/old", 5))
+  const answers: Record<string, SessionSummary[]> = { ledge: [best, ...many("first", 199)], ledger: [best, ...many("second", 199)] }
+  const { goTo, request, names, type } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, find: async (words) => answers[words] } })
+  await type("ledge")
+  for (let turn = 0; turn < 100 && !names().includes("Ledger"); turn++) await Bun.sleep(5)
+  expect(names()).toContain("Ledger")
+  await type("r")
+  for (let turn = 0; turn < 100 && !names().some((name) => name.includes("second")); turn++) await Bun.sleep(5)
+  expect(names()[0]).toBe("Ledger")
+  expect(names().some((name) => name.includes("second"))).toBe(true)
+})

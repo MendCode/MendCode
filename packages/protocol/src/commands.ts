@@ -364,8 +364,14 @@ export const SessionList = lazySchema(() => z.strictObject({
   project: z.string().min(1).max(4096).optional(),
   since: z.number().int().nonnegative().optional(),
   search: z.string().max(200).optional(),
-  /** Text in the title, the folder path or the id (any case); what /sessions asks for past the sessions it loaded. */
+  /** Words that each stand in the title, the folder path or the id (capitals and accents aside); the closest titles come first. What a search asks for past the sessions it loaded. */
   find: z.string().min(1).max(200).optional(),
+  /** With `find`, and not with `ids`, `state` or `active`: the ack is `{ sessions: [], ranked: SessionId[] }`, every match in order (at most 5,000), to ask with `ids` for the ones wanted. One answer, so nothing used meanwhile moves a match to another page. */
+  ranked: z.boolean().optional(),
+  /** Only these, in this order; what the other filters leave out stays out. */
+  ids: z.array(SessionId).min(1).max(500).optional(),
+  /** Only the chats a person wrote in, and the copies of a hub's: what a list shows however many others were used since. */
+  typed: z.boolean().optional(),
   agent: z.string().max(100).optional(),
   model: z.string().max(100).optional(),
   state: z.string().max(100).optional(),

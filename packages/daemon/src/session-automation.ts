@@ -29,6 +29,8 @@ export function sanitizeSession<T>(value: T): T {
 /** Most sub-agents one list carries with its chats. */
 const MAX_FAMILY_ROWS = 60
 
+type ListQuery = { ids?: readonly SessionId[] | undefined; limit?: number | undefined; directory?: string | undefined; project?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; typed?: boolean | undefined; agent?: string | undefined; model?: string | undefined; state?: string | undefined; active?: boolean | undefined; archived?: boolean | undefined; hideEmpty?: boolean | undefined; place?: "list" | "later" | "tucked" | undefined; offset?: number | undefined; families?: boolean | undefined }
+
 export function createSessionAutomation(input: {
   store: Store
   foreground(id: SessionId): ForegroundState | undefined
@@ -64,17 +66,35 @@ export function createSessionAutomation(input: {
     return sanitizeSession({ ...summary, ...(store.meta.get(`session.summary:${id}`) ? { summary: store.meta.get(`session.summary:${id}`) } : {}), ...(store.meta.get(`session.title.manual:${id}`) === "true" ? { named: true } : {}), ...(marks?.tags.length ? { tags: marks.tags } : {}), ...(marks?.color ? { color: marks.color } : {}), state, status, permission: store.permissionModeOf(id), ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(store.detached.has(id) ? { detached: true } : {}) })
   }
 
-  function list(options: { limit?: number | undefined; directory?: string | undefined; project?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; agent?: string | undefined; model?: string | undefined; state?: string | undefined; active?: boolean | undefined; archived?: boolean | undefined; hideEmpty?: boolean | undefined; place?: "list" | "later" | "tucked" | undefined; offset?: number | undefined; families?: boolean | undefined }, around: { /** The chats in Later, in their order. */ away: readonly SessionId[]; /** The sub-agents worth a row. */ children(): readonly SessionId[] } = { away: [], children: () => [] }) {
+  /** The questions of a list for the store; a chat in Later is known to `around` alone. */
+  function placedOf({ place, offset: _offset, ...filters }: ListQuery) {
+    return { ...filters, directory: filters.project ?? filters.directory, ...(place ? { archived: false, onlyArchived: place === "tucked" } : {}) }
+  }
+
+  /** Every match of a search in its place, the closest titles first. What a session does now (`state`, `active`) is not asked here. */
+  function rank(options: ListQuery, away: readonly SessionId[]): SessionId[] {
+    const later = new Set(away)
+    const found = store.findSessions(placedOf(options))
+    return options.place === "later" ? found.filter((id) => later.has(id)) : options.place === "list" ? found.filter((id) => !later.has(id)) : found
+  }
+
+  function list(options: ListQuery, around: { /** The chats in Later, in their order. */ away: readonly SessionId[]; /** The sub-agents worth a row. */ children(): readonly SessionId[] } = { away: [], children: () => [] }) {
     const sessions: SessionDetail[] = []
     const limit = options.limit ?? 100
-    let skip = options.offset ?? 0
     const away = new Set(options.place === "list" ? around.away : [])
-    const { place, offset: _offset, ...filters } = options
+    const { place } = options
+    // A list in an order of its own: the chats set aside, or a search, ranked once for all its pages.
+    const placed = placedOf(options)
+    const order = options.ids ? place === "later" ? options.ids.filter((id) => around.away.includes(id)) : options.ids
+      : place === "later" ? around.away : options.find?.trim() ? store.findSessions(placed) : undefined
+    // What the store alone decides starts at the page asked for: a long list read page after page reads each row once.
+    const direct = !order && options.state === undefined && options.active === undefined
+    const from = direct ? options.offset ?? 0 : 0
+    let skip = direct ? 0 : options.offset ?? 0
     const page = (offset: number) => {
-      if (place !== "later") return store.listSessions({ ...filters, ...(place ? { archived: false, onlyArchived: place === "tucked" } : {}), directory: options.project ?? options.directory, limit: 500, offset })
-      // The same questions as in the list, in the order they come back.
-      const ids = around.away.slice(offset, offset + 500)
-      const found = new Map(store.listSessions({ ...filters, directory: options.project ?? options.directory, ids, limit: 500 }).map((row) => [row.sessionId, row]))
+      if (!order) return store.listSessions({ ...placed, except: [...away], limit: 500, offset })
+      const ids = order.slice(offset, offset + 500)
+      const found = new Map(store.listSessions({ ...(options.ids || place === "later" ? placed : { archived: true, roots: false }), ids, limit: 500 }).map((row) => [row.sessionId, row]))
       return ids.flatMap((id) => found.get(id) ?? [])
     }
     // Bytes of `JSON.stringify(sessions)`, kept as entries are added: "[", "]" and a comma before every entry after the first.
@@ -98,7 +118,7 @@ export function createSessionAutomation(input: {
       }
       return sessions
     }
-    for (let offset = 0; sessions.length < limit; offset += 500) {
+    for (let offset = from; sessions.length < limit; offset += 500) {
       const candidates = page(offset)
       for (const candidate of candidates) {
         if (away.has(candidate.sessionId)) continue
@@ -117,7 +137,7 @@ export function createSessionAutomation(input: {
         sessions.push(session)
         if (sessions.length === limit) break
       }
-      if (place === "later" ? offset + 500 >= around.away.length : candidates.length < 500) break
+      if (order ? offset + 500 >= order.length : candidates.length < 500) break
     }
     return withFamilies()
   }
@@ -157,5 +177,5 @@ export function createSessionAutomation(input: {
     }
     return safe
   }
-  return { detail, list, inspect }
+  return { detail, list, rank, inspect }
 }

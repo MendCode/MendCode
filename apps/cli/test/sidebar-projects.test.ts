@@ -199,10 +199,10 @@ describe("the list the sidebar draws", () => {
     expect(groups).not.toContain("/p/g7")
   })
 
-  test("a project a person wrote in within the recent days never leaves the automatic list, git root or not", () => {
+  test("with a number of recent days, a project a person wrote in within them never leaves the automatic list, git root or not", () => {
     const typed = (name: string, ago: number, directory = `/p/${name}`) => ({ sessionId: name, title: `${name} chat`, directory, state: "idle", queued: 0, updatedAt: NOW - ago, lastHumanAt: NOW - ago })
     const crowd = [...Array.from({ length: 9 }, (_, n) => typed(`near${n}`, (n + 2) * 60 * MINUTE)), ...Array.from({ length: 9 }, (_, n) => typed(`days${n}`, 5 * DAY + n * MINUTE)), typed("plain", 4 * DAY, "/work/plain"), typed("old", 9 * DAY), typed("bare", 9 * DAY, "/work/bare"), typed("two", 2 * DAY)]
-    const input = { ...base, sessions: [sessions[0]!, ...crowd] as never, height: 12, projects: { isProject: (directory: string) => directory.startsWith("/p/"), eligible: () => true, count: 0 } }
+    const input = { ...base, recentDays: 7, sessions: [sessions[0]!, ...crowd] as never, height: 12, projects: { isProject: (directory: string) => directory.startsWith("/p/"), eligible: () => true, count: 0 } }
     for (const style of ["classic", "quiet"] as const) {
       const groups = multiStops({ ...input, style }).filter(isGroupId).map(groupDirectory)
       for (const { directory } of crowd.slice(0, 19)) expect(groups).toContain(directory)
@@ -215,6 +215,18 @@ describe("the list the sidebar draws", () => {
     expect(quiet).toContain("two chat")
     expect(quiet).not.toContain("days0 chat")
     expect(multiStops({ ...input, projects: { ...input.projects, hidden: new Set(["/p/near0"]) } }).filter(isGroupId).map(groupDirectory)).not.toContain("/p/near0")
+  })
+
+  test("with no limit of days no project a person wrote in leaves the list, nor one of a hub whose copy has no date", () => {
+    const row = (n: number, extra: Record<string, unknown>) => ({ sessionId: `s${n}`, title: `chat ${n}`, directory: `/p/n${String(n).padStart(2, "0")}`, state: "idle", queued: 0, createdAt: NOW - n * 9 * DAY, updatedAt: NOW - n * 9 * DAY, ...extra })
+    const mine = Array.from({ length: 14 }, (_, n) => row(n, { origin: "tui", lastHumanAt: NOW - n * 9 * DAY }))
+    const list = [sessions[0]!, ...mine, row(20, { hub: "vps" }), ...Array.from({ length: 30 }, (_, n) => row(30 + n, { origin: "agent" }))]
+    for (const style of ["classic", "quiet"] as const) {
+      const groups = multiStops({ ...base, style, sessions: list as never, height: 12, projects: { isProject: (path: string) => path.startsWith("/p/"), eligible: () => true, count: 0, from: "you" } }).filter(isGroupId).map(groupDirectory)
+      for (const { directory } of mine) expect(groups).toContain(directory)
+      expect(groups).toContain("/p/n20")
+      expect(groups).not.toContain("/p/n40")
+    }
   })
 
   test("what a person wrote in a chat another one opened keeps the project of both", () => {
@@ -231,7 +243,7 @@ describe("the list the sidebar draws", () => {
     const row = (id: string, directory: string, days: number, extra: Record<string, unknown> = {}) => ({ sessionId: id, title: `${id} chat`, directory, state: "idle", queued: 0, updatedAt: NOW - days * DAY, ...extra })
     const crowd = Array.from({ length: 9 }, (_, n) => row(`c${n}`, `/p/c${n}`, 3, { lastHumanAt: NOW - 3 * DAY }))
     const list = (wrote: number) => [sessions[0]!, ...crowd, row("mother", "/p/a", 10), row("child", "/p/b", wrote, { launchedBy: "mother", origin: "agent", lastHumanAt: NOW - wrote * DAY }), row("alone", "/p/b", 12, { origin: "auto" })]
-    const groups = (wrote: number, over: Record<string, unknown>, count = 0) => multiStops({ ...base, ...over, sessions: list(wrote) as never, height: 12, projects: { isProject: (path: string) => path.startsWith("/p/"), eligible: () => true, count, from: "you" } }).filter(isGroupId).map(groupDirectory)
+    const groups = (wrote: number, over: Record<string, unknown>, count = 0) => multiStops({ ...base, recentDays: 7, ...over, sessions: list(wrote) as never, height: 12, projects: { isProject: (path: string) => path.startsWith("/p/"), eligible: () => true, count, from: "you" } }).filter(isGroupId).map(groupDirectory)
     for (const style of ["classic", "quiet"] as const) {
       expect(groups(2, { style })).toEqual(expect.arrayContaining(["/p/a", "/p/b"]))
       expect(groups(9, { style })).not.toContain("/p/b")

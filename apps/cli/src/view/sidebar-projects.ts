@@ -20,7 +20,11 @@ export const FRESH_MS = 24 * 60 * 60 * 1000
 export const OPEN_MS = 3 * FRESH_MS
 
 /** Whether a person wrote in this session within `ms`. */
-export const typedWithin = (session: { lastHumanAt?: number | undefined }, now: number, ms: number) => session.lastHumanAt !== undefined && now - session.lastHumanAt <= ms
+export const typedWithin = (session: { lastHumanAt?: number | undefined; hub?: string | undefined; createdAt?: number | undefined }, now: number, ms: number) => {
+  // A copy of a hub's chat made before copies kept who wrote has no date: it counts from when the chat was made.
+  const at = session.lastHumanAt ?? (session.hub !== undefined ? session.createdAt : undefined)
+  return at !== undefined && now - at <= ms
+}
 
 const trimmed = (directory: string) => directory.length > 1 ? directory.replace(/\/+$/, "") : directory
 const within = (directory: string, root: string) => directory === root || directory.startsWith(`${root}/`)

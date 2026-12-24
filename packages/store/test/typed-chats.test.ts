@@ -1,0 +1,95 @@
+import { afterEach, expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { createIdFactory, type SessionEvent } from "@mendcode/protocol"
+import { openStore } from "../src"
+import { createSyncState } from "../src/sync-state"
+
+const ids = createIdFactory()
+const opened: Array<{ store: ReturnType<typeof openStore>; dir: string }> = []
+afterEach(() => { for (const { store, dir } of opened.splice(0)) { store.close(); rmSync(dir, { recursive: true, force: true }) } })
+function open() {
+  const dir = mkdtempSync(path.join(tmpdir(), "mend-typed-store-"))
+  let at = 1_000
+  const store = openStore({ dir, now: () => ++at })
+  opened.push({ store, dir })
+  return store
+}
+const typed = (sessionId: string, seq: number, at: number, origin: string) => ({ type: "queue.added", sessionId, seq, at, queueId: ids("queue"), text: "Go on", attachments: [], origin }) as unknown as SessionEvent
+
+test("the chats a person wrote in are listed whatever was used since, and nobody else's", () => {
+  const store = open()
+  const mine = ids("session")
+  store.createSession({ id: mine, title: "Mine", directory: "/p/mine", origin: "tui" })
+  store.sessionSink.append({ type: "queue.added", sessionId: mine, queueId: ids("queue"), text: "Hello", attachments: [], origin: "tui" } as never)
+  for (let n = 0; n < 12; n++) store.createSession({ id: ids("session"), title: `Agent ${n}`, directory: "/p/agent", origin: "agent" })
+  expect(store.listSessions({ limit: 10 }).map((row) => row.sessionId)).not.toContain(mine)
+  expect(store.listSessions({ limit: 10, typed: true }).map((row) => row.sessionId)).toEqual([mine])
+})
+
+test("the copy of another machine's chat keeps when a person wrote in it, not what an agent sent", () => {
+  const store = open()
+  const copy = ids("session")
+  store.projectSync.ingest({ sessionId: copy, events: [typed(copy, 1, 500, "tui"), typed(copy, 2, 900, "agent")], messages: [], create: { directory: "/srv/game", title: "Copied", createdAt: 400 } })
+  expect(store.listSessions({ typed: true })).toMatchObject([{ sessionId: copy, lastHumanAt: 500 }])
+})
+
+test("a search takes each word on its own, from the title or the folder", () => {
+  const store = open()
+  for (const [title, directory] of [["Big plan", "/srv/games/orbit-ops"], ["Orbit OPS", "/srv/other"], ["Orbit engine", "/srv/games/orbit"]] as const) store.createSession({ id: ids("session"), title, directory })
+  expect(store.listSessions({ find: "orbit ops" }).map((row) => row.title).sort()).toEqual(["Big plan", "Orbit OPS"])
+  expect(store.listSessions({ find: "  " })).toHaveLength(3)
+})
+
+test("the copy of a hub's chat made before copies kept who wrote is listed too", () => {
+  const store = open()
+  const [copy, own] = [ids("session"), ids("session")]
+  store.openSyncState(createSyncState, () => undefined)
+  store.projectSync.ingest({ sessionId: copy, events: [], messages: [], create: { directory: "/srv/game", title: "Copied", createdAt: 400 } })
+  store.createSession({ id: own, title: "Agent", directory: "/p", origin: "agent" })
+  const db = new Database(path.join(opened[0]!.dir, "mendd.db"))
+  db.query("INSERT INTO sync_sessions(session_id, role) VALUES (?, 'mirror')").run(copy)
+  db.close()
+  expect(store.listSessions({ typed: true }).map((row) => row.sessionId)).toEqual([copy])
+})
+
+test("a search ignores accents and capitals, and the closest title comes before newer chats that only mention the word", () => {
+  const store = open()
+  const add = (title: string, directory = "/p") => store.createSession({ id: ids("session"), title, directory })
+  add("Factura")
+  add("Presentación anual")
+  for (let n = 0; n < 60; n++) add(`Revisar la factura ${n}`)
+  add("Otra cosa", "/p/facturas")
+  const titles = (find: string, more = {}) => store.listSessions({ find, limit: 50, ...more }).map((row) => row.title)
+  expect(titles("presentacion")).toEqual(["Presentación anual"])
+  expect(titles("ANUAL presentación")).toEqual(["Presentación anual"])
+  expect(titles("factura").slice(0, 2)).toEqual(["Factura", "Revisar la factura 59"])
+  expect([...titles("factura"), ...titles("factura", { offset: 50 })]).toHaveLength(62)
+  expect(titles("factura", { offset: 50 }).at(-1)).toBe("Otra cosa")
+})
+
+test("an accent written as a character of its own is an accent too", () => {
+  const store = open()
+  store.createSession({ id: ids("session"), title: "Cafe\u0301teria", directory: "/p" })
+  store.createSession({ id: ids("session"), title: "Notes", directory: "/p/presentacio\u0301n" })
+  const titles = (find: string) => store.listSessions({ find }).map((row) => row.title)
+  expect(titles("cafeteria")).toEqual(["Cafe\u0301teria"])
+  expect(titles("cafétería")).toEqual(["Cafe\u0301teria"])
+  expect(titles("presentación")).toEqual(["Notes"])
+})
+
+test("the start of a word matches in capitals of any script", () => {
+  const store = open()
+  store.createSession({ id: ids("session"), title: "ΟΣΑ ΛΟΓΟΣ", directory: "/p" })
+  for (const find of ["ΟΣ", "ος", "λογος", "ΛΟΓΟΣ"]) expect(store.listSessions({ find })).toHaveLength(1)
+})
+
+test("a vowel written as a mark is part of the word, in the store as in the terminal", () => {
+  const store = open()
+  store.createSession({ id: ids("session"), title: "किताब", directory: "/p" })
+  expect(store.listSessions({ find: "किताब" })).toHaveLength(1)
+  expect(store.listSessions({ find: "कतब" })).toEqual([])
+  expect(store.findSessions({ find: "   " })).toEqual([])
+})

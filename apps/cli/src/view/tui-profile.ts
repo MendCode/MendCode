@@ -754,7 +754,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   sidebarHiddenProjects: [],
   sidebarPreviewCount: 3,
   sidebarProjectCount: 0,
-  sidebarRecentDays: 7,
+  sidebarRecentDays: 0,
   sidebarLayout: "bots-first",
   sidebarSections: "",
   images: "auto",
