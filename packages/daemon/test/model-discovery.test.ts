@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import type { ModelInfo } from "@mendcode/protocol"
@@ -81,6 +81,28 @@ describe("new models show by themselves", () => {
     expect(clock.timer.run).toBeUndefined()
   })
 
+  test("once stopped nothing is read again, also mid-sweep, and a failure of its own is a line in the log", async () => {
+    // A terminal that hosted the daemon lives on after it: its store is closed and every read throws.
+    const closed = () => { throw new Error("Database has closed") }
+    const clock = fakeTimer(), log: string[] = []
+    let reads = 0, release = () => {}
+    const discovery = createModelDiscovery({ dir: temp(), sources: () => [{ name: "slow", refresh: () => new Promise((resolve) => { release = () => resolve(true) }) }], models: () => { reads += 1; return closed() }, notify: () => {}, setTimer: clock.setTimer })
+    discovery.start(1)
+    await clock.fire()
+    discovery.stop()
+    release()
+    await Bun.sleep(0)
+    await discovery.refresh()
+    expect(reads).toBe(0)
+    expect(clock.timer.run).toBeUndefined()
+    const broken = createModelDiscovery({ dir: temp(), sources: closed, models: () => [], notify: () => {}, log: (line) => log.push(line), setTimer: clock.setTimer })
+    broken.start(1)
+    await clock.fire()
+    expect(log).toEqual(["model lists not refreshed: Database has closed"])
+    expect(clock.timer.armed).toBe(DISCOVERY_RETRY_MS)
+    broken.stop()
+  })
+
   test("every provider is covered: an API provider's new model is said; one connected for the first time is not announced in full", async () => {
     const dir = temp()
     const openrouter = liveProvider("openrouter", [model("openrouter:google/gemini-3-pro", "Gemini 3 Pro · OpenRouter", "openrouter")])
@@ -114,10 +136,48 @@ describe("new models show by themselves", () => {
     expect(notices).toEqual(["New model available: GPT-6.3 Astra · /model to use it", "New model available: GPT-6.3 Astra · /model to use it"])
   })
 
+  test("a notice left when the daemon stops is not said to it: the next start says it", () => {
+    const dir = temp(), notices: string[] = []
+    writeFileSync(path.join(dir, "known-models.json"), JSON.stringify({ providers: { openai: ["gpt-6.3-astra"] }, pending: [{ id: "gpt-6.3-astra", name: "GPT-6.3 Astra" }] }))
+    const discovery = () => createModelDiscovery({ dir, sources: () => [], models: () => [], notify: (text) => notices.push(text) })
+    const stopped = discovery()
+    stopped.stop()
+    stopped.flush()
+    expect(notices).toEqual([])
+    discovery().flush()
+    expect(notices).toEqual(["New model available: GPT-6.3 Astra · /model to use it"])
+  })
+
   test("many new models at once are counted with the first names, so two releases of one size are two notices", () => {
     const batch = (prefix: string) => newModelsNotice(Array.from({ length: 5 }, (_, index) => ({ id: `${prefix}${index}`, name: `${prefix}${index}` })))
     expect(batch("M")).toBe("5 new models available: M0, M1 and 3 more · /model to use them")
     expect(batch("N")).not.toBe(batch("M"))
+  })
+
+  test("a part that finishes loading after the service began to stop asks no source and reads nothing for a refresh already asked", async () => {
+    let stopping = false, asked = 0, reads = 0, loaded = () => {}
+    const clock = fakeTimer(), notices: string[] = []
+    const loading = new Promise<void>((resolve) => { loaded = resolve }).then(() => createModelDiscovery({ dir: temp(), stopping: () => stopping, sources: () => [{ name: "ChatGPT", refresh: async () => { asked++; return true } }], models: () => { reads++; return [] }, notify: (text) => notices.push(text), setTimer: clock.setTimer }))
+    const refreshed = loading.then((discovery) => discovery.refresh())
+    stopping = true
+    loaded()
+    await refreshed
+    const discovery = await loading
+    discovery.start(1)
+    discovery.flush()
+    expect([asked, reads, notices.length]).toEqual([0, 0, 0])
+    expect(clock.timer.run).toBeUndefined()
+  })
+
+  test("a source that fails while the service stops is still named to who asked for the refresh, and no other is asked", async () => {
+    let fail = () => {}, others = 0
+    const discovery = createModelDiscovery({ dir: temp(), sources: () => [{ name: "ChatGPT", refresh: () => new Promise((resolve) => { fail = () => resolve(false) }) }, { name: "other", refresh: async () => { others++; return true } }], models: () => [], notify: () => {} })
+    const asked = discovery.refresh()
+    await Bun.sleep(0)
+    discovery.stop()
+    fail()
+    expect(await asked).toEqual(["ChatGPT"])
+    expect(others).toBe(0)
   })
 
   test("a refresh names the sources that could not be asked", async () => {

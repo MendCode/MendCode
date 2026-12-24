@@ -140,6 +140,7 @@ import { createExtensionSessions } from "./extension-sessions"
 import { createExtensionDialogs, DIALOGS_CAPABILITY } from "./extension-dialogs"
 import type { createChildElevation as CreateChildElevation } from "./child-elevation"
 import type { createChildApprovals as CreateChildApprovals } from "./child-approvals"
+import { createPartLoader } from "./part-loader"
 import type { createUnattendedRequests as CreateUnattendedRequests } from "./unattended-requests"
 import { createAskedRequests } from "./asked-requests"
 import { createStatusScripts } from "./status-scripts"
@@ -1132,33 +1133,32 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
    * loads when the first such request appears; a daemon whose sessions are all the user's own never loads it.
    */
   let childApprovals: ReturnType<typeof CreateChildApprovals> | undefined
-  let childApprovalsLoading: Promise<void> | undefined
   let launcherOf: (child: string) => string | undefined = () => undefined
   /** Requests of a top-level session nobody has open end after `unattendedApprovalTimeout` minutes (unattended-requests.ts); loaded by the first such request. */
   let unattended: ReturnType<typeof CreateUnattendedRequests> | undefined
-  let unattendedLoading: Promise<void> | undefined
   /** Set with sync, on a hub: whether a connected device has the chat open (a device's screen counts as someone watching). */
   let syncAttended: ((sessionId: SessionId) => boolean) | undefined
   /** Chats a person typed in from their own screen since the daemon started: what these ask waits for them, whichever chat they look at. */
   const typedIn = new Set<SessionId>()
   const watched = (sessionId: SessionId) => syncAttended?.(sessionId) === true || personAnswers({ sessionId, connections, typed: typedIn.has(sessionId), human: store.sessionSummary(sessionId)?.lastHumanAt !== undefined })
-  function observeUnattended(event: SessionEvent) {
-    if (unattended) return unattended.observe(event)
-    if (event.type !== "server.request" || event.async || (store.settings.get().unattendedApprovalTimeout ?? DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_MINUTES) <= 0) return
-    unattendedLoading ??= import("./unattended-requests").then((module) => {
+  const unattendedPart = createPartLoader({
+    load: () => import("./unattended-requests").then((module) => {
       unattended = module.createUnattendedRequests({
         minutes: () => store.settings.get().unattendedApprovalTimeout ?? DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_MINUTES,
         isChild: (sessionId) => launcherOf(sessionId) !== undefined,
         attended: watched,
         resolve: async ({ sessionId, requestId, decision }) => { await actorFor(sessionId)?.handle({ id: ids("command"), clientId: taskClientId as never, type: "request.resolve", sessionId, requestId, decision }) },
       })
-    })
-    void unattendedLoading.then(() => unattended?.observe(event))
+    }),
+    failed: (error) => logLine("error", `[DAEMON]: the time limit of unattended requests failed: ${error instanceof Error ? error.message : String(error)}`),
+  })
+  function observeUnattended(event: SessionEvent) {
+    // Once the module loads, what ends a request waits for it as the request does: an answer it missed would leave a timer behind.
+    if (!unattendedPart.started() && (event.type !== "server.request" || event.async || (store.settings.get().unattendedApprovalTimeout ?? DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_MINUTES) <= 0)) return
+    unattendedPart.run(() => { if (!stopped) unattended?.observe(event) })
   }
-  function observeChildApprovals(event: SessionEvent) {
-    if (childApprovals) return childApprovals.observe(event)
-    if (event.type !== "server.request" || event.async || !launcherOf(event.sessionId)) return
-    childApprovalsLoading ??= import("./child-approvals").then((module) => {
+  const childApprovalsPart = createPartLoader({
+    load: () => import("./child-approvals").then((module) => {
       childApprovals = module.createChildApprovals({
         launcherOf: (child) => launcherOf(child) as SessionId | undefined,
         humanSessions: (launcher) => {
@@ -1186,8 +1186,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           await actorFor(child)?.handle({ id: ids("command"), clientId: (clientId ?? taskClientId) as never, type: "request.resolve", sessionId: child, requestId, decision })
         },
       })
-    })
-    void childApprovalsLoading.then(() => childApprovals?.observe(event))
+    }),
+    failed: (error) => logLine("error", `[DAEMON]: the approvals of sub-sessions failed: ${error instanceof Error ? error.message : String(error)}`),
+  })
+  function observeChildApprovals(event: SessionEvent) {
+    if (!childApprovalsPart.started() && (event.type !== "server.request" || event.async || !launcherOf(event.sessionId))) return
+    childApprovalsPart.run(() => { if (!stopped) childApprovals?.observe(event) })
   }
   /**
    * Shell command hooks (`hooks.json`): user ones run as configured, project ones only in a directory trusted for project
@@ -9146,6 +9150,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     release(() => extensionDialogs.stop())
     release(() => elevation?.stop())
     release(() => childApprovals?.stop())
+    release(() => unattended?.stop())
     release(() => quietCommands.stop())
     release(() => background.stop())
     release(() => interactive.stop())
