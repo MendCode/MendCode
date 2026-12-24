@@ -97,11 +97,11 @@ describe("what is typed", () => {
   })
 
   test("several words match in any order, across a chat's title and its folder", () => {
-    const index = buildSearchIndex(sources([session("Big plan", { directory: "/work/orbit-ops" }), session("Latest news about ModernScript")], { chatPaths: true, projects: [] }))
+    const index = buildSearchIndex(sources([session("Big plan", { directory: "/work/orbit-ops" }), session("Latest news about OrbitScript")], { chatPaths: true, projects: [] }))
     runSearch(index, "plan orbit")
     expect(titles(index)).toEqual(["Big plan"])
-    runSearch(index, "script modern")
-    expect(titles(index)).toEqual(["Latest news about ModernScript"])
+    runSearch(index, "script orbit")
+    expect(titles(index)).toEqual(["Latest news about OrbitScript"])
     expect(matchPositions("Big plan", "plan orbit")).toEqual([4, 5, 6, 7])
   })
 
