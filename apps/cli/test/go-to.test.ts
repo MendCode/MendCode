@@ -255,3 +255,17 @@ test("loose letters still find a chat in its tab when only another tab holds the
   await goTo.key(TAB)
   expect(names()).toEqual(["Landing page copy"])
 })
+
+test("a full answer keeps its best chat, also when an earlier search had brought it", async () => {
+  const best = chat("ses_best", "Ledger", "/work/old", 1)
+  const many = (word: string, count: number) => Array.from({ length: count }, (_, n) => chat(`ses_${word}_${n}`, `Old ledger ${word} ${n}`, "/work/old", 5))
+  const answers: Record<string, SessionSummary[]> = { ledge: [best, ...many("first", 199)], ledger: [best, ...many("second", 199)] }
+  const { goTo, request, names, type } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, find: async (words) => answers[words] } })
+  await type("ledge")
+  for (let turn = 0; turn < 100 && !names().includes("Ledger"); turn++) await Bun.sleep(5)
+  await type("r")
+  for (let turn = 0; turn < 100 && !names().some((name) => name.includes("second")); turn++) await Bun.sleep(5)
+  expect(names()[0]).toBe("Ledger")
+  expect(names().some((name) => name.includes("second"))).toBe(true)
+})

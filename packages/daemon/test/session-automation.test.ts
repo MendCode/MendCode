@@ -220,3 +220,16 @@ test("fork before a native assistant keeps its prompt and earlier answers withou
   expect(JSON.stringify(h.requests.at(-1)!.messages)).not.toContain("excluded answer")
   expect(JSON.stringify(h.requests.at(-1)!.messages)).toContain("second prompt")
 })
+
+test("a further page of a search goes on from the ranking of the first, whatever was written since; a new search ranks again", async () => {
+  const h = await native()
+  for (let n = 0; n < 3; n++) await create(h, { title: `Invoice ${n}` })
+  const page = async (offset: number) => {
+    const reply = await h.client.send({ type: "session.list", find: "invoice", limit: 2, offset })
+    return (reply as unknown as { result: { sessions: SessionSummary[] } }).result.sessions.map((session) => session.title)
+  }
+  expect(await page(0)).toEqual(["Invoice 2", "Invoice 1"])
+  await create(h, { title: "Invoice new" })
+  expect(await page(2)).toEqual(["Invoice 0"])
+  expect(await page(0)).toEqual(["Invoice new", "Invoice 2"])
+})

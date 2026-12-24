@@ -71,7 +71,7 @@ export function createSessionAutomation(input: {
     const away = new Set(options.place === "list" ? around.away : [])
     const { place, offset: _offset, ...filters } = options
     const page = (offset: number) => {
-      if (place !== "later") return store.listSessions({ ...filters, ...(place ? { archived: false, onlyArchived: place === "tucked" } : {}), directory: options.project ?? options.directory, limit: 500, offset })
+      if (place !== "later") return store.listSessions({ ...filters, ...(place ? { archived: false, onlyArchived: place === "tucked" } : {}), directory: options.project ?? options.directory, limit: 500, offset, further: offset > 0 || (options.offset ?? 0) > 0 })
       // The same questions as in the list, in the order they come back.
       const ids = around.away.slice(offset, offset + 500)
       const found = new Map(store.listSessions({ ...filters, directory: options.project ?? options.directory, ids, limit: 500 }).map((row) => [row.sessionId, row]))

@@ -1,5 +1,10 @@
 import type { BotListReport, SessionSummary } from "@mendcode/protocol"
-import { foldText as fold } from "@mendcode/protocol/wire"
+import { foldAligned } from "@mendcode/protocol/wire"
+
+/** One character per letter with its accent, as `foldAligned` needs and as folder names on a Mac are not. */
+const whole = (text: string) => text.normalize("NFC")
+const fold = (text: string) => foldAligned(whole(text))
+
 import { glyphs, marksFor, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
 import { botStateMark, shownState, STATE_FG, STATE_WORD, type ShownState } from "./bot-state-mark"
 import { botIcon } from "./bot-icon"
@@ -117,7 +122,7 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
   const seen = new Set<string>()
   const projects = new Map<string, number>()
   const add = (item: { kind: number; id: string; label: string; recency: number; path?: string; session?: SearchSession; state?: ShownState; look?: SearchIndex["botLook"][number]; note?: string }) => {
-    kind.push(item.kind); id.push(item.id); label.push(item.label); recency.push(item.recency); path.push(item.path ?? "")
+    kind.push(item.kind); id.push(item.id); label.push(whole(item.label)); recency.push(item.recency); path.push(whole(item.path ?? ""))
     session.push(item.session); botState.push(item.state); botLook.push(item.look); note.push(item.note ?? "")
   }
   const addSession = (summary: SearchSession) => {
@@ -292,6 +297,7 @@ export function resultIds(index: SearchIndex): string[] {
 /** The positions of `text` that `query` matched (same rules as the search); undefined when it does not match. */
 export function matchPositions(text: string, query: string): number[] | undefined {
   if (!query) return []
+  text = whole(text)
   const hay = fold(text)
   query = fold(query)
   let at = hay.indexOf(query)
@@ -340,6 +346,7 @@ const HIT: Pick<Span, "fg" | "bold" | "underline"> = { fg: "primary", bold: true
 export function marked(label: string, query: string, room: number, fg: ColorName, bold: boolean): Line {
   const cut = truncateEnd(label, room)
   const kept = cut === label ? label.length : Math.max(0, cut.length - 1)
+  label = whole(label)
   const positions = matchPositions(label, query) ?? []
   const out: Line = []
   let run = ""

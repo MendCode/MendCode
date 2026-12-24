@@ -63,7 +63,6 @@ const FIND_PAGE = 200
 const FIND_PAGES = 10
 /** The chats a person wrote in, asked for besides those: all of them, this many in a page (what one question may ask for). */
 const OWN_LIMIT = 500
-const OWN_PAGES = 40
 /** The list holds still this long after the pointer or the selection left it. */
 const HOLD_AFTER_MS = 2000
 /** A pointer resting on the list without a report for this long no longer holds it (a terminal that reports no motion never says it left). */
@@ -306,19 +305,19 @@ export function createSidebarBots(ctx: AppContext) {
    * Every row of a question, page after page: one answer holds `limit` rows at most, or fewer when they fill a frame. `enough` ends it
    * early. `failed`: a page did not come (`rows` has the ones before it); a service that does not know the question is no failure.
    */
-  async function askPages(query: Omit<Extract<Command, { type: "session.list" }>, "id" | "clientId" | "limit" | "offset">, limit: number, { pages, enough }: { pages: number; enough?: (rows: readonly SessionSummary[]) => boolean }) {
+  async function askPages(query: Omit<Extract<Command, { type: "session.list" }>, "id" | "clientId" | "limit" | "offset">, limit: number, { pages = Number.POSITIVE_INFINITY, enough }: { pages?: number; enough?: (rows: readonly SessionSummary[]) => boolean } = {}) {
     const rows: SessionSummary[] = []
     for (let page = 0; page < pages; page++) {
       const reply = await input.send({ ...query, limit, ...(rows.length ? { offset: rows.length } : {}) }).catch(() => undefined)
       if (!reply?.ok) return { rows, failed: reply?.error.code !== "invalid_command" }
       const got = (reply.result?.sessions ?? []) as SessionSummary[]
       rows.push(...got)
-      if (!got.length || enough?.(rows) || (got.length < limit && JSON.stringify(got).length < MAX_FRAME_BYTES / 2)) break
+      if (!got.length || enough?.(rows) || (got.length < limit && Buffer.byteLength(JSON.stringify(got)) < MAX_FRAME_BYTES / 2)) break
     }
     return { rows, failed: false }
   }
   /** The chats a person wrote in, on their own: the newest ones can all be an agent's, and none leaves the list for being older. */
-  const askTyped = (place?: "list") => askPages({ type: "session.list", ...(place ? { place } : {}), hideEmpty: true, typed: true }, OWN_LIMIT, { pages: OWN_PAGES })
+  const askTyped = (place?: "list") => askPages({ type: "session.list", ...(place ? { place } : {}), hideEmpty: true, typed: true }, OWN_LIMIT)
   const joined = (first: readonly SessionSummary[], more: readonly SessionSummary[] = []) => {
     const known = new Set(first.map((session) => session.sessionId))
     return [...first, ...more.filter((session) => !known.has(session.sessionId))]

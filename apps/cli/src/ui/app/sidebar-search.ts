@@ -85,9 +85,10 @@ export function createSidebarSearch(ctx: AppContext) {
     if (!open || serial !== asked || !reply?.ok) return
     const sessions = (reply.result?.sessions as SessionSummary[] | undefined) ?? []
     const known = new Set(found.map((session) => session.sessionId))
-    const added = sessions.filter((session) => !known.has(session.sessionId))
-    if (!added.length) return
-    found = [...found, ...added].slice(-FOUND_MAX)
+    if (sessions.every((session) => known.has(session.sessionId))) return
+    // The answer to these words first: what earlier words brought makes room for it.
+    const now = new Set(sessions.map((session) => session.sessionId))
+    found = [...sessions, ...found.filter((session) => !now.has(session.sessionId))].slice(0, FOUND_MAX)
     const picked = state.sidebarSelected
     runSearch(ensureIndex(), query)
     // A result that arrives late does not move the selection off the row the user is on.

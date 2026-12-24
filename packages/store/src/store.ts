@@ -738,6 +738,8 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       return []
     }
   }
+  /** The ranking of the last search by words, for its further pages. */
+  let lastFind: { key: string; ids: string[] } | undefined
   const emptySessions = createEmptySessions({ db, agents: defaultAgents })
   const sessionTree = createSessionTree({ db, now })
   const handoff = createSessionHandoff({ db, now })
@@ -1887,7 +1889,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     archivedCount(directory?: string): number {
       return db.query<{ n: number }, [string | null]>("SELECT COUNT(*) AS n FROM sessions WHERE archived_at IS NOT NULL AND parent_id IS NULL AND directory = COALESCE(?, directory)").get(directory ?? null)?.n ?? 0
     },
-    listSessions(options: { /** Only these (at most 500). */ ids?: readonly SessionId[] | undefined; limit?: number | undefined; offset?: number | undefined; directory?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; typed?: boolean | undefined; agent?: string | undefined; model?: string | undefined; archived?: boolean | undefined; /** Only the archived ones, the one put away last first. */ onlyArchived?: boolean | undefined; hideEmpty?: boolean | undefined } = {}) {
+    listSessions(options: { /** Only these (at most 500). */ ids?: readonly SessionId[] | undefined; limit?: number | undefined; offset?: number | undefined; /** With `find`: a further page of the question just answered, cut from the same ranking. */ further?: boolean | undefined; directory?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; typed?: boolean | undefined; agent?: string | undefined; model?: string | undefined; archived?: boolean | undefined; /** Only the archived ones, the one put away last first. */ onlyArchived?: boolean | undefined; hideEmpty?: boolean | undefined } = {}) {
       const limit = Math.min(options.limit ?? 100, 500)
       const where: string[] = []
       const values: Array<string | number> = []
@@ -1917,8 +1919,10 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       const words = foldText(options.find ?? "").split(/\s+/).filter(Boolean).slice(0, FIND_WORDS)
       let rows: SessionRow[]
       if (words.length) {
-        const found = db.query<FindRow, Array<string | number>>(`SELECT id, title, directory FROM sessions${filter} ${order}`).all(...values)
-        const ids = findRows(found, words).slice(options.offset ?? 0, (options.offset ?? 0) + limit)
+        // Every title is read and ranked once per search, not once per page of it.
+        const key = JSON.stringify([filter, order, values, words])
+        if (!options.further || lastFind?.key !== key) lastFind = { key, ids: findRows(db.query<FindRow, Array<string | number>>(`SELECT id, title, directory FROM sessions${filter} ${order}`).all(...values), words) }
+        const ids = lastFind.ids.slice(options.offset ?? 0, (options.offset ?? 0) + limit)
         const byId = new Map(db.query<SessionRow, [string]>(`${columns} WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)).map((row) => [row.id as string, row]))
         rows = ids.flatMap((id) => byId.get(id) ?? [])
       } else rows = db.query<SessionRow, Array<string | number>>(`${columns}${filter} ${order} LIMIT ? OFFSET ?`).all(...values, limit, options.offset ?? 0)

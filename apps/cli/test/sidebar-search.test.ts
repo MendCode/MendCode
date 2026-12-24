@@ -192,3 +192,10 @@ describe("cost", () => {
     expect(times[Math.floor(times.length * 0.95)]! / 1e6).toBeLessThan(5)
   })
 })
+
+test("a name whose accents are characters of their own is found and marked like any other", () => {
+  const index = buildSearchIndex(sources([session("Cafe\u0301teria menu")], { projects: [] }))
+  runSearch(index, "cafeteria")
+  expect(index.hitCount).toBe(1)
+  expect(matchPositions("Cafe\u0301teria menu", "teria")).toEqual([4, 5, 6, 7, 8])
+})

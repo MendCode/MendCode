@@ -69,3 +69,13 @@ test("a search ignores accents and capitals, and the closest title comes before 
   expect([...titles("factura"), ...titles("factura", { offset: 50 })]).toHaveLength(62)
   expect(titles("factura", { offset: 50 }).at(-1)).toBe("Otra cosa")
 })
+
+test("an accent written as a character of its own is an accent too", () => {
+  const store = open()
+  store.createSession({ id: ids("session"), title: "Cafe\u0301teria", directory: "/p" })
+  store.createSession({ id: ids("session"), title: "Notes", directory: "/p/presentacio\u0301n" })
+  const titles = (find: string) => store.listSessions({ find }).map((row) => row.title)
+  expect(titles("cafeteria")).toEqual(["Cafe\u0301teria"])
+  expect(titles("cafétería")).toEqual(["Cafe\u0301teria"])
+  expect(titles("presentación")).toEqual(["Notes"])
+})

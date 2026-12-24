@@ -125,6 +125,18 @@ describe("the chats a person wrote in", () => {
     expect(h.sentOf("session.list").filter((command) => (command as Ask).typed).map((command) => (command as Ask).offset ?? 0)).toEqual([0, 500])
   })
 
+  test.each([
+    ["short pages of long titles in any script", 60, "文".repeat(900), 2],
+    ["more pages than any cap", 1, "x".repeat(140_000), 45],
+  ] as const)("come whole in %s", async (_name, size, summary, pages) => {
+    const rows = Array.from({ length: size * pages }, (_, n) => ({ ...written(`Number ${n}`), summary, directory: n === size * pages - 1 ? "/other/oldest" : "/other/old" }))
+    const h = chatApp({ height: 60, extra: (command) => {
+      const ask = command as Ask
+      return ask.type === "session.list" && ask.typed ? reply({ sessions: rows.slice(ask.offset ?? 0, (ask.offset ?? 0) + size) }) : undefined
+    } })
+    await until(h, "oldest")
+  })
+
   test("stay when a later answer does not come, and are asked for again", async () => {
     let failing = false
     let asks = 0
