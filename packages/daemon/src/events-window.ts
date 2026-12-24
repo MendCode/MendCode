@@ -31,7 +31,11 @@ export function readEventsWindow(input: { store: Store; sessionId: SessionId; be
   const limit = Math.min(input.limit ?? EVENTS_PAGE_DEFAULT, EVENTS_PAGE_MAX)
   const forward = input.after !== undefined
   const fetched = forward ? store.readAfter(sessionId, input.after!, limit) : store.readBefore(sessionId, input.before, limit)
-  const raw = fitFrame(fetched, forward, (event) => store.messages.project([event])[0])
+  // Measured as sent: a page of ends grows by the title of each.
+  const raw = fitFrame(fetched, forward, (event) => {
+    const [projected] = store.messages.project([event])
+    return projected && withAgentTitle(store, projected)
+  })
   const sessionLastSeq = store.lastSeq(sessionId) ?? 0
   const firstSeq = raw[0]?.seq ?? (forward ? (input.after ?? 0) : (input.before ?? 0))
   const lastSeq = raw.at(-1)?.seq ?? (forward ? (input.after ?? 0) : (input.before ?? 0))

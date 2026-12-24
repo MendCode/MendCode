@@ -90,6 +90,17 @@ test("a sub-agent sent a message after it ended leaves a second row when it ends
   expect(second).toMatch(/run 2 .*Removed both\. +13s$/)
 })
 
+test("a sub-agent that runs again and ends without a word does not repeat its earlier answer", () => {
+  const h = chat()
+  const talk = conversation(h.sessionId, h.app.onEvent)
+  between(talk)
+  ends(talk, "item_bg", "item_end_2", { meta: { durationMs: 13_000 } })
+  const [first, second] = rows(h, "Audit the repo")
+  expect(first).toContain("Found two unused exports.")
+  expect(second).toContain("run 2")
+  expect(second).not.toContain("Found two")
+})
+
 test("undoing the turn a sub-agent ended in hides its row, and redoing brings it back", () => {
   const h = chat()
   const talk = conversation(h.sessionId, h.app.onEvent)

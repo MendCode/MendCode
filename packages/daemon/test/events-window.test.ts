@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import path from "node:path"
 import { createClient } from "@mendcode/client"
 import { createIdFactory, MAX_FRAME_BYTES, visibleEvents, type EventsWindow, type SessionEvent, type SessionId, type TurnId } from "@mendcode/protocol"
-import { withAgentTitle } from "../src/events-window"
+import { readEventsWindow, withAgentTitle } from "../src/events-window"
 import { boot, openSession, say, stop, until, type NativeHarness } from "./native-harness"
 
 const harnesses: NativeHarness[] = []
@@ -234,4 +234,22 @@ test("a background sub-agent's end is sent with the title of its call, however f
   expect(withAgentTitle(h.store, waited)).toBe(waited)
   const lost = { ...waited, meta: { agentParent: ids("item"), agentEnd: true } } as SessionEvent
   expect(withAgentTitle(h.store, lost)).toBe(lost)
+})
+
+test("a page of sub-agents' ends still fits one frame with the titles of their calls", async () => {
+  const { h, sessionId } = await session(["one"])
+  const turnId = h.store.readAfter(sessionId, 0, 100).find((event) => event.type === "turn.started")!.turnId
+  const ids = createIdFactory()
+  const meta = { tool: `agent ${"x".repeat(190)}`, subagent: true, background: true }
+  const parents = Array.from({ length: 700 }, () => ids("item"))
+  for (const itemId of parents) {
+    h.store.sessionSink.append({ type: "item.started", sessionId, turnId, itemId, kind: "tool_call", meta } as never)
+    h.store.sessionSink.append({ type: "item.completed", sessionId, itemId, status: "ok", text: "", meta } as never)
+  }
+  const first = h.store.lastSeq(sessionId)!
+  for (const agentParent of parents) h.store.sessionSink.append({ type: "item.completed", sessionId, itemId: ids("item"), status: "ok", text: "", meta: { agentParent, agentEnd: true } } as never)
+  const page = readEventsWindow({ store: h.store, sessionId, after: first, limit: 700 })
+  expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(MAX_FRAME_BYTES)
+  expect(page.more).toBe(true)
+  expect(page.events[0]!.seq).toBe(first + 1)
 })

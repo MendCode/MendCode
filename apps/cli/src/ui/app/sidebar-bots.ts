@@ -1,4 +1,5 @@
-import type { BotListReport, ExternalBotInfo, ModelChoice, SessionId, SessionSummary } from "@mendcode/protocol"
+import type { BotListReport, Command, ExternalBotInfo, ModelChoice, SessionId, SessionSummary } from "@mendcode/protocol"
+import { MAX_FRAME_BYTES } from "@mendcode/protocol/wire"
 import type { GoChats, GoToRequest, HubStart } from "./go-to"
 import { botKey, botMoreName, botName, externalActivityOf, externalBotOf, groupDirectory, hostKey, placeOfId, isBotId, isBotMoreId, isExternalActivityId, isExternalBotId, isExternalGroupId, isGroupId, externalBotId, isMoreId, isMoreProjectsId, isNewChatId, moreDirectory, multiFoldState, multiSectionStarts, multiStops, reachesBot, renderMultiSidebar, REVEAL_PAGE, type MultiInput, type SidebarHold, recentWindow } from "../../view/sidebar-multi"
 import { createProjectProbe, eligibleDirectory, FRESH_MS, projectListsSession, typedFamilies, typedWithin, type ProjectInspection } from "../../view/sidebar-projects"
@@ -56,9 +57,12 @@ const PUSHED_MAX = 800
 const CLASSIFIED_MAX = 2000
 /** How many sessions of every folder the all-projects list asks for. */
 const ALL_LIMIT = 200
-/** What a search in Go to asks for past the chats held here. */
+/** How many chats past the ones held here a search in Go to asks for. */
 const FIND_LIMIT = 50
-/** The chats a person wrote in, asked for besides those. */
+/** The same from a service that cannot rank: this many rows a page, this many pages at most. */
+const OLD_FIND_PAGE = 200
+const OLD_FIND_PAGES = 10
+/** The chats a person wrote in, asked for besides those: all of them, this many in a page (what one question may ask for). */
 const OWN_LIMIT = 500
 /** The list holds still this long after the pointer or the selection left it. */
 const HOLD_AFTER_MS = 2000
@@ -127,6 +131,8 @@ export function createSidebarBots(ctx: AppContext) {
   /** The last ask of each list failed: the list keeps what it had, its heading says `stale`, and it is asked again after `RETRY_MS`. */
   let botsStale = false
   let othersStale = false
+  /** How many rows pushes may grow that list to: never fewer than the last answer brought. */
+  let othersCap = PUSHED_MAX
   /** Each list has had one good answer since this terminal started: until then, the first good one is the list itself arriving. */
   let botsGood = false
   let othersGood = false
@@ -296,8 +302,43 @@ export function createSidebarBots(ctx: AppContext) {
     if (removedWhileLoading) { removedWhileLoading = false; if (shown()) wantBots(); else stale = true }
     requestFrame()
   }
-  /** The chats a person wrote in, on their own: the newest ones can all be an agent's, and none leaves the list for being older. */
-  const askTyped = (place?: "list") => input.send({ type: "session.list", ...(place ? { place } : {}), limit: OWN_LIMIT, hideEmpty: true, typed: true }).then((found) => found.ok ? found.result?.sessions as SessionSummary[] | undefined : undefined, () => undefined)
+  /**
+   * The chats a person wrote in, on their own: the newest ones can all be an agent's, and none leaves the list for being older. Page after
+   * page: one answer holds `OWN_LIMIT` rows at most, or fewer when they fill a frame. `failed`: a page did not come (`rows` has the ones
+   * before it); a service that does not know the question is no failure.
+   */
+  async function askTyped(place?: "list"): Promise<{ rows: SessionSummary[]; failed: boolean }> {
+    const rows: SessionSummary[] = []
+    while (true) {
+      const reply = await input.send({ type: "session.list", ...(place ? { place } : {}), hideEmpty: true, typed: true, limit: OWN_LIMIT, ...(rows.length ? { offset: rows.length } : {}) }).catch(() => undefined)
+      if (!reply?.ok) return { rows, failed: reply?.error.code !== "invalid_command" }
+      const got = (reply.result?.sessions ?? []) as SessionSummary[]
+      rows.push(...got)
+      if (!got.length || (got.length < OWN_LIMIT && Buffer.byteLength(JSON.stringify(got)) < MAX_FRAME_BYTES / 2)) return { rows, failed: false }
+    }
+  }
+  /** The best matches past the chats held here: every match is asked for in order first, then only the rows that are missing. */
+  async function askFind(find: string, held: (id: string) => boolean): Promise<SessionSummary[] | undefined> {
+    const ask = async (query: object) => await input.send({ type: "session.list", hideEmpty: true, limit: FIND_LIMIT, ...query }).catch(() => undefined)
+    const order = await ask({ find, ranked: true })
+    if (!order?.ok) {
+      if (order?.error.code !== "invalid_command") return undefined
+      // An older service only gives rows, the ones held here among them: page after page until enough others came.
+      const others: SessionSummary[] = []
+      for (let page = 0, offset = 0; page < OLD_FIND_PAGES && others.length < FIND_LIMIT; page++) {
+        const reply = await ask({ find, limit: OLD_FIND_PAGE, ...(offset ? { offset } : {}) })
+        const got = reply?.ok ? (reply.result?.sessions ?? []) as SessionSummary[] : []
+        if (!got.length) break
+        offset += got.length
+        others.push(...got.filter((session) => !held(session.sessionId)))
+      }
+      return others
+    }
+    const ids = ((order.result?.ranked ?? []) as SessionId[]).filter((id) => !held(id)).slice(0, FIND_LIMIT)
+    if (!ids.length) return []
+    const rows = await ask({ ids })
+    return rows?.ok ? (rows.result?.sessions ?? []) as SessionSummary[] : undefined
+  }
   const joined = (first: readonly SessionSummary[], more: readonly SessionSummary[] = []) => {
     const known = new Set(first.map((session) => session.sessionId))
     return [...first, ...more.filter((session) => !known.has(session.sessionId))]
@@ -316,14 +357,17 @@ export function createSidebarBots(ctx: AppContext) {
       // A failed ask keeps the other folders' sessions this list already holds (and what pushes added since).
       const newest = reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
       const typed = await own
-      const sessions = newest && joined(newest, typed)
-      othersStale = !sessions
+      // The chats a failed page would have brought stay as they were, and the list asks again.
+      const sessions = newest && joined(joined(newest, typed.rows), typed.failed ? others : [])
+      othersStale = !sessions || typed.failed
       if (sessions) {
         others = sessions
+        othersCap = Math.max(PUSHED_MAX, sessions.length + ALL_LIMIT)
         othersGood = true
         // Local rows win over the all-project list. Keep their live fields, but take its PR snapshot.
         if (!input.remote) {
-          const byId = new Map(sessions.map((row) => [row.sessionId, row.pr]))
+          // Only the newest were asked for with their PR: the others say nothing about it.
+          const byId = new Map(newest!.map((row) => [row.sessionId, row.pr]))
           state.sessions = state.sessions.map((row) => {
             if (!byId.has(row.sessionId)) return row
             const pr = byId.get(row.sessionId)
@@ -421,7 +465,7 @@ export function createSidebarBots(ctx: AppContext) {
     if (!shown()) { stale = true; stopTimer(); return }
     const held = state.sessions.find((session) => session.sessionId === event.sessionId) ?? others.find((session) => session.sessionId === event.sessionId)
     if (places.onActivity(event, held)) wantPlaces()
-    if (allProjects()) others = mergeActivity(others, event, { cap: PUSHED_MAX, keep: state.sessionId })
+    if (allProjects()) others = mergeActivity(others, event, { cap: othersCap, keep: state.sessionId })
     if (botsOn() && loadingBots && during.length < DURING_MAX) during.push(event)
     if (!botsOn() || !report) return
     if (botOfSession.has(event.sessionId)) {
@@ -766,7 +810,9 @@ export function createSidebarBots(ctx: AppContext) {
     const own = askTyped()
     return input.send({ type: "session.list", limit: ALL_LIMIT, hideEmpty: true }).then(async (reply) => {
       const asked = reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
-      return asked ? joined(joined(asked, await own), state.sessions) : sessions()
+      if (!asked) return sessions()
+      const typed = await own
+      return joined(joined(asked, typed.rows), typed.failed ? sessions() : state.sessions)
     }, () => sessions())
   }
   /** The bots for that window: undefined when the report is fresh (or there are none to ask for). */
@@ -807,7 +853,7 @@ export function createSidebarBots(ctx: AppContext) {
           const look = host === undefined ? undefined : chatLook(session.sessionId, session)
           return look ? { id: isExternalBotId(host!) ? host! : `bot:${host}`, ...look } : undefined
         },
-        find: (words) => input.send({ type: "session.list", find: words, limit: FIND_LIMIT, hideEmpty: true }).then((reply) => reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined, () => undefined),
+        find: askFind,
         async open(sessionId) {
           state.sidebarFocus = false
           await deps.switchSession(sessionId)

@@ -1,4 +1,10 @@
 import type { BotListReport, SessionSummary } from "@mendcode/protocol"
+import { foldAligned } from "@mendcode/protocol/wire"
+
+/** One character per letter with its accent, as `foldAligned` needs and as folder names on a Mac are not. */
+const whole = (text: string) => text.normalize("NFC")
+const fold = (text: string) => foldAligned(whole(text))
+
 import { glyphs, marksFor, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
 import { botStateMark, shownState, STATE_FG, STATE_WORD, type ShownState } from "./bot-state-mark"
 import { botIcon } from "./bot-icon"
@@ -76,19 +82,6 @@ export type SearchIndex = {
   query: string | undefined
 }
 
-/** Lower case without accents (`presentacion` finds `presentación`), of the same length so positions agree with the label. */
-function fold(text: string): string {
-  let plain = true
-  for (let at = 0; at < text.length; at++) if (text.charCodeAt(at) > 127) { plain = false; break }
-  if (plain) return text.toLowerCase()
-  let out = ""
-  for (const char of text) {
-    const bare = char.normalize("NFD").replace(/\p{M}+/gu, "").toLowerCase()
-    out += bare.length === char.length ? bare : char
-  }
-  return out
-}
-
 function charBit(code: number): number {
   if (code >= 97 && code <= 122) return 1 << (code - 97)
   if (code >= 48 && code <= 57) return 1 << 26
@@ -129,7 +122,7 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
   const seen = new Set<string>()
   const projects = new Map<string, number>()
   const add = (item: { kind: number; id: string; label: string; recency: number; path?: string; session?: SearchSession; state?: ShownState; look?: SearchIndex["botLook"][number]; note?: string }) => {
-    kind.push(item.kind); id.push(item.id); label.push(item.label); recency.push(item.recency); path.push(item.path ?? "")
+    kind.push(item.kind); id.push(item.id); label.push(whole(item.label)); recency.push(item.recency); path.push(whole(item.path ?? ""))
     session.push(item.session); botState.push(item.state); botLook.push(item.look); note.push(item.note ?? "")
   }
   const addSession = (summary: SearchSession) => {
@@ -244,6 +237,8 @@ function scoreOf(index: SearchIndex, item: number, query: string, words: readonl
 }
 /** Scores under this are letters in order with gaps: kept only when nothing holds the words themselves. */
 const LOOSE = packed(TIER_WORDS * 2, 0)
+/** Whether an item matched the last query by loose letters only. */
+export const isLoose = (index: SearchIndex, item: number) => index.score[item]! < LOOSE
 
 const better = (index: SearchIndex, a: number, b: number) => index.score[a]! > index.score[b]! || (index.score[a] === index.score[b] && index.recency[a]! > index.recency[b]!)
 
@@ -302,6 +297,7 @@ export function resultIds(index: SearchIndex): string[] {
 /** The positions of `text` that `query` matched (same rules as the search); undefined when it does not match. */
 export function matchPositions(text: string, query: string): number[] | undefined {
   if (!query) return []
+  text = whole(text)
   const hay = fold(text)
   query = fold(query)
   let at = hay.indexOf(query)
@@ -348,6 +344,7 @@ const HIT: Pick<Span, "fg" | "bold" | "underline"> = { fg: "primary", bold: true
 
 /** `label` cut to `room` cells with the matched chars marked. */
 export function marked(label: string, query: string, room: number, fg: ColorName, bold: boolean): Line {
+  label = whole(label)
   const cut = truncateEnd(label, room)
   const kept = cut === label ? label.length : Math.max(0, cut.length - 1)
   const positions = matchPositions(label, query) ?? []
