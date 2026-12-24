@@ -1520,7 +1520,8 @@ export function createTranscript(options: { /** Where the slash command a sent m
   function countThread(thread: ThreadState, event: ItemEvent) {
     if (event.type === "item.started" && typeof event.meta?.agentModel === "string") thread.model = event.meta.agentModel
     // A message sent to an ended sub-agent starts it again (Claude Code's SendMessage): its new work reopens the thread, until it ends again.
-    if (event.type === "item.started" && thread.ended && !thread.ended.byUser) thread.ended = undefined
+    // What it said before is the answer of the run that ended, not of this one.
+    if (event.type === "item.started" && thread.ended && !thread.ended.byUser) { thread.ended = undefined; thread.answer = undefined }
     if (event.type === "item.started" && event.kind === "tool_call") {
       thread.tools++
       if (typeof event.meta?.tool === "string") thread.last = event.meta.tool

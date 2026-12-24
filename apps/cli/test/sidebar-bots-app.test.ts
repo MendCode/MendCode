@@ -111,6 +111,97 @@ describe("the chats a person wrote in", () => {
     await until(old, "Other project")
     expect(sidebarText(old)).not.toContain("Written last month")
   })
+
+  const written = (title: string, at = 30 * 1440 * MINUTE) => ({ sessionId: ids("session"), title, directory: "/other/old", createdAt: NOW - at, updatedAt: NOW - at, lastHumanAt: NOW - at, lastSeq: 9, state: "idle", queued: 0 }) as SessionSummary
+  type Ask = { type: string; typed?: boolean; offset?: number; limit?: number; find?: string }
+
+  test("come page after page until none is left, however many there are", async () => {
+    const rows = Array.from({ length: 501 }, (_, n) => ({ ...written(`Number ${n}`), directory: n === 500 ? "/other/oldest" : "/other/old" }))
+    const h = chatApp({ height: 60, extra: (command) => {
+      const ask = command as Ask
+      return ask.type === "session.list" && ask.typed ? reply({ sessions: rows.slice(ask.offset ?? 0, (ask.offset ?? 0) + ask.limit!) }) : undefined
+    } })
+    await until(h, "oldest")
+    expect(h.sentOf("session.list").filter((command) => (command as Ask).typed).map((command) => (command as Ask).offset ?? 0)).toEqual([0, 500])
+  })
+
+  test.each([
+    ["short pages of long titles in any script", 60, "文".repeat(900), 2],
+    ["more pages than any cap", 1, "x".repeat(140_000), 45],
+  ] as const)("come whole in %s", async (_name, size, summary, pages) => {
+    const rows = Array.from({ length: size * pages }, (_, n) => ({ ...written(`Number ${n}`), summary, directory: n === size * pages - 1 ? "/other/oldest" : "/other/old" }))
+    const h = chatApp({ height: 60, extra: (command) => {
+      const ask = command as Ask
+      return ask.type === "session.list" && ask.typed ? reply({ sessions: rows.slice(ask.offset ?? 0, (ask.offset ?? 0) + size) }) : undefined
+    } })
+    await until(h, "oldest")
+  })
+
+  test("stay when a later answer does not come, and are asked for again", async () => {
+    let failing = false
+    let asks = 0
+    const h = chatApp({ height: 60, extra: (command) => {
+      if (command.type !== "session.list" || !(command as Ask).typed) return undefined
+      asks++
+      return failing ? { ok: false, error: { code: "internal", message: "busy" } } as never : reply({ sessions: [written("Written last month")] })
+    } })
+    await until(h, "Written last month")
+    failing = true
+    const before = asks
+    h.clock.at += 60 * MINUTE
+    for (let turn = 0; turn < 80 && asks === before; turn++) { h.app.render(); await Bun.sleep(5) }
+    expect(asks).toBeGreaterThan(before)
+    await Bun.sleep(20)
+    h.app.render()
+    expect(sidebarText(h)).toContain("Written last month")
+    const failed = asks
+    h.clock.at += MINUTE
+    for (let turn = 0; turn < 80 && asks === failed; turn++) { h.app.render(); await Bun.sleep(5) }
+    expect(asks).toBeGreaterThan(failed)
+  })
+})
+
+describe("Go to finds a chat this terminal does not hold", () => {
+  const far = { sessionId: ids("session"), title: "Quarterly ledger", directory: "/other/old", createdAt: 1, updatedAt: 1, lastSeq: 9, state: "idle", queued: 0 } as SessionSummary
+  type Ask = { type: string; find?: string; ranked?: boolean; ids?: string[] }
+  const search = async (h: App) => { await until(h, "Bots"); await h.type("\x0b"); await until(h, "Go to", screenText); await h.type("ledger") }
+
+  test("the order of every match comes first, then only the rows that are missing", async () => {
+    const many = Array.from({ length: 700 }, () => ids("session"))
+    const h = chatApp({ height: 40, extra: (command) => {
+      const ask = command as Ask
+      if (ask.type !== "session.list") return undefined
+      if (ask.ranked) return { ok: true, result: { sessions: [], ranked: [far.sessionId, ...many] } } as never
+      return ask.ids ? reply({ sessions: [far] }) : undefined
+    } })
+    await search(h)
+    await until(h, "Quarterly ledger", screenText)
+    const asked = h.sentOf("session.list").map((command) => command as Ask).filter((ask) => ask.ranked || ask.ids)
+    expect(asked).toMatchObject([{ find: "ledger", ranked: true }, { ids: [far.sessionId, ...many.slice(0, 49)] }])
+  })
+
+  test("an older service that does not rank is asked page after page, past the chats held here", async () => {
+    // The first page brings only a chat the list already has.
+    const h = chatApp({ height: 40, extra: (command) => {
+      const ask = command as Ask & { offset?: number }
+      if (ask.type !== "session.list" || !ask.find) return undefined
+      if (ask.ranked) return { ok: false, error: { code: "invalid_command", message: "no" } } as never
+      return reply({ sessions: ask.offset === undefined ? [{ ...far, sessionId: h.sessionId, title: "Chrome" }] : ask.offset === 1 ? [far] : [] })
+    } })
+    await search(h)
+    await until(h, "Quarterly ledger", screenText)
+  })
+
+  test("while the list is not whole, the window asks for the chats of every place, those set aside for later among them", async () => {
+    const h = chatApp({ height: 40, extra: (command) => {
+      const ask = command as Ask & { typed?: boolean; place?: string }
+      if (ask.type !== "session.list" || !ask.typed) return undefined
+      return ask.place ? { ok: false, error: { code: "internal", message: "busy" } } as never : reply({ sessions: [{ ...far, directory: "/other/aside" }] })
+    } })
+    await until(h, "Bots")
+    await h.type("\x0b")
+    await until(h, "aside", screenText)
+  })
 })
 
 describe("flag on: the bots section and the bot's icon in its project", () => {

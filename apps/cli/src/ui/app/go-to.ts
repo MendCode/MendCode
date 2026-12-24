@@ -1,6 +1,6 @@
 import type { BotListReport, SessionId, SessionSummary } from "@mendcode/protocol"
 import { mkdir, stat } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { completeTab, eraseBack, expandTyped, goUp, isGitRepo, kindOfPath, lastSegment, looksLikePath, nameToCreate, parseBrowse, rankNames, readDirectories, usualRoot } from "../../view/folder-browse"
 import { baseName, browseRow, folderChoices, folderLabels, tilde, type FolderChoice } from "../../view/folder-choices"
 import { folderRow, folderRows, goCardWidth, goSections, GO_TABS, renderGoTo, TAB_ALL, TAB_CHATS, TAB_PROJECTS, type GoDetail, type GoHit, type GoList, type GoPlace, type GoRow } from "../../view/go-to"
@@ -40,7 +40,7 @@ export type GoChats = {
   botOf(session: SessionSummary): { id: string; name: string; shape?: BotShape | undefined; color?: BotColor | undefined } | undefined
   open(sessionId: SessionId): Promise<void>
   /** Chats that hold every word in the title or the folder, among all there are and not only `sessions`. */
-  find?(words: string): Promise<readonly SessionSummary[] | undefined>
+  find?(words: string, held: (sessionId: string) => boolean): Promise<readonly SessionSummary[] | undefined>
   /** A new chat with the bot, in `directory` or in the open folder. */
   chatWith(botId: string, directory?: string): Promise<void>
 }
@@ -323,12 +323,15 @@ export function createGoTo(ctx: AppContext) {
     const mine = opening
     finding = setTimeout(() => {
       finding = undefined
-      void ask(words.slice(0, 200)).then((rows) => {
+      const listed = new Set<string>(request!.chats!.sessions.map((session) => session.sessionId))
+      void ask(words.slice(0, 200), (id) => listed.has(id)).then((rows) => {
         if (mine !== opening || query.trim() !== words || !rows) return
-        const known = new Set([...request!.chats!.sessions, ...past].map((session) => session.sessionId))
-        const added = rows.filter((session) => !known.has(session.sessionId))
-        if (!added.length) return
-        past = [...past, ...added].slice(-FOUND_MAX)
+        const found = rows.slice(0, FOUND_MAX)
+        const known = new Set(past.map((session) => session.sessionId))
+        if (found.every((session) => known.has(session.sessionId))) return
+        // The answer to these words first, best title first: what earlier words brought makes room for it, never the other way round.
+        const now = new Set(found.map((session) => session.sessionId))
+        past = [...found, ...past.filter((session) => !now.has(session.sessionId))].slice(0, FOUND_MAX)
         reindex()
         return refresh({ keep: chosen })
       })
@@ -366,13 +369,16 @@ export function createGoTo(ctx: AppContext) {
     hubStart = next.hubStart ?? hubStart
     localFolders = next.folders
     browseRoot = next.remote ? undefined : usualRoot({ folders: next.folders, home: next.home })
+    const root = browseRoot && expandTyped({ typed: browseRoot, base: next.base, home: next.home })
+    // Folders found beside an earlier set of projects: not those this set knows, nor those of another place.
+    const listed = new Set(next.folders)
+    nearby = nearby.filter((folder) => root !== undefined && dirname(folder) === root && !listed.has(folder))
     reindex()
     void refresh({ keep })
     const kept = await existing(next)
     const known = new Set([...next.folders, ...kept])
-    const root = browseRoot && expandTyped({ typed: browseRoot, base: next.base, home: next.home })
     const beside = root ? (await readDirectories(root)).filter((name) => !name.startsWith(".")).map((name) => join(root, name)).filter((folder) => !known.has(folder)).sort() : []
-    if (mine !== opening || request !== next || (kept.length === next.folders.length && !beside.length)) return
+    if (mine !== opening || request !== next || (kept.length === next.folders.length && beside.join("\n") === nearby.join("\n"))) return
     localFolders = kept
     nearby = beside
     reindex()
