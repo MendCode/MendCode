@@ -96,6 +96,34 @@ test("a bridged turn on another model or effort never ends the background agents
   h.engine.stop()
 })
 
+test("a kept process that has to start again inside a joining turn uses that turn's bridge, not the released one", async () => {
+  // The last agent ends while the joining turn switches the model live, so the new effort can no longer wait: the process starts again there and then.
+  const started = fakeClaude({
+    onUser(api) {
+      api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+      api.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "a1", task_type: "local_agent", description: "Fix torn_tail tests" }] })
+      api.push(result())
+    },
+    onControl(api, request) {
+      if (request.subtype === "set_model") api.push({ type: "system", subtype: "background_tasks_changed", tasks: [] })
+      return {}
+    },
+  })
+  const restarted = fakeClaude({ onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }); api.push(result()) } })
+  const h = engineWith([started, restarted])
+  const bridge = (name: string) => ({ args: ["--mcp-config", `/tmp/${name}/mcp.json`], cwd: "/temporary-project", scrub: (text: string) => text })
+  const first = turnInput()
+  h.setModel({ model: "opus", effort: "medium" })
+  expect(await h.engine.runTurn({ ...first.input, externalMcp: bridge("released-turn") })).toEqual({ status: "ok" })
+  h.setModel({ model: "haiku", effort: "high" })
+  expect(await h.engine.runTurn({ ...turnInput({ sessionId: first.input.sessionId }).input, externalMcp: bridge("current-turn") })).toEqual({ status: "ok" })
+  expect(started.written.filter((message) => message.type === "control_request").map((message) => message.request)).toContainEqual({ subtype: "set_model", model: "haiku" })
+  expect(h.spawned).toHaveLength(2)
+  expect(h.spawned[1]!.args).toEqual(expect.arrayContaining([...bridge("current-turn").args, "--effort", "high"]))
+  expect(h.spawned[1]!.args).not.toContain("/tmp/released-turn/mcp.json")
+  h.engine.stop()
+})
+
 test("a cancel while the attachments are read sends nothing: the turn ends as cancelled and Claude Code never hears the prompt", async () => {
   const fake = fakeClaude({ onUser(api) { api.push(result()) } })
   const abort = new AbortController()

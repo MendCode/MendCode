@@ -1,0 +1,42 @@
+import { afterAll, expect, test } from "bun:test"
+import { mkdirSync, writeFileSync } from "node:fs"
+import path from "node:path"
+import { DEFAULT_TUI_PROFILE, writeTuiProfile } from "../src/view/tui-profile"
+import { appHarness, cleanTemps, conversation, ids, NOW, tempDir } from "./session-ui-harness"
+
+afterAll(cleanTemps)
+
+/** A card of an extension that starts again is empty for some seconds; the galaxy's own cards must not come in under it meanwhile. */
+test("a card that loses rows for a moment does not bring Focus in; one that stays short does", async () => {
+  const dataDir = tempDir(), directory = tempDir(), sessionId = ids("session")
+  const shared = globalThis as unknown as { __steadyRows: number }
+  shared.__steadyRows = 8
+  mkdirSync(path.join(dataDir, "extensions"), { recursive: true })
+  writeFileSync(path.join(dataDir, "extensions", "steady.ts"), `export default { name: "steady", tui(api) { api.widget("sidebar", "steady", { title: "Steady", render: () => Array.from({ length: globalThis.__steadyRows }, (_, row) => [{ text: "row " + row }]) }) } }`)
+  const widgets = [{ type: "orbit", options: {} }, { type: "extension:steady", title: "Steady", options: {} }]
+  writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, rightSidebar: true, sidebarWidgets: widgets as never })
+  let at = NOW
+  const h = appHarness({ width: 200, height: 45, directory, dataDir, sessionId, mode: "full", now: () => at, reply: (command) => command.type === "sidebar.get" ? { ok: true, result: { widgets, scope: "user" } } : { ok: true } } as never)
+  h.app.applySettings({ onboarded: true, tier: "full", reducedMotion: true })
+  const chat = conversation(sessionId, (event) => h.app.onEvent(event))
+  const turnId = ids("turn"), itemId = ids("item")
+  chat.emit({ type: "turn.started", turnId, queueId: ids("queue") })
+  chat.emit({ type: "item.started", turnId, itemId, kind: "tool_call", meta: { tool: "read: src/panel.ts" } })
+  chat.emit({ type: "item.completed", itemId, status: "ok", meta: { path: `${directory}/src/panel.ts` } })
+  chat.emit({ type: "turn.completed", turnId })
+  await h.app.extensionsReady
+  const seen = () => { h.app.render(); const rows = h.text(); return { focus: rows.some((row) => / Focus /.test(row)), top: rows.findIndex((row) => row.includes("Steady")) } }
+  for (let tries = 0; tries < 100 && seen().top < 0; tries++) await Bun.sleep(20)
+  const full = seen()
+  expect(full.top).toBeGreaterThan(0)
+  expect(full.focus).toBe(false)
+  shared.__steadyRows = 2
+  at += 5_000
+  expect(seen()).toEqual(full)
+  shared.__steadyRows = 8
+  at += 5_000
+  expect(seen()).toEqual(full)
+  shared.__steadyRows = 2
+  at += 61_000
+  expect(seen().focus).toBe(true)
+})

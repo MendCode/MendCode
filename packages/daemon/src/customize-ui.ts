@@ -115,6 +115,12 @@ export function reloadDescends(relative: string): boolean {
 }
 
 /**
+ * Whether a changed file of a layer reloads. Both halves count: a recursive watch reports the whole subtree, and `.claude/plugins/…` holds
+ * the copies of Claude Code's marketplaces, hundreds of `commands/*.md` that it writes again on its own and MendCode never loads.
+ */
+export const reloads = (relative: string): boolean => RELOAD_PATH.test(relative) && reloadDescends(relative)
+
+/**
  * How a layer's folder is watched. `native` is `fs.watch(…, { recursive: true })`, which macOS and Windows implement for a whole
  * subtree; `tree` watches the relevant directories one by one (watch-tree.ts), which is what inotify needs: Linux defaults to it,
  * and `MENDCODE_UI_WATCH=native|tree` overrides the choice.
@@ -200,7 +206,7 @@ export function createUiReload(input: {
         root: folder,
         mode: watchMode,
         onChange: (relative) => {
-          if (relative && !RELOAD_PATH.test(relative)) return
+          if (relative && !reloads(relative)) return
           schedule(project)
         },
         onError: () => { folderWatcher.close(); projectWatchers.delete(folder) },
@@ -228,7 +234,7 @@ export function createUiReload(input: {
       mode: watchMode,
       onChange: (relative) => {
         // `keybindings.json` of the data dir: the terminal reads it again on the same `extensions.changed`, so an edited key is live.
-        if (relative && !RELOAD_PATH.test(relative) && relative !== KEYBINDINGS_FILE) return
+        if (relative && !reloads(relative) && relative !== KEYBINDINGS_FILE) return
         schedule(input.dir)
       },
       onError: () => { watcher?.close(); watcher = undefined },

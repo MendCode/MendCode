@@ -9,7 +9,7 @@ import { tuiProblems } from "@mendcode/protocol/wire"
 import { appHarness, scratch } from "../../../apps/cli/test/extensions-harness"
 import { examples } from "../../../apps/cli/test/fixtures/ui10-examples"
 import { callTool, scriptedProvider, stop, turn } from "../../engine-native/test/harness"
-import { createCustomizeUiTool, createUiReload, CustomizeUiArgs, CustomizeUiListedArgs, outsideProject, writeUiExtension } from "../src/customize-ui"
+import { createCustomizeUiTool, createUiReload, CustomizeUiArgs, CustomizeUiListedArgs, outsideProject, writeUiExtension, reloads } from "../src/customize-ui"
 import { startDaemon } from "../src/daemon"
 import { budgetMs } from "../../../scripts/test-budget"
 
@@ -110,6 +110,11 @@ test("daemon watcher reloads added and edited modules without watching from the 
   const exported = await service.exportLook(temp.project)
   expect(exported.file).toStartWith(path.join(temp.dataDir, "extensions/look-"))
   expect(readFileSync(exported.file, "utf8")).toContain("api.settings.set")
+})
+
+test("a file under a folder that is not loaded, such as Claude Code's marketplace copies, does not reload", () => {
+  for (const file of ["plugins/marketplaces/official/external_plugins/asana/commands/setup.md", "plugins/cache/x/skills/y/SKILL.md", "projects/a/agents/b.md"]) expect(reloads(file)).toBe(false)
+  for (const file of ["commands/setup.md", "skills/y/SKILL.md", "agents/b.md", "extensions/look.ts", "extensions/deep/look.js", "packages/mine/extensions/look.ts", "packages/mine/skills/y/SKILL.md"]) expect(reloads(file)).toBe(true)
 })
 
 test("the real native writing gate denies customize_ui before execution and returns its contract to the model", async () => {
