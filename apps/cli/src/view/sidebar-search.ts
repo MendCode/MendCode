@@ -1,9 +1,24 @@
 import type { BotListReport, SessionSummary } from "@mendcode/protocol"
-import { foldAligned } from "@mendcode/protocol/wire"
+import { bareText, foldText as fold } from "@mendcode/protocol/wire"
 
-/** One character per letter with its accent, as `foldAligned` needs and as folder names on a Mac are not. */
+/** One character per letter with its accent, as folder names on a Mac are not. */
 const whole = (text: string) => text.normalize("NFC")
-const fold = (text: string) => foldAligned(whole(text))
+/** A folded text and, when it is shorter than the text, where each of its characters stands there. */
+function foldedPlaces(text: string): { hay: string; places?: number[] } {
+  const hay = fold(text)
+  if (hay.length === text.length) return { hay }
+  let out = ""
+  const places: number[] = []
+  let at = 0
+  for (const char of text) {
+    const folded = fold(char)
+    // A character of two halves (an emoji) keeps both places, so a mark never cuts it in two.
+    for (let n = 0; n < folded.length; n++) places.push(folded.length === char.length ? at + n : at)
+    out += folded
+    at += char.length
+  }
+  return { hay: out, places }
+}
 
 import { glyphs, marksFor, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
 import { botStateMark, shownState, STATE_FG, STATE_WORD, type ShownState } from "./bot-state-mark"
@@ -60,6 +75,9 @@ export type SearchIndex = {
   id: string[]
   label: string[]
   lower: string[]
+  /** `label` and `path` without accents, in step with `lower` and `pathLower`: their capitals tell where a word starts. */
+  bare: string[]
+  pathBare: string[]
   /** A project's folder (`~` for home) and its lower case; "" for the others. */
   path: string[]
   pathLower: string[]
@@ -158,10 +176,12 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
   const size = id.length
   const lower = label.map(fold)
   const pathLower = path.map(fold)
+  const bare = label.map(bareText)
+  const pathBare = path.map(bareText)
   const mask = new Int32Array(size)
   for (let at = 0; at < size; at++) mask[at] = maskOf(pathLower[at]!, maskOf(lower[at]!))
   return {
-    size, kind: Uint8Array.from(kind), id, label, lower, path, pathLower, mask, recency: Float64Array.from(recency), session, botState, botLook, note,
+    size, kind: Uint8Array.from(kind), id, label, lower, path, pathLower, bare, pathBare, mask, recency: Float64Array.from(recency), session, botState, botLook, note,
     hits: new Int32Array(size), hitCount: 0, scanned: 0, score: new Int32Array(size), top: new Int32Array(Math.min(SEARCH_TOP, size)), topCount: 0, query: undefined,
   }
 }
@@ -216,10 +236,10 @@ function rankIn(hay: string, raw: string, query: string, scattered: boolean): nu
  */
 function scoreOf(index: SearchIndex, item: number, query: string, words: readonly string[]): number {
   const lower = index.lower[item]!
-  const own = rankIn(lower, index.label[item]!, query, true)
+  const own = rankIn(lower, index.bare[item]!, query, true)
   const ownTier = own >>> 16
   let best = own ? packed(ownTier * 2 + 1, own & SUB) : 0
-  const path = index.path[item]!
+  const path = index.pathBare[item]!
   const pathLower = index.pathLower[item]!
   if (path && ownTier < TIER_PREFIX) {
     const other = rankIn(pathLower, path, query, false)
@@ -298,8 +318,11 @@ export function resultIds(index: SearchIndex): string[] {
 export function matchPositions(text: string, query: string): number[] | undefined {
   if (!query) return []
   text = whole(text)
-  const hay = fold(text)
-  query = fold(query)
+  const { hay, places } = foldedPlaces(text)
+  const found = placesIn(hay, bareText(text), fold(query))
+  return places ? found?.map((at) => places[at]!) : found
+}
+function placesIn(hay: string, text: string, query: string): number[] | undefined {
   let at = hay.indexOf(query)
   if (at >= 0) {
     for (let next = at; next > 0; next = hay.indexOf(query, next + 1)) if (wordStart(text, next)) { at = next; break }

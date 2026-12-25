@@ -174,7 +174,7 @@ export function goalLineRows(input: { goal: Goal; now: number; width: number; in
   const width = Math.max(start + 1, input.width)
   const actions = goalActions(goal)
   const barWidth = actions.reduce((sum, action) => sum + action.length, 0) + Math.max(0, actions.length - 1) * 3
-  // On a narrow row the name and the state stay; the actions are still in `/goal`.
+  // On a narrow row the name and the state stay; open, the actions get rows of their own: Tab never stands on one that is not shown.
   const bar = actions.length > 0 && width - start - barWidth - 2 >= 28
   const room = width - start - (bar ? barWidth + 2 : 0)
   const facts = one(state.text)
@@ -182,13 +182,17 @@ export function goalLineRows(input: { goal: Goal; now: number; width: number; in
   const factRoom = room - textWidth(title) - 3
   const row: Line = [...lead, { text: title, fg: "text", bold: true }, ...(factRoom >= 4 ? [{ text: " · ", fg: "muted" as const }, { text: truncateEnd(facts, factRoom), fg: state.color === "warning" ? "warning" as const : "muted" as const }] : [])]
   const hits: GoalLineHit[] = [{ row: 0, from: 0, to: lineWidth(row), action: "toggle" }]
+  const put = (line: Line, index: number, at: number, rowIndex: number) => {
+    const action = actions[index]!
+    line.push(input.open && input.pick === index ? { text: action, ...onColor("primary"), bold: true } : { text: action, fg: "muted" })
+    hits.push({ row: rowIndex, from: at, to: at + action.length, action })
+  }
   if (bar) {
     let at = width - barWidth
     row.push({ text: " ".repeat(at - lineWidth(row)) })
     for (const [index, action] of actions.entries()) {
       if (index) { row.push({ text: " · ", fg: "muted" }); at += 3 }
-      row.push(input.open && input.pick === index ? { text: action, ...onColor("primary"), bold: true } : { text: action, fg: "muted" })
-      hits.push({ row: 0, from: at, to: at + action.length, action })
+      put(row, index, at, 0)
       at += action.length
     }
   }
@@ -199,10 +203,34 @@ export function goalLineRows(input: { goal: Goal; now: number; width: number; in
   const last = wrapSpans([{ text: `${goal.tokenBudget !== undefined ? `budget ${shortTokens(goal.tokenBudget)} tokens` : "no token limit"} · started ${started} · esc closes`, fg: "muted" }], inner)
   const why = goal.stalled ?? goal.note
   const noted = why ? wrapSpans([{ text: one(why), fg: state.color === "warning" ? "warning" : "muted" }], inner).slice(0, 2) : []
-  const most = Math.max(1, (input.room ?? 8) - noted.length - last.length)
+  const chosen: Line[] = []
+  if (!bar) {
+    let at = 0
+    for (const [index, action] of actions.entries()) {
+      if (!chosen.length || at + 3 + action.length > inner) { chosen.push([]); at = 0 }
+      else { chosen.at(-1)!.push({ text: " · ", fg: "muted" }); at += 3 }
+      put(chosen.at(-1)!, index, start + at, chosen.length)
+      at += action.length
+    }
+    // More rows of actions than the room leaves beside one of the objective: the ones around the picked action show, and Tab moves them.
+    const shown = Math.max(1, (input.room ?? 8) - 1)
+    if (chosen.length > shown) {
+      const picked = hits.find((hit) => hit.action === actions[input.pick ?? 0])?.row ?? 1
+      const from = Math.min(picked - 1, chosen.length - shown)
+      chosen.splice(0, chosen.length, ...chosen.slice(from, from + shown))
+      hits.splice(0, hits.length, ...hits.flatMap((hit) => hit.row === 0 ? [hit] : hit.row > from && hit.row <= from + shown ? [{ ...hit, row: hit.row - from }] : []))
+    }
+  }
+  // With little height the objective keeps a row before the limit does, and the limit before the reason, which the first row already says.
+  const left = Math.max(1, (input.room ?? 8) - chosen.length)
+  const foot = last.length < left ? last : []
+  const reason = noted.slice(0, Math.max(0, left - foot.length - 1))
+  const most = left - foot.length - reason.length
   const text = goal.objective.trim().split("\n").filter((line) => line.trim()).flatMap((line) => wrapSpans([{ text: line.trim(), fg: "text" }], inner))
-  const objective = text.length > most ? [...text.slice(0, Math.max(0, most - 1)), [{ text: `… ${text.length - Math.max(0, most - 1)} more lines`, fg: "muted" as const }]] : text
-  return { rows: [row, ...[...objective, ...noted, ...last].map(pad)], hits }
+  const objective: Line[] = text.length <= most ? text
+    : most === 1 ? [[{ text: truncateEnd(`${text[0]!.map((span) => span.text).join("")} …`, inner), fg: "text" }]]
+    : [...text.slice(0, most - 1), [{ text: `… ${text.length - most + 1} more lines`, fg: "muted" }]]
+  return { rows: [row, ...[...chosen, ...objective, ...reason, ...foot].map(pad)], hits }
 }
 
 /** The facts under a goal's objective: status, time, tokens. */

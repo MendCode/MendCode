@@ -134,6 +134,11 @@ export type TurnInput = {
    * plan mode only keeps it read-only, so an engine that tells its model about plan mode sends no plan note for it.
    */
   readOnlyRun?: true
+  /**
+   * With `readOnlyRun`, for a chat that thinks an idea through (docs/blueprints.md): an engine whose own allow rules would let a tool
+   * run without asking checks every call, so "always allow" does not build anything while the draft is open.
+   */
+  strictReadOnly?: true
   /** Frozen workflow restrictions supplied by the daemon, never by a user.submit payload. */
   workflow?: {
     execution: import("@mendcode/protocol").WorkflowTaskExecution

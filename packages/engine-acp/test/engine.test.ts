@@ -746,6 +746,18 @@ describe("session resume", () => {
     expect(second.received().some((message) => message.method === "session/load")).toBe(false)
     expect(second.received().some((message) => message.method === "session/new")).toBe(true)
   })
+
+  test("a chat that starts thinking an idea through opens its session again, and only with an agent that can load it", async () => {
+    for (const load of [true, false]) {
+      const h = setup(load ? { env: { FAKE_ACP_LOAD: "1" } } : {})
+      const sessionId = ids("session")
+      const turn = (strictReadOnly: boolean) => h.engine.runTurn({ ...turnInput({ sessionId }).input, ...(strictReadOnly ? { readOnlyRun: true, strictReadOnly } : {}) })
+      for (const strict of [false, true, true, false]) expect(await turn(strict)).toEqual({ status: "ok" })
+      const count = (method: string) => h.received().filter((message) => message.method === method).length
+      expect([load, count("session/new"), count("session/load")]).toEqual([load, 1, load ? 2 : 0])
+      h.engine.stop()
+    }
+  })
 })
 
 describe("agents file and routing", () => {

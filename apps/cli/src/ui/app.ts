@@ -130,6 +130,7 @@ import { createKeys } from "./app/keys"
 import { createTuiControl } from "./app/tui-control"
 import { createInput } from "./app/input"
 import { createPlanReview } from "./app/plan-review"
+import { createBlueprintSlot } from "./app/blueprint-slot"
 import { createRequests } from "./app/requests"
 import { createPalette } from "./app/palette"
 import { createRender } from "./app/render"
@@ -834,7 +835,8 @@ export function createApp(input: AppInput) {
   const { openPermissions, revokeGrant, approveRetry } = createPermissions(ctx)
   const { diagramLayout, openDiagram } = createDiagram(ctx)
   const fileOpen = createFileOpen(ctx, { insertPrompt: (text) => { editor.insert(text); syncMentions(); requestFrame() } })
-  const rightBar = createRightSidebar(ctx, (...args) => slotContext(...args), fileOpen, async (node) => {
+  const blueprints = createBlueprintSlot(ctx)
+  const rightBar = createRightSidebar(ctx, (...args) => slotContext(...args), fileOpen, blueprints, async (node) => {
     if (node.kind === "file") {
       await runSlash("/changes session")
       const selected = appState.changesReport?.files.findIndex((file) => file.path === node.target) ?? -1
@@ -980,6 +982,7 @@ export function createApp(input: AppInput) {
     sessionNav,
     whatsNew,
     today,
+    blueprints,
     sessionTree,
     copyAnswer,
     rewind,
@@ -1384,6 +1387,7 @@ export function createApp(input: AppInput) {
     noteQueue,
     voiceLive,
     noteFileMaybeChanged: () => fileOpen.refresh(),
+    noteBlueprint: blueprints.note, draftOpen: blueprints.draftOpen,
     noteMessageRevision: (event) => { noteMessageRevision(event); sessionTree.noteRevision(event) },
     noteAudio: audio.note,
     peerCommandsChanged: (source, target) => {

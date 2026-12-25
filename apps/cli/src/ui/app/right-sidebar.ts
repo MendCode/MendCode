@@ -41,6 +41,7 @@ import { preload } from "../lazy-pages"
 import { labelString, sessionLabel } from "../../view/session-label"
 import { fileInSlot, sideChatWide, sideInPanel } from "./file-slot"
 import { keepLast } from "./frame-memo"
+import { blueprintShown, type createBlueprintSlot } from "./blueprint-slot"
 import type { createFileOpen } from "./file-open"
 
 /** A pulse at least this frequent carries the panel's animation frames (the spinner's 125 ms against the galaxy's 100 ms). */
@@ -52,7 +53,7 @@ const GALAXY_TYPES: ReadonlySet<string> = new Set(["orbit", "focus", "recent", "
  * `look` puts a change on screen: showing or hiding is the user's everywhere (saved in the profile); presets, an added card and the
  * width stay this session's own (session-look.ts). `/panel edit` and `/panel reset` edit the panel's file, every terminal's default.
  */
-export function createRightSidebar(ctx: AppContext, slotContext: (width: number, height: number) => SlotContext, fileOpen: ReturnType<typeof createFileOpen>, openNode: (node: OrbitNode) => Promise<void>, sessionLook: (patch: Partial<TuiProfile>, panel?: PanelChoice | null) => void, sideAct: (action: SideAction) => void) {
+export function createRightSidebar(ctx: AppContext, slotContext: (width: number, height: number) => SlotContext, fileOpen: ReturnType<typeof createFileOpen>, blueprints: ReturnType<typeof createBlueprintSlot>, openNode: (node: OrbitNode) => Promise<void>, sessionLook: (patch: Partial<TuiProfile>, panel?: PanelChoice | null) => void, sideAct: (action: SideAction) => void) {
   const { input, state, now, requestFrame, fail } = ctx
   /** Whether the panel shows is the user's, in every session (saved in the profile); only its cards and width are the session's own. */
   function look(patch: Partial<TuiProfile>, panel?: PanelChoice | null) {
@@ -183,8 +184,9 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
   }
 
   function layout(width: number) {
+    if (state.page === "chat") blueprints.watch()
     const chat = sideChat(ctx)
-    const wanted = chat.open && sideInPanel(state, width) || fileInSlot(state) || state.tuiProfile.rightSidebar && state.tuiProfile.sidebarWidgets.length > 0
+    const wanted = chat.open && sideInPanel(state, width) || fileInSlot(state) || blueprintShown(state) || state.tuiProfile.rightSidebar && state.tuiProfile.sidebarWidgets.length > 0
     if (!wanted) return { right: 0, bottom: false }
     const bar = rightBarCells({ columns: width, setting: state.tuiProfile.sidebarWidth, collapsed: state.rightBarCollapsed, wide: sideChatWide(state) })
     state.rightBarCollapsed = bar.collapsed
@@ -609,7 +611,7 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
   function rightRows(width: number, height: number): Line[] {
     // An open file has the slot (or, while the panel has it, a tab above the panel names the file and switches back).
     if (fileInSlot(state)) return fileOpen.slotRows(width, height)
-    const rows = panelRows(width, height)
+    const rows = blueprintShown(state) ? blueprints.rows(width, height) : panelRows(width, height)
     return state.fileViewer && !state.fileViewer.page ? [fileOpen.tabRow(width), ...rows.slice(1)] : rows
   }
 
@@ -945,6 +947,11 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
       return true
     }
     const currentLayout = layout(input.screen.size.width)
+    if (state.page === "chat" && blueprintShown(state) && !fileInSlot(state)) {
+      const { width, height } = input.screen.size
+      const area = currentLayout.right ? { left: width - currentLayout.right, top: 0, width: currentLayout.right, height } : { ...(state.blueprintSheet ?? { left: 0, top: 0, width: 0, height: 0 }) }
+      if (!state.palette && blueprints.key(key, area)) return true
+    }
     const sheet = state.page === "chat" && sideChat(ctx).open ? state.sideSheet : undefined
     const press = sheet ? mouseEvent(key) : undefined
     const wheel = sheet ? /^\x1b\[<(64|65);(\d+);(\d+)M$/.exec(key) : undefined

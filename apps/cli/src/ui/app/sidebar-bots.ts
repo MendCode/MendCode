@@ -334,10 +334,19 @@ export function createSidebarBots(ctx: AppContext) {
       }
       return others
     }
-    const ids = ((order.result?.ranked ?? []) as SessionId[]).filter((id) => !held(id)).slice(0, FIND_LIMIT)
-    if (!ids.length) return []
-    const rows = await ask({ ids })
-    return rows?.ok ? (rows.result?.sessions ?? []) as SessionSummary[] : undefined
+    let ids = ((order.result?.ranked ?? []) as SessionId[]).filter((id) => !held(id)).slice(0, FIND_LIMIT)
+    const rows: SessionSummary[] = []
+    // An answer stops where its frame is full: the rest is asked for from there. One gone meanwhile is just not in it.
+    while (ids.length) {
+      const reply = await ask({ ids })
+      if (!reply?.ok) return rows.length ? rows : undefined
+      const got = (reply.result?.sessions ?? []) as SessionSummary[]
+      const last = got.length ? ids.indexOf(got.at(-1)!.sessionId) : -1
+      if (last < 0) break
+      rows.push(...got)
+      ids = ids.slice(last + 1)
+    }
+    return rows
   }
   const joined = (first: readonly SessionSummary[], more: readonly SessionSummary[] = []) => {
     const known = new Set(first.map((session) => session.sessionId))

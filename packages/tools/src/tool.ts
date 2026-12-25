@@ -72,6 +72,8 @@ export type ToolContext = {
   bot?: BotPort
   /** The Today chat's assistant (`today`); present only in a Today chat (docs/today.md). */
   today?: TodayPort
+  /** The Blueprint draft open in this chat (`blueprint`); absent in any other chat (docs/blueprints.md). */
+  blueprint?: BlueprintPort
   /** This session's git worktree (`worktree`); absent where the host has none. */
   worktrees?: WorktreePort
   /** This session's pull request watches (`pr_watch`); absent where the host has none. */
@@ -181,6 +183,9 @@ export type TodayRequest = { action: string; ids?: string[] | undefined; project
 export type TodayResult = { ok: true; text: string; meta?: Record<string, string | number | boolean> } | { ok: false; message: string }
 /** What a Today chat may do (docs/today.md): read the brief, decide pending memories, keep memory rules and standing instructions. */
 export type TodayPort = { run(input: TodayRequest): TodayResult | Promise<TodayResult> }
+
+/** What a chat thinking an idea through may write (docs/blueprints.md): its own draft, whole, at the path the daemon gave it. */
+export type BlueprintPort = { save(document: import("@mendcode/protocol").BlueprintDocument): Promise<{ ok: true; text: string } | { ok: false; message: string }> }
 
 /** What a worktree move did: where the session works now and what to tell the model. */
 export type WorktreeMove = { ok: true; text: string; directory: string } | { ok: false; message: string }

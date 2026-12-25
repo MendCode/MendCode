@@ -374,6 +374,21 @@ describe("/goal in the app", () => {
     expect(h.app.editor.text).toBe("")
   })
 
+  test("edit clicked again while editing keeps what is typed and the message that waited", async () => {
+    const { h, chat } = setup()
+    chat.emit({ type: "goal.changed", change: "created", goal: goalOf({ objective: "first wording" }, h.sessionId), by: "user" })
+    h.app.render()
+    const edit = async () => { const row = h.text().findIndex((line) => line.includes("◎ First wording")); const col = h.text()[row]!.indexOf("edit"); await h.type(`\x1b[<0;${col + 1};${row + 1}M`); await h.type(`\x1b[<0;${col + 1};${row + 1}m`) }
+    await h.type("a message not sent yet")
+    await edit()
+    expect(h.app.editor.text).toBe("first wording")
+    await h.type(" and more")
+    await edit()
+    expect(h.app.editor.text).toBe("first wording and more")
+    await h.type("\x1b")
+    expect(h.app.editor.text).toBe("a message not sent yet")
+  })
+
   test("a refused command is shown as an error", async () => {
     const { h } = setup((command) => (command.type === "goal.update" ? asReply({ ok: false, error: { code: "target_mismatch", message: "[GOALS]: this session has no goal" } }) : undefined))
     await h.type("/goal pause\r")
@@ -413,8 +428,11 @@ describe("the goal's row over the prompt", () => {
       const { rows, hits } = line({ objective: "a very long objective that goes on and on without any comma to cut it at", note: "x" }, { width, open: true })
       for (const row of rows) expect(text(row).length).toBeLessThanOrEqual(width)
       expect(text(rows[0]!)).toContain("A very long")
-      for (const hit of hits) if (hit.action !== "toggle") expect(text(rows[0]!).slice(hit.from, hit.to)).toBe(hit.action)
-      expect(hits.length).toBe(width >= 70 ? 4 : 1)
+      for (const hit of hits) if (hit.action !== "toggle") expect(text(rows[hit.row]!).slice(hit.from, hit.to)).toBe(hit.action)
+      // Open, every action is on screen, in a row of its own where the first has no room; closed, it is left out there.
+      expect(hits.map((hit) => hit.action)).toEqual(["toggle", "pause", "edit", "cancel"])
+      expect(hits[1]!.row).toBe(width >= 70 ? 0 : 1)
+      expect(line({}, { width }).hits.length).toBe(width >= 70 ? 4 : 1)
     }
   })
 
@@ -423,6 +441,23 @@ describe("the goal's row over the prompt", () => {
     const shown = rows.slice(1).map((row) => text(row).trim())
     expect(shown.slice(0, 3)).toEqual(["one", "two", "… 3 more lines"])
     expect(shown[3]).toMatch(/^budget 50k tokens · started .* · esc closes$/)
+  })
+
+  test("with little height some of the objective is still read, and nothing goes past the room", () => {
+    for (const width of [16, 20, 34, 50, 90]) for (const room of [2, 3, 4, 8]) {
+      const { rows } = line({ status: "blocked", note: "the build server refuses the key and nobody answers about it yet, so it waits here", objective: "one\ntwo\nthree\nfour" }, { width, open: true, room })
+      expect(rows.length - 1).toBeLessThanOrEqual(room)
+      expect(rows.slice(1).some((row) => /^one( …)?$/.test(text(row).trim()))).toBe(true)
+    }
+  })
+
+  test("where the actions need more rows than there are, the picked one is always on screen and the clicks follow it", () => {
+    for (const width of [14, 16, 20, 34]) for (const room of [2, 3]) for (const [pick, name] of ["pause", "edit", "cancel"].entries()) {
+      const { rows, hits } = line({}, { width, open: true, room, pick })
+      expect(rows.length - 1).toBeLessThanOrEqual(room)
+      expect(hits.map((hit) => hit.action)).toContain(name)
+      for (const hit of hits) if (hit.action !== "toggle") expect(text(rows[hit.row]!).slice(hit.from, hit.to)).toBe(hit.action)
+    }
   })
 
   function app(goalPlacement?: "above" | "footer" | "off") {

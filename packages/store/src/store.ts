@@ -378,7 +378,7 @@ const TERMINAL_TURN_EVENTS =new Set(["turn.completed", "turn.cancelled", "turn.i
 /** The words of a `find` that are looked for; the rest of a long pasted text is ignored. */
 const FIND_WORDS = 8
 /** Which sessions a list holds. */
-type SessionQuery = { /** Only these (at most 500). */ ids?: readonly SessionId[] | undefined; limit?: number | undefined; offset?: number | undefined; directory?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; typed?: boolean | undefined; agent?: string | undefined; model?: string | undefined; archived?: boolean | undefined; /** Only the archived ones, the one put away last first. */ onlyArchived?: boolean | undefined; hideEmpty?: boolean | undefined }
+type SessionQuery = { /** All but these. */ except?: readonly SessionId[] | undefined; /** Only these (at most 500). */ ids?: readonly SessionId[] | undefined; limit?: number | undefined; offset?: number | undefined; directory?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; typed?: boolean | undefined; agent?: string | undefined; model?: string | undefined; archived?: boolean | undefined; /** Only the archived ones, the one put away last first. */ onlyArchived?: boolean | undefined; hideEmpty?: boolean | undefined }
 type FindRow = { id: string; title: string; directory: string }
 /**
  * The ids of the rows that hold every word in the title, the folder or the id, whatever the capitals and accents (SQLite's `lower`
@@ -750,6 +750,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       values.push(...empty.params)
     }
     if (options.ids) { where.push("id IN (SELECT value FROM json_each(?))"); values.push(JSON.stringify(options.ids)) }
+    if (options.except?.length) { where.push("id NOT IN (SELECT value FROM json_each(?))"); values.push(JSON.stringify(options.except)) }
     if (options.onlyArchived) where.push("archived_at IS NOT NULL")
     else if (!options.archived) where.push("archived_at IS NULL")
     if (options.roots !== false) where.push("parent_id IS NULL")
@@ -770,8 +771,10 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   }
   const findWords = (options: SessionQuery) => foldText(options.find ?? "").split(/\s+/).filter(Boolean).slice(0, FIND_WORDS)
   function ranked(options: SessionQuery): string[] {
+    const words = findWords(options)
+    if (!words.length) return []
     const { filter, values, order } = sessionFilter(options)
-    return findRows(db.query<FindRow, Array<string | number>>(`SELECT id, title, directory FROM sessions${filter} ${order}`).all(...values), findWords(options))
+    return findRows(db.query<FindRow, Array<string | number>>(`SELECT id, title, directory FROM sessions${filter} ${order}`).all(...values), words)
   }
   const sessionTree = createSessionTree({ db, now })
   const handoff = createSessionHandoff({ db, now })

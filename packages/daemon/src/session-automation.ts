@@ -88,15 +88,18 @@ export function createSessionAutomation(input: {
   function list(options: ListQuery, around: { /** The chats in Later, in their order. */ away: readonly SessionId[]; /** The sub-agents worth a row. */ children(): readonly SessionId[] } = { away: [], children: () => [] }) {
     const sessions: SessionDetail[] = []
     const limit = options.limit ?? 100
-    let skip = options.offset ?? 0
     const away = new Set(options.place === "list" ? around.away : [])
     const { place } = options
     // A list in an order of its own: the chats set aside, or a search, ranked once for all its pages.
     const placed = placedOf(options)
     const order = options.ids ? place === "later" ? options.ids.filter((id) => around.away.includes(id)) : options.ids
       : place === "later" ? around.away : options.find?.trim() ? store.findSessions(placed) : undefined
+    // What the store alone decides starts at the page asked for: a long list read page after page reads each row once.
+    const direct = !order && options.state === undefined && options.active === undefined
+    const from = direct ? options.offset ?? 0 : 0
+    let skip = direct ? 0 : options.offset ?? 0
     const page = (offset: number) => {
-      if (!order) return store.listSessions({ ...placed, limit: 500, offset })
+      if (!order) return store.listSessions({ ...placed, except: [...away], limit: 500, offset })
       const ids = order.slice(offset, offset + 500)
       const found = new Map(store.listSessions({ ...(options.ids || place === "later" ? placed : { archived: true, roots: false }), ids, limit: 500 }).map((row) => [row.sessionId, row]))
       return ids.flatMap((id) => found.get(id) ?? [])
@@ -122,7 +125,7 @@ export function createSessionAutomation(input: {
       }
       return sessions
     }
-    for (let offset = 0; sessions.length < limit; offset += 500) {
+    for (let offset = from; sessions.length < limit; offset += 500) {
       const candidates = page(offset)
       for (const candidate of candidates) {
         if (away.has(candidate.sessionId)) continue

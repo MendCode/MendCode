@@ -564,6 +564,10 @@ export type AppState = {
   quickReplies: ReturnType<typeof import("./quick-replies").createQuickReplies>
   rightScroll: number
   rightFocus: boolean
+  /** The Blueprint panel in the right slot (docs/blueprints.md); set only while a draft or the list is open. */
+  blueprint?: import("./blueprint-slot").BlueprintSlotState | undefined
+  /** Where a terminal too narrow for the right slot drew it, above the prompt. */
+  blueprintSheet?: { left: number; top: number; width: number; height: number } | undefined
   rightChatArea: { top: number; height: number } | undefined
   /** Where the side chat is drawn under the transcript of a narrow terminal, for its buttons. */
   sideSheet?: { top: number; left: number; height: number; width: number } | undefined

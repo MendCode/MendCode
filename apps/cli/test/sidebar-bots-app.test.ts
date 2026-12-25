@@ -177,7 +177,24 @@ describe("Go to finds a chat this terminal does not hold", () => {
     await search(h)
     await until(h, "Quarterly ledger", screenText)
     const asked = h.sentOf("session.list").map((command) => command as Ask).filter((ask) => ask.ranked || ask.ids)
-    expect(asked).toMatchObject([{ find: "ledger", ranked: true }, { ids: [far.sessionId, ...many.slice(0, 49)] }])
+    expect(asked.slice(0, 2)).toMatchObject([{ find: "ledger", ranked: true }, { ids: [far.sessionId, ...many.slice(0, 49)] }])
+    // The same row again, not one of those left: the asking ends.
+    await Bun.sleep(20)
+    expect(h.sentOf("session.list").filter((command) => (command as Ask).ids)).toHaveLength(2)
+  })
+
+  test("an answer that stops where its frame is full is gone on from there", async () => {
+    const ranked = [ids("session"), ids("session"), far.sessionId]
+    const h = chatApp({ height: 40, extra: (command) => {
+      const ask = command as Ask
+      if (ask.type !== "session.list") return undefined
+      if (ask.ranked) return { ok: true, result: { sessions: [], ranked } } as never
+      if (!ask.ids) return undefined
+      return reply({ sessions: ask.ids[0] === far.sessionId ? [far] : [{ ...far, sessionId: ask.ids[0] as SessionSummary["sessionId"], title: "Ledger notes" }] })
+    } })
+    await search(h)
+    await until(h, "Quarterly ledger", screenText)
+    expect(h.sentOf("session.list").map((command) => (command as Ask).ids?.length).filter(Boolean)).toEqual([3, 2, 1])
   })
 
   test("an older service that does not rank is asked page after page, past the chats held here", async () => {
