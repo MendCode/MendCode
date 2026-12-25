@@ -25,6 +25,8 @@ A section is a summary paragraph and items under `### New`, `### Changed`, `### 
 - **All** no longer loses your chats: the ones you wrote in stay listed however old they are and however many chats your agents opened since. The limit of seven days is off by default (`/customize` › Top & side › Recent days sets one) ([sidebar](docs/sidebar.md)).
 - [Go to](docs/sidebar.md#go-to) (`ctrl+k`, `⌘K`) searches every chat, not only the newest 200, by title or folder, including the copies of the chats on your hub. A capital or an accent no longer hides a match, and scattered letters fill the list only when nothing holds what you typed.
 - A new chat, with a bot or without, can start in any of your folders by typing its name: also those whose chats are old, and those beside your projects with no chat yet.
+- Claude's background sub-agents are no longer cut between two messages of a chat with a bot when its notices and yours name the model or effort differently.
+- Sub-agents that ended with their Claude Code process no longer stay listed as running, with nothing to open, in the terminal and in the app.
 - Shell commands in Claude chats no longer crash or print "job table full or recursion limit exceeded" after the MendCode service was started from inside a chat.
 
 ## v0.0.23 - 2026-12-22

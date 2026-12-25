@@ -60,27 +60,38 @@ test("a bridged turn that leaves a background agent running keeps its process: t
   h.engine.stop()
 })
 
-test("a kept process that has to start again uses the bridge of the turn that joins it, not the released one of the turn that started it", async () => {
+test("a bridged turn on another model or effort never ends the background agents of the kept process: the model switches live, the effort waits until they end", async () => {
   let turns = 0
   const started = fakeClaude({
     onUser(api) {
       api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
-      if (++turns === 1) api.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", task_type: "local_bash", description: "Run dashboard dev server" }] })
+      if (++turns === 1) api.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "a1", task_type: "local_agent", description: "Fix torn_tail tests" }] })
       api.push(result())
     },
   })
   const restarted = fakeClaude({ onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }); api.push(result()) } })
-  const h = engineWith([started, restarted])
+  const closes: Array<[string, number]> = []
+  const h = engineWith([started, restarted], { onClose: (_sessionId, reason, background) => void closes.push([reason, background]) })
+  const bridge = (name: string) => ({ args: ["--mcp-config", `/tmp/${name}/mcp.json`], cwd: "/temporary-project", scrub: (text: string) => text })
   const first = turnInput()
-  const firstBridge = { args: ["--mcp-config", "/tmp/released-turn/mcp.json"], cwd: "/temporary-project", scrub: (text: string) => text }
-  expect(await h.engine.runTurn({ ...first.input, externalMcp: firstBridge })).toEqual({ status: "ok" })
-  expect(h.engine.busy()).toBe(true)
-  // The first turn's bridge folder is gone with its turn; a new effort restarts the kept process for the next turn.
-  h.setModel({ model: "haiku", effort: "high" })
-  const secondBridge = { args: ["--mcp-config", "/tmp/current-turn/mcp.json"], cwd: "/temporary-project", scrub: (text: string) => text }
-  expect(await h.engine.runTurn({ ...turnInput({ sessionId: first.input.sessionId }).input, externalMcp: secondBridge })).toEqual({ status: "ok" })
+  const next = (name: string) => h.engine.runTurn({ ...turnInput({ sessionId: first.input.sessionId }).input, externalMcp: bridge(name) })
+  // A bot's messages name its model in full and the notices of the same chat use the chat's alias of it.
+  h.setModel({ model: "claude-opus-5-6", effort: "medium" })
+  expect(await h.engine.runTurn({ ...first.input, externalMcp: bridge("released-turn") })).toEqual({ status: "ok" })
+  h.setModel({ model: "opus", effort: "medium" })
+  expect(await next("notice-turn")).toEqual({ status: "ok" })
+  h.setModel({ model: "opus", effort: "high" })
+  expect(await next("effort-turn")).toEqual({ status: "ok" })
+  expect(h.spawned).toHaveLength(1)
+  expect(closes).toEqual([])
+  expect(started.written.filter((message) => message.type === "control_request").map((message) => message.request)).toContainEqual({ subtype: "set_model", model: "opus" })
+  // The agent ended: the next turn starts a process with its own bridge, not the released one of the turn that started the first.
+  started.api.push({ type: "system", subtype: "background_tasks_changed", tasks: [] })
+  await Bun.sleep(5)
+  expect(closes.map(([, background]) => background)).toEqual([0])
+  expect(await next("current-turn")).toEqual({ status: "ok" })
   expect(h.spawned).toHaveLength(2)
-  expect(h.spawned[1]!.args).toEqual(expect.arrayContaining(secondBridge.args))
+  expect(h.spawned[1]!.args).toEqual(expect.arrayContaining([...bridge("current-turn").args, "--effort", "high"]))
   expect(h.spawned[1]!.args).not.toContain("/tmp/released-turn/mcp.json")
   h.engine.stop()
 })
@@ -1789,6 +1800,26 @@ describe("MCP servers changed during a turn", () => {
     engine.stop?.()
     expect(closes).toEqual([["engine stopped", 1]])
     expect(reported.at(-1)).toEqual([])
+  })
+
+  test("a process that lists its background tasks once more while it is being ended does not bring them back", async () => {
+    const tasks = [{ task_id: "a1", task_type: "local_agent", description: "Opaque handles" }]
+    const one = fakeClaude({
+      onUser(api) {
+        api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+        api.push({ type: "system", subtype: "background_tasks_changed", tasks })
+        streamText(api, 0, "started")
+        api.push(result())
+      },
+    })
+    // Claude Code still writes records between the signal that ends it and its exit.
+    one.transport.close = () => { one.api.push({ type: "system", subtype: "background_tasks_changed", tasks }); one.api.exit() }
+    const reported: unknown[][] = []
+    const { engine } = engineWith([one], { onBackground: (_sessionId, listed) => void reported.push(listed) })
+    await engine.runTurn(turnInput({ mode: () => "full" }).input)
+    engine.stop?.()
+    await Bun.sleep(5)
+    expect(reported.map((listed) => listed.length)).toEqual([1, 0])
   })
 
   test("stopping the engine ends every process even when reporting one's background tasks throws (a stopping daemon's closed database)", async () => {

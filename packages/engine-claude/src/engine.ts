@@ -823,6 +823,8 @@ export function createClaudeEngine(options: {
     }
     noteLaunch(connection, message)
     if (message.type === "system" && message.subtype === "background_tasks_changed" && Array.isArray(message.tasks)) {
+      // A process being ended can list its tasks once more before it exits: its end was already reported, and nothing would clear that list.
+      if (connection.closed) return
       const tasks = (message.tasks as Array<Record<string, unknown>>).filter((task) => task && typeof task.task_id === "string")
         .map((task) => {
           const command = String(task.command ?? connection.launches?.get(String(task.task_id)) ?? connection.launches?.get(String(task.tool_use_id ?? "")) ?? "").slice(0, 300)
@@ -1228,10 +1230,9 @@ export function createClaudeEngine(options: {
     const mode = input.readOnlyRun === true && input.permissionMode() === "plan" ? "ask" : input.permissionMode()
     let connection = connections.get(input.sessionId)
     // Background agents live in the process: while any runs, a new model is switched live (`set_model`) and what only a start sets
-    // (effort, fast, advisor) waits until they end (`reload`), so a model change never ends them. A bridged turn's kept process is not
-    // reused this way: its bridge went with the turn that started it, so it starts again with the joining turn's bridge.
-    const bridged = options.processArgs !== undefined
-    if (connection && !bridged && !connection.closed && connection.background > 0 && !sameModel(connection.model, model)) await keepForBackground(connection, model)
+    // (effort, fast, advisor) waits until they end (`reload`), so a model change never ends them. A bridged turn's kept process too:
+    // a turn on the same model joins it with the bridge it has, and so does this one.
+    if (connection && !connection.closed && connection.background > 0 && !sameModel(connection.model, model)) await keepForBackground(connection, model)
     // Effort is fixed when Claude Code starts, so a new model or effort restarts the process and resumes the session.
     // New `/env` credentials restart it too, unless a background agent would be lost: they wait for the next start.
     // An MCP change that waited for background tasks is made before a turn once none runs.
@@ -1243,7 +1244,7 @@ export function createClaudeEngine(options: {
     // Once `/compact` failed Claude Code manages the context: a process still running with the wider window starts again with its own.
     const widened = !packing && modes.get(input.sessionId)?.blocked === true && connection?.compactWindow !== undefined && !connection.unsolicited && connection.background === 0
       && connection.compactWindow > (policyFor(input.sessionId, model)?.window ?? Infinity)
-    if (connection && ((bridged && !sameModel(connection.model, model)) || (connection.background === 0 && (!sameModel(connection.model, model) || (connection.reload && connection.unsolicited === undefined) || connection.envKey !== environmentKey(options.environment?.(input.sessionId)) || pointChanged || crowded || widened)))) {
+    if (connection && connection.background === 0 && (!sameModel(connection.model, model) || (connection.reload && connection.unsolicited === undefined) || connection.envKey !== environmentKey(options.environment?.(input.sessionId)) || pointChanged || crowded || widened)) {
       close(connection, !sameModel(connection.model, model) ? `model, effort or fast changed (${connection.model.model ?? "default"}/${connection.model.effort ?? "default"}${connection.model.fast ? "/fast" : ""} → ${model.model ?? "default"}/${model.effort ?? "default"}${model.fast ? "/fast" : ""})` : connection.reload ? "MCP servers changed" : pointChanged ? "compaction point changed" : crowded ? "room to answer before compacting" : widened ? "compacts at its own point again" : "credentials changed")
       connection = undefined
     }
@@ -1333,7 +1334,7 @@ export function createClaudeEngine(options: {
         if (plain) close(plain, "a turn with its own MCP servers")
         // Background agents of an earlier bridged turn still run in its process: this turn joins them there, so they live on. That
         // process was started with the earlier turn's token: the bridge takes it for this session's live turn (daemon thread-mcp.ts).
-        // When that process has to start again (new model, effort or credentials), it starts with this turn's bridge: the earlier
+        // When that process has to start again (it stopped making progress), it starts with this turn's bridge: the earlier
         // turn's config file went with its turn, and Claude Code refuses to start on it.
         const running = kept.get(input.sessionId)
         const joined = running && bridges.get(running)
