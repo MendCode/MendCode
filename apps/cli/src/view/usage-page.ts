@@ -139,7 +139,7 @@ export function renderUsagePage(input: { report: UsageReport; state: UsagePageSt
   const view: UsageView = { report, days, activity, bounds, range: state.range, mode: state.mode, selectedDay: clampDay(state.selectedDay, bounds), sessionIndex: state.sessionIndex, width: inner, height: room, now, ...(input.clock === undefined ? {} : { clock: input.clock }), ...(input.widgets ? { widgets: input.widgets } : {}), ...(weather ? { weather } : {}), weatherLoading: weatherEnabled && state.weatherLoading === true, glyphs: input.glyphs ?? glyphs(),
     ...(input.waste ? { waste: input.waste } : {}), ...(input.wasteLoading !== undefined ? { wasteLoading: input.wasteLoading } : {}), wasteIndex: state.wasteIndex ?? 0 }
   const body = tab.render(view)
-  const scroll = state.tab === SESSIONS ? Math.max(0, state.sessionIndex * 2 + 7 - room) : state.tab === WASTE ? wasteScroll(body, state, room) : state.scroll
+  const scroll = state.tab === SESSIONS ? sessionScroll(body, room) : state.tab === WASTE ? wasteScroll(body, state, room) : state.scroll
   const start = Math.max(0, Math.min(scroll, Math.max(0, body.length - room)))
   const hints = (compactScreen ? "s Scope   p Project   C Widgets   W Weather   PgDn   Esc Back" : `s Scope   p Project   C Widgets   W Weather   ${hintsFor(state.tab).replace("s Scope   p Project   ", "")}`).split("   ")
   const title: Line = [{ text: compactScreen ? `Usage · ${state.scope}` : "Usage Insights", fg: "primary", bold: true }]
@@ -159,9 +159,14 @@ export function renderUsagePage(input: { report: UsageReport; state: UsagePageSt
   return rows.slice(0, height).map((row) => [{ text: " " }, ...fit(row, inner), { text: " " }])
 }
 
+const selectedRow = (body: Line[]) => body.findIndex((line) => line.some((span) => span.text === "› " && span.fg === "primary"))
+
+/** The Sessions tab's first row: the selected session, its folder and the panel's edge stay on screen, whatever stands above the list. */
+const sessionScroll = (body: Line[], room: number) => Math.max(0, selectedRow(body) + 3 - room)
+
 /** The Waste tab's first row: the selected action a third of the way down (when there is one), moved by PgUp/PgDn. */
 function wasteScroll(body: Line[], state: UsagePageState, room: number): number {
-  const selected = body.findIndex((line) => line.some((span) => span.text === "› " && span.fg === "primary"))
+  const selected = selectedRow(body)
   const base = selected < 0 ? 0 : Math.max(0, selected - Math.floor(room / 3))
   return Math.max(0, base + state.scroll)
 }

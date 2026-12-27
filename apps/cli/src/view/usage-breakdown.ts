@@ -154,3 +154,37 @@ export function modelRows(models: readonly UsageModel[]): Array<{ name: string; 
   // An older daemon sends no `costUnknownCalls`: a zero cost from it is not known to be free.
   return [...models].map((model) => ({ name: `${model.provider}/${model.model}`, totals: totalsOf([model.costUnknownCalls === undefined && !model.costMicros ? { ...model, costUnknownCalls: model.calls } : model]) })).sort((a, b) => b.totals.tokens - a.totals.tokens || a.name.localeCompare(b.name))
 }
+
+/** Usage by provider: the turns' models summed per provider and the calls outside turns as their own row, like `harnessRows`. */
+export function providerRows(report: UsageReport): Array<{ name: string; totals: Totals }> {
+  const byProvider = new Map<string, UsageModel[]>()
+  for (const model of report.models) byProvider.set(model.provider, [...(byProvider.get(model.provider) ?? []), model])
+  const rows = [...byProvider].map(([name, models]) => ({ name, totals: sumTotals(modelRows(models).map((model) => model.totals)) }))
+    .sort((a, b) => b.totals.tokens - a.totals.tokens || a.name.localeCompare(b.name))
+  const outside = totalsOf((report.auxiliary ?? []).filter((entry) => !ATTRIBUTION_ROLES.includes(entry.role)))
+  return outside.calls > 0 ? [...rows, { name: "Outside turns", totals: outside }] : rows
+}
+
+/** Who opened the range's chats, how many sub-agents ran and the deleted sessions apart; undefined from a daemon that does not say. */
+export function launchedRows(report: UsageReport): { rows: Array<{ label: string; value: string }>; notes: string[] } | undefined {
+  const launched = report.launched
+  if (!launched) return undefined
+  const { chats, subagents: { mendcode, claude }, deleted } = launched
+  return {
+    rows: [
+      { label: "Chats opened", value: thousands(chats.person + chats.agents + chats.automatic + chats.unknown) },
+      { label: "  by you", value: thousands(chats.person) },
+      { label: "  by other agents", value: thousands(chats.agents) },
+      { label: "  by MendCode itself", value: thousands(chats.automatic) },
+      ...(chats.unknown ? [{ label: "  not recorded", value: thousands(chats.unknown) }] : []),
+      { label: "MendCode sub-agents", value: `${thousands(mendcode.count)} · ${compact(mendcode.tokens)} tok` },
+      // No count is not zero: Claude Code's own agents are known only from chats that are still here.
+      ...(claude ? [{ label: "Claude Code sub-agents", value: `${thousands(claude.count)}${claude.partial ? "+" : ""}${claude.tokens === undefined ? "" : ` · ${compact(claude.tokens)} tok`}` }] : []),
+      ...(deleted ? [{ label: "Deleted sessions", value: thousands(deleted) }] : []),
+    ],
+    notes: [
+      "Sub-agent tokens are already in the totals.",
+      ...(claude && claude.tokens === undefined ? ["Claude Code does not report its agents' tokens."] : []),
+    ],
+  }
+}

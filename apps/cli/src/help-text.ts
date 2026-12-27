@@ -306,7 +306,8 @@ export const USAGE_HELP = text([
 export const STATS_HELP = text([
   `usage: ${P} stats [options]`,
   "",
-  "Usage over all time by default; --days 0 selects today.",
+  "Usage over all time by default; --days 0 selects today. Shows tokens and cost,",
+  "chats by who opened them, sub-agents, and usage by provider and harness.",
   "  --days N  --tools N  --models [N]  --project [ID]  --json",
   "  --scope global|project|directory",
   "  --waste                 where tokens were paid twice and what to change",

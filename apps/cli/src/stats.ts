@@ -2,7 +2,8 @@ import type { UsageReport } from "@mendcode/protocol"
 import { panelGrid, spread } from "./view/deck"
 import { compact } from "./view/format"
 import { auxiliaryLabel, auxiliaryOrder, auxiliaryTotals, callCount } from "./view/usage-auxiliary"
-import { cacheHit, costText, daysWithAuxiliary, harnessRows, totalsOf } from "./view/usage-breakdown"
+import { cacheHit, costText, daysWithAuxiliary, harnessRows, launchedRows, providerRows, totalsOf } from "./view/usage-breakdown"
+import { wrap } from "./view/wrap"
 import type { Line } from "./ui/theme"
 
 /** Human CLI stats use the same bordered grid as the terminal dashboard; JSON keeps the complete report. */
@@ -18,15 +19,20 @@ export function statsText(report: UsageReport, options: { kind: "stats" | "usage
   const row = (label: string, value: string): Line => spread([{ text: label, fg: "primary" }], [{ text: value, fg: "text" }], width - 4)
   const groups = [
     [{ title: "Overview", body: [row("Scope", `${report.scope?.kind ?? "global"}${report.scope?.directory ? ` · ${report.scope.directory}` : ""}`),
-      ...(report.sessions === undefined ? [] : [row("Sessions", String(report.sessions))]), row("Calls", compact(total.calls)), row("Days", String(days))] }],
+      ...(report.sessions === undefined ? [] : [row("Sessions with usage", String(report.sessions)), [{ text: "  chats, sub-agents and deleted ones together", fg: "muted" } as const]]), row("Calls", compact(total.calls)), row("Days", String(days))] }],
     [{ title: "Cost & Tokens", body: [row("Total cost", cost(total.cost, total.unknown)), row("Avg cost/day", days ? cost(total.cost / days, total.unknown) : "$0.00"),
       ...(report.sessions ? [row("Avg tokens/session", compact(tokens / report.sessions))] : []),
       row("Tokens", compact(tokens)), row("Input", compact(total.input)), row("Output", compact(total.output)), row("  of it reasoning", compact(total.reasoning)),
       row("Cache read", compact(total.cacheRead)), row("Cache write", compact(total.cacheWrite)), row("Cache hit", cacheHit(total))] }],
   ]
+  const launched = launchedRows(report)
+  if (launched) groups.push([{ title: "Chats & Sub-agents", body: [...launched.rows.map((entry) => row(entry.label, entry.value)), ...launched.notes.map((text): Line => [{ text, fg: "muted" }])] }])
+  const usageRow = (entry: ReturnType<typeof providerRows>[number]) => row(entry.name, `${compact(entry.totals.tokens)} tok · ${cacheHit(entry.totals)} hit · ${costText(entry.totals.costMicros, entry.totals.unpriced, entry.totals.calls, entry.totals.tokens)}`)
+  const providers = providerRows(report)
+  if (providers.length) groups.push([{ title: "By Provider", body: providers.map(usageRow) }])
   const harness = harnessRows(report)
-  if (harness.rows.length) groups.push([{ title: "By Harness", body: [...harness.rows.map((entry) => row(entry.name, `${compact(entry.totals.tokens)} tok · ${cacheHit(entry.totals)} hit · ${costText(entry.totals.costMicros, entry.totals.unpriced, entry.totals.calls, entry.totals.tokens)}`)),
-    ...harness.notes.map((text): Line => [{ text, fg: "muted" }])] }])
+  if (harness.rows.length) groups.push([{ title: "By Harness", body: [...harness.rows.map(usageRow),
+    ...harness.notes.flatMap((text) => wrap(text, width - 4)).map((text): Line => [{ text, fg: "muted" }])] }])
   const modelLimit = options.models === true ? Infinity : options.models ?? (options.kind === "usage" ? Infinity : 0)
   const models = [...report.models].sort((a, b) => b.calls - a.calls || a.model.localeCompare(b.model)).slice(0, modelLimit)
   if (modelLimit) groups.push([{ title: "Model Usage", body: models.length ? models.flatMap((m) => [[{ text: `${m.provider}/${m.model}`, fg: "primary" as const }],

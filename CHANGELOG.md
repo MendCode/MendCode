@@ -16,10 +16,18 @@ Ideas can be thought through in a chat before anything is built.
 - Think an idea through in any chat before it is built. Say "I want to think through an idea" and a Blueprint opens at the right with what is decided, what is left and what was dropped. Nothing is built until you press Make a plan or Build. `/blueprints` lists the project's ([Blueprints](docs/blueprints.md)).
 - When your computer cannot keep up with the work of your chats, MendCode keeps it usable without stopping anyone: heavy commands give way to your other programs, each agent is told to run heavy work one at a time, and a line above the prompt says what is short and what uses the most. `/tier load_watch off` turns it off ([load watch](docs/host-load.md)).
 - A session's goal has a row of its own over the prompt: its name, time and tokens, or why it stopped, with pause, edit and cancel. A click or `/goal` opens the whole objective there, and chats with a goal have `◎` in the session list. `goalPlacement` moves it to the footer or hides it.
+- `/usage` (Sessions tab) and `mendcode stats` say how many chats were opened and who opened them (you, other agents or MendCode itself), how many sub-agents MendCode and Claude Code ran, and how many sessions were deleted since. The Models tab and `mendcode stats` also add up usage by provider ([Usage](docs/usage.md#chats-and-sub-agents)).
+- Bots are grouped by team in the sidebar. Each team folds, says how many work or whether one waits for you, and opens by itself while one works. Choose the team when you create or edit a bot; bots without one stay at the top.
+- A chat that one bot starts for another stands under the bot that works on it, and opens from there. A click on a bot with no chats opens its page.
+- Dream shows its current stage, pauses and retries. Agents can check the progress with `memory status` without starting another run.
+- Opening a chat or leaving a message in its queue keeps its place in the sidebar. The chat moves up when the AI's turn starts.
+- A pending Hermes delegation no longer marks the bot as working when it has no active run or chat.
+- The DeepSeek API recognizes `deepseek-flash` and the one million token context of Flash and Pro.
 
 ### Changed
 
 - When a background sub-agent of a Claude chat ends, the chat shows one row at that moment among the tool calls, as it already did for MendCode's own: how it ended, its title, the model, a line of its answer and how long it ran. A click opens it, and older chats show it too.
+- The session count in `/usage` and `mendcode stats` says that it includes sub-agents.
 - The performance runs of the pull request reviewer use only the processor time your other work leaves free, run one at a time, and never run on battery.
 
 ### Fixed

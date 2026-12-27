@@ -2184,6 +2184,8 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     /** Lifetime, peak day, streaks and longest session (all time), with efforts, skills and top sessions for the range. */
     usageInsights: insights.read,
     usageScopes,
+    /** What was opened in a range (chats, sub-agents, deleted sessions); its module loads with the first report that asks. */
+    usageLaunched: async () => (await import("./usage-launched")).createUsageLaunched(db),
     /** Usage recovered from an external harness's log: separate and reversible, never written into the projections above. */
     usageRecovery: createUsageRecovery(db),
     /** Every model call and finished compaction in order, for the waste report. */
