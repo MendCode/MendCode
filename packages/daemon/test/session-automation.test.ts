@@ -287,6 +287,19 @@ test("a ranked search and rows asked for by id stay in their place", async () =>
   for (const wrong of [{ ranked: true }, { find: "invoice", ranked: true, active: true }, { find: "invoice", ranked: true, state: "busy" }]) expect((await ask(wrong)).ok).toBe(false)
 })
 
+test("loose letters find a chat in its place whatever holds them in another place", async () => {
+  const h = await native()
+  const [exact, loose] = [await create(h, { title: "fsb notes" }), await create(h, { title: "Fix the sidebar" })]
+  const put = async (sessionId: SessionId, place: "later" | "list") => expect((await h.client.send({ type: "session.place", items: [{ sessionId, place, ...(place === "later" ? { until: Date.now() + 3_600_000 } : {}) }] } as never)).ok).toBe(true)
+  const ranked = async (place: string) => ((await h.client.send({ type: "session.list", find: "fsb", ranked: true, place } as never)) as unknown as { result: { ranked: SessionId[] } }).result.ranked
+  await put(loose, "later")
+  expect(await ranked("later")).toEqual([loose])
+  expect(await ranked("list")).toEqual([exact])
+  await put(loose, "list")
+  await put(exact, "later")
+  expect(await ranked("list")).toEqual([loose])
+})
+
 test("a page far into a list reads the store from there, past the chats set aside, and a blank search is refused", async () => {
   const h = await native()
   const made = Array.from({ length: 620 }, (_, n) => { const id = ids("session"); h.store.createSession({ id, directory: h.project, title: `Chat ${n}` }); return id }).reverse()
