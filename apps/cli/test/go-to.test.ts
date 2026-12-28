@@ -444,3 +444,27 @@ test("a chat of the opening lists that was renamed since is not offered under it
     expect(names()).toContain("Ledger")
   }
 })
+
+test("a renamed chat of the opening lists that is archived later is no longer offered, and is back when the service has it again", async () => {
+  const now = chat("ses_b", "Ledger", "/work/app", 900)
+  const answers: SessionSummary[][] = [[now], [], [], [now]]
+  let asked = 0
+  const { goTo, request, names, type } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [chat("ses_b", "Invoice", "/work/app", 900)], find: async () => answers[asked++] } })
+  const answered = async (count: number) => { for (let turn = 0; turn < 100 && asked < count; turn++) await Bun.sleep(5); await Bun.sleep(10) }
+  await type("ledger")
+  await answered(1)
+  expect(names()).toContain("Ledger")
+  await goTo.key("\x7f")
+  await answered(2)
+  expect(names()).toEqual([])
+  // Neither by its old title.
+  await goTo.key("\x15")
+  await type("invoice")
+  await answered(3)
+  expect(names()).toEqual([])
+  await goTo.key("\x15")
+  await type("ledger")
+  await answered(4)
+  expect(names()).toContain("Ledger")
+})

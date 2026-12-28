@@ -108,6 +108,8 @@ export function createGoTo(ctx: AppContext) {
   let past: SessionSummary[] = []
   /** The chats of the opening lists the service has answered with since: a title they had is not theirs any more. */
   const renewed = new Map<string, SessionSummary>()
+  /** Those of `renewed` a later answer no longer gave though they match: archived, deleted or renamed. */
+  const gone = new Set<string>()
   /** The folders beside the projects that hold no chat yet: offered once something is typed. */
   let nearby: string[] = []
   let finding: ReturnType<typeof setTimeout> | undefined
@@ -234,7 +236,7 @@ export function createGoTo(ctx: AppContext) {
     for (const bot of bots?.external ?? []) botChats.set(`xbot:${bot.origin}:${bot.id}`, (bot.projects ?? []).reduce((sum, project) => sum + project.sessions.length, 0))
     index = buildSearchIndex({
       // What the service answered is newer than what the window opened with.
-      sessions: [past.filter((session) => session.parentId === undefined), [...renewed.values()], sessions.filter((session) => session.parentId === undefined)], bots, chatPaths: true, home: from.home, tmpRoots: [], projects,
+      sessions: [past.filter((session) => session.parentId === undefined), [...renewed.values()], sessions.filter((session) => session.parentId === undefined)], bots, gone, chatPaths: true, home: from.home, tmpRoots: [], projects,
       devices: [{ id: HERE, label: here }, ...(hubStart ? [{ id: HUB, label: hubStart.name }] : [])],
     })
     const chats = index.session.flatMap((session, at) => session ? [{ id: session.sessionId as string, lastHumanAt: (session as SessionSummary).lastHumanAt, activityAt: index!.recency[at]! }] : [])
@@ -340,22 +342,29 @@ export function createGoTo(ctx: AppContext) {
     const mine = opening
     finding = setTimeout(() => {
       finding = undefined
-      const listed = new Map<string, SessionSummary>(request!.chats!.sessions.filter((session) => session.parentId === undefined && session.archivedAt === undefined).map((session) => [session.sessionId, renewed.get(session.sessionId) ?? session]))
+      const listed = new Map<string, SessionSummary>(request!.chats!.sessions.filter((session) => session.parentId === undefined && session.archivedAt === undefined).map((session) => [session.sessionId, session]))
       const asked = words.slice(0, 200)
       // One an earlier answer brought is asked for again too: it keeps its place among the best, with the title it has now.
       for (const session of past) listed.delete(session.sessionId)
+      for (const id of renewed.keys()) listed.delete(id)
       // One held here under a title that does not match has another title by now, and one archived is back if it is found: both are asked for again.
       const held = (id: string) => { const session = listed.get(id); return session !== undefined && holdsWords(session, asked) }
       void ask(asked, held).then((rows) => {
         if (mine !== opening || turn !== asking || !rows) return
-        if (!rows.length && !past.length) return
+        if (!rows.length && !past.length && !renewed.size) return
         // What the service says now is all there is past the chats held here: one it no longer gives was archived, deleted or renamed.
         // Only the one picked by hand stays until the next key: without it, the pick would fall on another chat.
-        const picked = chosen ? past.find((session) => session.sessionId === list.rows[selected]?.id) : undefined
+        const pickedId = chosen ? list.rows[selected]?.id : undefined
+        const picked = past.find((session) => session.sessionId === pickedId)
         past = rows.slice(0, FOUND_MAX)
         const { sessions, bots } = request!.chats!
         const held = new Set<string>([...sessions, ...(bots?.bots ?? []).flatMap((bot) => bot.projects.flatMap((project) => project.sessions))].map((session) => session.sessionId))
         for (const session of past) if (held.has(session.sessionId) && session.parentId === undefined) renewed.set(session.sessionId, session)
+        for (const session of past) gone.delete(session.sessionId)
+        // A full answer leaves matches out: only a shorter one says that a chat is gone. Loose letters count when nothing holds the words.
+        const loose = !past.some((session) => holdsWords(session, asked))
+        const now = new Set<string>(past.map((session) => session.sessionId))
+        if (rows.length < FOUND_MAX) for (const [id, session] of renewed) if (id !== pickedId && !now.has(id) && holdsWords(session, asked, loose)) gone.add(id)
         if (picked && !past.some((session) => session.sessionId === picked.sessionId)) past = [...past.slice(0, FOUND_MAX - 1), picked]
         reindex()
         return arrived()
@@ -450,6 +459,7 @@ export function createGoTo(ctx: AppContext) {
     finding = undefined
     past = []
     renewed.clear()
+    gone.clear()
     nearby = []
     hubStart = undefined
     query = ""

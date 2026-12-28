@@ -44,6 +44,8 @@ export type SearchSources = {
   /** Lists of sessions, the first one winning for a session in several (this terminal's own list, then the other folders'). */
   sessions: ReadonlyArray<readonly SearchSession[]>
   bots?: BotListReport | undefined
+  /** Chats the service no longer has: left out whatever list holds them. */
+  gone?: ReadonlySet<string> | undefined
   home: string
   tmpRoots: readonly string[]
   /** `sidebarHiddenProjects`: never offered. */
@@ -124,7 +126,7 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
   const note: string[] = []
   const recency: number[] = []
   const kind: number[] = []
-  const seen = new Set<string>()
+  const seen = new Set<string>(sources.gone)
   const projects = new Map<string, number>()
   const add = (item: { kind: number; id: string; label: string; recency: number; path?: string; session?: SearchSession; state?: ShownState; look?: SearchIndex["botLook"][number]; note?: string }) => {
     kind.push(item.kind); id.push(item.id); label.push(whole(item.label)); recency.push(item.recency); path.push(whole(item.path ?? ""))
@@ -176,12 +178,12 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
 /** An item's score: what holds the words, by the order the store shares (`matchScore`), and after all of those the loose letters of a label. */
 const scoreOf = (index: SearchIndex, item: number, query: string, words: readonly string[]): number =>
   matchScore(index.lower[item]!, index.bare[item]!, index.pathLower[item]!, index.pathBare[item]!, query, words) || scatteredScore(index.lower[item]!, index.bare[item]!, query)
-/** Whether a chat holds what was typed, by the title and folder known here. */
-export function holdsWords(session: Pick<SearchSession, "title" | "directory" | "hubDirectory">, query: string): boolean {
+/** Whether a chat holds what was typed, by the title and folder known here; `loose`: also by letters in order with gaps. */
+export function holdsWords(session: Pick<SearchSession, "title" | "directory" | "hubDirectory">, query: string, loose = false): boolean {
   const needle = fold(query).trim()
   const title = whole(session.title.trim())
   const folder = whole(folderWords(session.hubDirectory ?? session.directory))
-  return matchScore(fold(title), bareText(title), fold(folder), bareText(folder), needle, needle.includes(" ") ? needle.split(/\s+/) : []) > 0
+  return matchScore(fold(title), bareText(title), fold(folder), bareText(folder), needle, needle.includes(" ") ? needle.split(/\s+/) : []) > 0 || loose && scatteredScore(fold(title), bareText(title), needle) > 0
 }
 /** Scores under this are letters in order with gaps: kept only when nothing holds the words themselves. */
 const LOOSE = packed(TIER_WORDS * 2, 0)
