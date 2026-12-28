@@ -58,6 +58,7 @@ test("a count an older build left stands until a person writes after the update,
   const spawns = `orchestration.spawns:${parent}`, receipts = `orchestration.task-request-count:${parent}`
   // Each limit on its own, by its reason: with both spent, one would hide that the other lets the call through.
   const refusesBoth = async (h: NativeHarness) => {
+    for (const key of [spawns, receipts]) expect(h.store.meta.get(key)).toBe("256")
     for (const [key, reason] of [[spawns, "accumulated-spawn limit"], [receipts, "Task receipt limit"]] as const) {
       const other = key === spawns ? receipts : spawns
       h.store.meta.set(other, "0")
