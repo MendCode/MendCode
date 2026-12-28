@@ -131,7 +131,7 @@ export function createHttpAdapter(input: { dir: string; directory: string; confi
   function active(peer: HttpPeer) {
     try { return tokens.active(peer) } catch { return false }
   }
-  async function body(request: Request) {
+  async function body(request: Request, limit = MAX_FRAME_BYTES) {
     if (!request.headers.get("content-type")?.startsWith("application/json")) throw new Error("JSON content type required")
     const reader = request.body?.getReader()
     if (!reader) throw new Error("JSON body required")
@@ -141,7 +141,7 @@ export function createHttpAdapter(input: { dir: string; directory: string; confi
       const next = await reader.read()
       if (next.done) break
       size += next.value.byteLength
-      if (size > MAX_FRAME_BYTES) { await reader.cancel(); throw new Error("body too large") }
+      if (size > limit) { await reader.cancel(); throw json({ error: { code: "invalid_command", message: `The request body is over the ${limit / 1024} KiB limit` } }, 413) }
       chunks.push(next.value)
     }
     return JSON.parse(Buffer.concat(chunks).toString("utf8"))

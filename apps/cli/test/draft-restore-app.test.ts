@@ -146,6 +146,29 @@ describe("unsent drafts across terminals", () => {
     expect(sent.attachments).toEqual([expect.objectContaining({ mime: "text/plain", label: "[Pasted Content 301300 chars]", at: sent.text.length })])
   })
 
+  test("typed text over 64 KB is sent, not refused; one the daemon does not take comes back whole", async () => {
+    const shared = daemon()
+    let refuse = true
+    const h = await terminal({ ...shared, reply: (command) => {
+      if (command.type === "user.submit" && refuse) return { ok: false, error: { code: "invalid_command", message: "not now" } }
+      if (command.type !== "attachment.put") return shared.reply(command)
+      return command.part && !command.part.last ? { ok: true, result: { received: 1 } } : { ok: true, result: { attachment: { sha256: "a".repeat(64), bytes: 100_000, mime: "text/plain" }, name: command.name } }
+    } }, tempDir(), { pasteSummary: false })
+    const text = "a line written by hand\n".repeat(5_000) + "the end"
+    await h.app.onInput(`\x1b[200~${text}\x1b[201~`)
+    await h.app.onKey("\r")
+    await h.app.saveDrafts()
+    // Refused: the prompt holds every character again, and Enter sends the same message.
+    refuse = false
+    await h.app.onKey("\r")
+    const [first, second] = h.sentOf("user.submit") as Array<{ text: string; attachments: Array<{ mime: string; label?: string; at?: number }> }>
+    expect(first!.text).toMatch(/^a line written by hand[\s\S]*\[Rest of the message · \d+ chars\]$/)
+    expect(first!.text.length).toBeLessThan(2_100)
+    expect(first!.attachments).toEqual([expect.objectContaining({ mime: "text/plain", at: first!.text.length })])
+    expect(second!.text).toBe(first!.text)
+    expect(second!.attachments).toHaveLength(1)
+  })
+
   test("a submitted prompt is in the history of the next terminal", async () => {
     const shared = daemon()
     const dataDir = tempDir()

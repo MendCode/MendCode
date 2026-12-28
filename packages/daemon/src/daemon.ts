@@ -200,6 +200,7 @@ import {
   encodeFrame,
   isCompatibleVersion,
   MAX_FRAME_BYTES,
+  PROMPT_BODY_MAX_BYTES,
   TEXT_PUT_MAX_BYTES,
   inlineTexts,
   pastedText,
@@ -764,7 +765,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const voice = createVoice({ dir: options.dir, clock, settings: () => effectiveSettings(store.settings.get(), { safeMode: options.safeMode }), recorder: options.voice?.recorder ?? createVoiceRecorder(), ...(options.voice?.local ? { local: options.voice.local } : {}), allowed: () => featureOn(store.settings.get(), "voice", { safeMode: options.safeMode === true }), live: (owner, update) => { const connection = owner as Connection; if (connections.has(connection)) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: { type: "voice.live", gseq: 0, at: clock.now(), ...update } }) }, ...(options.providers?.imageTransport ? { credentials: (provider: string) => options.providers!.imageTransport!(provider) } : {}), ...(options.voice?.fetch ? { fetch: options.voice.fetch } : {}) })
   const connections = new Set<Connection>()
   /** `attachment.put` pieces of a file still being sent, by connection and upload id (a long paste as text). */
-  const partialUploads = new Map<string, { pieces: Uint8Array[]; bytes: number }>()
+  const partialUploads = new Map<string, { pieces: Uint8Array[]; bytes: number; at: number }>()
+  /** Whose unfinished upload it is: each HTTP request is a connection of its own, so there the token owns it. */
+  const uploadOwner = (connection: Connection) => connection.remoteAddress === "http" && connection.peer ? `http-${connection.peer.hash}:` : `${connection.id}:`
   const trace = createTracing({ dir: options.dir, enabled: () => options.trace === true || [...connections].some((connection) => connection.trace === true), openTelemetry: () => store.settings.get().experimental?.openTelemetry === true, ...(options.otlp ? { exporter: options.otlp } : {}) })
   const tracedTurns = new Map<SessionId, { turnId: import("@mendcode/protocol").TurnId; span: ReturnType<typeof trace.start> }>()
   let mflowListener: ReturnType<typeof Bun.serve> | undefined
@@ -7338,15 +7341,17 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           // A piece of a larger file: kept per connection until its last piece, which is checked and stored as a whole.
           let whole: string | Uint8Array = command.data
           if (command.part) {
-            const key = `${connection.id}:${command.part.upload}`
+            const owner = uploadOwner(connection)
+            const key = `${owner}${command.part.upload}`
             const piece = new Uint8Array(Buffer.from(command.data, "base64"))
-            const upload = command.part.index === 0 ? { pieces: [] as Uint8Array[], bytes: 0 } : partialUploads.get(key)
+            const upload = command.part.index === 0 ? { pieces: [] as Uint8Array[], bytes: 0, at: 0 } : partialUploads.get(key)
             if (!upload || upload.pieces.length !== command.part.index) {
               partialUploads.delete(key)
               throw new AttachmentError("attachment pieces must arrive in order from index 0")
             }
             upload.pieces.push(piece)
             upload.bytes += piece.length
+            upload.at = Date.now()
             if (upload.bytes > TEXT_PUT_MAX_BYTES) {
               partialUploads.delete(key)
               throw new AttachmentError(`${command.name} exceeds the ${TEXT_PUT_MAX_BYTES / 1_048_576} MiB text limit`)
@@ -7354,7 +7359,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             if (!command.part.last) {
               partialUploads.delete(key)
               // At most a few uploads per connection are open at once; the oldest goes first.
-              if ([...partialUploads.keys()].filter((each) => each.startsWith(`${connection.id}:`)).length >= 4) partialUploads.delete([...partialUploads.keys()].find((each) => each.startsWith(`${connection.id}:`))!)
+              if ([...partialUploads.keys()].filter((each) => each.startsWith(owner)).length >= 4) partialUploads.delete([...partialUploads.keys()].find((each) => each.startsWith(owner))!)
               partialUploads.set(key, upload)
               return reply(connection, command.id, { ok: true, result: { received: upload.bytes } })
             }
@@ -8950,8 +8955,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       if (options.httpListen !== false && serverConfig.socket) {
         // A gateway's per-account daemon (docs/gateway.md): a Unix socket in a folder whose group is the gateway's; only a stale socket is replaced.
         const { bindHttpSocket } = await import("./http-socket")
-        httpListener = bindHttpSocket(serverConfig.socket, (unix) => Bun.serve({ unix, maxRequestBodySize: MAX_FRAME_BYTES, fetch: httpAdapter!.fetch, websocket: httpAdapter!.websocket }))
-      } else if (options.httpListen !== false) httpListener = Bun.serve({ hostname: serverConfig.hostname, port: serverConfig.port, idleTimeout: 60, maxRequestBodySize: MAX_FRAME_BYTES, fetch: httpAdapter.fetch, websocket: httpAdapter.websocket })
+        httpListener = bindHttpSocket(serverConfig.socket, (unix) => Bun.serve({ unix, maxRequestBodySize: PROMPT_BODY_MAX_BYTES, fetch: httpAdapter!.fetch, websocket: httpAdapter!.websocket }))
+      } else if (options.httpListen !== false) httpListener = Bun.serve({ hostname: serverConfig.hostname, port: serverConfig.port, idleTimeout: 60, maxRequestBodySize: PROMPT_BODY_MAX_BYTES, fetch: httpAdapter.fetch, websocket: httpAdapter.websocket })
     }
     if (options.mflowListen) {
       const address = mflowListenerAddress(options.mflowListen)
@@ -8963,6 +8968,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   remoteWatch = remoteListener || httpAdapter ? setInterval(() => {
     tuiRequests.sweep()
     httpAdapter?.sweep()
+    // An HTTP request that stopped halfway leaves no connection to close: its pieces go after a minute.
+    for (const [key, upload] of partialUploads) if (key.startsWith("http-") && Date.now() - upload.at > 60_000) partialUploads.delete(key)
     pty.sweep()
     for (const connection of connections) if (connection.peer && !activePeer(connection)) rejectRemote(connection, "unauthorized")
   }, 1_000) : undefined

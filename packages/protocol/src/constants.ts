@@ -161,6 +161,8 @@ export const TURN_SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024
 export const MAX_DRAFT_CHARS = 65_536
 /** Largest text one paste may send as an attachment (`attachment.put` in parts): the prompt keeps its label, the model gets the text. */
 export const TEXT_PUT_MAX_BYTES = 4 * 1024 * 1024
+/** Largest body of an HTTP request that carries a prompt: its text and files travel in the request and are stored as attachments. Every other body stays under `MAX_FRAME_BYTES`. */
+export const PROMPT_BODY_MAX_BYTES = 16 * 1024 * 1024
 /** Bytes of one `attachment.put` piece: its base64 stays under the command's 190,000-character limit. */
 export const ATTACHMENT_PART_BYTES = 140_000
 

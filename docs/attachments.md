@@ -85,7 +85,7 @@ Bracketed text pastes remain literal across stdin reads. Empty paste events do n
 
 ## Long pastes
 
-A message is at most 64 KB of text. When pastes make the prompt longer, press Enter:
+Up to 64 KB of text travels inside the message. Longer prompts are sent too: press Enter and what does not fit goes as text attachments, which the model reads whole.
 
 1. The largest pastes become text attachments until the rest fits: `text/plain`, up to 4 MiB each, sent with `attachment.put` in pieces of 140 KB.
 2. Each keeps its `[Pasted Content N chars]` label in the message. The transcript shows that label and a `txt` chip.
@@ -93,7 +93,9 @@ A message is at most 64 KB of text. When pastes make the prompt longer, press En
 
 The native engine reads the attachment in both the ordered parts and the plain text, so every provider gets it. Claude Code, Codex, pi and ACP agents get it put back into the message text, including messages joining a running turn.
 
-Text typed by hand (not pasted) over 64 KB, or a single paste over 4 MiB, is not sent. The prompt stays as it was and says why.
+Text typed by hand works the same way: the chat keeps its first 2,000 characters and a `[Rest of the message · N chars]` label, and the model reads the rest there. An attached text file never takes room from the message: when both do not fit, the file goes as an attachment under its token.
+
+One text over 4 MiB is not sent: the prompt stays as it was and says its size and the limit. A shell line, the answer to a question, a built-in command and an edited goal, note or memory hold 64 KB, because they carry no attachments. How much text a model can read at once is its own context window.
 
 ## Long text from `run` and `session send`
 
@@ -107,10 +109,10 @@ The largest piece moves first, so a short prompt next to one big file stays as t
 
 ### Size refusals
 
-Each prompt or text file is limited to 200 KiB (204,800 bytes). Over that, the command stops before sending and names the input, its size and the limit:
+Each prompt or text file is limited to 4 MiB (4,194,304 bytes). Over that, the command stops before sending and names the input, its size and the limit:
 
-- `the prompt is 250,021 bytes; the limit is 204,800`
-- `huge.md ... larger than 200 KB (250,021 bytes; the limit is 204,800)`
+- `the prompt is 5,000,021 bytes; the limit is 4,194,304`
+- `huge.md ... larger than 4 MB (5,000,021 bytes; the limit is 4,194,304)`
 
 A command the daemon still refuses for length names the field, the size sent and the limit: `daemon rejected user.submit · text is 65,537 characters; the limit is 65,536`.
 

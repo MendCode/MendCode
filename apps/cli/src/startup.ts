@@ -4,7 +4,7 @@ import type { Client, CommandInput } from "@mendcode/client"
 import type { AgentsReport, BlobRef, ReasoningEffort, SessionDetail, SessionId, SessionSummary } from "@mendcode/protocol"
 import { REASONING_EFFORTS } from "@mendcode/protocol/wire"
 import { sessionSelection } from "./session-output"
-import { composeLongText } from "./long-text"
+import { composeLongText, LONG_TEXT_MAX_BYTES, readLongTextFile } from "./long-text"
 import { isDraftOnly } from "./view/session-query"
 import { COMPAT } from "./compat"
 import { STDIN_FIRST_BYTE_MS } from "./run-stdin"
@@ -407,7 +407,11 @@ export async function prepareRunSubmission(client: Pick<Client, "send">, options
     const result = await request(client, { type: "attachment.paste", path: path.resolve(directory, file), allowDirectory: true })
     if (result.kind === "image") attachments.push(result.attachment as BlobRef)
     // `run --file` inlines text only; a file the prompt cannot carry (the chat's own attach key makes it a path note) stops the command.
-    else if (result.kind === "file") throw new Error(Number(result.size) > 204_800 ? `${result.name} is not a supported image and is larger than 200 KB (${Number(result.size).toLocaleString("en-US")} bytes; the limit is 204,800)` : `${result.name} is not a supported image and is not valid UTF-8 text`)
+    else if (result.kind === "file") {
+      const content = await readLongTextFile(String(result.path), Number(result.size))
+      if (content === undefined) throw new Error(Number(result.size) > LONG_TEXT_MAX_BYTES ? `${result.name} is not a supported image and is larger than 4 MB (${Number(result.size).toLocaleString("en-US")} bytes; the limit is ${LONG_TEXT_MAX_BYTES.toLocaleString("en-US")})` : `${result.name} is not a supported image and is not valid UTF-8 text`)
+      texts.push({ name: String(result.name), content })
+    }
     else texts.push({ name: String(result.name), content: String(result.content) })
   }
   const composed = await composeLongText({ send: async (put) => { const reply = await client.send(put); return reply.ok ? { ok: true, attachment: (reply.result as { attachment?: BlobRef } | undefined)?.attachment } : { ok: false, message: reply.error.message } }, prompt, files: texts })

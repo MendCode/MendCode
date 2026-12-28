@@ -24,7 +24,7 @@ import { parseSession, sessionDirectories, type SessionAutomation } from "./sess
 import { activeTurnFromEnd } from "./active-turn"
 import { sessionHuman, sessionModelPrefix, sessionSelection } from "./session-output"
 import { parseGlobalOptions } from "./global-options"
-import { composeLongText } from "./long-text"
+import { composeLongText, readLongTextFile } from "./long-text"
 import { COMPLETION_SHELLS, completionScript, contextText, installChecks, systemText, type CompletionShell } from "./support-output"
 import packageJson from "../package.json"
 import { CATALOG_USAGE, parseCatalog, type CatalogAutomation } from "./catalog-args"
@@ -1639,7 +1639,11 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
         const added = await daemon({ type: "attachment.paste", path: path.resolve(dir, file) })
         if (!added.ok) return fail(added.message)
         if (added.result.kind === "image") attachments.push(added.result.attachment as import("@mendcode/protocol").BlobRef)
-        else texts.push({ name: String(added.result.name), content: String(added.result.content) })
+        else if (added.result.kind === "file") {
+          const content = await readLongTextFile(String(added.result.path), Number(added.result.size))
+          if (content === undefined) return fail(`${added.result.name} is not a supported image, nor UTF-8 text of up to 4 MB`)
+          texts.push({ name: String(added.result.name), content })
+        } else texts.push({ name: String(added.result.name), content: String(added.result.content) })
       }
       const composed = await composeLongText({ send: async (put) => { const reply = await daemon(put); return reply.ok ? { ok: true, attachment: reply.result.attachment as import("@mendcode/protocol").BlobRef | undefined } : { ok: false, message: reply.message } }, prompt: command.text, files: texts })
       if (!composed.ok) return fail(composed.message)

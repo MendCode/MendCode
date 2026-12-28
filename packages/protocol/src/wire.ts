@@ -20,7 +20,7 @@ export { clampWindow, modelContextOf, modelRef, MODEL_CONTEXT_LIMIT, MODEL_CONTE
 import type { Frame } from "./frames"
 export type { ComputerCaptureInput, ComputerKeyInput, ComputerCaptureMetadata, ComputerCaptureReport, ComputerKeyReport } from "./computer"
 export type { ComputerSessionInput, ComputerObserveInput, ComputerCodeInput, ComputerTarget, ComputerNode, ComputerSessionReport, ComputerObservation, ComputerObserveReport, ComputerCodeReport } from "./computer-session"
-export { layoutAttachments, attachmentOrder, attachmentPlacementProblem, pastedText, inlineTexts, MAX_ATTACHMENT_LABEL, type LayoutPart, type PlacedRef } from "./attachment-layout"
+export { layoutAttachments, attachmentOrder, attachmentPlacementProblem, pastedText, splitLongText, inlineTexts, MAX_ATTACHMENT_LABEL, type LayoutPart, type PlacedRef } from "./attachment-layout"
 export { setupImportKey, type SetupImportKeyParts } from "./setup-import-data"
 export { QUOTA_REFRESH_PROVIDERS, QUOTA_REFRESH_MIN_MINUTES, QUOTA_REFRESH_DEFAULT_MINUTES, QUOTA_REFRESH_COST, QUOTA_REFRESH_CLAUDE, normalizeQuotaRefresh, quotaRefreshIntervalMs, quotaRefreshProblems, quotaRefreshText, type QuotaRefreshEntry, type QuotaRefreshProvider } from "./quota-refresh-data"
 export { FOOTER_PACK_BUILTINS, FOOTER_PACK_CHIPS, FOOTER_PACK_CONTEXT, FOOTER_PACK_DEFAULT, FOOTER_PACK_GLYPH_SETS, FOOTER_PACK_NAME, FOOTER_PACK_OFF, FOOTER_PACK_QUOTA, FOOTER_PACK_ROWS_MAX, FOOTER_PACK_SEGMENTS, FOOTER_PACK_STYLES, FOOTER_PACK_SYMBOLS, footerPackProblems, type FooterPackFile, type FooterPackGlyphSet, type FooterPackLook, type FooterPackRow, type FooterPackSegment, type FooterPackSymbols } from "./footer-pack-data"
@@ -60,6 +60,7 @@ export {
   GOAL_TERMINAL_STATUSES,
   MAX_DRAFT_CHARS,
   TEXT_PUT_MAX_BYTES,
+  PROMPT_BODY_MAX_BYTES,
   ATTACHMENT_PART_BYTES,
   MAX_FRAME_BYTES,
   MODEL_ROLES,
