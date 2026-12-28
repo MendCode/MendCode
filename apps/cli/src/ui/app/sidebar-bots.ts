@@ -336,7 +336,8 @@ export function createSidebarBots(ctx: AppContext) {
     const reply = await ask({ since })
     const used = (reply?.ok ? reply.result?.sessions ?? [] : []) as SessionSummary[]
     for (const session of used) rows.set(session.sessionId, session)
-    return done(!reply?.ok || !isLast(used))
+    // A full answer that reaches back to `since` has them all: the rest are the ones of that same moment, read already.
+    return done(!reply?.ok || (!isLast(used) && used.at(-1)!.updatedAt > since))
   }
   /** The best matches past the chats held here: every match is asked for in order first, then only the rows that are missing. */
   async function askFind(find: string, held: (id: string) => boolean): Promise<SessionSummary[] | undefined> {
@@ -544,8 +545,15 @@ export function createSidebarBots(ctx: AppContext) {
   /** The sessions the list knows: this terminal's own list, then the other folders' that the all-projects request brought. */
   function sessions(): SessionSummary[] {
     if (!allProjects()) return state.sessions
-    const known = new Set(state.sessions.map((session) => session.sessionId))
-    return [...state.sessions, ...others.filter((session) => !known.has(session.sessionId))]
+    const rest = new Map(others.map((session) => [session.sessionId, session]))
+    const own = state.sessions.map((session) => {
+      const listed = rest.get(session.sessionId)
+      rest.delete(session.sessionId)
+      // A row a push made here does not know who wrote in the chat nor when it was made; the list that was asked for does.
+      if (listed?.lastHumanAt === undefined || session.lastHumanAt !== undefined) return session
+      return { ...listed, ...session, createdAt: listed.createdAt, lastSeq: Math.max(listed.lastSeq, session.lastSeq), lastHumanAt: listed.lastHumanAt }
+    })
+    return [...own, ...rest.values()]
   }
 
   /**

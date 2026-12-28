@@ -120,9 +120,11 @@ describe("the chats a person wrote in", () => {
     const h = chatApp({ height: 60, extra: (command) => {
       const ask = command as Ask
       if (ask.type !== "session.list" || !ask.typed) return undefined
-      return reply({ sessions: ask.since === undefined ? rows.slice(ask.offset ?? 0, (ask.offset ?? 0) + ask.limit!) : [] })
+      return reply({ sessions: rows.filter((row) => row.updatedAt >= (ask.since ?? 0)).slice(ask.offset ?? 0, (ask.offset ?? 0) + ask.limit!) })
     } })
     await until(h, "oldest")
+    // They all share one moment: the last answer is full of rows read already, and the list is whole.
+    expect(sidebarText(h)).not.toContain("stale")
     // The next page starts inside the one before; what was used meanwhile comes last.
     expect(h.sentOf("session.list").map((command) => command as Ask).filter((ask) => ask.typed).map((ask) => ask.since ?? ask.offset ?? 0)).toEqual([0, 450, rows[0]!.updatedAt])
   })
@@ -162,6 +164,15 @@ describe("the chats a person wrote in", () => {
     await until(h, "oldest")
     for (const gone of ["deleted", "tucked", "later"]) expect(sidebarText(h)).not.toContain(`▾ ${gone}`)
     for (const gone of ["deleted", "tucked", "later"]) expect(sidebarText(h)).not.toContain(`▸ ${gone}`)
+  })
+
+  test("keep their project listed when a push that does not say who wrote in it arrives", async () => {
+    const old = written("Written last month")
+    const h = chatApp({ height: 40, inspect: async () => ({ git: false }), extra: (command) => command.type === "session.list" && (command as Ask).typed ? reply({ sessions: [old] }) : undefined })
+    await until(h, "Written last month")
+    h.app.onGlobal({ type: "session.activity", gseq: 1, at: NOW, sessionId: old.sessionId, directory: old.directory, title: "Renamed since", state: "idle", updatedAt: old.updatedAt } as never)
+    h.app.render()
+    expect(sidebarText(h)).toContain("Renamed since")
   })
 
   test("stay however many chats of agents are pushed after", async () => {
