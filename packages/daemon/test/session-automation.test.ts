@@ -257,6 +257,23 @@ test("a search answers with every match in order at once, and its rows are asked
   expect((await ask({ ids: wanted })).sessions.map((session) => session.sessionId)).toEqual([wanted[0]!, wanted[2]!])
 })
 
+test("a page whose drafts do not fit in a frame ends earlier, and the next one goes on from there", async () => {
+  const h = await native()
+  const made = Array.from({ length: 500 }, (_, n) => { const id = ids("session"); h.store.createSession({ id, directory: h.project, title: `${n} ${"long title ".repeat(16)}` }); h.store.drafts.set(id, "an unsent message ".repeat(8)); return id }).reverse()
+  const got: string[] = []
+  let pages = 0
+  while (got.length < made.length && pages < 10) {
+    const reply = (await h.client.send({ type: "session.list", limit: 500, offset: got.length })) as unknown as { ok: boolean; result: { sessions: SessionSummary[] } }
+    expect(reply.ok).toBe(true)
+    // Past half a frame, so a list that asks page after page knows there is more.
+    if (!pages) expect(Buffer.byteLength(JSON.stringify(reply.result.sessions))).toBeGreaterThan(MAX_FRAME_BYTES / 2)
+    got.push(...reply.result.sessions.map((session) => session.sessionId))
+    pages++
+  }
+  expect(pages).toBeGreaterThan(1)
+  expect(got).toEqual(made)
+})
+
 test("a ranked search and rows asked for by id stay in their place", async () => {
   const h = await native()
   const [listed, later, tucked] = [await create(h, { title: "Invoice one" }), await create(h, { title: "Invoice two" }), await create(h, { title: "Invoice three" })]
