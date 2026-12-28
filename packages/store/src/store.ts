@@ -375,33 +375,40 @@ const ACTIVITY_EVENT_TYPES: ReadonlySet<string> = new Set(["session.created", "q
 
 const TERMINAL_TURN_EVENTS =new Set(["turn.completed", "turn.cancelled", "turn.interrupted", "turn.failed"])
 
-/** The words of a `find` that are looked for; the rest of a long pasted text is ignored. */
-const FIND_WORDS = 8
 /** Which sessions a list holds. */
 type SessionQuery = { /** All but these. */ except?: readonly SessionId[] | undefined; /** Only these (at most 500). */ ids?: readonly SessionId[] | undefined; limit?: number | undefined; offset?: number | undefined; directory?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; typed?: boolean | undefined; agent?: string | undefined; model?: string | undefined; archived?: boolean | undefined; /** Only the archived ones, the one put away last first. */ onlyArchived?: boolean | undefined; hideEmpty?: boolean | undefined }
-type FindRow = { id: string; title: string; directory: string }
+type FindRow = { id: string; title: string; directory: string; /** The folder on the hub of a copy, the one a list names it by. */ hub: string }
 /**
  * The ids of the rows that hold every word in the title, the folder or the id, whatever the capitals and accents (SQLite's `lower`
- * knows neither). A title that is the words comes first, then one that starts with them, holds them together, holds each; the
- * folder's come last. Rows of one kind keep their order.
+ * knows neither). A title that is the words comes first, then one that starts with them, holds them together, holds each; then the
+ * folder's own name, which a list shows, and last the rest of its path and the id. Rows of one kind keep their order.
  */
 function findRows(rows: readonly FindRow[], words: readonly string[]): string[] {
   const phrase = words.join(" ")
-  const kinds: string[][] = [[], [], [], [], []]
+  const kinds: string[][] = [[], [], [], [], [], []]
   for (const row of rows) {
     const title = foldText(row.title)
+    let folder = ""
+    let name = ""
     let rest = ""
     let inTitle = true
+    let shown = true
     let held = true
     for (const word of words) {
       if (title.includes(word)) continue
       inTitle = false
-      rest ||= `${foldText(row.directory)}\n${row.id.toLowerCase()}`
+      if (!folder) {
+        folder = foldText(row.hub || row.directory)
+        name = /[^\\/]*(?=[\\/]*$)/.exec(folder)![0]
+      }
+      if (name.includes(word)) continue
+      shown = false
+      rest ||= `${folder}\n${row.hub ? `${foldText(row.directory)}\n` : ""}${row.id.toLowerCase()}`
       if (!rest.includes(word)) { held = false; break }
     }
     if (!held) continue
     const at = title.indexOf(phrase)
-    kinds[title === phrase ? 0 : at === 0 ? 1 : at > 0 ? 2 : inTitle ? 3 : 4]!.push(row.id)
+    kinds[title === phrase ? 0 : at === 0 ? 1 : at > 0 ? 2 : inTitle ? 3 : shown ? 4 : 5]!.push(row.id)
   }
   return kinds.flat()
 }
@@ -769,12 +776,15 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     const order = `ORDER BY ${options.onlyArchived ? "archived_at" : "updated_at"} DESC, id DESC`
     return { filter, values, order }
   }
-  const findWords = (options: SessionQuery) => foldText(options.find ?? "").split(/\s+/).filter(Boolean).slice(0, FIND_WORDS)
+  const findWords = (options: SessionQuery) => foldText(options.find ?? "").split(/\s+/).filter(Boolean)
   function ranked(options: SessionQuery): string[] {
     const words = findWords(options)
     if (!words.length) return []
     const { filter, values, order } = sessionFilter(options)
-    return findRows(db.query<FindRow, Array<string | number>>(`SELECT id, title, directory FROM sessions${filter} ${order}`).all(...values), words)
+    // Only a machine that syncs has the table of copies, and only since they keep their folder the column.
+    const copies = db.query("SELECT 1 FROM pragma_table_info('sync_sessions') WHERE name = 'hub_dir'").get()
+    const hub = copies ? "COALESCE((SELECT hub_dir FROM sync_sessions WHERE session_id = sessions.id AND role = 'mirror'), '')" : "''"
+    return findRows(db.query<FindRow, Array<string | number>>(`SELECT id, title, directory, ${hub} AS hub FROM sessions${filter} ${order}`).all(...values), words)
   }
   const sessionTree = createSessionTree({ db, now })
   const handoff = createSessionHandoff({ db, now })
