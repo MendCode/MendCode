@@ -319,7 +319,7 @@ export function createGoTo(ctx: AppContext) {
     finding = undefined
     const words = query.trim()
     const ask = request?.chats?.find
-    if (!ask || words.length < 2 || looksLikePath(words)) return
+    if (!ask || !words || looksLikePath(words)) return
     const mine = opening
     finding = setTimeout(() => {
       finding = undefined

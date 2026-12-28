@@ -220,6 +220,14 @@ test("typing also finds a chat the terminal does not hold, by its title or its f
   expect(asked).toEqual(["orbit ops"])
 })
 
+test("one character is searched for too", async () => {
+  const { goTo, request, names, type } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, find: async (words) => words === "文" ? [chat("ses_one", "文", "/work/old", 5)] : [] } })
+  await type("文")
+  for (let turn = 0; turn < 60 && !names().includes("文"); turn++) await Bun.sleep(10)
+  expect(names()).toEqual(["文"])
+})
+
 test("an answer for words no longer typed, or for a closed window, changes nothing", async () => {
   const answers: Array<(rows: SessionSummary[]) => void> = []
   const late = [chat("ses_late", "Landings list", "/work/late", 10)]
