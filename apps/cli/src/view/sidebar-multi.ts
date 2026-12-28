@@ -444,7 +444,10 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   for (const session of input.sessions) {
     if (families.attached.has(session.sessionId)) continue
     const host = hostOf(session)
-    if (host !== undefined) byHost.set(host, [...(byHost.get(host) ?? []), session])
+    if (host === undefined) continue
+    const chats = byHost.get(host)
+    if (chats) chats.push(session)
+    else byHost.set(host, [session])
   }
   // What a sub-agent answers is for the chat that started it, so its end is never a reply to read.
   const mark = (session: MultiSession) => sessionMark(session as never, unread.has(session.sessionId) && session.sessionId !== input.current && !session.parentId)
