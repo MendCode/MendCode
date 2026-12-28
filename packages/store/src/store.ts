@@ -54,7 +54,7 @@ import {
   type SessionOrigin,
   type TurnId,
 } from "@mendcode/protocol"
-import { foldText } from "@mendcode/protocol/wire"
+import { bareText, folderWords, foldText, matchScore } from "@mendcode/protocol/wire"
 import type { GlobalEventDraft, SessionEventDraft } from "@mendcode/kernel"
 import { createBlobFiles } from "./blobs"
 import { createCodec, parseEvent, unpackEvent, eventFromRow, eventFromColumns, eventPayload, compactEnvelope, compactProfile, INHERITED_PAYLOAD, type EventRow, type OwnEventRow } from "./compress"
@@ -381,10 +381,9 @@ type FindRow = { id: string; title: string; directory: string; /** The folder on
 /**
  * The ids of the rows that hold every word in the title, the folder or the id, whatever the capitals and accents (SQLite's `lower`
  * knows neither). A title that is the words comes first, then one that starts with them, holds them together, holds each; then the
- * folder's own name, which a list shows, and last the rest of its path and the id. Rows of one kind keep their order. `shownOnly`: without
- * that last kind and the chats with no title, for a list that finds a row by what it shows.
+ * folder's own name, which a list shows, and last the rest of its path and the id. Rows of one kind keep their order.
  */
-function findRows(rows: readonly FindRow[], words: readonly string[], shownOnly: boolean): string[] {
+function findRows(rows: readonly FindRow[], words: readonly string[]): string[] {
   const phrase = words.join(" ")
   const kinds: string[][] = [[], [], [], [], [], []]
   for (const row of rows) {
@@ -409,9 +408,20 @@ function findRows(rows: readonly FindRow[], words: readonly string[], shownOnly:
     }
     if (!held) continue
     const at = title.indexOf(phrase)
-    kinds[title === phrase ? 0 : at === 0 ? 1 : at > 0 ? 2 : inTitle ? 3 : shown && title.trim() ? 4 : 5]!.push(row.id)
+    kinds[title === phrase ? 0 : at === 0 ? 1 : at > 0 ? 2 : inTitle ? 3 : shown ? 4 : 5]!.push(row.id)
   }
-  return (shownOnly ? kinds.slice(0, 5) : kinds).flat()
+  return kinds.flat()
+}
+/** The ids of the rows a list finds by what it shows, the title and the folder's own name, in the order the terminal draws them (`matchScore`). A chat with no title is not listed. */
+function shownRows(rows: readonly FindRow[], query: string, words: readonly string[]): string[] {
+  const more = words.length > 1 ? words : []
+  return rows.flatMap((row) => {
+    const title = row.title.trim()
+    if (!title) return []
+    const folder = folderWords(row.hub || row.directory)
+    const score = matchScore(foldText(title), bareText(title), foldText(folder), bareText(folder), query, more)
+    return score ? [{ id: row.id, score }] : []
+  }).sort((a, b) => b.score - a.score).map((row) => row.id)
 }
 type SessionRow = { id: SessionId; title: string; directory: string; created_at: number; updated_at: number; last_seq: number; parent_id: string | null; archived_at: number | null; origin: SessionOrigin | null; last_human_at: number | null; launched_by: string | null }
 
@@ -785,7 +795,8 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     // Only a machine that syncs has the table of copies, and only since they keep their folder the column.
     const copies = db.query("SELECT 1 FROM pragma_table_info('sync_sessions') WHERE name = 'hub_dir'").get()
     const hub = copies ? "COALESCE((SELECT hub_dir FROM sync_sessions WHERE session_id = sessions.id AND role = 'mirror'), '')" : "''"
-    return findRows(db.query<FindRow, Array<string | number>>(`SELECT id, title, directory, ${hub} AS hub FROM sessions${filter} ${order}`).all(...values), words, shownOnly)
+    const rows = db.query<FindRow, Array<string | number>>(`SELECT id, title, directory, ${hub} AS hub FROM sessions${filter} ${order}`).all(...values)
+    return shownOnly ? shownRows(rows, foldText(options.find!).trim(), words) : findRows(rows, words)
   }
   const sessionTree = createSessionTree({ db, now })
   const handoff = createSessionHandoff({ db, now })
@@ -1935,7 +1946,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     archivedCount(directory?: string): number {
       return db.query<{ n: number }, [string | null]>("SELECT COUNT(*) AS n FROM sessions WHERE archived_at IS NOT NULL AND parent_id IS NULL AND directory = COALESCE(?, directory)").get(directory ?? null)?.n ?? 0
     },
-    /** The ids of every session that holds the words of `find`, the closest titles first: one read of all the titles, for as many pages as wanted. `shownOnly`: only those that hold them in what a list shows, the title and the folder's own name. */
+    /** The ids of every session that holds the words of `find`, the closest titles first: one read of all the titles, for as many pages as wanted. `shownOnly`: only those that hold them in what a list shows, the title and the folder's own name, in the order it draws them. */
     findSessions(options: SessionQuery, shownOnly = false): SessionId[] {
       return ranked(options, shownOnly) as SessionId[]
     },

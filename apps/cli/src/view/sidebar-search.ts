@@ -1,5 +1,5 @@
 import type { BotListReport, SessionSummary } from "@mendcode/protocol"
-import { bareText, foldText as fold } from "@mendcode/protocol/wire"
+import { bareText, folderWords, foldText as fold, matchScore, packed, TIER_SCATTERED, TIER_WORDS, wordStart } from "@mendcode/protocol/wire"
 
 /** One character per letter with its accent, as folder names on a Mac are not. */
 const whole = (text: string) => text.normalize("NFC")
@@ -112,20 +112,7 @@ function maskOf(lower: string, into = 0): number {
   return mask
 }
 
-const isLowerCode = (code: number) => code >= 97 && code <= 122
-const isUpperCode = (code: number) => code >= 65 && code <= 90
-const isWordCode = (code: number) => isLowerCode(code) || isUpperCode(code) || (code >= 48 && code <= 57) || code > 127
-/** A word starts at the first char, after a char that is no letter or digit, and at a camelCase hump. */
-function wordStart(raw: string, at: number): boolean {
-  if (at === 0) return true
-  const before = raw.charCodeAt(at - 1)
-  return !isWordCode(before) || (isUpperCode(raw.charCodeAt(at)) && isLowerCode(before))
-}
-
 const baseName = (directory: string) => directory.replace(/\/+$/, "").split("/").pop() || directory
-
-/** A folder name with its separators as spaces, so `orbit ops` finds `orbit-ops`. */
-export const spaced = (name: string) => name.replace(/[-_.]+/g, " ").trim()
 
 export function buildSearchIndex(sources: SearchSources): SearchIndex {
   const id: string[] = []
@@ -150,7 +137,7 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
     const directory = summary.directory
     if (directory && !sources.hidden?.has(directory)) projects.set(directory, Math.max(projects.get(directory) ?? 0, at))
     const title = summary.title.trim()
-    if (title) add({ kind: KIND_SESSION, id: summary.sessionId, label: title, recency: at, session: summary, ...(sources.chatPaths ? { path: `${baseName(summary.hubDirectory ?? directory)} ${spaced(baseName(summary.hubDirectory ?? directory))}` } : {}) })
+    if (title) add({ kind: KIND_SESSION, id: summary.sessionId, label: title, recency: at, session: summary, ...(sources.chatPaths ? { path: folderWords(summary.hubDirectory ?? directory) } : {}) })
   }
   for (const list of sources.sessions) for (const summary of list) addSession(summary)
   for (const bot of sources.bots?.bots ?? []) {
@@ -186,75 +173,27 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
   }
 }
 
-const TIER_PREFIX = 5
-const TIER_WORD = 4
-const TIER_INSIDE = 3
-const TIER_WORDS = 2
-const TIER_SCATTERED = 1
-const SUB = 65535
-const packed = (tier: number, sub: number) => (tier << 16) | Math.max(0, Math.min(SUB, sub))
-
-/**
- * How well `query` matches `hay`, both folded (`raw` is the label itself); 0 for no match. Higher tiers win:
- * a prefix (shorter labels first), a run at a word start, a run inside a word (earlier first), then the chars in order with the
- * fewest gaps and the most word starts. Spaces in the query are skipped for the scattered match.
- */
-function rankIn(hay: string, raw: string, query: string, scattered: boolean): number {
-  const n = query.length
-  const m = hay.length
-  if (n > m) return 0
-  let at = hay.indexOf(query)
-  if (at === 0) return packed(TIER_PREFIX, SUB - m)
-  if (at > 0) {
-    const first = at
-    while (at > 0) {
-      if (wordStart(raw, at)) return packed(TIER_WORD, SUB - at)
-      at = hay.indexOf(query, at + 1)
-    }
-    return packed(TIER_INSIDE, SUB - first)
-  }
-  if (!scattered) return 0
+/** The letters of `query` in order, with the fewest gaps and the most word starts first; its spaces are skipped. 0 when `hay` lacks one. */
+function scatteredScore(hay: string, raw: string, query: string): number {
   let from = 0
   let begin = -1
   let end = 0
   let starts = 0
-  for (let index = 0; index < n; index++) {
+  for (let index = 0; index < query.length; index++) {
     const code = query.charCodeAt(index)
     if (code === 32) continue
-    while (from < m && hay.charCodeAt(from) !== code) from++
-    if (from === m) return 0
+    while (from < hay.length && hay.charCodeAt(from) !== code) from++
+    if (from === hay.length) return 0
     if (begin < 0) begin = from
     if (wordStart(raw, from)) starts++
     end = from++
   }
-  return begin < 0 ? 0 : packed(TIER_SCATTERED, 32768 + starts * 512 - (end - begin) * 8 - begin)
+  return begin < 0 ? 0 : packed(TIER_SCATTERED * 2 + 1, 32768 + starts * 512 - (end - begin) * 8 - begin)
 }
 
-/**
- * An item's score: its label first; its path also matches as a run, one step below the label's own tier. Several words that each
- * stand in the label or the path, in any order, come after every run and before loose letters.
- */
-function scoreOf(index: SearchIndex, item: number, query: string, words: readonly string[]): number {
-  const lower = index.lower[item]!
-  const own = rankIn(lower, index.bare[item]!, query, true)
-  const ownTier = own >>> 16
-  let best = own ? packed(ownTier * 2 + 1, own & SUB) : 0
-  const path = index.pathBare[item]!
-  const pathLower = index.pathLower[item]!
-  if (path && ownTier < TIER_PREFIX) {
-    const other = rankIn(pathLower, path, query, false)
-    if (other && packed((other >>> 16) * 2, other & SUB) > best) best = packed((other >>> 16) * 2, other & SUB)
-  }
-  if (words.length && best < LOOSE) {
-    let inLabel = 0
-    for (const word of words) {
-      if (lower.includes(word)) inLabel++
-      else if (!pathLower.includes(word)) return best
-    }
-    return packed(TIER_WORDS * 2, inLabel)
-  }
-  return best
-}
+/** An item's score: what holds the words, by the order the store shares (`matchScore`), and after all of those the loose letters of a label. */
+const scoreOf = (index: SearchIndex, item: number, query: string, words: readonly string[]): number =>
+  matchScore(index.lower[item]!, index.bare[item]!, index.pathLower[item]!, index.pathBare[item]!, query, words) || scatteredScore(index.lower[item]!, index.bare[item]!, query)
 /** Scores under this are letters in order with gaps: kept only when nothing holds the words themselves. */
 const LOOSE = packed(TIER_WORDS * 2, 0)
 /** Whether an item matched the last query by loose letters only. */

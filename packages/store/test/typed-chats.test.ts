@@ -82,6 +82,17 @@ test("the folder that has the name comes before newer chats of folders under it"
   expect(store.findSessions({ find: "newer orbit" }, true)).toEqual([])
 })
 
+test("what a list shows is ranked as the terminal draws it: a folder of that name before titles that only mention it", () => {
+  const store = open()
+  const add = (title: string, directory = "/p") => store.createSession({ id: ids("session"), title, directory })
+  add("Budget", "/work/ledger")
+  add("My ledger", "/p")
+  for (let n = 0; n < 60; n++) add(`Older ledger notes ${n}`)
+  add("Ledger")
+  const [first, second, third] = store.findSessions({ find: "ledger" }, true).map((id) => store.listSessions({ ids: [id] })[0]!.title)
+  expect([first, second, third]).toEqual(["Ledger", "Budget", "My ledger"])
+})
+
 test("the copy of a hub's chat is found by the folder it has there, the one the lists show", () => {
   const store = open()
   const copy = ids("session")
