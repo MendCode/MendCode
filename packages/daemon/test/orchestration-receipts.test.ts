@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { openStore } from "@mendcode/store"
+import { createIdFactory, type SessionId } from "@mendcode/protocol"
+import { createChildTasks } from "../src/child-tasks"
 import { createOrchestrationReceipts } from "../src/orchestration-receipts"
 
 const dirs: string[] = []
@@ -51,4 +53,26 @@ test("concurrent pending and restart after uncertain dispatch never repeat an ef
   expect(await createOrchestrationReceipts(meta).run(input)).toMatchObject({ ok: false })
   expect(calls).toBe(1)
   expect([...values.values()].join(" ")).not.toContain('"hi"')
+})
+test("a receipt spent while an isolated child's worktree is made is not lost, and the child counts after it", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "mend-receipts-")); dirs.push(dir)
+  const store = openStore({ dir })
+  try {
+    const ids = createIdFactory()
+    const parent = ids("session") as SessionId
+    store.createSession({ id: parent, directory: dir, title: "Parent" })
+    const count = `orchestration.task-request-count:${parent}`
+    let during = "7 0"
+    const tasks = createChildTasks({
+      store, now: () => 1_000, id: () => ids("session") as SessionId, queueId: () => ids("queue"), changed() {}, wake() {}, background() {},
+      isolation: { refused: () => undefined, worktrees: { async create(directory: string) { await Bun.sleep(1); store.meta.set(count, during); return { directory, worktree: { path: directory, base: "base" } } } } as never },
+      agent: () => true, model: () => undefined, permission: () => "full", bare() {}, async submit() {}, async cancel() {},
+    } as Parameters<typeof createChildTasks>[0])
+    const run = (id: string) => tasks.port.run(parent, { description: id, prompt: "go", background: true, isolation: "worktree", clientRequestId: id }, new AbortController().signal)
+    await run("one")
+    expect(store.meta.get(count)).toBe("8 0")
+    during = "256 0"
+    await expect(run("two")).rejects.toThrow("Task receipt limit reached")
+    expect(store.tasks.list(parent)).toHaveLength(1)
+  } finally { store.close() }
 })

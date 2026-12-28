@@ -74,9 +74,10 @@ export function createChildTasks(options: {
     return saved ? JSON.parse(saved) : { rootId: id, depth: 0 }
   }
   /** Counted for the whole tree: a person's message in its root chat starts it again. */
-  const budget = (key: string, rootId: SessionId) => runBudget(store.meta, key, store.sessionSummary(rootId)?.lastHumanAt)
+  const budget = (key: string, rootId: SessionId, counts: (task: TaskRecord, wrote: number) => boolean) =>
+    runBudget(store.meta, key, store.sessionSummary(rootId)?.lastHumanAt, (wrote) => store.tasks.list().filter((task) => counts(task, wrote)).length)
   const admit = (rootId: SessionId) => {
-    const spawns = budget(`orchestration.spawns:${rootId}`, rootId)
+    const spawns = budget(`orchestration.spawns:${rootId}`, rootId, (task, wrote) => task.rootId === rootId && task.createdAt >= wrote)
     if (spawns.spent) throw new Error(`subagent accumulated-spawn limit reached: ${RUN_BUDGET} sub-agents started since the user last wrote in this conversation; continue a finished one with its task_id, or go on when the user writes again`)
     spawns.spend()
   }
@@ -141,8 +142,13 @@ export function createChildTasks(options: {
         return task
       }
       const parent = lineage(parentId)
-      const receipts = requestKey ? budget(`orchestration.task-request-count:${parentId}`, parent.rootId) : undefined
-      if (receipts?.spent) throw new Error(`Task receipt limit reached: ${RUN_BUDGET} calls with a clientRequestId since the user last wrote in this conversation; call without one, or go on when the user writes again`)
+      const receiptBudget = () => {
+        if (!requestKey) return undefined
+        const receipts = budget(`orchestration.task-request-count:${parentId}`, parent.rootId, (task, wrote) => task.parentId === parentId && (task.startedAt ?? task.createdAt) >= wrote)
+        if (receipts.spent) throw new Error(`Task receipt limit reached: ${RUN_BUDGET} calls with a clientRequestId since the user last wrote in this conversation; call without one, or go on when the user writes again`)
+        return receipts
+      }
+      receiptBudget()
       const previous = input.task_id ? get(input.task_id) : undefined
       if (input.task_id && (!previous || previous.parentId !== parentId)) throw new Error("task_id is not a child of this session")
       if (previous && ACTIVE.has(previous.state)) throw new Error("task is already active")
@@ -178,6 +184,8 @@ export function createChildTasks(options: {
         if (refused) throw new Error(`isolation: "worktree" ${refused}`)
         isolated = await options.isolation!.worktrees.create(store.sessionDirectory(parentId)!, taskId)
       }
+      // Read again: while the worktree was made a person may have written, or another call spent. Nothing waits from here to `spend`.
+      const receipts = receiptBudget()
       if (!previous) {
         admit(rootId)
         store.meta.set(`orchestration.lineage:${taskId}`, JSON.stringify({ rootId, depth }))
@@ -203,7 +211,7 @@ export function createChildTasks(options: {
       if (run) task.run = run
       store.tasks.put(task)
       if (requestKey) {
-        receipts!.spend()
+        receipts?.spend()
         store.meta.set(requestKey, JSON.stringify({ digest, taskId, generation: task.generation }))
       }
       options.changed(task)
