@@ -59,7 +59,7 @@ export type GoToRequest = {
   remote: boolean
   start(directory: string): Promise<void>
   /** A folder found on the disk that is not to be offered: a project the user hid. */
-  skip?(directory: string): boolean
+  skip?(directory: string): Promise<boolean>
   /** The listed folders that hold a chat the sync hub owns: only these can be a hub's project mirrored here, so only these are dropped when missing on this machine. */
   hubFolders?: ReadonlySet<string>
   /** The hub this machine already knows from its chats. `list` rejects with the hub's reason. */
@@ -109,6 +109,8 @@ export function createGoTo(ctx: AppContext) {
   /** The folders beside the projects that hold no chat yet: offered once something is typed. */
   let nearby: string[] = []
   let finding: ReturnType<typeof setTimeout> | undefined
+  /** Which text is the last one typed: the same words asked for again are another question, and only the last one's answer counts. */
+  let asking = 0
   /** Changes when the window opens or closes, so an answer for an older one is dropped. */
   let opening = 0
   /** Incremented by every rebuild, so a directory read that finishes after a newer key is dropped. */
@@ -320,6 +322,7 @@ export function createGoTo(ctx: AppContext) {
   function scheduleFind() {
     if (finding !== undefined) clearTimeout(finding)
     finding = undefined
+    const turn = ++asking
     const words = query.trim()
     const ask = request?.chats?.find
     if (!ask || !words || looksLikePath(words)) return
@@ -328,7 +331,7 @@ export function createGoTo(ctx: AppContext) {
       finding = undefined
       const listed = new Set<string>(request!.chats!.sessions.map((session) => session.sessionId))
       void ask(words.slice(0, 200), (id) => listed.has(id)).then((rows) => {
-        if (mine !== opening || query.trim() !== words || !rows) return
+        if (mine !== opening || turn !== asking || !rows) return
         const found = rows.slice(0, FOUND_MAX)
         if (!found.length) return
         // The answer to these words first, best title first, as they are now (one may have another title since): what earlier words brought makes room for them.
@@ -379,7 +382,9 @@ export function createGoTo(ctx: AppContext) {
     void refresh({ keep })
     const kept = await existing(next)
     const known = new Set([...next.folders, ...kept])
-    const beside = root ? (await readDirectories(root)).filter((name) => !name.startsWith(".")).map((name) => join(root, name)).filter((folder) => !known.has(folder) && !next.skip?.(folder)).sort() : []
+    const others = root ? (await readDirectories(root)).filter((name) => !name.startsWith(".")).map((name) => join(root, name)).filter((folder) => !known.has(folder)).sort() : []
+    const skipped = await Promise.all(others.map((folder) => next.skip?.(folder)))
+    const beside = others.filter((_folder, at) => !skipped[at])
     if (mine !== opening || request !== next || (kept.length === next.folders.length && beside.join("\n") === nearby.join("\n"))) return
     localFolders = kept
     nearby = beside

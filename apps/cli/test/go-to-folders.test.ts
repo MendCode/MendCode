@@ -213,7 +213,7 @@ test("a folder beside the projects that no chat was in yet is offered once its n
 test("a project the user hid is not offered again for being beside the others", async () => {
   const home = temp()
   for (const name of ["app", "site", "secret", "secretary"]) mkdirSync(path.join(home, "Code", name), { recursive: true })
-  const { goTo, request } = setup([path.join(home, "Code", "app"), path.join(home, "Code", "site")], { home, skip: (folder) => folder === path.join(home, "Code", "secret") })
+  const { goTo, request } = setup([path.join(home, "Code", "app"), path.join(home, "Code", "site")], { home, skip: async (folder) => folder === path.join(home, "Code", "secret") })
   await goTo.show(request)
   await Bun.sleep(80)
   for (const letter of "secre") await goTo.key(letter)

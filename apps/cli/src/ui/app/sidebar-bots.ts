@@ -150,7 +150,7 @@ export function createSidebarBots(ctx: AppContext) {
   const tmpRoots = [tmpdir(), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
   /** The folders that are projects, asked of the disk once each and off the render path; a remote terminal has no local disk to ask. */
   const probe = input.remote
-    ? { isProject: (directory: string) => eligibleDirectory({ directory, home, tmpRoots }), eligible: (directory: string) => eligibleDirectory({ directory, home, tmpRoots }), canonical: (directory: string) => directory }
+    ? { isProject: (directory: string) => eligibleDirectory({ directory, home, tmpRoots }), eligible: (directory: string) => eligibleDirectory({ directory, home, tmpRoots }), canonical: (directory: string) => directory, resolved: async (directory: string) => directory }
     : createProjectProbe({ home, tmpRoots, inspect: input.inspectProject ?? inspectOnDisk, onChange: () => { release(); requestFrame() } })
 
   /**
@@ -873,7 +873,7 @@ export function createSidebarBots(ctx: AppContext) {
   /** What every form of the window needs to offer folders, from a list of sessions. */
   function folderRequest(list: readonly SessionSummary[], latest = folderTimes(list)): Pick<GoToRequest, "folders" | "base" | "home" | "remote" | "hubFolders" | "skip"> {
     return {
-      skip: (directory) => !probe.eligible(directory) || (hiddenSet().size > 0 && hiddenSet().has(probe.canonical(directory))),
+      skip: async (directory) => !probe.eligible(directory) || (hiddenSet().size > 0 && hiddenSet().has(await probe.resolved(directory))),
       folders: knownFolders(latest),
       base: openedDirectory() || home,
       home,

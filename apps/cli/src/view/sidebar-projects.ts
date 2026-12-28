@@ -44,6 +44,8 @@ export type ProjectProbe = {
   eligible(directory: string): boolean
   /** The folder a linked worktree belongs to (its main repo), else the folder itself. */
   canonical(directory: string): string
+  /** The same once the disk has answered for the folder. */
+  resolved(directory: string): Promise<string>
 }
 
 /**
@@ -52,18 +54,17 @@ export type ProjectProbe = {
  */
 export function createProjectProbe({ home, tmpRoots, inspect, onChange }: { home: string; tmpRoots: readonly string[]; inspect: (directory: string) => Promise<ProjectInspection>; onChange: () => void }): ProjectProbe {
   const answers = new Map<string, ProjectInspection | null>()
-  const asked = new Set<string>()
+  const asked = new Map<string, Promise<void>>()
   let notify = false
   const ask = (directory: string) => {
     if (asked.has(directory)) return
-    asked.add(directory)
-    void inspect(directory).then((found) => found, () => null).then((found) => {
+    asked.set(directory, inspect(directory).then((found) => found, () => null).then((found) => {
       answers.set(directory, found)
       if (!notify) {
         notify = true
         queueMicrotask(() => { notify = false; onChange() })
       }
-    })
+    }))
   }
   const known = (directory: string): ProjectInspection | undefined => {
     const path = trimmed(directory)
@@ -71,7 +72,7 @@ export function createProjectProbe({ home, tmpRoots, inspect, onChange }: { home
     ask(path)
     return answers.get(path) ?? undefined
   }
-  return {
+  const probe: ProjectProbe = {
     eligible: (directory) => eligibleDirectory({ directory: trimmed(directory), home, tmpRoots }),
     isProject(directory) {
       const found = known(directory)
@@ -82,7 +83,13 @@ export function createProjectProbe({ home, tmpRoots, inspect, onChange }: { home
       const found = known(directory)
       return found?.git && found.main !== undefined && eligibleDirectory({ directory: found.main, home, tmpRoots }) ? trimmed(found.main) : directory
     },
+    async resolved(directory) {
+      known(directory)
+      await asked.get(trimmed(directory))
+      return probe.canonical(directory)
+    },
   }
+  return probe
 }
 
 type Ranked = Pick<SessionSummary, "sessionId" | "directory" | "updatedAt"> & Partial<Pick<SessionSummary, "lifecycle" | "lastSeq" | "state" | "queued" | "origin" | "lastHumanAt" | "createdAt">>

@@ -290,3 +290,20 @@ test("a chat found before and renamed since is found by its new title while the 
   for (let turn = 0; turn < 100 && !names().includes("Budget"); turn++) await Bun.sleep(5)
   expect(names()).toContain("Budget")
 })
+
+test("the answer of an earlier question for the same words does not replace the last one's", async () => {
+  const answers: Array<(rows: SessionSummary[]) => void> = []
+  const { goTo, request, names, type } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, find: () => new Promise<SessionSummary[]>((done) => { answers.push(done) }) } })
+  const asked = async (count: number) => { for (let turn = 0; turn < 100 && answers.length < count; turn++) await Bun.sleep(5); expect(answers).toHaveLength(count) }
+  await type("ledger")
+  await asked(1)
+  await type("s")
+  await goTo.key("\x7f")
+  await asked(2)
+  answers[1]!([chat("ses_far", "Ledger of today", "/work/old", 1)])
+  await Bun.sleep(5)
+  answers[0]!([chat("ses_far", "Ledger of before", "/work/old", 1)])
+  await Bun.sleep(5)
+  expect(names()).toContain("Ledger of today")
+})
