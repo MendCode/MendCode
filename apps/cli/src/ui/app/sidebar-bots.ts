@@ -130,6 +130,8 @@ export function createSidebarBots(ctx: AppContext) {
   /** Pushes that came while a bot list was being asked for, in order (at most `DURING_MAX`): the answer may predate them. */
   const during: ActivityEvent[] = []
   let loadingOthers = false
+  /** What each ask for chats that is under way has not seen: the pushes since it left, in order, and the chats deleted. */
+  const underway = new Set<{ events: ActivityEvent[]; removed: Set<string> }>()
   /** The last ask of each list failed: the list keeps what it had, its heading says `stale`, and it is asked again after `RETRY_MS`. */
   let botsStale = false
   let othersStale = false
@@ -372,7 +374,18 @@ export function createSidebarBots(ctx: AppContext) {
     return [...first, ...more.filter((session) => !known.has(session.sessionId))]
   }
 
-  async function loadOthers() {
+  /** The chats a person wrote in never leave the list for being old, and neither does the open one. */
+  const staysListed = (session: SessionSummary) => session.sessionId === state.sessionId || session.lastHumanAt !== undefined || session.hub !== undefined
+  /** `ask`, whose rows can be older than what was pushed while its pages came: the pushes are applied to them again. */
+  async function withPushes<T>(ask: (caughtUp: (rows: readonly SessionSummary[]) => SessionSummary[]) => Promise<T>): Promise<T> {
+    const missed = { events: [] as ActivityEvent[], removed: new Set<string>() }
+    underway.add(missed)
+    try {
+      return await ask((rows) => missed.events.reduce((list, event) => mergeActivity(list, event, { cap: Number.MAX_SAFE_INTEGER, keep: "" }), [...rows]).filter((session) => !missed.removed.has(session.sessionId)))
+    } finally { underway.delete(missed) }
+  }
+
+  const loadOthers = () => withPushes(async (caughtUp) => {
     if (!allProjects()) return
     loadingOthers = true
     othersLoaded = true
@@ -386,7 +399,7 @@ export function createSidebarBots(ctx: AppContext) {
       const newest = reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
       const typed = await own
       // The chats a failed page would have brought stay as they were, and the list asks again.
-      const sessions = newest && joined(joined(newest, typed.rows), typed.failed ? others : [])
+      const sessions = newest && caughtUp(joined(joined(newest, typed.rows), typed.failed ? others : []))
       othersStale = !sessions || typed.failed
       if (sessions) {
         others = sessions
@@ -408,7 +421,7 @@ export function createSidebarBots(ctx: AppContext) {
       }
     } finally { loadingOthers = false }
     requestFrame()
-  }
+  })
   /**
    * Both lists whole; the slow safety refresh is pushed back from here, or a failed list asks again after `RETRY_MS`. A first or overdue
    * load (`fresh`) is the list itself arriving, so a held list takes it, and so does the first good answer after a failed one; the slow
@@ -487,13 +500,14 @@ export function createSidebarBots(ctx: AppContext) {
    */
   function onActivity(event: ActivityEvent) {
     if (!live()) return
+    for (const ask of underway) ask.events.push(event)
     if (event.since !== undefined && !event.parentId) chatRanks.set(event.sessionId, Math.max(chatRanks.get(event.sessionId) ?? 0, event.since))
     // A chat this terminal moved left its place: the list takes that at once, whatever holds it.
     if (followed.size && (event.archivedAt !== undefined || event.later !== undefined) && followed.delete(event.sessionId)) release()
     if (!shown()) { stale = true; stopTimer(); return }
     const held = state.sessions.find((session) => session.sessionId === event.sessionId) ?? others.find((session) => session.sessionId === event.sessionId)
     if (places.onActivity(event, held)) wantPlaces()
-    if (allProjects()) others = mergeActivity(others, event, { cap: othersCap, keep: state.sessionId })
+    if (allProjects()) others = mergeActivity(others, event, { cap: othersCap, keep: staysListed })
     if (botsOn() && loadingBots && during.length < DURING_MAX) during.push(event)
     if (!botsOn() || !report) return
     if (botOfSession.has(event.sessionId)) {
@@ -510,6 +524,7 @@ export function createSidebarBots(ctx: AppContext) {
   /** A session was deleted (anywhere): it leaves the other folders' list at once, and the bot list is asked again when it was a bot's chat. */
   function onRemoved(sessionId: string) {
     if (!live()) return
+    for (const ask of underway) ask.removed.add(sessionId)
     const held = sessions().find((session) => session.sessionId === sessionId)
     others = others.filter((session) => session.sessionId !== sessionId)
     if ((!held || isAway(held)) && places.onRemoved(sessionId)) { if (shown()) wantPlaces(); else stale = true }
@@ -835,14 +850,14 @@ export function createSidebarBots(ctx: AppContext) {
   /** The sessions of every folder for the "Go to" window: undefined when the list already holds them fresh, else what it lacks. */
   function askSessions(): Promise<readonly SessionSummary[]> | undefined {
     // A fresh list has every chat but those set aside for later, whose folders are offered too.
-    if (allProjects() && othersGood && !othersStale && !stale) return places.inLater() ? askTyped("later").then(({ rows }) => joined(sessions(), rows)) : undefined
+    if (allProjects() && othersGood && !othersStale && !stale) return places.inLater() ? withPushes(async (caughtUp) => { const later = await askTyped("later"); return joined(sessions(), caughtUp(later.rows)) }) : undefined
     const own = askTyped()
-    return input.send({ type: "session.list", limit: ALL_LIMIT, hideEmpty: true }).then(async (reply) => {
+    return withPushes((caughtUp) => input.send({ type: "session.list", limit: ALL_LIMIT, hideEmpty: true }).then(async (reply) => {
       const asked = reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
       if (!asked) return sessions()
       const typed = await own
-      return joined(joined(asked, typed.rows), typed.failed ? sessions() : state.sessions)
-    }, () => sessions())
+      return caughtUp(joined(joined(asked, typed.rows), typed.failed ? sessions() : state.sessions))
+    }, () => sessions()))
   }
   /** The bots for that window: undefined when the report is fresh (or there are none to ask for). */
   const askBots = () => !botsOn() || input.remote || (botsGood && !botsStale && !stale) ? undefined : loadBots().catch(() => undefined)

@@ -146,6 +146,36 @@ describe("the chats a person wrote in", () => {
     await until(h, "boundary")
   })
 
+  test("one deleted, put away or left for later while the pages come does not come back with them", async () => {
+    const rows = Array.from({ length: 520 }, (_, n) => ({ ...written(`Number ${n}`, (n + 1) * 1440 * MINUTE), directory: n < 3 ? `/other/${["deleted", "tucked", "later"][n]}` : n === 519 ? "/other/oldest" : "/other/old" }))
+    const h: App = chatApp({ height: 60, extra: (command) => {
+      const ask = command as Ask
+      if (ask.type !== "session.list" || !ask.typed) return undefined
+      if (ask.offset) {
+        const push = (at: number, over: object) => h.app.onGlobal({ type: "session.activity", gseq: at, at: NOW, sessionId: rows[at]!.sessionId, directory: rows[at]!.directory, title: rows[at]!.title, state: "idle", updatedAt: rows[at]!.updatedAt, ...over } as never)
+        h.app.onGlobal({ type: "session.removed", gseq: 9, at: NOW, sessionId: rows[0]!.sessionId } as never)
+        push(1, { archivedAt: NOW })
+        push(2, { later: { until: NOW + 60 * MINUTE } })
+      }
+      return reply({ sessions: ask.since === undefined ? rows.slice(ask.offset ?? 0, (ask.offset ?? 0) + ask.limit!) : [] })
+    } })
+    await until(h, "oldest")
+    for (const gone of ["deleted", "tucked", "later"]) expect(sidebarText(h)).not.toContain(`▾ ${gone}`)
+    for (const gone of ["deleted", "tucked", "later"]) expect(sidebarText(h)).not.toContain(`▸ ${gone}`)
+  })
+
+  test("stay however many chats of agents are pushed after", async () => {
+    const rows = Array.from({ length: 850 }, (_, n) => ({ ...written(`Number ${n}`, (n + 1) * 1440 * MINUTE), directory: n === 849 ? "/other/oldest" : "/other/old" }))
+    const h = chatApp({ height: 60, extra: (command) => {
+      const ask = command as Ask
+      return ask.type === "session.list" && ask.typed ? reply({ sessions: ask.since === undefined ? rows.slice(ask.offset ?? 0, (ask.offset ?? 0) + ask.limit!) : [] }) : undefined
+    } })
+    await until(h, "oldest")
+    for (let n = 0; n < 260; n++) h.app.onGlobal({ type: "session.activity", gseq: n + 1, at: NOW, sessionId: ids("session"), directory: "/other/api", title: `Agent ${n}`, state: "idle", updatedAt: NOW } as never)
+    h.app.render()
+    expect(sidebarText(h)).toContain("oldest")
+  })
+
   test.each([
     ["short pages of long titles in any script", 60, "文".repeat(900), 2],
     ["more pages than any cap", 1, "x".repeat(140_000), 45],
