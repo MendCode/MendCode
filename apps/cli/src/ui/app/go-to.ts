@@ -262,7 +262,8 @@ export function createGoTo(ctx: AppContext) {
   /** What the rebuild under way picks: something that arrives before it ends takes its place, and picks the same. */
   let picking: Pick | undefined
   /** Rebuilds the rows for what arrived late. */
-  const arrived = () => refresh(picking ?? { keep: stays() })
+  const latePick = (): Pick => picking ?? { keep: stays() }
+  const arrived = () => refresh(latePick())
   async function rebuild({ focus, keep }: Pick) {
     const from = request
     if (!from) return
@@ -381,7 +382,7 @@ export function createGoTo(ctx: AppContext) {
   }
 
   /** Takes a set of data: what the terminal holds when the window opens, then the daemon's answer. */
-  async function take(next: GoToRequest, mine: number, keep: boolean) {
+  async function take(next: GoToRequest, mine: number, pick: Pick) {
     request = next
     if (next.attention) return refresh()
     hubStart = next.hubStart ?? hubStart
@@ -392,7 +393,7 @@ export function createGoTo(ctx: AppContext) {
     const listed = new Set(next.folders)
     nearby = nearby.filter((folder) => root !== undefined && dirname(folder) === root && !listed.has(folder))
     reindex()
-    const drawn = refresh({ keep })
+    const drawn = refresh(pick)
     // On its own: a slow disk holds back neither the window nor the daemon's answer.
     if (root) void findNearby(next, mine, root)
     const kept = await existing(next)
@@ -419,11 +420,11 @@ export function createGoTo(ctx: AppContext) {
     const mine = ++opening
     tab = next.tab === "projects" ? TAB_PROJECTS : TAB_ALL
     loading = later !== undefined
-    await take(next, mine, false)
+    await take(next, mine, {})
     void later?.then((full) => {
       if (mine !== opening) return
       loading = false
-      return full ? take(full, mine, stays()) : arrived()
+      return full ? take(full, mine, latePick()) : arrived()
     }, () => { if (mine === opening) { loading = false; void arrived() } })
     if (mine === opening && !hubStart && next.findHub) void next.findHub().then((found) => {
       if (!found || mine !== opening || hubStart) return

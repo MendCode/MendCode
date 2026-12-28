@@ -284,3 +284,37 @@ test("the folder gone out of stays picked when more folders arrive, after its pa
     expect(goTo.selected()?.name).toBe("zeta/")
   }
 })
+
+test("the full answer that arrives while a folder is read keeps what that read was to pick", async () => {
+  const home = temp()
+  const at = (name: string) => path.join(home, "Code", name)
+  for (const name of ["app", "site", "zeta/one", "zeta/two", "zeta/three"]) mkdirSync(at(name), { recursive: true })
+  const { goTo, request } = setup([at("app"), at("site")], { home })
+  const open = async () => {
+    let full: (next: GoToRequest) => void = () => {}
+    await goTo.show(request, new Promise((done) => { full = done }))
+    goTo.paste(`${at("zeta")}/`)
+    await Bun.sleep(20)
+    return () => full({ ...request })
+  }
+  /** The key has changed the field; the disk has not answered yet. */
+  const reading = async (query: string) => { for (let turn = 0; turn < 10 && goTo.query() !== query; turn++) await Promise.resolve(); expect(goTo.query()).toBe(query) }
+  // Out of a folder: that folder stays picked.
+  let answer = await open()
+  await goTo.key("\x1b[B")
+  const up = goTo.key("\x1b[D")
+  await reading(`${path.join(home, "Code")}/`)
+  answer()
+  await up
+  await Bun.sleep(20)
+  expect(goTo.selected()?.name).toBe("zeta/")
+  // Into other text, from a row further down: its first row, not the one that stood there.
+  answer = await open()
+  for (let step = 0; step < 3; step++) await goTo.key("\x1b[B")
+  const typed = goTo.key("t")
+  await reading(`${at("zeta")}/t`)
+  answer()
+  await typed
+  await Bun.sleep(20)
+  expect(goTo.selected()?.name).toBe(goTo.rows()[0]!.name)
+})
