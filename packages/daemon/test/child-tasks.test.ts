@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { createClient } from "@mendcode/client"
 import { createIdFactory, type SessionId, type TaskRecord, type TurnId } from "@mendcode/protocol"
+import { openStore } from "@mendcode/store"
 import { answer, boot, callTool, hang, openSession, say, stop, until, type NativeHarness } from "./native-harness"
 
 const all: NativeHarness[] = []
@@ -42,27 +43,42 @@ test("a person's message starts the spawn and receipt budgets again; a program's
   person.close()
 })
 
-test("a count an older build left stands until a person writes after the update", async () => {
-  const h = await start({ steps: ["before", "after", "child", "child"].map((text) => stop(text)) })
-  const parent = await openSession(h)
-  const person = createClient({ socketPath: h.daemon.socketPath, name: "mendcode", capabilities: ["extension-dialogs"] })
-  await person.connect()
-  await say({ ...h, client: person }, parent, "before the update")
-  await Bun.sleep(2)
-  h.store.meta.set("orchestration.budgets-since", String(Date.now()))
-  const run = (id: string) => h.client.send({ type: "task.run", sessionId: parent, input: { description: id, prompt: "go", clientRequestId: id } })
+test("a count an older build left stands until a person writes after the update, over restarts too", async () => {
+  const mark = "orchestration.budgets-since"
+  const writeIn = async (h: NativeHarness, text: string) => {
+    const person = createClient({ socketPath: h.daemon.socketPath, name: "mendcode", capabilities: ["extension-dialogs"] })
+    await person.connect()
+    await say({ ...h, client: person }, parent, text)
+    person.close()
+  }
+  const close = async (h: NativeHarness) => { await h.daemon.stop(); h.client.close(); await Bun.sleep(2) }
+  const old = await start({ steps: [stop("before")] })
+  const parent = await openSession(old)
+  const run = (h: NativeHarness, id: string) => h.client.send({ type: "task.run", sessionId: parent, input: { description: id, prompt: "go", clientRequestId: id } })
   const spawns = `orchestration.spawns:${parent}`, receipts = `orchestration.task-request-count:${parent}`
-  h.store.meta.set(spawns, "256")
-  expect((await run("no spawns left")).ok).toBe(false)
-  h.store.meta.set(spawns, "0"); h.store.meta.set(receipts, "256")
-  expect((await run("no receipts left")).ok).toBe(false)
-  h.store.meta.set(spawns, "256")
-  await Bun.sleep(2)
-  await say({ ...h, client: person }, parent, "after the update")
-  person.close()
-  taskOf(await run("again"))
-  const wrote = h.store.sessionSummary(parent)!.lastHumanAt!
-  for (const key of [spawns, receipts]) expect(h.store.meta.get(key)).toBe(`1 ${wrote}`)
+  await writeIn(old, "before the update")
+  await close(old)
+  // What an older build leaves: a count with no time, and no mark.
+  const left = openStore({ dir: old.dir })
+  left.meta.set(spawns, "256"); left.meta.set(receipts, "256"); left.meta.delete(mark)
+  left.close()
+
+  const updated = await start({ dir: old.dir, project: old.project })
+  const marked = updated.store.meta.get(mark)
+  expect(Number(marked)).toBeGreaterThan(updated.store.sessionSummary(parent)!.lastHumanAt!)
+  expect((await run(updated, "no receipts left")).ok).toBe(false)
+  updated.store.meta.set(receipts, "0")
+  expect((await run(updated, "no spawns left")).ok).toBe(false)
+  updated.store.meta.set(receipts, "256")
+  await close(updated)
+
+  const again = await start({ dir: old.dir, project: old.project, steps: [stop("after"), stop("child")] })
+  expect(again.store.meta.get(mark)).toBe(marked)
+  expect((await run(again, "still none")).ok).toBe(false)
+  await writeIn(again, "after the update")
+  taskOf(await run(again, "again"))
+  const wrote = again.store.sessionSummary(parent)!.lastHumanAt!
+  for (const key of [spawns, receipts]) expect(again.store.meta.get(key)).toBe(`1 ${wrote}`)
 })
 
 test("task request retries return the original child and reject changed prompts", async () => {
