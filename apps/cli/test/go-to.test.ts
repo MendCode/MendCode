@@ -399,3 +399,27 @@ test("a chat an earlier search brought stays picked when the next answer fills t
   expect(goTo.selected()?.id).toBe("ses_far")
   expect(goTo.rows().filter((row) => row.id === "ses_far")).toHaveLength(1)
 })
+
+test("a chat found before and gone since is no longer offered, unless it is the one picked", async () => {
+  const far = chat("ses_far", "Ledger", "/work/old", 1)
+  let answers: SessionSummary[] = [far]
+  let asked = 0
+  const { goTo, request, names, type } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, sessions: [chat("ses_a", "Ledger here", "/work/app", 900)], find: async () => { asked++; return answers } } })
+  const answered = async (count: number) => { for (let turn = 0; turn < 100 && asked < count; turn++) await Bun.sleep(5); await Bun.sleep(10) }
+  await type("ledger")
+  await answered(1)
+  expect(names()).toContain("Ledger")
+  // Archived meanwhile, and picked by hand before the service says so: it stays until the next key.
+  answers = []
+  await goTo.key("\x7f")
+  await goTo.key(DOWN)
+  for (let step = 0; step < 5 && goTo.selected()?.id !== "ses_far"; step++) await goTo.key(DOWN)
+  expect(goTo.selected()?.id).toBe("ses_far")
+  await answered(2)
+  expect(goTo.selected()?.id).toBe("ses_far")
+  await type("r")
+  await answered(3)
+  expect(names()).not.toContain("Ledger")
+  expect(names()).toContain("Ledger here")
+})

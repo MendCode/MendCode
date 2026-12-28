@@ -346,15 +346,12 @@ export function createGoTo(ctx: AppContext) {
       const held = (id: string) => { const session = listed.get(id); return session !== undefined && holdsWords(session, asked) }
       void ask(asked, held).then((rows) => {
         if (mine !== opening || turn !== asking || !rows) return
-        const found = rows.slice(0, FOUND_MAX)
-        if (!found.length) return
-        // The answer to these words first, best title first, as they are now (one may have another title since): what earlier words brought makes room for them.
-        const now = new Set(found.map((session) => session.sessionId))
-        const earlier = past.filter((session) => !now.has(session.sessionId))
-        // The one picked by hand keeps its place whatever came: without it, the pick would fall on another chat.
-        const picked = chosen ? earlier.find((session) => session.sessionId === list.rows[selected]?.id) : undefined
-        past = [...found, ...earlier.filter((session) => session !== picked)].slice(0, picked ? FOUND_MAX - 1 : FOUND_MAX)
-        if (picked) past.push(picked)
+        if (!rows.length && !past.length) return
+        // What the service says now is all there is past the chats held here: one it no longer gives was archived, deleted or renamed.
+        // Only the one picked by hand stays until the next key: without it, the pick would fall on another chat.
+        const picked = chosen ? past.find((session) => session.sessionId === list.rows[selected]?.id) : undefined
+        past = rows.slice(0, FOUND_MAX)
+        if (picked && !past.some((session) => session.sessionId === picked.sessionId)) past = [...past.slice(0, FOUND_MAX - 1), picked]
         reindex()
         return arrived()
       })
