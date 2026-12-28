@@ -476,7 +476,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     const state = mark(member)
     const visit = input.visits?.get(member.sessionId)
     // Visits are this terminal's own and end with it; what a person wrote comes with the session, so Recent is still there after a restart.
-    const conversation = member.lastHumanAt === undefined || member.parentId ? 0 : recentView ? member.lastHumanAt : sessionActivityAt(member)
+    const conversation = member.lastHumanAt === undefined || member.parentId ? 0 : !recentView ? sessionActivityAt(member) : member.lastHumanAt <= input.now ? member.lastHumanAt : 0
     const recent = Math.max(visit?.at ?? 0, conversation)
     return state === "unread" || busyMark(state) || (recent > 0 && recent <= input.now && input.now - recent < (recentView ? FRESH_MS : 60 * 60_000))
   })
