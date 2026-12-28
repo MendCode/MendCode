@@ -41,7 +41,7 @@ export type GoChats = {
   botOf(session: SessionSummary): { id: string; name: string; shape?: BotShape | undefined; color?: BotColor | undefined } | undefined
   open(sessionId: SessionId): Promise<void>
   /** Chats that hold every word in the title or the folder, among all there are and not only `sessions`. */
-  find?(words: string, held: (sessionId: string) => boolean): Promise<readonly SessionSummary[] | undefined>
+  find?(words: string, held: (sessionId: string) => boolean, /** Called when the answer holds every match, so what is not in it is gone. */ whole: () => void): Promise<readonly SessionSummary[] | undefined>
   /** A new chat with the bot, in `directory` or in the open folder. */
   chatWith(botId: string, directory?: string): Promise<void>
 }
@@ -349,7 +349,8 @@ export function createGoTo(ctx: AppContext) {
       for (const id of renewed.keys()) listed.delete(id)
       // One held here under a title that does not match has another title by now, and one archived is back if it is found: both are asked for again.
       const held = (id: string) => { const session = listed.get(id); return session !== undefined && holdsWords(session, asked) }
-      void ask(asked, held).then((rows) => {
+      let whole = false
+      void ask(asked, held, () => { whole = true }).then((rows) => {
         if (mine !== opening || turn !== asking || !rows) return
         if (!rows.length && !past.length && !renewed.size) return
         // What the service says now is all there is past the chats held here: one it no longer gives was archived, deleted or renamed.
@@ -361,10 +362,10 @@ export function createGoTo(ctx: AppContext) {
         const held = new Set<string>([...sessions, ...(bots?.bots ?? []).flatMap((bot) => bot.projects.flatMap((project) => project.sessions))].map((session) => session.sessionId))
         for (const session of past) if (held.has(session.sessionId) && session.parentId === undefined) renewed.set(session.sessionId, session)
         for (const session of past) gone.delete(session.sessionId)
-        // A full answer leaves matches out: only a shorter one says that a chat is gone. Loose letters count when nothing holds the words.
+        // An answer cut short says nothing of what it leaves out. Loose letters count when nothing holds the words.
         const loose = !past.some((session) => holdsWords(session, asked))
         const now = new Set<string>(past.map((session) => session.sessionId))
-        if (rows.length < FOUND_MAX) for (const [id, session] of renewed) if (id !== pickedId && !now.has(id) && holdsWords(session, asked, loose)) gone.add(id)
+        if (whole) for (const [id, session] of renewed) if (id !== pickedId && !now.has(id) && holdsWords(session, asked, loose)) gone.add(id)
         if (picked && !past.some((session) => session.sessionId === picked.sessionId)) past = [...past.slice(0, FOUND_MAX - 1), picked]
         reindex()
         return arrived()

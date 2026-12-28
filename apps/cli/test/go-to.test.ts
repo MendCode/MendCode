@@ -450,7 +450,7 @@ test("a renamed chat of the opening lists that is archived later is no longer of
   const answers: SessionSummary[][] = [[now], [], [], [now]]
   let asked = 0
   const { goTo, request, names, type } = setup()
-  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [chat("ses_b", "Invoice", "/work/app", 900)], find: async () => answers[asked++] } })
+  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [chat("ses_b", "Invoice", "/work/app", 900)], find: async (_words, _held, whole) => { whole(); return answers[asked++] } } })
   const answered = async (count: number) => { for (let turn = 0; turn < 100 && asked < count; turn++) await Bun.sleep(5); await Bun.sleep(10) }
   await type("ledger")
   await answered(1)

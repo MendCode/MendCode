@@ -280,6 +280,29 @@ describe("Go to finds a chat this terminal does not hold", () => {
     expect(h.sentOf("session.list").map((command) => (command as Ask).ids?.length).filter(Boolean)).toEqual([3, 2, 1])
   })
 
+  test("a chat left out by an answer that was cut short stays; one left out by a whole answer goes", async () => {
+    const held = { ...far, title: "Old ledger notes", directory: "/work/app", updatedAt: NOW, createdAt: NOW }
+    const other = { ...far, sessionId: ids("session"), title: "Ledge of the roof" }
+    for (const cut of ["failed", "many", "old service", undefined]) {
+      let searches = 0
+      const h = chatApp({ height: 40, more: [held], extra: (command) => {
+        const ask = command as Ask & { offset?: number }
+        if (ask.type !== "session.list" || !ask.ranked && !ask.ids && !ask.find) return undefined
+        if (ask.ranked) searches++
+        if (searches === 1) return ask.ranked ? { ok: true, result: { sessions: [], ranked: [held.sessionId] } } as never : reply({ sessions: [{ ...held, title: "Ledger renamed" }] })
+        const refused = (code: string) => ({ ok: false, error: { code, message: "no" } }) as never
+        if (ask.ranked) return cut === "old service" ? refused("invalid_command") : { ok: true, result: { sessions: [], ranked: [other.sessionId, ...(cut === "failed" ? [held.sessionId] : cut === "many" ? Array.from({ length: 200 }, () => ids("session")) : [])] } } as never
+        if (ask.find) return ask.offset ? refused("internal") : reply({ sessions: [other] })
+        return ask.ids![0] === other.sessionId ? reply({ sessions: [other] }) : cut === "failed" ? refused("internal") : reply({ sessions: [] })
+      } })
+      await search(h)
+      await until(h, "Ledger renamed", screenText)
+      await h.type("\x7f")
+      await until(h, "Ledge of the roof", screenText)
+      expect([cut, screenText(h).includes("Ledger renamed")]).toEqual([cut, cut !== undefined])
+    }
+  })
+
   test("an older service that does not rank is asked page after page, past the chats held here", async () => {
     // The first page brings only a chat the list already has.
     const h = chatApp({ height: 40, extra: (command) => {
