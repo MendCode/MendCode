@@ -326,3 +326,18 @@ test("a chat that was archived as the window opened and is back since is found",
   for (let turn = 0; turn < 100 && !names().includes("Budget"); turn++) await Bun.sleep(5)
   expect(names()).toContain("Budget")
 })
+
+test("a chat renamed and named back while the window is open is found by the title it has now", async () => {
+  const { goTo, request, names, type } = setup()
+  let now = chat("ses_site", "Ledger", "/work/site", 800)
+  const sessions = request.chats!.sessions.map((session) => session.sessionId === "ses_site" ? { ...session, title: "Budget" } : session)
+  await goTo.show({ ...request, chats: { ...request.chats!, sessions, find: async (_words, held) => [now].filter((session) => !held(session.sessionId)) } })
+  await type("ledger")
+  for (let turn = 0; turn < 100 && !names().includes("Ledger"); turn++) await Bun.sleep(5)
+  expect(names()).toContain("Ledger")
+  now = { ...now, title: "Budget" }
+  for (let n = 0; n < 6; n++) await goTo.key("\x7f")
+  await type("budget")
+  for (let turn = 0; turn < 100 && !names().includes("Budget"); turn++) await Bun.sleep(5)
+  expect(names()).toContain("Budget")
+})

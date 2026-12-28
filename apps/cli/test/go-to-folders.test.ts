@@ -243,3 +243,23 @@ test("a slow look at the folders beside the projects holds back neither the wind
   await Bun.sleep(60)
   expect(goTo.rows().map((row) => row.name)).toContain("older")
 })
+
+test("a better folder that arrives late leads, unless a row was picked by hand", async () => {
+  for (const byHand of [false, true]) {
+    const home = temp()
+    const at = (name: string) => path.join(home, "Code", name)
+    for (const name of ["app-old", "app-older", "app"]) mkdirSync(at(name), { recursive: true })
+    let look: () => void = () => {}
+    const looked = new Promise<void>((done) => { look = done })
+    const { goTo, request } = setup([at("app-old"), at("app-older")], { home, skip: () => looked.then(() => false), title: "Go to", tab: "projects", chats: { sessions: [], current: "", folderAt: new Map(), visits: NO_VISITS, botOf: () => undefined, async open() {}, async chatWith() {} } as never })
+    await goTo.show(request)
+    for (const letter of "app") await goTo.key(letter)
+    if (byHand) await goTo.key("\x1b[B")
+    const before = goTo.selected()?.name
+    expect(before).toStartWith("app-old")
+    look()
+    for (let turn = 0; turn < 100 && !goTo.rows().some((row) => row.name === "app"); turn++) await Bun.sleep(5)
+    expect(goTo.rows()[0]?.name).toBe("app")
+    expect(goTo.selected()?.name).toBe(byHand ? before : "app")
+  }
+})
