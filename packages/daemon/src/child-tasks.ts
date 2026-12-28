@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import type { Store } from "@mendcode/store"
 import type { BlobRef, ModelChoice, PermissionMode, QueueId, SessionEvent, SessionId, TaskInput, TaskRecord } from "@mendcode/protocol"
 import { featureOn } from "@mendcode/protocol/wire"
+import { RUN_BUDGET, runBudget } from "./run-budget"
 import { worktreeFooter, type TaskWorktrees } from "./task-worktree"
 import type { ToolLimits } from "./tool-inheritance"
 
@@ -72,11 +73,12 @@ export function createChildTasks(options: {
     const saved = store.meta.get(`orchestration.lineage:${id}`)
     return saved ? JSON.parse(saved) : { rootId: id, depth: 0 }
   }
+  /** Counted for the whole tree: a person's message in its root chat starts it again. */
+  const budget = (key: string, rootId: SessionId) => runBudget(store.meta, key, store.sessionSummary(rootId)?.lastHumanAt)
   const admit = (rootId: SessionId) => {
-    const key = `orchestration.spawns:${rootId}`
-    const count = Number(store.meta.get(key) ?? store.tasks.list().filter((task) => task.rootId === rootId).length)
-    if (count >= 256) throw new Error("subagent accumulated-spawn limit reached; resume an existing task")
-    store.meta.set(key, String(count + 1))
+    const spawns = budget(`orchestration.spawns:${rootId}`, rootId)
+    if (spawns.spent) throw new Error(`subagent accumulated-spawn limit reached: ${RUN_BUDGET} sub-agents started since the user last wrote in this conversation; continue a finished one with its task_id, or go on when the user writes again`)
+    spawns.spend()
   }
   const change = (task: TaskRecord, patch: Partial<TaskRecord>, announce = true) => {
     const next = { ...task, ...patch, updatedAt: now() }
@@ -138,13 +140,12 @@ export function createChildTasks(options: {
         if (!input.background && !command && ACTIVE.has(task.state)) return wait(parentId, task.taskId, Number.MAX_SAFE_INTEGER, signal)
         return task
       }
-      const requestCountKey = `orchestration.task-request-count:${parentId}`
-      const requestCount = Number(store.meta.get(requestCountKey) ?? 0)
-      if (requestKey && requestCount >= 256) throw new Error("Task receipt limit reached")
+      const parent = lineage(parentId)
+      const receipts = requestKey ? budget(`orchestration.task-request-count:${parentId}`, parent.rootId) : undefined
+      if (receipts?.spent) throw new Error(`Task receipt limit reached: ${RUN_BUDGET} calls with a clientRequestId since the user last wrote in this conversation; call without one, or go on when the user writes again`)
       const previous = input.task_id ? get(input.task_id) : undefined
       if (input.task_id && (!previous || previous.parentId !== parentId)) throw new Error("task_id is not a child of this session")
       if (previous && ACTIVE.has(previous.state)) throw new Error("task is already active")
-      const parent = lineage(parentId)
       const depth = previous?.depth ?? parent.depth + 1
       const rootId = parent.rootId
       const settings = store.settings.get()
@@ -202,7 +203,7 @@ export function createChildTasks(options: {
       if (run) task.run = run
       store.tasks.put(task)
       if (requestKey) {
-        store.meta.set(requestCountKey, String(requestCount + 1))
+        receipts!.spend()
         store.meta.set(requestKey, JSON.stringify({ digest, taskId, generation: task.generation }))
       }
       options.changed(task)

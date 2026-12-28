@@ -23,6 +23,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Changed
 
+- The limit of 256 sub-agents a chat can start begins again each time you write in it, so long chats can keep starting them. It still stops agents that go on starting others by themselves ([sub-agents](docs/agents.md#sub-agents)).
 - **Recent**, in the session list, also shows the chats you wrote in during the last 24 hours, so it is no longer empty after a restart. Chats you only visit stay there for a day instead of an hour ([sidebar](docs/sidebar.md)).
 - Text typed or pasted in the prompt can be up to 4 MB, up from 64 KB. What does not fit in the message goes as a text attachment that the model reads whole; the chat shows its beginning and a label.
 - An attached text file never counts toward the message's length, in the terminal and in the session API.

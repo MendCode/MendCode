@@ -23,6 +23,23 @@ test("lost ACK replays after store restart; changed arguments and scope do not c
     expect(calls).toBe(2)
   } finally { store.close() }
 })
+test("a spent budget refuses new receipts until a person writes again, also one an older build counted", async () => {
+  const values = new Map<string, string>()
+  const meta = { get: (key: string) => values.get(key), set: (key: string, value: string) => { values.set(key, value) } }
+  let wrote = 0
+  const receipts = createOrchestrationReceipts(meta, () => wrote)
+  const call = (n: number) => receipts.run({ project: "/temp", owner: "owner", operation: "thread_message", requestId: `r${n}`, args: {}, execute: async () => ({ ok: true as const, output: "sent" }) })
+  await call(0)
+  const count = [...values.keys()].find((key) => key.startsWith("orchestration.receipt-count:"))!
+  values.set(count, "256")
+  expect(await call(1)).toMatchObject({ ok: false, message: expect.stringContaining("Durable receipt limit reached") })
+  expect(await call(0)).toMatchObject({ ok: true })
+  wrote = 1_800_000_000_000
+  expect(await call(1)).toMatchObject({ ok: true })
+  expect(values.get(count)).toBe("1 1800000000000")
+  values.set(count, "256 1800000000000")
+  expect(await call(2)).toMatchObject({ ok: false })
+})
 test("concurrent pending and restart after uncertain dispatch never repeat an effect", async () => {
   const values = new Map<string, string>()
   const meta = { get: (key: string) => values.get(key), set: (key: string, value: string) => { values.set(key, value) } }
