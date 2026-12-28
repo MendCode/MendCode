@@ -250,14 +250,19 @@ export function createGoTo(ctx: AppContext) {
 
   /** What the rebuild picks: the folder named `focus` (the one `←` came out of), the row it had (`keep`), or the first. */
   type Pick = { focus?: string | undefined; keep?: boolean }
-  /** Whether what arrives late leaves the picked row alone: one moved to by hand, or any while nothing is typed. Else the best match leads. */
-  const stays = () => chosen || !query.trim()
+  /** Whether what arrives late leaves the picked row alone: one moved to by hand, or any while nothing is typed or a folder is walked. Else the best match leads. */
+  const stays = () => chosen || !query.trim() || looksLikePath(query.trim())
   /** Rebuilds the rows for the field; a typed path waits for its directory, and a newer key makes the older answer void. */
   function refresh(pick: Pick = {}) {
-    const run = rebuild(pick)
+    picking = pick
+    const run = rebuild(pick).finally(() => { if (refreshing === run) picking = undefined })
     refreshing = run
-    return run
+    return settled()
   }
+  /** What the rebuild under way picks: something that arrives before it ends takes its place, and picks the same. */
+  let picking: Pick | undefined
+  /** Rebuilds the rows for what arrived late. */
+  const arrived = () => refresh(picking ?? { keep: stays() })
   async function rebuild({ focus, keep }: Pick) {
     const from = request
     if (!from) return
@@ -332,9 +337,11 @@ export function createGoTo(ctx: AppContext) {
     const mine = opening
     finding = setTimeout(() => {
       finding = undefined
-      const listed = new Map<string, SessionSummary>([...request!.chats!.sessions, ...past].filter((session) => session.parentId === undefined && session.archivedAt === undefined).map((session) => [session.sessionId, session]))
+      const listed = new Map<string, SessionSummary>(request!.chats!.sessions.filter((session) => session.parentId === undefined && session.archivedAt === undefined).map((session) => [session.sessionId, session]))
       const asked = words.slice(0, 200)
-      // As the index has them: what the service answered last wins. One held here under a title that does not match has another title by now, and one archived is back if it is found: both are asked for again.
+      // One an earlier answer brought is asked for again too: it keeps its place among the best, with the title it has now.
+      for (const session of past) listed.delete(session.sessionId)
+      // One held here under a title that does not match has another title by now, and one archived is back if it is found: both are asked for again.
       const held = (id: string) => { const session = listed.get(id); return session !== undefined && holdsWords(session, asked) }
       void ask(asked, held).then((rows) => {
         if (mine !== opening || turn !== asking || !rows) return
@@ -344,7 +351,7 @@ export function createGoTo(ctx: AppContext) {
         const now = new Set(found.map((session) => session.sessionId))
         past = [...found, ...past.filter((session) => !now.has(session.sessionId))].slice(0, FOUND_MAX)
         reindex()
-        return refresh({ keep: chosen })
+        return arrived()
       })
     }, FIND_IDLE_MS)
     finding.unref?.()
@@ -392,7 +399,7 @@ export function createGoTo(ctx: AppContext) {
     if (mine !== opening || request !== next || kept.length === next.folders.length) return drawn
     localFolders = kept
     reindex()
-    await refresh({ keep: stays() })
+    await arrived()
   }
   /** The folders beside the projects that no chat was in yet. */
   async function findNearby(next: GoToRequest, mine: number, root: string) {
@@ -403,7 +410,7 @@ export function createGoTo(ctx: AppContext) {
     if (mine !== opening || request !== next || beside.join("\n") === nearby.join("\n")) return
     nearby = beside
     reindex()
-    await refresh({ keep: stays() })
+    await arrived()
   }
 
   /** Opens the window on `next`; `later` is the same request with what the daemon was asked for, taken when it arrives without moving the pick. */
@@ -416,13 +423,13 @@ export function createGoTo(ctx: AppContext) {
     void later?.then((full) => {
       if (mine !== opening) return
       loading = false
-      return full ? take(full, mine, stays()) : refresh({ keep: stays() })
-    }, () => { if (mine === opening) { loading = false; void refresh({ keep: stays() }) } })
+      return full ? take(full, mine, stays()) : arrived()
+    }, () => { if (mine === opening) { loading = false; void arrived() } })
     if (mine === opening && !hubStart && next.findHub) void next.findHub().then((found) => {
       if (!found || mine !== opening || hubStart) return
       hubStart = found
       reindex()
-      return refresh({ keep: stays() })
+      return arrived()
     }, () => {})
   }
 

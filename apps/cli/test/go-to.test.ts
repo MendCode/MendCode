@@ -341,3 +341,18 @@ test("a chat renamed and named back while the window is open is found by the tit
   for (let turn = 0; turn < 100 && !names().includes("Budget"); turn++) await Bun.sleep(5)
   expect(names()).toContain("Budget")
 })
+
+test("the same words asked twice keep the best of more matches than fit", async () => {
+  const ranked = [chat("ses_best", "Ledger", "/work/old", 1), ...Array.from({ length: 399 }, (_, n) => chat(`ses_many_${n}`, `Old ledger ${n}`, "/work/old", 5))]
+  const { goTo, request, names, type } = setup()
+  let asked = 0
+  await goTo.show({ ...request, chats: { ...request.chats!, find: async (_words, held) => { asked++; return ranked.filter((session) => !held(session.sessionId)).slice(0, 200) } } })
+  for (const time of [1, 2]) {
+    await type("ledger")
+    for (let turn = 0; turn < 100 && asked < time; turn++) await Bun.sleep(5)
+    await Bun.sleep(5)
+    expect(names()[0]).toBe("Ledger")
+    for (let n = 0; n < 6; n++) await goTo.key("\x7f")
+  }
+  expect(asked).toBe(2)
+})

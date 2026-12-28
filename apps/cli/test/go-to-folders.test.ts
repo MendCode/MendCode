@@ -263,3 +263,24 @@ test("a better folder that arrives late leads, unless a row was picked by hand",
     expect(goTo.selected()?.name).toBe(byHand ? before : "app")
   }
 })
+
+test("the folder gone out of stays picked when more folders arrive, after its parent was read or while it is", async () => {
+  for (const during of [false, true]) {
+    const home = temp()
+    const at = (name: string) => path.join(home, "Code", name)
+    for (const name of ["app", "site", "zeta"]) mkdirSync(at(name), { recursive: true })
+    let look: () => void = () => {}
+    const looked = new Promise<void>((done) => { look = done })
+    const { goTo, request } = setup([at("app"), at("site")], { home, skip: () => looked.then(() => false) })
+    await goTo.show(request)
+    goTo.paste(`${at("zeta")}/`)
+    await Bun.sleep(20)
+    const up = goTo.key("\x1b[D")
+    if (!during) await up
+    look()
+    await up
+    expect(goTo.selected()?.name).toBe("zeta/")
+    await Bun.sleep(20)
+    expect(goTo.selected()?.name).toBe("zeta/")
+  }
+})
