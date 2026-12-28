@@ -1,6 +1,6 @@
 import type { SessionId, SessionSummary } from "@mendcode/protocol"
 import { homedir, tmpdir } from "node:os"
-import { buildSearchIndex, KIND_BOT, KIND_PROJECT, KIND_SESSION, renderSidebarSearch, resultIds, runSearch, type SearchIndex } from "../../view/sidebar-search"
+import { buildSearchIndex, keepResult, KIND_BOT, KIND_PROJECT, KIND_SESSION, renderSidebarSearch, resultIds, runSearch, type SearchIndex } from "../../view/sidebar-search"
 import type { Glyphs, Line } from "../theme"
 import type { AppContext } from "./context"
 import { startNewChatPanel } from "./session-look"
@@ -15,8 +15,6 @@ export type SearchDeps = { switchSession(sessionId: SessionId): Promise<void> }
 
 const FIND_IDLE_MS = 150
 const FIND_LIMIT = 50
-/** Sessions the daemon found during one search, kept until it closes. */
-const FOUND_MAX = 200
 const QUERY_MAX = 100
 /** The arrows of a terminal in application-cursor mode. */
 const APPLICATION_ARROWS: Record<string, string> = { "\x1bOA": "\x1b[A", "\x1bOB": "\x1b[B" }
@@ -27,6 +25,8 @@ export function createSidebarSearch(ctx: AppContext) {
   let open = false
   let query = ""
   let selected = 0
+  /** The selected row was moved to by hand: what arrives late never takes it away. */
+  let chosen = false
   /** The list's focus and selection before the search opened, given back by Esc. */
   let before: { focus: boolean; selected: string | undefined } = { focus: false, selected: undefined }
   let index: SearchIndex | undefined
@@ -61,6 +61,7 @@ export function createSidebarSearch(ctx: AppContext) {
   function setQuery(next: string) {
     query = next
     selected = 0
+    chosen = false
     runSearch(ensureIndex(), query)
     syncSelection()
     scheduleFind()
@@ -84,13 +85,13 @@ export function createSidebarSearch(ctx: AppContext) {
     const reply = await input.send({ type: "session.list", find: term, limit: FIND_LIMIT, hideEmpty: true }).catch(() => undefined)
     if (!open || serial !== asked || !reply?.ok) return
     const sessions = (reply.result?.sessions as SessionSummary[] | undefined) ?? []
-    const known = new Set(found.map((session) => session.sessionId))
-    if (sessions.every((session) => known.has(session.sessionId))) return
-    // The answer to these words first: what earlier words brought makes room for it.
-    const now = new Set(sessions.map((session) => session.sessionId))
-    found = [...sessions, ...found.filter((session) => !now.has(session.sessionId))].slice(0, FOUND_MAX)
+    if (!sessions.length && !found.length) return
     const picked = state.sidebarSelected
+    // What the service says now is all there is past the lists held here, and the row picked by hand until the next key.
+    const kept = chosen ? found.find((session) => session.sessionId === picked && !sessions.some((other) => other.sessionId === picked)) : undefined
+    found = kept ? [...sessions, kept] : sessions
     runSearch(ensureIndex(), query)
+    if (chosen && picked) keepResult(index!, picked)
     // A result that arrives late does not move the selection off the row the user is on.
     const ids = resultIds(index!)
     selected = Math.max(0, picked ? ids.indexOf(picked) : 0)
@@ -156,6 +157,7 @@ export function createSidebarSearch(ctx: AppContext) {
     const count = index?.topCount ?? 0
     if (!count) return
     selected = (selected + step + count) % count
+    chosen = true
     syncSelection()
   }
 

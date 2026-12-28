@@ -34,7 +34,7 @@ function searchApp({ bots = true, profile = {}, found = [], working = [] }: { /*
   const clock = { at: NOW }
   writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, ...(bots ? {} : { sidebarProjects: "folder" }), ...profile })
   const h = appHarness({ width: 120, height: 24, mode: "balanced", inspectProject: async () => ({ git: true }), sessionId: current, dataDir, now: () => clock.at, directory: "/work/app", reply: (command: CommandInput) => {
-    if (command.type === "session.list" && (command as { find?: string }).find) return reply({ sessions: found })
+    if (command.type === "session.list" && (command as { find?: string }).find) return reply({ sessions: [...found] })
     if (command.type === "session.list") return reply({ sessions: (command as { directory?: string }).directory ? sessions.filter((session) => session.directory === (command as { directory?: string }).directory) : sessions })
     if (command.type === "bot.list") return reply(report)
     if (command.type === "session.create") return reply({ sessionId: created })
@@ -279,6 +279,28 @@ describe("past the lists held here", () => {
     expect(asked).toHaveLength(1)
     expect(asked[0]).toMatchObject({ find: "migra", limit: 50 })
     expect(sidebarText(h)).toContain("Ancient migration")
+  })
+
+  test("a match picked by hand stays picked when a better one arrives, and one gone since is no longer listed", async () => {
+    const found = [{ ...old, title: "dps notes" }]
+    const h = searchApp({ found })
+    await until(h, "scout")
+    await search(h, "dps")
+    const picked = () => side(h).find((row) => row.startsWith(" › ")) ?? ""
+    expect(picked()).toContain("Docs pass")
+    // Around to the same row: picked by hand.
+    await h.type(DOWN)
+    expect(picked()).toContain("Docs pass")
+    await Bun.sleep(220)
+    h.app.render()
+    expect(sidebarText(h)).toContain("dps notes")
+    expect(picked()).toContain("Docs pass")
+    found.length = 0
+    await h.type("\x7f")
+    await h.type("s")
+    await Bun.sleep(220)
+    h.app.render()
+    expect(sidebarText(h)).not.toContain("dps notes")
   })
 
   test("closed before the pause, nothing is asked", async () => {

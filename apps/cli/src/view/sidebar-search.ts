@@ -235,6 +235,14 @@ export function runSearch(index: SearchIndex, query: string): void {
   index.topCount = size
 }
 
+/** Keeps the item `id` among the drawn results of the last query, last, when better ones left no place for it. */
+export function keepResult(index: SearchIndex, id: string): void {
+  const item = index.id.indexOf(id)
+  if (item < 0 || index.top.subarray(0, index.topCount).includes(item)) return
+  if (index.topCount < index.top.length) index.topCount++
+  index.top[index.topCount - 1] = item
+}
+
 /** The ids of the kept results, best first (tests and the controller's lookups; drawing reads `top` directly). */
 export function resultIds(index: SearchIndex): string[] {
   const out: string[] = []
