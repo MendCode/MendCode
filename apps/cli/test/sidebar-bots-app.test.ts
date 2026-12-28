@@ -113,16 +113,37 @@ describe("the chats a person wrote in", () => {
   })
 
   const written = (title: string, at = 30 * 1440 * MINUTE) => ({ sessionId: ids("session"), title, directory: "/other/old", createdAt: NOW - at, updatedAt: NOW - at, lastHumanAt: NOW - at, lastSeq: 9, state: "idle", queued: 0 }) as SessionSummary
-  type Ask = { type: string; typed?: boolean; offset?: number; limit?: number; find?: string }
+  type Ask = { type: string; typed?: boolean; place?: string; offset?: number; limit?: number; since?: number; find?: string }
 
   test("come page after page until none is left, however many there are", async () => {
     const rows = Array.from({ length: 501 }, (_, n) => ({ ...written(`Number ${n}`), directory: n === 500 ? "/other/oldest" : "/other/old" }))
     const h = chatApp({ height: 60, extra: (command) => {
       const ask = command as Ask
-      return ask.type === "session.list" && ask.typed ? reply({ sessions: rows.slice(ask.offset ?? 0, (ask.offset ?? 0) + ask.limit!) }) : undefined
+      if (ask.type !== "session.list" || !ask.typed) return undefined
+      return reply({ sessions: ask.since === undefined ? rows.slice(ask.offset ?? 0, (ask.offset ?? 0) + ask.limit!) : [] })
     } })
     await until(h, "oldest")
-    expect(h.sentOf("session.list").filter((command) => (command as Ask).typed).map((command) => (command as Ask).offset ?? 0)).toEqual([0, 500])
+    // The next page starts inside the one before; what was used meanwhile comes last.
+    expect(h.sentOf("session.list").map((command) => command as Ask).filter((ask) => ask.typed).map((ask) => ask.since ?? ask.offset ?? 0)).toEqual([0, 450, rows[0]!.updatedAt])
+  })
+
+  test.each([
+    ["used", (rows: SessionSummary[]) => [{ ...rows.at(-1)!, updatedAt: NOW }, ...rows.slice(0, -1)]],
+    ["used while another is put away", (rows: SessionSummary[]) => [{ ...rows.at(-1)!, updatedAt: NOW }, ...rows.slice(1, -1)]],
+    ["next while others are put away", (rows: SessionSummary[]) => rows.slice(30)],
+  ] as const)("none is missed when one is %s between two pages", async (_name, move) => {
+    // The one that moves is the first of the second page, or the last of all.
+    let rows = Array.from({ length: 520 }, (_, n) => ({ ...written(`Number ${n}`, (n + 1) * 1440 * MINUTE), directory: n === 519 ? "/other/oldest" : n === 500 ? "/other/boundary" : "/other/old" }))
+    const h = chatApp({ height: 60, extra: (command) => {
+      const ask = command as Ask
+      if (ask.type !== "session.list" || !ask.typed) return undefined
+      const found = ask.since === undefined ? rows : rows.filter((row) => row.updatedAt >= ask.since!)
+      const answer = reply({ sessions: found.slice(ask.offset ?? 0, (ask.offset ?? 0) + ask.limit!) })
+      if (!ask.offset && ask.since === undefined) rows = move(rows) as typeof rows
+      return answer
+    } })
+    await until(h, "oldest")
+    await until(h, "boundary")
   })
 
   test.each([
@@ -132,7 +153,7 @@ describe("the chats a person wrote in", () => {
     const rows = Array.from({ length: size * pages }, (_, n) => ({ ...written(`Number ${n}`), summary, directory: n === size * pages - 1 ? "/other/oldest" : "/other/old" }))
     const h = chatApp({ height: 60, extra: (command) => {
       const ask = command as Ask
-      return ask.type === "session.list" && ask.typed ? reply({ sessions: rows.slice(ask.offset ?? 0, (ask.offset ?? 0) + size) }) : undefined
+      return ask.type === "session.list" && ask.typed ? reply({ sessions: ask.since === undefined ? rows.slice(ask.offset ?? 0, (ask.offset ?? 0) + size) : [] }) : undefined
     } })
     await until(h, "oldest")
   })
@@ -232,6 +253,24 @@ describe("Go to finds a chat this terminal does not hold", () => {
     await until(h, "Bots")
     await h.type("\x0b")
     await until(h, "aside", screenText)
+  })
+
+  test("a list that is whole asks only for the chats set aside for later, and only when there are some", async () => {
+    for (const later of [1, 0]) {
+      const h = chatApp({ height: 40, extra: (command) => {
+        const ask = command as Ask & { typed?: boolean; place?: string }
+        if (ask.type !== "session.list") return undefined
+        if (ask.typed) return reply({ sessions: ask.place === "later" ? [{ ...far, directory: "/other/aside" }] : [] })
+        return ask.place === "list" ? { ok: true, result: { sessions: [], counts: { later, tucked: 0 } } } as never : undefined
+      } })
+      await until(h, "Bots")
+      await Bun.sleep(20)
+      const before = h.sentOf("session.list").length
+      await h.type("\x0b")
+      if (later) await until(h, "aside", screenText)
+      else await until(h, "Go to", screenText)
+      expect(h.sentOf("session.list").slice(before)).toMatchObject(later ? [{ place: "later", typed: true }] : [])
+    }
   })
 })
 

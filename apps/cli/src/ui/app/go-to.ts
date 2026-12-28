@@ -57,6 +57,8 @@ export type GoToRequest = {
   home: string
   remote: boolean
   start(directory: string): Promise<void>
+  /** A folder found on the disk that is not to be offered: a project the user hid. */
+  skip?(directory: string): boolean
   /** The listed folders that hold a chat the sync hub owns: only these can be a hub's project mirrored here, so only these are dropped when missing on this machine. */
   hubFolders?: ReadonlySet<string>
   /** The hub this machine already knows from its chats. `list` rejects with the hub's reason. */
@@ -377,7 +379,7 @@ export function createGoTo(ctx: AppContext) {
     void refresh({ keep })
     const kept = await existing(next)
     const known = new Set([...next.folders, ...kept])
-    const beside = root ? (await readDirectories(root)).filter((name) => !name.startsWith(".")).map((name) => join(root, name)).filter((folder) => !known.has(folder)).sort() : []
+    const beside = root ? (await readDirectories(root)).filter((name) => !name.startsWith(".")).map((name) => join(root, name)).filter((folder) => !known.has(folder) && !next.skip?.(folder)).sort() : []
     if (mine !== opening || request !== next || (kept.length === next.folders.length && beside.join("\n") === nearby.join("\n"))) return
     localFolders = kept
     nearby = beside
