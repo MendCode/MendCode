@@ -316,3 +316,13 @@ test("a chat held since the window opened and renamed elsewhere is found by its 
   for (let turn = 0; turn < 100 && !names().includes("Budget"); turn++) await Bun.sleep(5)
   expect(names()).toContain("Budget")
 })
+
+test("a chat that was archived as the window opened and is back since is found", async () => {
+  const { goTo, request, names, type } = setup()
+  const back = chat("ses_back", "Budget", "/work/site", 800)
+  const chats = { ...request.chats!, sessions: [...request.chats!.sessions, { ...back, archivedAt: 5 }], find: async (_words: string, held: (id: string) => boolean) => [back].filter((session) => !held(session.sessionId)) }
+  await goTo.show({ ...request, chats })
+  await type("budget")
+  for (let turn = 0; turn < 100 && !names().includes("Budget"); turn++) await Bun.sleep(5)
+  expect(names()).toContain("Budget")
+})

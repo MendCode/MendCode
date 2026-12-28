@@ -233,3 +233,13 @@ test("a folder found beside the projects is listed as one of them when the full 
   await Bun.sleep(40)
   expect(goTo.rows().filter((row) => row.name === "older")).toHaveLength(1)
 })
+
+test("a slow look at the folders beside the projects holds back neither the window nor the full answer", async () => {
+  const home = temp()
+  const at = (name: string) => path.join(home, "Code", name)
+  for (const name of ["app", "slow"]) mkdirSync(at(name), { recursive: true })
+  const { goTo, request } = setup([at("app")], { home, skip: () => new Promise<boolean>(() => {}) })
+  void goTo.show(request, Promise.resolve({ ...request, folders: [at("app"), at("older")] }))
+  await Bun.sleep(60)
+  expect(goTo.rows().map((row) => row.name)).toContain("older")
+})

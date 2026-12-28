@@ -330,9 +330,9 @@ export function createGoTo(ctx: AppContext) {
     const mine = opening
     finding = setTimeout(() => {
       finding = undefined
-      const listed = new Map<string, SessionSummary>(request!.chats!.sessions.map((session) => [session.sessionId, session]))
+      const listed = new Map<string, SessionSummary>(request!.chats!.sessions.filter((session) => session.parentId === undefined && session.archivedAt === undefined).map((session) => [session.sessionId, session]))
       const asked = words.slice(0, 200)
-      // One held here under a title that does not match has another title by now: it is asked for again.
+      // One held here under a title that does not match has another title by now, and one archived is back if it is found: both are asked for again.
       const held = (id: string) => { const session = listed.get(id); return session !== undefined && holdsWords(session, asked) }
       void ask(asked, held).then((rows) => {
         if (mine !== opening || turn !== asking || !rows) return
@@ -383,14 +383,22 @@ export function createGoTo(ctx: AppContext) {
     const listed = new Set(next.folders)
     nearby = nearby.filter((folder) => root !== undefined && dirname(folder) === root && !listed.has(folder))
     reindex()
-    void refresh({ keep })
+    const drawn = refresh({ keep })
+    // On its own: a slow disk holds back neither the window nor the daemon's answer.
+    if (root) void findNearby(next, mine, root)
     const kept = await existing(next)
-    const known = new Set([...next.folders, ...kept])
-    const others = root ? (await readDirectories(root)).filter((name) => !name.startsWith(".")).map((name) => join(root, name)).filter((folder) => !known.has(folder)).sort() : []
+    if (mine !== opening || request !== next || kept.length === next.folders.length) return drawn
+    localFolders = kept
+    reindex()
+    await refresh({ keep: true })
+  }
+  /** The folders beside the projects that no chat was in yet. */
+  async function findNearby(next: GoToRequest, mine: number, root: string) {
+    const known = new Set(next.folders)
+    const others = (await readDirectories(root)).filter((name) => !name.startsWith(".")).map((name) => join(root, name)).filter((folder) => !known.has(folder)).sort()
     const skipped = await Promise.all(others.map((folder) => next.skip?.(folder)))
     const beside = others.filter((_folder, at) => !skipped[at])
-    if (mine !== opening || request !== next || (kept.length === next.folders.length && beside.join("\n") === nearby.join("\n"))) return
-    localFolders = kept
+    if (mine !== opening || request !== next || beside.join("\n") === nearby.join("\n")) return
     nearby = beside
     reindex()
     await refresh({ keep: true })
