@@ -5,10 +5,11 @@ import path from "node:path"
 import { createClient } from "@mendcode/client"
 import { createFauxEngine } from "@mendcode/engine-faux"
 import type { SessionEvent, SessionId } from "@mendcode/protocol"
-import type { PeerPort } from "@mendcode/tools"
+import { runTool, type PeerPort } from "@mendcode/tools"
 import { startDaemon } from "../src"
-import { sessionsTool } from "../src/peer-tools"
-import { createPeers, MAX_WAITING_PER_SESSION, peerMessage, peerReply } from "../src/peers"
+import { sessionsTool, tellTool } from "../src/peer-tools"
+import { threadsTool } from "../src/thread-tool"
+import { answersFrom, carriesAnswer, createPeers, fitAnswer, MAX_WAITING_PER_SESSION, peerMessage, peerReply } from "../src/peers"
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -207,5 +208,129 @@ describe("peers", () => {
     const answers = await Promise.all(burst)
     expect(answers.filter((answer) => answer.ok)).toHaveLength(MAX_WAITING_PER_SESSION)
     expect(answers.filter((answer) => !answer.ok).every((answer) => !answer.ok && answer.message.includes("already waiting"))).toBe(true)
+  })
+
+  /** Two chats of one project, the first writing to the second; `unread` is the answer that waits in its queue. */
+  function pair() {
+    const state: { unread?: string | undefined; notice?: string; sent: string[] } = { sent: [] }
+    const peers = createPeers({
+      clock: { now: () => 0 } as never,
+      sessions: () => [],
+      info: (sessionId) => ({ title: sessionId, directory: "/work/app" }),
+      state: () => "idle",
+      authority: () => "ask",
+      unread: () => state.unread === undefined ? undefined : { queueId: state.unread as never, text: state.notice ?? "" },
+      notify: async (_to, text) => { state.sent.push(text); return `que_${state.sent.length}` as never },
+    })
+    return { state, peers, tell: (text: string) => peers.port("ses_asker" as SessionId).tell("ses_worker", text) }
+  }
+
+  test("a message arrives whole up to its limit, and a longer one is refused with its size instead of cut", async () => {
+    const { state, peers, tell } = pair()
+    expect(await tell(`${"x".repeat(7_990)}END`)).toMatchObject({ ok: true })
+    expect(state.sent[0]).toContain("xEND")
+    const long = await tell("x".repeat(8_001))
+    expect(long).toMatchObject({ ok: false })
+    expect(!long.ok && long.message).toContain("8001 characters and at most 8000 fit. Nothing was sent")
+    expect(await peers.receive({ from: "ses_hub", title: "hub", permission: "full", machine: "hub", to: "ses_worker" as SessionId, text: "x".repeat(8_001) }, () => {})).toMatchObject({ ok: false })
+    expect(state.sent).toHaveLength(1)
+  })
+
+  test("both tools say the size of a message that does not fit, and that nothing was sent", async () => {
+    const context = { cwd: "/", signal: new AbortController().signal }
+    for (const [tool, args, said] of [
+      [tellTool, {}, "8001 characters and at most 8000 fit. Nothing was sent"],
+      // One text field serves every action, so it names both limits: a new chat's first message is shorter.
+      [threadsTool, { action: "message" }, "8001 characters; message takes at most 8000 and start at most 4000. Nothing was done"],
+      [threadsTool, { action: "start" }, "8001 characters; message takes at most 8000 and start at most 4000. Nothing was done"],
+    ] as const) {
+      const result = await runTool(tool, { ...args, sessionId: "ses_worker", text: "x".repeat(8_001) }, context)
+      expect(result.isError).toBe(true)
+      expect(result.output).toContain(said)
+    }
+  })
+
+  test("only an answer counts as one: not a message that never arrived, nor a turn that failed or was stopped", () => {
+    const reply = (ended: "completed" | "failed" | "cancelled" | "interrupted" | "refused", extra: object = {}) => peerReply({ to: "ses_worker" as SessionId, title: "worker", answer: "x", ended, ...extra })
+    for (const extra of [{}, { project: "/work/other" }, { machine: "studio" }, { follows: "fix it" }]) {
+      expect(answersFrom(reply("completed", extra), "ses_worker")).toBe(true)
+      for (const ended of ["failed", "cancelled", "interrupted", "refused"] as const) expect(answersFrom(reply(ended, extra), "ses_worker")).toBe(false)
+    }
+    expect(answersFrom(reply("completed", { title: "build · not delivered" }), "ses_worker")).toBe(true)
+    expect(answersFrom(reply("completed", { answer: 'it said "x" · not delivered]' }), "ses_worker")).toBe(true)
+    expect(answersFrom(reply("completed"), "ses_other")).toBe(false)
+  })
+
+  test("asking again while the answer waits unread is refused once per answer, then goes through", async () => {
+    const { state, tell } = pair()
+    state.unread = "que_answer"
+    const again = await tell("which port?")
+    expect(!again.ok && again.message).toContain("the answer waits in your queue")
+    expect(state.sent).toHaveLength(0)
+    expect(await tell("something else")).toMatchObject({ ok: true })
+    state.unread = "que_answer2"
+    expect(await tell("which port?")).toMatchObject({ ok: false })
+    state.unread = undefined
+    expect(await tell("which port?")).toMatchObject({ ok: true })
+  })
+
+  test("an answer the sender already read by itself holds nothing back; the next one does", async () => {
+    const { state, peers, tell } = pair()
+    const port = peers.port("ses_asker" as SessionId)
+    const long = "x".repeat(9_000)
+    for (const [index, [answer, more]] of ([["It is done.", {}], ["Half.\n\n[not finished]", { open: true, project: "site" }], [fitAnswer(long), { machine: "mac" }]] as const).entries()) {
+      state.unread = `que_${index}`
+      state.notice = peerReply({ to: "ses_worker" as SessionId, title: "w", answer, ended: "completed", ...more })
+      // An older answer, or only the start of this one, is not what waits.
+      for (const other of ["It is", "Another answer", long.slice(0, 4_000)]) port.answerRead!("ses_worker", other)
+      expect(await tell("which port?")).toMatchObject({ ok: false })
+      state.unread = `que_${index}b`
+      port.answerRead!("ses_worker", answer)
+      expect(await tell("then restart it")).toMatchObject({ ok: true })
+    }
+    // The words a notice adds, written by the chat itself, belong to its answer.
+    state.unread = "que_own"
+    const own = "Done.\n\n(Not finished: documentation)"
+    state.notice = peerReply({ to: "ses_worker" as SessionId, title: "w", answer: own, ended: "completed" })
+    port.answerRead!("ses_worker", "Done.")
+    expect(await tell("one")).toMatchObject({ ok: false })
+    expect(carriesAnswer(state.notice, own)).toBe(true)
+    // An answer that is only the line that leaves it open arrives as the words for no text.
+    const bare = peerReply({ to: "ses_worker" as SessionId, title: "w", answer: "[not finished]", ended: "completed", open: true })
+    expect(carriesAnswer(bare, "[not finished]")).toBe(true)
+    expect(carriesAnswer(bare, "Done.")).toBe(false)
+    // A secret of the other chat reads the same in both.
+    const secret = peerReply({ to: "ses_worker" as SessionId, title: "w", answer: "The key is [redacted:peer-secret].", ended: "completed" })
+    expect(carriesAnswer(secret, "The key is ‹secret:3›.")).toBe(true)
+    // Two cuts of one long answer: how much each says is missing does not matter, how they end does.
+    const ending = (end: string) => fitAnswer(`${"some words ".repeat(3_000)}${end}`)
+    const cut = peerReply({ to: "ses_worker" as SessionId, title: "w", answer: ending("ends here."), ended: "completed" })
+    expect(carriesAnswer(cut, ending("ends here.").replace(/first \d+/, "first 12"))).toBe(true)
+    expect(carriesAnswer(cut, ending("ends there."))).toBe(false)
+    // Another result near the start of what is kept, with the same log after it: another answer.
+    const result = (value: string) => fitAnswer(`${"a".repeat(1_500)}${value}${"b".repeat(7_496)}`)
+    expect(carriesAnswer(peerReply({ to: "ses_worker" as SessionId, title: "w", answer: result("PASS"), ended: "completed" }), result("PASS"))).toBe(true)
+    expect(carriesAnswer(peerReply({ to: "ses_worker" as SessionId, title: "w", answer: result("PASS"), ended: "completed" }), result("FAIL"))).toBe(false)
+    state.unread = "que_answer2"
+    expect(await tell("which port?")).toMatchObject({ ok: false })
+  })
+
+  test("a busy sender is told that the answer already waits in its own queue, and the worker is not asked twice", async () => {
+    const { client, create, of, port } = await boot()
+    const a = await create("/work/app", "asker")
+    const b = await create("/work/app", "worker")
+    await client.send({ type: "user.submit", sessionId: a, text: "/hang", attachments: [] })
+    await until(() => of(a).some((event) => event.type === "turn.started"))
+    expect(await port(a).tell(b, `${"x".repeat(6_000)} which port?`)).toMatchObject({ ok: true })
+    await until(() => notices(of(a)).length === 1)
+    expect(notices(of(b))[0]).toContain("which port?")
+    expect(await port(a).tell(b, "which port, again?")).toMatchObject({ ok: false, message: expect.stringContaining("waits in your queue") })
+    expect(notices(of(b))).toHaveLength(1)
+    expect(await port(a).tell(b, "now the host too")).toMatchObject({ ok: true })
+    // A second answer waits behind the first, which the sender already knows of: it is told about this one as well, once.
+    await until(() => notices(of(a)).length === 2)
+    const again = await port(a).tell(b, "which host?")
+    expect(!again.ok && again.message).toContain("waits in your queue")
+    expect(await port(a).tell(b, "and the user")).toMatchObject({ ok: true })
   })
 })

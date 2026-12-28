@@ -1806,6 +1806,13 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       const after = typeof options.since === "string" ? typed.findIndex((entry) => entry.id === options.since) : -1
       return (after >= 0 ? typed.slice(after + 1) : typed).slice(-limit)
     },
+    /** The whole text a message had when it entered the queue, read or not. */
+    queuedText(sessionId: SessionId, queueId: QueueId): string | undefined {
+      const row = db.query<OwnEventRow, [string, string]>("SELECT seq, type, at, payload FROM events WHERE session_id = ? AND type = 'queue.added' AND json_extract(payload, '$.queueId') = ? ORDER BY seq DESC LIMIT 1").get(sessionId, queueId)
+        ?? sealedTurns.withId(sessionId, "queueId", queueId, ["queue.added"]).at(-1)
+      const event = row && ownEvent(sessionId)(row)
+      return event?.type === "queue.added" ? event.text : undefined
+    },
     /** What the turns of a session took: the queue and item ids of the messages, and the last wording of the edited ones. */
     readMessages(sessionId: SessionId, sinceAt = -1) {
       const rows = db.query<OwnEventRow, [string, number]>("SELECT seq, type, at, payload FROM events WHERE session_id = ? AND at > ? AND (type IN ('turn.started', 'queue.edited') OR (type = 'item.started' AND json_extract(payload, '$.kind') = 'user_message')) ORDER BY seq").all(sessionId, sinceAt)

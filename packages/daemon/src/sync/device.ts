@@ -974,7 +974,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     const { requestId, from, title, permission, to, text, mode } = body
     if (typeof requestId !== "string" || typeof from !== "string" || typeof title !== "string" || typeof permission !== "string" || typeof to !== "string" || typeof text !== "string") return
     const settle = (ended: Extract<SyncPeerInput, { op: "inbox-reply" }>["ended"], answer: string) => void sendReply({ op: "inbox-reply", requestId: requestId.slice(0, 80), ended, answer: answer.slice(-8000) })
-    ports.inbound({ from, title: title.slice(0, 160), permission, machine: hub, to: to as SessionId, text: text.slice(0, 8000), ...(mode === "queue" || mode === "steer" ? { mode } : {}) }, (reply) => settle(reply.ended, reply.answer || "(no answer text)"))
+    ports.inbound({ from, title: title.slice(0, 160), permission, machine: hub, to: to as SessionId, text, ...(mode === "queue" || mode === "steer" ? { mode } : {}) }, (reply) => settle(reply.ended, reply.answer || "(no answer text)"))
       .then((result) => { if (!result.ok) settle("refused", result.message) })
       .catch((error: unknown) => settle("refused", error instanceof Error ? error.message : String(error)))
   }

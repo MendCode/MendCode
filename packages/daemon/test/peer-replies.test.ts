@@ -6,8 +6,8 @@ import { realClock } from "@mendcode/kernel"
 import { createIdFactory, type ItemId, type QueueId, type SessionEvent, type SessionId, type TurnId } from "@mendcode/protocol"
 import { openStore } from "@mendcode/store"
 import { createAgentCommands } from "../src/agent-commands"
-import { asks, leavesOpen, peerMessage, peerReply } from "../src/peers"
-import { UNFINISHED } from "@mendcode/protocol/unfinished"
+import { fitAnswer, peerMessage, peerReply } from "../src/peers"
+import { asks, leavesOpen, UNFINISHED } from "@mendcode/protocol/unfinished"
 
 const cleanups: Array<() => void> = []
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup() })
@@ -25,7 +25,7 @@ function boot() {
     store, clock: realClock, id: () => ids("command"), changed: () => {}, mask: (_id, text) => text,
     control: async () => ({ paused: false, cancelledTurn: false, cancelledChildren: 0 }),
     submit: async () => undefined,
-    notify: async (to, text) => { const queueId = ids("queue"); sent.push({ to, text, queueId }); return queueId },
+    notify: async (to, text) => { const queueId = ids("queue"); store.sessionSink.append({ type: "queue.added", sessionId: to, queueId, text, attachments: [], notice: true }); sent.push({ to, text, queueId }); return queueId },
   })
   let commands = open()
   const emit = (event: Record<string, unknown>) => commands.observe({ sessionId: worker, ...event } as unknown as SessionEvent)
@@ -191,6 +191,67 @@ describe("every message between chats gets its answer", () => {
     h.userTurn("Something private")
     expect(h.answers()).toHaveLength(3)
   })
+})
+
+describe("long messages and answers between chats", () => {
+  test("a message longer than its record travels whole, and one that starts the same is another message", async () => {
+    const h = boot()
+    const start = "word ".repeat(1_200)
+    const first = await h.ask(`${start}END-ONE`)
+    expect(first.notice.text).toContain("END-ONE")
+    const kept = (first.record.request as { text: string }).text
+    expect(kept).toContain("more characters")
+    expect(kept.length).toBeLessThanOrEqual(4_000)
+    const second = await h.ask(`${start}END-TWO`)
+    expect(second.record.commandId).not.toBe(first.record.commandId)
+    expect(second.notice.text).toContain("END-TWO")
+    expect((await h.ask(`${start}END-TWO`)).record.commandId).toBe(second.record.commandId)
+    expect(h.store.agentCommands.get(first.record.commandId)).toBeDefined()
+    // What the record keeps, sent as a message of its own.
+    const literal = await h.ask(kept)
+    expect(literal.record.commandId).not.toBe(first.record.commandId)
+    expect((await h.ask(kept)).record.commandId).toBe(literal.record.commandId)
+  })
+
+  test("the words a long message's record adds are no topic: the user's talk about more characters stays in their chat", async () => {
+    const h = boot()
+    const turnId = h.start((await h.ask("login guard ".repeat(600))).notice.queueId)
+    h.say(turnId, "Which branch?")
+    h.end(turnId)
+    h.userTurn("The story has them now.", "add more characters to the story")
+    expect(h.answers()).toHaveLength(1)
+  })
+
+  test("what a long message asks at its end is its topic too, also after a restart", async () => {
+    const h = boot()
+    const turnId = h.start((await h.ask(`${"log line ".repeat(600)}\nRun the invoices migration`)).notice.queueId)
+    h.say(turnId, "Which branch?")
+    h.end(turnId)
+    h.restart()
+    h.userTurn("Your lunch is booked.", "book a table for lunch")
+    expect(h.answers()).toHaveLength(1)
+    h.userTurn("Done on the release branch.", "the invoices migration goes on the release branch")
+    expect(h.answers()).toHaveLength(2)
+  })
+
+  test("an answer up to the limit comes back whole; a longer one says how much of its start is missing", async () => {
+    const h = boot()
+    for (const [size, whole] of [[7_000, true], [20_000, false]] as const) {
+      const turnId = h.start((await h.ask(`report ${size}`)).notice.queueId)
+      h.say(turnId, `START ${"x".repeat(size)} END`)
+      h.end(turnId)
+      const answer = h.answers().at(-1)!
+      expect(answer).toEndWith(" END")
+      expect(answer.includes("START")).toBe(whole)
+      expect(answer.includes("characters of this answer are left out")).toBe(!whole)
+    }
+  })
+})
+
+test("a cut answer never starts in the middle of an emoji, and counts what it leaves out", () => {
+  const answer = `${"a".repeat(200)}😀${"b".repeat(7_839)}`
+  expect(fitAnswer(answer)).toBe(`[The first 202 characters of this answer are left out; the whole answer is in that session.]\n\n${"b".repeat(7_839)}`)
+  expect(fitAnswer(`${"a".repeat(200)}😀${"b".repeat(7_838)}`)).toEndWith(`\n\n😀${"b".repeat(7_838)}`)
 })
 
 test("an answer is open when it says so or opens or closes with a question, not for a question inside it or in a link", () => {
