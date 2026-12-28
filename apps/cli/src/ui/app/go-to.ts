@@ -41,7 +41,7 @@ export type GoChats = {
   botOf(session: SessionSummary): { id: string; name: string; shape?: BotShape | undefined; color?: BotColor | undefined } | undefined
   open(sessionId: SessionId): Promise<void>
   /** Chats that hold every word in the title or the folder, among all there are and not only `sessions`. */
-  find?(words: string, held: (sessionId: string) => boolean, /** Told every match by its id, also those past the rows of the answer. */ matched: (sessionIds: readonly string[]) => void): Promise<readonly SessionSummary[] | undefined>
+  find?(words: string, held: (sessionId: string) => boolean): Promise<readonly SessionSummary[] | undefined>
   /** These chats as they are now, without the ones that were archived or deleted; undefined when that is not known. No more is asked once `wanted` says no. */
   check?(sessionIds: readonly string[], wanted: () => boolean): Promise<readonly SessionSummary[] | undefined>
   /** A new chat with the bot, in `directory` or in the open folder. */
@@ -352,16 +352,14 @@ export function createGoTo(ctx: AppContext) {
       // One held here under a title that does not match has another title by now, and one archived is back if it is found: both are asked for again.
       const held = (id: string) => { const session = listed.get(id); return session !== undefined && holdsWords(session, asked) }
       const wanted = () => mine === opening && turn === asking
-      let matches: readonly string[] = []
-      void ask(asked, held, (ids) => { matches = ids }).then((rows) => {
+      void ask(asked, held).then((rows) => {
         if (!wanted() || !rows) return
         // What the service says now is all there is past the chats held here: one it no longer gives was archived, deleted or renamed.
         // Only the one picked by hand stays until the next key: without it, the pick would fall on another chat.
         const picked = chosen ? past.find((session) => session.sessionId === list.rows[selected]?.id) : undefined
-        let changed = rows.length > 0 || past.length > 0
+        const changed = rows.length > 0 || past.length > 0
         past = rows.slice(0, FOUND_MAX)
         const now = new Set<string>(past.map((session) => session.sessionId))
-        const there = new Set<string>([...now, ...matches])
         const { sessions, bots, check } = request!.chats!
         const opened = new Map<string, Parameters<typeof holdsWords>[0]>()
         for (const bot of bots?.bots ?? []) for (const project of bot.projects) for (const session of project.sessions) opened.set(session.sessionId, { title: session.title, directory: project.directory })
@@ -371,17 +369,16 @@ export function createGoTo(ctx: AppContext) {
           if (opened.has(session.sessionId) && session.parentId === undefined) renewed.set(session.sessionId, session)
         }
         past.forEach(renew)
-        for (const id of matches) if (gone.delete(id)) changed = true
         if (picked && !now.has(picked.sessionId)) past = [...past, picked]
-        // One of the opening lists that matches and the answer does not name may be gone, renamed, or just left out: only asking for it tells.
+        // One of the opening lists that matches and has no row in the answer may be gone, renamed, or just left out: only asking for it tells.
         const loose = !past.some((session) => holdsWords(session, asked))
-        const unsure = [...opened].filter(([id, session]) => !there.has(id) && holdsWords(renewed.get(id) ?? session, asked, loose)).map(([id]) => id)
+        const unsure = [...opened].filter(([id, session]) => !now.has(id) && holdsWords(renewed.get(id) ?? session, asked, loose)).map(([id]) => id)
         if (check && unsure.length) void check(unsure, wanted).then((found) => {
           if (!wanted() || !found) return
           const kept = chosen ? list.rows[selected]?.id : undefined
-          const alive = new Set<string>(found.map((session) => session.sessionId))
+          const there = new Set<string>(found.map((session) => session.sessionId))
           for (const session of found) if (session.sessionId !== kept) renew(session)
-          for (const id of unsure) if (id !== kept && !alive.has(id)) gone.add(id)
+          for (const id of unsure) if (id !== kept && !there.has(id)) gone.add(id)
           reindex()
           return arrived()
         })

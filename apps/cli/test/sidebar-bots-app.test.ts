@@ -307,30 +307,33 @@ describe("Go to finds a chat this terminal does not hold", () => {
     }
   })
 
-  test("only the chats a search does not name are asked for, and no more of them once the words change", async () => {
-    const held = Array.from({ length: 700 }, (_, n) => ({ ...far, sessionId: ids("session"), title: `Ledger ${n}`, directory: "/work/app" }))
-    for (const named of [true, false]) {
+  test("the chats of the list with no row in the answer are asked for in parts, and no more of them once the words change", async () => {
+    // The search names every one, the first with the title it has now: past the rows of the answer, only asking tells it.
+    const held = Array.from({ length: 700 }, (_, n) => ({ ...far, sessionId: ids("session"), title: n === 699 ? "Ledger" : `Ledger ${n}`, directory: "/work/app" }))
+    const now = held.map((row, n) => n === 699 ? { ...row, title: "Old notes of the ledger" } : row)
+    for (const leave of [false, true]) {
       const checks: string[][] = []
       let answer: (() => void) | undefined
       const h = chatApp({ height: 40, extra: (command) => {
         const ask = command as Ask & { roots?: boolean; offset?: number; limit?: number }
         if (ask.type !== "session.list") return undefined
-        if (!ask.ranked && !ask.ids) return reply({ sessions: held.slice(ask.offset ?? 0, (ask.offset ?? 0) + (ask.limit ?? 100)) })
-        if (ask.ranked) return { ok: true, result: { sessions: [], ranked: named ? held.map((row) => row.sessionId) : [] } } as never
-        const rows = reply({ sessions: held.filter((row) => ask.ids!.includes(row.sessionId)) })
+        if (ask.ranked) return { ok: true, result: { sessions: [], ranked: held.map((row) => row.sessionId) } } as never
+        if (!ask.ids) return reply({ sessions: held.slice(ask.offset ?? 0, (ask.offset ?? 0) + (ask.limit ?? 100)) })
+        const rows = reply({ sessions: now.filter((row) => ask.ids!.includes(row.sessionId)) })
         if (ask.roots !== false) return rows
         checks.push(ask.ids!)
-        return new Promise((done) => { answer = () => done(rows as never) }) as never
+        return (leave ? new Promise((done) => { answer = () => done(rows as never) }) : rows) as never
       } })
       await search(h)
-      await until(h, "Ledger 1", screenText)
-      for (let turn = 0; turn < 60 && !checks.length; turn++) await Bun.sleep(5)
-      expect(checks.map((asked) => asked.length)).toEqual(named ? [] : [200])
-      if (named) continue
-      await h.type("x")
-      answer!()
+      for (let turn = 0; turn < 100 && checks.length < (leave ? 1 : 3); turn++) await Bun.sleep(5)
+      if (leave) {
+        await h.type("x")
+        answer!()
+      }
       await Bun.sleep(30)
-      expect(checks).toHaveLength(1)
+      h.app.render()
+      expect(checks.map((asked) => asked.length)).toEqual(leave ? [200] : [200, 200, 100])
+      if (!leave) expect(screenText(h)).not.toMatch(/ Ledger {3}/)
     }
   })
 
