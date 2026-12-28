@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import type { SessionSummary } from "@mendcode/protocol"
 import { createSessionListState, filterSessions, type SessionListState } from "../src/view/session-list"
-import { findTerm, SESSION_PAGE } from "../src/view/session-query"
+import { findTerm, selectSessions, SESSION_PAGE } from "../src/view/session-query"
 import { folderEntries, renderSessionList, SEARCH_PLACEHOLDER, sessionListKey, sessionsHints } from "../src/view/sessions-page"
 import type { Line } from "../src/ui/theme"
 import { appHarness, cleanTemps, ids, NOW, tempDir } from "./session-ui-harness"
@@ -165,4 +165,13 @@ describe("/sessions folder picker", () => {
     expect(back.state).toMatchObject({ scope: "project", directory: DIRS[0] })
     expect(back.state.folders).toBeUndefined()
   })
+})
+
+test("a search on /sessions takes accents and a hub's folder as the service does, so it shows what that found", () => {
+  const row = (title: string, over = {}) => ({ sessionId: `ses_${title}`, title, directory: "/work/app", createdAt: 1, updatedAt: 1, lastSeq: 9, state: "idle", queued: 0, ...over }) as never
+  const rows = [row("Café"), row("Cafe migration"), row("Other", { hubDirectory: "/srv/cafe" }), row("Tea")]
+  const found = (filter: string) => selectSessions(rows, filter, {}).map((session) => session.title)
+  expect(found("cafe")).toEqual(["Café", "Cafe migration", "Other"])
+  expect(found("CAFÉ")).toEqual(["Café", "Cafe migration", "Other"])
+  expect(found("re:café")).toEqual(["Café"])
 })

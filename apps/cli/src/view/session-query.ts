@@ -1,4 +1,5 @@
 import type { SessionSummary } from "@mendcode/protocol"
+import { foldText } from "@mendcode/protocol/wire"
 import { sessionActivityAt } from "./session-label"
 
 /**
@@ -74,7 +75,7 @@ export const isDraftOnly = (session: Pick<SessionSummary, "title" | "draft">) =>
 
 function haystack(session: SessionSummary, bot = "") {
   // An untitled session with a draft is found by the draft's words and by "draft"; a bot's chat by its bot's name.
-  return [bot, session.title,...(session.draft ? ["draft", session.draft.preview] : []), session.directory, ...(session.tags ?? []).map((tag) => `#${tag}`), session.color ?? "", session.agent ?? "", session.model?.model ?? ""].join("\n").toLowerCase()
+  return [bot, session.title,...(session.draft ? ["draft", session.draft.preview] : []), session.directory, session.hubDirectory ?? "", ...(session.tags ?? []).map((tag) => `#${tag}`), session.color ?? "", session.agent ?? "", session.model?.model ?? ""].join("\n")
 }
 
 /** How many sessions /sessions loads at once; a search past them asks the daemon (`findTerm`). */
@@ -99,10 +100,10 @@ export function matchesQuery(session: SessionSummary, query: SessionQuery, hits?
   if (!query.colors.every((color) => session.color === color)) return false
   if (!query.regex && query.terms.length === 0) return true
   if (hits?.[session.sessionId] !== undefined) return true
-  if (query.regex) return query.regex.test(haystack(session, bot))
-  const own = haystack(session, bot)
+  if (query.regex) return query.regex.test(haystack(session, bot).toLowerCase())
+  const own = foldText(haystack(session, bot))
   const id = session.sessionId.toLowerCase()
-  return query.terms.every((term) => own.includes(term) || isIdPart(term) && id.includes(term))
+  return query.terms.every((term) => own.includes(foldText(term)) || isIdPart(term) && id.includes(term))
 }
 
 /** A pasted session id, whole (`ses_…`) or the end the agent's lists show (8 characters or more): short words never match an id. */
