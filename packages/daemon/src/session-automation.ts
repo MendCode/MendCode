@@ -121,7 +121,7 @@ export function createSessionAutomation(input: {
       const candidates = page(offset)
       for (const candidate of candidates) {
         if (away.has(candidate.sessionId)) continue
-        if (skip > 0) { skip--; continue }
+        if (skip > 0 && options.state === undefined && options.active === undefined) { skip--; continue }
         // `waiting`: an approval or a question still open. Checked before the full detail, so a scan of every session stays cheap.
         if (options.state === "waiting" && !store.pendingRequestsOf(candidate.sessionId).length) continue
         // What works or has a queue is known without the detail, which reads several tables per session: asked on every bot turn, over every session there is.
@@ -130,6 +130,8 @@ export function createSessionAutomation(input: {
         const active = session.queued > 0 || !["idle", "error"].includes(session.state)
         const state = options.state === "busy" ? active : options.state === "waiting" ? session.status.startsWith("waiting_") : options.state === undefined ||options.state === session.state || options.state === session.status
         if (!state || options.active !== undefined && options.active !== active) continue
+        // A page starts after the ones that pass every filter.
+        if (skip > 0) { skip--; continue }
         const size = Buffer.byteLength(JSON.stringify(session)) + (sessions.length ? 1 : 0)
         if (bytes + size > MAX_FRAME_BYTES - 16_000) return withFamilies()
         bytes += size

@@ -300,6 +300,14 @@ test("loose letters find a chat in its place whatever holds them in another plac
   expect(await ranked("list")).toEqual([loose])
 })
 
+test("the next page of rows asked for by id starts after the ones that pass the state asked for", async () => {
+  const h = await native({ steps: [stop("one"), stop("two")] })
+  const [idle, first, second] = [await create(h, { title: "Idle" }), await create(h, { title: "First" }), await create(h, { title: "Second" })]
+  for (const id of [first, second]) { await h.client.subscribe(id); await say(h, id, "finish") }
+  const page = async (offset: number) => ((await h.client.send({ type: "session.list", ids: [idle, first, second], state: "completed", limit: 1, offset })) as unknown as { result: { sessions: SessionSummary[] } }).result.sessions.map((session) => session.sessionId)
+  expect([await page(0), await page(1), await page(2)]).toEqual([[first], [second], []])
+})
+
 test("a page far into a list reads the store from there, past the chats set aside, and a blank search is refused", async () => {
   const h = await native()
   const made = Array.from({ length: 620 }, (_, n) => { const id = ids("session"); h.store.createSession({ id, directory: h.project, title: `Chat ${n}` }); return id }).reverse()
