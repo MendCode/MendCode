@@ -64,6 +64,8 @@ const OLD_FIND_PAGE = 200
 const OLD_FIND_PAGES = 10
 /** The chats a person wrote in, asked for besides those: all of them, this many in a page (what one question may ask for). */
 const OWN_LIMIT = 500
+/** How many rows of the page before the next one asks for again: that many can leave the list meanwhile and none is skipped. */
+const OWN_OVERLAP = 50
 /** The list holds still this long after the pointer or the selection left it. */
 const HOLD_AFTER_MS = 2000
 /** A pointer resting on the list without a report for this long no longer holds it (a terminal that reports no motion never says it left). */
@@ -128,6 +130,8 @@ export function createSidebarBots(ctx: AppContext) {
   /** Pushes that came while a bot list was being asked for, in order (at most `DURING_MAX`): the answer may predate them. */
   const during: ActivityEvent[] = []
   let loadingOthers = false
+  /** What each ask for chats that is under way has not seen: the pushes since it left, in order, and the chats deleted. */
+  const underway = new Set<{ events: ActivityEvent[]; removed: Set<string> }>()
   /** The last ask of each list failed: the list keeps what it had, its heading says `stale`, and it is asked again after `RETRY_MS`. */
   let botsStale = false
   let othersStale = false
@@ -304,18 +308,35 @@ export function createSidebarBots(ctx: AppContext) {
   }
   /**
    * The chats a person wrote in, on their own: the newest ones can all be an agent's, and none leaves the list for being older. Page after
-   * page: one answer holds `OWN_LIMIT` rows at most, or fewer when they fill a frame. `failed`: a page did not come (`rows` has the ones
-   * before it); a service that does not know the question is no failure.
+   * page: one answer holds `OWN_LIMIT` rows at most, or fewer when they fill a frame. The list can move between two pages: each one starts
+   * inside the one before, and the chats used since the first are asked for at the end. `failed`: a page did not come, or does not join the
+   * one before (`rows` has what came); a service that does not know the question is no failure.
    */
-  async function askTyped(place?: "list"): Promise<{ rows: SessionSummary[]; failed: boolean }> {
-    const rows: SessionSummary[] = []
-    while (true) {
-      const reply = await input.send({ type: "session.list", ...(place ? { place } : {}), hideEmpty: true, typed: true, limit: OWN_LIMIT, ...(rows.length ? { offset: rows.length } : {}) }).catch(() => undefined)
-      if (!reply?.ok) return { rows, failed: reply?.error.code !== "invalid_command" }
+  async function askTyped(place?: "list" | "later"): Promise<{ rows: SessionSummary[]; failed: boolean }> {
+    const rows = new Map<string, SessionSummary>()
+    const ask = async (from: object) => await input.send({ type: "session.list", ...(place ? { place } : {}), hideEmpty: true, typed: true, limit: OWN_LIMIT, ...from }).catch(() => undefined)
+    const isLast = (got: readonly SessionSummary[]) => !got.length || (got.length < OWN_LIMIT && Buffer.byteLength(JSON.stringify(got)) < MAX_FRAME_BYTES / 2)
+    const done = (failed: boolean) => ({ rows: [...rows.values()], failed })
+    let since: number | undefined
+    for (let offset = 0, overlap = 0; ;) {
+      const reply = await ask(offset ? { offset } : {})
+      if (!reply?.ok) return done(reply?.error.code !== "invalid_command")
       const got = (reply.result?.sessions ?? []) as SessionSummary[]
-      rows.push(...got)
-      if (!got.length || (got.length < OWN_LIMIT && Buffer.byteLength(JSON.stringify(got)) < MAX_FRAME_BYTES / 2)) return { rows, failed: false }
+      // Nothing of the page before in this one: more chats left the list than the overlap covers.
+      if (overlap && !got.some((session) => rows.has(session.sessionId))) return done(true)
+      for (const session of got) rows.set(session.sessionId, session)
+      if (isLast(got)) break
+      since ??= got.reduce((latest, session) => Math.max(latest, session.updatedAt), 0)
+      // A frame of very few rows has none to spare.
+      overlap = Math.min(OWN_OVERLAP, Math.floor(got.length / 2))
+      offset += got.length - overlap
     }
+    if (since === undefined) return done(false)
+    // One used after the first page left is first in the list now, before every page asked for since.
+    const reply = await ask({ since })
+    const used = (reply?.ok ? reply.result?.sessions ?? [] : []) as SessionSummary[]
+    for (const session of used) rows.set(session.sessionId, session)
+    return done(!reply?.ok || !isLast(used))
   }
   /** The best matches past the chats held here: every match is asked for in order first, then only the rows that are missing. */
   async function askFind(find: string, held: (id: string) => boolean): Promise<SessionSummary[] | undefined> {
@@ -330,7 +351,7 @@ export function createSidebarBots(ctx: AppContext) {
         const got = reply?.ok ? (reply.result?.sessions ?? []) as SessionSummary[] : []
         if (!got.length) break
         offset += got.length
-        others.push(...got.filter((session) => !held(session.sessionId)))
+        others.push(...got.filter((session) => !held(session.sessionId)).slice(0, FIND_LIMIT - others.length))
       }
       return others
     }
@@ -353,7 +374,18 @@ export function createSidebarBots(ctx: AppContext) {
     return [...first, ...more.filter((session) => !known.has(session.sessionId))]
   }
 
-  async function loadOthers() {
+  /** The chats a person wrote in never leave the list for being old, and neither does the open one. */
+  const staysListed = (session: SessionSummary) => session.sessionId === state.sessionId || session.lastHumanAt !== undefined || session.hub !== undefined
+  /** `ask`, whose rows can be older than what was pushed while its pages came: the pushes are applied to them again. */
+  async function withPushes<T>(ask: (caughtUp: (rows: readonly SessionSummary[]) => SessionSummary[]) => Promise<T>): Promise<T> {
+    const missed = { events: [] as ActivityEvent[], removed: new Set<string>() }
+    underway.add(missed)
+    try {
+      return await ask((rows) => missed.events.reduce((list, event) => mergeActivity(list, event, { cap: Number.MAX_SAFE_INTEGER, keep: "" }), [...rows]).filter((session) => !missed.removed.has(session.sessionId)))
+    } finally { underway.delete(missed) }
+  }
+
+  const loadOthers = () => withPushes(async (caughtUp) => {
     if (!allProjects()) return
     loadingOthers = true
     othersLoaded = true
@@ -367,7 +399,7 @@ export function createSidebarBots(ctx: AppContext) {
       const newest = reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
       const typed = await own
       // The chats a failed page would have brought stay as they were, and the list asks again.
-      const sessions = newest && joined(joined(newest, typed.rows), typed.failed ? others : [])
+      const sessions = newest && caughtUp(joined(joined(newest, typed.rows), typed.failed ? others : []))
       othersStale = !sessions || typed.failed
       if (sessions) {
         others = sessions
@@ -389,7 +421,7 @@ export function createSidebarBots(ctx: AppContext) {
       }
     } finally { loadingOthers = false }
     requestFrame()
-  }
+  })
   /**
    * Both lists whole; the slow safety refresh is pushed back from here, or a failed list asks again after `RETRY_MS`. A first or overdue
    * load (`fresh`) is the list itself arriving, so a held list takes it, and so does the first good answer after a failed one; the slow
@@ -468,13 +500,14 @@ export function createSidebarBots(ctx: AppContext) {
    */
   function onActivity(event: ActivityEvent) {
     if (!live()) return
+    for (const ask of underway) ask.events.push(event)
     if (event.since !== undefined && !event.parentId) chatRanks.set(event.sessionId, Math.max(chatRanks.get(event.sessionId) ?? 0, event.since))
     // A chat this terminal moved left its place: the list takes that at once, whatever holds it.
     if (followed.size && (event.archivedAt !== undefined || event.later !== undefined) && followed.delete(event.sessionId)) release()
     if (!shown()) { stale = true; stopTimer(); return }
     const held = state.sessions.find((session) => session.sessionId === event.sessionId) ?? others.find((session) => session.sessionId === event.sessionId)
     if (places.onActivity(event, held)) wantPlaces()
-    if (allProjects()) others = mergeActivity(others, event, { cap: othersCap, keep: state.sessionId })
+    if (allProjects()) others = mergeActivity(others, event, { cap: othersCap, keep: staysListed })
     if (botsOn() && loadingBots && during.length < DURING_MAX) during.push(event)
     if (!botsOn() || !report) return
     if (botOfSession.has(event.sessionId)) {
@@ -491,6 +524,7 @@ export function createSidebarBots(ctx: AppContext) {
   /** A session was deleted (anywhere): it leaves the other folders' list at once, and the bot list is asked again when it was a bot's chat. */
   function onRemoved(sessionId: string) {
     if (!live()) return
+    for (const ask of underway) ask.removed.add(sessionId)
     const held = sessions().find((session) => session.sessionId === sessionId)
     others = others.filter((session) => session.sessionId !== sessionId)
     if ((!held || isAway(held)) && places.onRemoved(sessionId)) { if (shown()) wantPlaces(); else stale = true }
@@ -816,23 +850,25 @@ export function createSidebarBots(ctx: AppContext) {
     return [...(opened ? [opened] : []), ...ranked]
   }
 
-  /** The sessions of every folder for the "Go to" window: undefined when the list already holds them fresh, else one bounded ask. */
+  /** The sessions of every folder for the "Go to" window: undefined when the list already holds them fresh, else what it lacks. */
   function askSessions(): Promise<readonly SessionSummary[]> | undefined {
-    if (allProjects() && othersGood && !othersStale && !stale) return undefined
+    // A fresh list has every chat but those set aside for later, whose folders are offered too.
+    if (allProjects() && othersGood && !othersStale && !stale) return places.inLater() ? withPushes(async (caughtUp) => { const later = await askTyped("later"); return joined(sessions(), caughtUp(later.rows)) }) : undefined
     const own = askTyped()
-    return input.send({ type: "session.list", limit: ALL_LIMIT, hideEmpty: true }).then(async (reply) => {
+    return withPushes((caughtUp) => input.send({ type: "session.list", limit: ALL_LIMIT, hideEmpty: true }).then(async (reply) => {
       const asked = reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
       if (!asked) return sessions()
       const typed = await own
-      return joined(joined(asked, typed.rows), typed.failed ? sessions() : state.sessions)
-    }, () => sessions())
+      return caughtUp(joined(joined(asked, typed.rows), typed.failed ? sessions() : state.sessions))
+    }, () => sessions()))
   }
   /** The bots for that window: undefined when the report is fresh (or there are none to ask for). */
   const askBots = () => !botsOn() || input.remote || (botsGood && !botsStale && !stale) ? undefined : loadBots().catch(() => undefined)
 
   /** What every form of the window needs to offer folders, from a list of sessions. */
-  function folderRequest(list: readonly SessionSummary[], latest = folderTimes(list)): Pick<GoToRequest, "folders" | "base" | "home" | "remote" | "hubFolders"> {
+  function folderRequest(list: readonly SessionSummary[], latest = folderTimes(list)): Pick<GoToRequest, "folders" | "base" | "home" | "remote" | "hubFolders" | "skip"> {
     return {
+      skip: (directory) => !probe.eligible(directory) || (hiddenSet().size > 0 && hiddenSet().has(probe.canonical(directory))),
       folders: knownFolders(latest),
       base: openedDirectory() || home,
       home,

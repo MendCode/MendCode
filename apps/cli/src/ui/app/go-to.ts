@@ -1,4 +1,5 @@
 import type { BotListReport, SessionId, SessionSummary } from "@mendcode/protocol"
+import { spaced } from "@mendcode/protocol/wire"
 import { mkdir, stat } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { completeTab, eraseBack, expandTyped, goUp, isGitRepo, kindOfPath, lastSegment, looksLikePath, nameToCreate, parseBrowse, rankNames, readDirectories, usualRoot } from "../../view/folder-browse"
@@ -7,7 +8,7 @@ import { folderRow, folderRows, goCardWidth, goSections, GO_TABS, renderGoTo, TA
 import { CARD_PADDING, modalCard, modalLayout, type CardOverlay } from "../../view/modal-card"
 import { modelWithEffort } from "../../view/model-label"
 import { chatFolder } from "../../view/session-label"
-import { buildSearchIndex, runSearch, spaced, type SearchIndex } from "../../view/sidebar-search"
+import { buildSearchIndex, runSearch, type SearchIndex } from "../../view/sidebar-search"
 import { visitOrder, type Visits } from "../../view/visits"
 import { SPINNER_FRAMES } from "../../view/tool-card"
 import type { AppContext } from "./context"
@@ -57,6 +58,8 @@ export type GoToRequest = {
   home: string
   remote: boolean
   start(directory: string): Promise<void>
+  /** A folder found on the disk that is not to be offered: a project the user hid. */
+  skip?(directory: string): boolean
   /** The listed folders that hold a chat the sync hub owns: only these can be a hub's project mirrored here, so only these are dropped when missing on this machine. */
   hubFolders?: ReadonlySet<string>
   /** The hub this machine already knows from its chats. `list` rejects with the hub's reason. */
@@ -319,7 +322,7 @@ export function createGoTo(ctx: AppContext) {
     finding = undefined
     const words = query.trim()
     const ask = request?.chats?.find
-    if (!ask || words.length < 2 || looksLikePath(words)) return
+    if (!ask || !words || looksLikePath(words)) return
     const mine = opening
     finding = setTimeout(() => {
       finding = undefined
@@ -377,7 +380,7 @@ export function createGoTo(ctx: AppContext) {
     void refresh({ keep })
     const kept = await existing(next)
     const known = new Set([...next.folders, ...kept])
-    const beside = root ? (await readDirectories(root)).filter((name) => !name.startsWith(".")).map((name) => join(root, name)).filter((folder) => !known.has(folder)).sort() : []
+    const beside = root ? (await readDirectories(root)).filter((name) => !name.startsWith(".")).map((name) => join(root, name)).filter((folder) => !known.has(folder) && !next.skip?.(folder)).sort() : []
     if (mine !== opening || request !== next || (kept.length === next.folders.length && beside.join("\n") === nearby.join("\n"))) return
     localFolders = kept
     nearby = beside

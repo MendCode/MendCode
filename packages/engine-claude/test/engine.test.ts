@@ -5,6 +5,7 @@ import path from "node:path"
 import { createIdFactory, partialToolArgs, type PermissionMode, type SessionId } from "@mendcode/protocol"
 import { createVirtualClock, SPARE_AGENTS, type EngineEvent, type EngineRequest, type EngineResolution, type GlobalEventDraft, type TurnInput } from "@mendcode/kernel"
 import { CANCEL_GRACE_MS, OFFLINE_CEILING_MS, STALL_CHECK_MS, STALL_LIMIT_MS, plainTextContent, type ClaudeModelChoice, changesMcpServers, messageUuid, claudeArgs, claudeEditPatch, claudeCacheEnv, claudeBackgroundEnv, claudeProcessEnv, claudeContextArgs, claudeRunLimits, claudeQuota, claudeToolTitle, createClaudeEngine, createTurnMapper, mergeSettingsArgs, retainAgentTurns, resultOutcome, signInHint, transientFailure, spawnClaude, type ClaudeTransport } from "../src"
+import { subagentToolAnswer } from "../src/engine"
 
 // A run started from a Claude Code chat inherits that chat's own compaction window, which the engine honours over its policy.
 delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
@@ -420,6 +421,13 @@ test("Claude Code's own sub-agents are refused the advisor, workflows and MendCo
   for (const id of ["hook-1", "hook-2"]) expect(answers).toContainEqual({ type: "control_response", response: { subtype: "success", request_id: id, response: { hookSpecificOutput: expect.objectContaining({ hookEventName: "PreToolUse", permissionDecision: "deny" }) } } })
   expect(answers).toContainEqual({ type: "control_response", response: { subtype: "success", request_id: "hook-3", response: {} } })
   h.engine.stop()
+})
+
+test("Claude Code's own sub-agents read other chats, and never write to, start, stop or wait for one", () => {
+  const answer = (action?: string) => subagentToolAnswer({ agent_id: "a1", tool_name: "mcp__mendcode__threads", ...(action ? { tool_input: { action } } : {}) })
+  for (const action of ["list", "stats", "read", "search"]) expect(answer(action)).toEqual({})
+  for (const action of ["message", "start", "interrupt", "merge_back", "wait", "notes", undefined]) expect(answer(action).hookSpecificOutput).toMatchObject({ permissionDecision: "deny" })
+  expect(subagentToolAnswer({ agent_id: "a1", tool_name: "mcp__mendcode_threads__thread_message", tool_input: { action: "read" } }).hookSpecificOutput).toMatchObject({ permissionDecision: "deny" })
 })
 
 /** A scripted stand-in for one `claude` process: `onUser` / `onControl` answer what MendCode writes. */

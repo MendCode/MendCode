@@ -32,6 +32,9 @@ Ideas can be thought through in a chat before anything is built.
 
 ### Fixed
 
+- Claude Code's own sub-agents can list, read and search your other chats when you send them to review one. Writing to a chat, opening one or stopping it stays with the main agent ([sub-agents](docs/agents.md#sub-agents)).
+- Your chats stay in the sidebar however many others arrive or change while the list loads, and a list with many unsent drafts no longer fails to load.
+- **Go to** finds a chat by a single letter or by any number of words, puts first the folder that has the name you typed, and no longer offers projects you hid.
 - The pull request reviewer closes a fixed finding that never got a thread on GitHub, and checks again the ones in files the pull request no longer changes. Before, they kept the review red for good.
 - The right panel no longer jumps: a card that is empty for a moment keeps its rows, so the galaxy's Focus card does not come in under it and leave again. Extensions also stop starting again when Claude Code updates its own marketplace copies.
 - **All** no longer loses your chats: the ones you wrote in stay listed however old they are and however many chats your agents opened since. The limit of seven days is off by default (`/customize` › Top & side › Recent days sets one) ([sidebar](docs/sidebar.md)).

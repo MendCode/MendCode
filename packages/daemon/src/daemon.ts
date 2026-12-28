@@ -4791,13 +4791,19 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   /** Daemon start: the empty chats earlier runs left behind hold nothing, so they are removed (a draft, queue entry, goal, setting or turn keeps a chat). */
   for (const entry of store.emptySessions.list()) removeSession(entry.sessionId)
 
-  function reply(connection: Connection, commandId: string, result: { ok: true; result?: Record<string, unknown> } | { ok: false; code: ErrorCode; message: string }) {
+  /** `shorter`: what to answer instead when the result does not fit in a frame, for a list the caller goes on asking for. */
+  function reply(connection: Connection, commandId: string, result: { ok: true; result?: Record<string, unknown> } | { ok: false; code: ErrorCode; message: string }, shorter?: () => Record<string, unknown>) {
     let frame: Frame = result.ok
       ? { v: PROTOCOL_VERSION, kind: "ack", id: commandId as never, ...(result.result ? { result: result.result } : {}) }
       : { v: PROTOCOL_VERSION, kind: "error", id: commandId as never, error: { code: result.code, message: result.message } }
     // A reply the client would reject as oversized must become an explicit error, never a silent timeout.
     let encoded: string | undefined = encodeFrame(frame)
     let size = Buffer.byteLength(encoded)
+    if (size > MAX_FRAME_BYTES && shorter) {
+      frame = { v: PROTOCOL_VERSION, kind: "ack", id: commandId as never, result: shorter() }
+      encoded = encodeFrame(frame)
+      size = Buffer.byteLength(encoded)
+    }
     if (size > MAX_FRAME_BYTES) {
       frame = { v: PROTOCOL_VERSION, kind: "error", id: commandId as never, error: { code: "internal", message: `[DAEMON]: reply of ${size} bytes exceeds the ${MAX_FRAME_BYTES}-byte frame limit` } }
       encoded = undefined
@@ -7778,7 +7784,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           }
         }
         const sessions = listed.map((summary) => ({ ...summary, ...todayMark(summary.sessionId, summary.directory), ...liveInfo(summary.sessionId), ...(syncHubOf?.(summary.sessionId) ?? {}), ...(summary.state === "waiting_approval" && syncHubOf?.(summary.sessionId) ? mirrorPending(summary.sessionId) : {}), ...(heads.has(summary.sessionId) ? { draft: heads.get(summary.sessionId) } : {}) }))
-        return reply(connection, command.id, { ok: true, result: { sessions, ...counts } })
+        // The live fields and drafts came after the rows were counted: the rows that fit go, and the next page starts after them.
+        return reply(connection, command.id, { ok: true, result: { sessions, ...counts } }, () => {
+          let room = MAX_FRAME_BYTES - 16_000
+          const past = sessions.findIndex((session) => (room -= Buffer.byteLength(JSON.stringify(session)) + 1) < 0)
+          return { sessions: past < 0 ? sessions : sessions.slice(0, past), ...counts }
+        })
       }
       case "session.get":
       case "session.inspect": {

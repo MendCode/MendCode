@@ -24,6 +24,7 @@ export function createSidebarPlaces({ send, open, folder, redraw }: {
   const isOpen = (place: PlaceName) => open.get(placeId(place)) === true
   const opened = () => PLACES.map(({ place }) => place).filter(isOpen)
   const total = () => groups.later.count + groups.tucked.count
+  const inLater = () => groups.later.count
 
   function count(counts: unknown) {
     const told = counts as Partial<Record<PlaceName, number>> | undefined
@@ -97,6 +98,7 @@ export function createSidebarPlaces({ send, open, folder, redraw }: {
 
   return {
     count,
+    inLater,
     load,
     more,
     onActivity,

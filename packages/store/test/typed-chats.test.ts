@@ -70,6 +70,49 @@ test("a search ignores accents and capitals, and the closest title comes before 
   expect(titles("factura", { offset: 50 }).at(-1)).toBe("Otra cosa")
 })
 
+test("the folder that has the name comes before newer chats of folders under it", () => {
+  const store = open()
+  store.createSession({ id: ids("session"), title: "The one", directory: "/work/orbit" })
+  for (let n = 0; n < 60; n++) store.createSession({ id: ids("session"), title: `Newer ${n}`, directory: "/work/orbit/other" })
+  expect(store.listSessions({ find: "orbit", limit: 50 })[0]!.title).toBe("The one")
+  expect(store.findSessions({ find: "orbit" })).toHaveLength(61)
+  // What a list shows: the title and the folder's own name, not the folders above it, and never a chat with no title.
+  store.createSession({ id: ids("session"), title: "", directory: "/work/orbit" })
+  expect(store.findSessions({ find: "orbit" }, true)).toHaveLength(1)
+  expect(store.findSessions({ find: "newer orbit" }, true)).toEqual([])
+})
+
+test("what a list shows is ranked as the terminal draws it: a folder of that name before titles that only mention it", () => {
+  const store = open()
+  const add = (title: string, directory = "/p") => store.createSession({ id: ids("session"), title, directory })
+  add("Budget", "/work/ledger")
+  add("My ledger", "/p")
+  for (let n = 0; n < 60; n++) add(`Older ledger notes ${n}`)
+  add("Ledger")
+  const [first, second, third] = store.findSessions({ find: "ledger" }, true).map((id) => store.listSessions({ ids: [id] })[0]!.title)
+  expect([first, second, third]).toEqual(["Ledger", "Budget", "My ledger"])
+})
+
+test("the copy of a hub's chat is found by the folder it has there, the one the lists show", () => {
+  const store = open()
+  const copy = ids("session")
+  store.openSyncState(createSyncState, () => undefined)
+  store.projectSync.ingest({ sessionId: copy, events: [], messages: [], create: { directory: "/p/local", title: "Copied", createdAt: 400 } })
+  for (let n = 0; n < 3; n++) store.createSession({ id: ids("session"), title: `Newer ${n}`, directory: "/srv/orbit/other" })
+  const db = new Database(path.join(opened[0]!.dir, "mendd.db"))
+  db.query("INSERT INTO sync_sessions(session_id, role, hub_dir) VALUES (?, 'mirror', '/srv/orbit')").run(copy)
+  db.close()
+  expect(store.findSessions({ find: "orbit" })[0]).toBe(copy)
+  expect(store.findSessions({ find: "local" })).toEqual([copy])
+})
+
+test("every word of a long search counts, not only the first eight", () => {
+  const store = open()
+  store.createSession({ id: ids("session"), title: "one two three four five six seven eight nine", directory: "/p" })
+  store.createSession({ id: ids("session"), title: "one two three four five six seven eight", directory: "/p" })
+  expect(store.findSessions({ find: "one two three four five six seven eight nine" })).toHaveLength(1)
+})
+
 test("an accent written as a character of its own is an accent too", () => {
   const store = open()
   store.createSession({ id: ids("session"), title: "Cafe\u0301teria", directory: "/p" })

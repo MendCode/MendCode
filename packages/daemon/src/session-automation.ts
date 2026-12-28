@@ -78,10 +78,10 @@ export function createSessionAutomation(input: {
     return { ...filters, directory: filters.project ?? filters.directory, ...(place ? { archived: false, onlyArchived: place === "tucked" } : {}) }
   }
 
-  /** Every match of a search in its place, the closest titles first. What a session does now (`state`, `active`) is not asked here. */
+  /** Every match of a search in its place by what a list shows of a chat, the closest titles first. What a session does now (`state`, `active`) is not asked here. */
   function rank(options: ListQuery, away: readonly SessionId[]): SessionId[] {
     const later = new Set(away)
-    const found = store.findSessions(placedOf(options))
+    const found = store.findSessions(placedOf(options), true)
     return options.place === "later" ? found.filter((id) => later.has(id)) : options.place === "list" ? found.filter((id) => !later.has(id)) : found
   }
 
