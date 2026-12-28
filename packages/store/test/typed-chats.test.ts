@@ -117,6 +117,17 @@ test("the copy of a hub's chat is found by the folder it has there, the one the 
   expect(store.findSessions({ find: "local" })).toEqual([copy])
 })
 
+test("the words together in a folder come before titles that hold them apart, so a quoted phrase is found", () => {
+  const store = open()
+  const folder = ids("session")
+  store.createSession({ id: folder, title: "Notes", directory: "/work/red blue" })
+  const under = ids("session")
+  store.createSession({ id: under, title: "Notes", directory: "/work/red blue/api" })
+  for (let n = 0; n < 50; n++) store.createSession({ id: ids("session"), title: `Blue ${n} and red`, directory: "/p" })
+  expect(store.findSessions({ find: "red blue" })).toHaveLength(52)
+  expect(store.findSessions({ find: "red blue" }).slice(0, 2)).toEqual([folder, under])
+})
+
 test("every word of a long search counts, not only the first eight", () => {
   const store = open()
   store.createSession({ id: ids("session"), title: "one two three four five six seven eight nine", directory: "/p" })

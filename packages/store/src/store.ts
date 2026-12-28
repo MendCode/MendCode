@@ -380,35 +380,26 @@ type SessionQuery = { /** All but these. */ except?: readonly SessionId[] | unde
 type FindRow = { id: string; title: string; directory: string; /** The folder on the hub of a copy, the one a list names it by. */ hub: string }
 /**
  * The ids of the rows that hold every word in the title, the folder or the id, whatever the capitals and accents (SQLite's `lower`
- * knows neither). A title that is the words comes first, then one that starts with them, holds them together, holds each; then the
- * folder's own name, which a list shows, and last the rest of its path and the id. Rows of one kind keep their order.
+ * knows neither). The words together come first: a title that is them, one that starts with them, one that holds them, the folder's own
+ * name, which a list shows, the rest of its path and the id. Then the words apart, in the same places. Rows of one kind keep their order.
  */
 function findRows(rows: readonly FindRow[], words: readonly string[]): string[] {
   const phrase = words.join(" ")
-  const kinds: string[][] = [[], [], [], [], [], []]
+  const kinds: string[][] = [[], [], [], [], [], [], [], []]
   for (const row of rows) {
     const title = foldText(row.title)
-    let folder = ""
-    let name = ""
-    let rest = ""
-    let inTitle = true
-    let shown = true
-    let held = true
-    for (const word of words) {
-      if (title.includes(word)) continue
-      inTitle = false
-      if (!folder) {
-        folder = foldText(row.hub || row.directory)
-        name = /[^\\/]*(?=[\\/]*$)/.exec(folder)![0]
-      }
-      if (name.includes(word)) continue
-      shown = false
-      rest ||= `${folder}\n${row.hub ? `${foldText(row.directory)}\n` : ""}${row.id.toLowerCase()}`
-      if (!rest.includes(word)) { held = false; break }
-    }
-    if (!held) continue
     const at = title.indexOf(phrase)
-    kinds[title === phrase ? 0 : at === 0 ? 1 : at > 0 ? 2 : inTitle ? 3 : shown ? 4 : 5]!.push(row.id)
+    if (at >= 0) { kinds[title === phrase ? 0 : at === 0 ? 1 : 2]!.push(row.id); continue }
+    const folder = foldText(row.hub || row.directory)
+    const name = /[^\\/]*(?=[\\/]*$)/.exec(folder)![0]
+    if (name.includes(phrase)) { kinds[3]!.push(row.id); continue }
+    const rest = `${folder}\n${row.hub ? `${foldText(row.directory)}\n` : ""}${row.id.toLowerCase()}`
+    if (rest.includes(phrase)) { kinds[4]!.push(row.id); continue }
+    if (words.length === 1) continue
+    const apart = words.filter((word) => !title.includes(word))
+    if (!apart.length) kinds[5]!.push(row.id)
+    else if (apart.every((word) => name.includes(word))) kinds[6]!.push(row.id)
+    else if (apart.every((word) => rest.includes(word))) kinds[7]!.push(row.id)
   }
   return kinds.flat()
 }
