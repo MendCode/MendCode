@@ -350,7 +350,11 @@ export function createGoTo(ctx: AppContext) {
         if (!found.length) return
         // The answer to these words first, best title first, as they are now (one may have another title since): what earlier words brought makes room for them.
         const now = new Set(found.map((session) => session.sessionId))
-        past = [...found, ...past.filter((session) => !now.has(session.sessionId))].slice(0, FOUND_MAX)
+        const earlier = past.filter((session) => !now.has(session.sessionId))
+        // The one picked by hand keeps its place whatever came: without it, the pick would fall on another chat.
+        const picked = chosen ? earlier.find((session) => session.sessionId === list.rows[selected]?.id) : undefined
+        past = [...found, ...earlier.filter((session) => session !== picked)].slice(0, picked ? FOUND_MAX - 1 : FOUND_MAX)
+        if (picked) past.push(picked)
         reindex()
         return arrived()
       })

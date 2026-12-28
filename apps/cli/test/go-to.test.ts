@@ -377,3 +377,25 @@ test("a row picked by hand stays, and stays picked, when better matches take the
     expect(goTo.selected()!.name).toStartWith("fsb")
   }
 })
+
+test("a chat an earlier search brought stays picked when the next answer fills the list", async () => {
+  const far = chat("ses_far", "Ledger quarterly", "/work/old", 1)
+  const many = Array.from({ length: 200 }, (_, n) => chat(`ses_m${n}`, `Ledger ${n}`, "/work/app", 900 + n))
+  let answer: ((rows: SessionSummary[]) => void) | undefined
+  const find = (words: string) => words === "ledger q" ? Promise.resolve([far]) : new Promise<SessionSummary[]>((done) => { answer = done })
+  const { goTo, request, names, type } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, sessions: [chat("ses_a", "Ledger here", "/work/app", 900)], find } })
+  await type("ledger q")
+  for (let turn = 0; turn < 100 && !names().includes("Ledger quarterly"); turn++) await Bun.sleep(5)
+  expect(names()).toContain("Ledger quarterly")
+  for (let n = 0; n < 2; n++) await goTo.key("\x7f")
+  expect(goTo.query()).toBe("ledger")
+  for (let step = 0; step < 5 && goTo.selected()?.id !== "ses_far"; step++) await goTo.key(DOWN)
+  expect(goTo.selected()?.id).toBe("ses_far")
+  for (let turn = 0; turn < 100 && !answer; turn++) await Bun.sleep(5)
+  answer!(many)
+  await Bun.sleep(20)
+  expect(names()).toContain("Ledger 9")
+  expect(goTo.selected()?.id).toBe("ses_far")
+  expect(goTo.rows().filter((row) => row.id === "ses_far")).toHaveLength(1)
+})
