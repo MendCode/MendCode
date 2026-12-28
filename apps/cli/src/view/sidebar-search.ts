@@ -176,6 +176,13 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
 /** An item's score: what holds the words, by the order the store shares (`matchScore`), and after all of those the loose letters of a label. */
 const scoreOf = (index: SearchIndex, item: number, query: string, words: readonly string[]): number =>
   matchScore(index.lower[item]!, index.bare[item]!, index.pathLower[item]!, index.pathBare[item]!, query, words) || scatteredScore(index.lower[item]!, index.bare[item]!, query)
+/** Whether a chat holds what was typed, by the title and folder known here. */
+export function holdsWords(session: Pick<SearchSession, "title" | "directory" | "hubDirectory">, query: string): boolean {
+  const needle = fold(query).trim()
+  const title = whole(session.title.trim())
+  const folder = whole(folderWords(session.hubDirectory ?? session.directory))
+  return matchScore(fold(title), bareText(title), fold(folder), bareText(folder), needle, needle.includes(" ") ? needle.split(/\s+/) : []) > 0
+}
 /** Scores under this are letters in order with gaps: kept only when nothing holds the words themselves. */
 const LOOSE = packed(TIER_WORDS * 2, 0)
 /** Whether an item matched the last query by loose letters only. */

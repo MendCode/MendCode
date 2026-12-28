@@ -307,3 +307,12 @@ test("the answer of an earlier question for the same words does not replace the 
   await Bun.sleep(5)
   expect(names()).toContain("Ledger of today")
 })
+
+test("a chat held since the window opened and renamed elsewhere is found by its new title", async () => {
+  const { goTo, request, names, type } = setup()
+  const now = chat("ses_site", "Budget", "/work/site", 800)
+  await goTo.show({ ...request, chats: { ...request.chats!, find: async (_words, held) => [now].filter((session) => !held(session.sessionId)) } })
+  await type("budget")
+  for (let turn = 0; turn < 100 && !names().includes("Budget"); turn++) await Bun.sleep(5)
+  expect(names()).toContain("Budget")
+})

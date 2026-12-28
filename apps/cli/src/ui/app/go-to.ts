@@ -8,7 +8,7 @@ import { folderRow, folderRows, goCardWidth, goSections, GO_TABS, renderGoTo, TA
 import { CARD_PADDING, modalCard, modalLayout, type CardOverlay } from "../../view/modal-card"
 import { modelWithEffort } from "../../view/model-label"
 import { chatFolder } from "../../view/session-label"
-import { buildSearchIndex, runSearch, type SearchIndex } from "../../view/sidebar-search"
+import { buildSearchIndex, holdsWords, runSearch, type SearchIndex } from "../../view/sidebar-search"
 import { visitOrder, type Visits } from "../../view/visits"
 import { SPINNER_FRAMES } from "../../view/tool-card"
 import type { AppContext } from "./context"
@@ -231,7 +231,8 @@ export function createGoTo(ctx: AppContext) {
     for (const bot of bots?.bots ?? []) botChats.set(`bot:${bot.name}`, bot.projects.reduce((sum, project) => sum + project.sessions.length, 0))
     for (const bot of bots?.external ?? []) botChats.set(`xbot:${bot.origin}:${bot.id}`, (bot.projects ?? []).reduce((sum, project) => sum + project.sessions.length, 0))
     index = buildSearchIndex({
-      sessions: [sessions.filter((session) => session.parentId === undefined), past.filter((session) => session.parentId === undefined)], bots, chatPaths: true, home: from.home, tmpRoots: [], projects,
+      // What the service answered is newer than what the window opened with.
+      sessions: [past.filter((session) => session.parentId === undefined), sessions.filter((session) => session.parentId === undefined)], bots, chatPaths: true, home: from.home, tmpRoots: [], projects,
       devices: [{ id: HERE, label: here }, ...(hubStart ? [{ id: HUB, label: hubStart.name }] : [])],
     })
     const chats = index.session.flatMap((session, at) => session ? [{ id: session.sessionId as string, lastHumanAt: (session as SessionSummary).lastHumanAt, activityAt: index!.recency[at]! }] : [])
@@ -329,8 +330,11 @@ export function createGoTo(ctx: AppContext) {
     const mine = opening
     finding = setTimeout(() => {
       finding = undefined
-      const listed = new Set<string>(request!.chats!.sessions.map((session) => session.sessionId))
-      void ask(words.slice(0, 200), (id) => listed.has(id)).then((rows) => {
+      const listed = new Map<string, SessionSummary>(request!.chats!.sessions.map((session) => [session.sessionId, session]))
+      const asked = words.slice(0, 200)
+      // One held here under a title that does not match has another title by now: it is asked for again.
+      const held = (id: string) => { const session = listed.get(id); return session !== undefined && holdsWords(session, asked) }
+      void ask(asked, held).then((rows) => {
         if (mine !== opening || turn !== asking || !rows) return
         const found = rows.slice(0, FOUND_MAX)
         if (!found.length) return
