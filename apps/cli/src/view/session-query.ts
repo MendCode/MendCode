@@ -1,3 +1,4 @@
+import { MAX_FRAME_BYTES } from "@mendcode/protocol/wire"
 import type { SessionSummary } from "@mendcode/protocol"
 import { foldText } from "@mendcode/protocol/wire"
 import { sessionActivityAt } from "./session-label"
@@ -80,6 +81,8 @@ function haystack(session: SessionSummary, bot = "") {
 
 /** How many sessions /sessions loads at once; a search past them asks the daemon (`findTerm`). */
 export const SESSION_PAGE = 200
+/** Whether a first page holds every session: a shorter one past half a frame may have ended where its frame was full. */
+export const isWholeList = (sessions: readonly SessionSummary[]) => sessions.length < SESSION_PAGE && Buffer.byteLength(JSON.stringify(sessions)) < MAX_FRAME_BYTES / 2
 /** How many sessions one search past the loaded page may bring back. */
 export const FIND_LIMIT = 50
 

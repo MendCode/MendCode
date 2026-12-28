@@ -96,6 +96,15 @@ describe("/sessions finds sessions past the loaded page", () => {
     expect(screen).toContain("Obsidian (1)")
   })
 
+  test("a shorter page that ended where its frame was full asks the daemon too", async () => {
+    const cut = page.slice(0, 150).map((session) => ({ ...session, draft: { preview: "an unsent message ".repeat(60), at: NOW } }) as SessionSummary)
+    const h = appHarness({ dataDir: tempDir(), reply: (command) => (command.type === "session.list" ? { ok: true, result: { sessions: (command as { find?: string }).find ? [older] : cut } } : undefined) })
+    h.app.applySettings({ onboarded: true })
+    await h.type("/sessions\r")
+    await h.type("glass")
+    expect(h.text().join("\n")).toContain("Tema glassmorphism")
+  })
+
   test("a page that holds every session does not ask the daemon", async () => {
     const few = page.slice(0, 5)
     const h = appHarness({ dataDir: tempDir(), reply: (command) => (command.type === "session.list" ? { ok: true, result: { sessions: few } } : undefined) })

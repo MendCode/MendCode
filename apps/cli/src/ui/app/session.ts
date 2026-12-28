@@ -5,7 +5,7 @@ import type { BlobRef, ItemId, RewindReport, SessionMergeReport, SessionTreeNode
 import type { SessionId, SessionSummary } from "@mendcode/protocol"
 import type { SessionColor } from "@mendcode/protocol/wire"
 import { featureOn } from "@mendcode/protocol/wire"
-import { contentQuery, FIND_LIMIT, findTerm, SESSION_PAGE } from "../../view/session-query"
+import { contentQuery, FIND_LIMIT, findTerm, isWholeList, SESSION_PAGE } from "../../view/session-query"
 import { truncateEnd } from "../../view/wrap"
 import { placeholderFor } from "../../view/prompt-chrome"
 import { createTurnState } from "../../view/turn-state"
@@ -503,6 +503,8 @@ export function createSession(ctx: AppContext, actions: {
   }
 
   let finding = 0
+  /** The list of /sessions as it was loaded holds every session: a search has nothing to ask for. */
+  let allLoaded = false
   /**
    * Asks the daemon for sessions past the loaded page whose title, folder or id hold the filter's longest word (at most
    * `FIND_LIMIT`, in the list's scope). Nothing is asked while the loaded page holds every session; the latest question wins.
@@ -511,7 +513,7 @@ export function createSession(ctx: AppContext, actions: {
     const serial = ++finding
     const list = state.sessionList
     const term = findTerm(list.filter)
-    if (!term || state.sessions.length < SESSION_PAGE) {
+    if (!term || allLoaded) {
       if (list.found) { delete state.sessionList.found; delete state.sessionList.foundFor }
       return requestFrame()
     }
@@ -579,7 +581,10 @@ export function createSession(ctx: AppContext, actions: {
     const folder = state.page === "sessions" && state.sessionList.scope === "project" ? state.sessionList.directory : undefined
     const reply = await input.send({ type: "session.list", limit: SESSION_PAGE, archived: true, hideEmpty: true, ...(folder ? { directory: folder, roots: false } : {}) })
     if (!reply.ok) fail(reply.error.message)
-    else state.sessions = (reply.result?.sessions as SessionSummary[]) ?? []
+    else {
+      state.sessions = (reply.result?.sessions as SessionSummary[]) ?? []
+      allLoaded = isWholeList(state.sessions)
+    }
     // Metadata and message matches belong to the list just replaced: a filter still typed asks again.
     if (state.page === "sessions" && state.sessionList.filter) await searchSessions()
     requestFrame()
