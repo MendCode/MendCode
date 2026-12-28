@@ -105,7 +105,7 @@ Prompt bodies (`message`, `prompt_async`) also take `messageID`, `variant`, `sys
 
 | Part | Behavior |
 |---|---|
-| `text` | `synthetic` text goes to the model but not the transcript; `ignored` text shows in the transcript but not to the model |
+| `text` | `synthetic` text goes to the model but not the transcript; `ignored` text shows in the transcript and is not sent to the turn's model; calls that read the transcript, such as automatic titles and summaries, can include it |
 | `file` | Must be a `data:` URL, never a path or remote URL (501) |
 | `agent`, `subtask` | Become an instruction to use the task tool |
 

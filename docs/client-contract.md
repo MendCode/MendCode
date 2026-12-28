@@ -12,7 +12,7 @@ versioned, and its OpenAPI 3.1 document is generated from the daemon's own route
 HTTP is off until you start it: `mendcode serve --dir DATA --cwd PROJECT` after `mendcode remote token create --dir DATA --name my-client`.
 Send the token as `Authorization: Bearer TOKEN`. Use a **full token** for the routes below except health. A read-only token can check health, but cannot list sessions through REST or follow global SSE.
 
-For another machine use an SSH tunnel ([remote](remote.md#http-adapter-b34)). A local app can also [identify itself to the daemon](remote.md#http-adapter-b34) with `x-mendcode-local`; this does not replace the token.
+For another machine use an SSH tunnel ([remote](remote.md#http-adapter-b34)). A local app can also [identify itself to the daemon](remote.md#http-adapter-b34) with `x-mendcode-local`; this does not replace the token. That app can also mark the messages a person typed, with `x-mendcode-author: person` ([when it counts](remote.md#messages-you-type-in-your-own-app)); while a turn runs, their short answer arrives in `GET /global/event` as `quick.reply` (`sessionId`, `queueId`, `message`, `sentAt`, `text`).
 
 ## Routes
 

@@ -15,7 +15,7 @@ No new dependencies, background release checks or external services are started.
 | `GET /config`, `GET /global/config` | Effective project config or global config |
 | `PATCH /config`, `PATCH /global/config` | Deep-merged configuration; arrays replace; returns the resulting config |
 | `POST /log` | `{service, level: debug\|info\|warn\|error, message, extra?}`; returns `true` |
-| `GET /global/event` | Live SSE with `event: message` and `{directory?, payload: {id, type, properties}}` |
+| `GET /global/event` | Live SSE with `event: message` and `{directory?, payload: {id, type, properties}}`; full token only, not one made for sync |
 | `POST /instance/dispose`, `POST /global/dispose` | Interrupt and release project/all session actors; returns `true`; server keeps listening |
 | `POST /global/upgrade` | `{target?}` → `{success: true, version}` or `{success: false, error}` |
 
