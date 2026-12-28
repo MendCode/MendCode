@@ -340,7 +340,7 @@ export function createSidebarBots(ctx: AppContext) {
     return done(!reply?.ok || (!isLast(used) && used.at(-1)!.updatedAt > since))
   }
   /** The best matches as they are now, the chats held here too: one of them may have another title since. Every match is asked for in order first, then the rows of the best. `held`: for an older service, which gives no order. */
-  async function askFind(find: string, held: (id: string) => boolean): Promise<SessionSummary[] | undefined> {
+  async function askFind(find: string, held: (id: string) => boolean, matched: (ids: readonly string[]) => void): Promise<SessionSummary[] | undefined> {
     const ask = async (query: object) => await input.send({ type: "session.list", hideEmpty: true, limit: FIND_LIMIT, ...query }).catch(() => undefined)
     const order = await ask({ find, ranked: true })
     if (!order?.ok) {
@@ -356,14 +356,16 @@ export function createSidebarBots(ctx: AppContext) {
       }
       return others
     }
-    const ids = ((order.result?.ranked ?? []) as SessionId[]).slice(0, FIND_LIMIT)
-    const { rows, whole } = await rowsOf(ids, { hideEmpty: true })
+    const ids = (order.result?.ranked ?? []) as SessionId[]
+    matched(ids)
+    const { rows, whole } = await rowsOf(ids.slice(0, FIND_LIMIT), { hideEmpty: true })
     return rows.length || whole ? rows : undefined
   }
   /** The rows of these chats. An answer stops where its frame is full: the rest is asked for from there. One that is gone is just not in it. */
-  async function rowsOf(ids: readonly string[], query: object): Promise<{ rows: SessionSummary[]; whole: boolean }> {
+  async function rowsOf(ids: readonly string[], query: object, wanted = () => true): Promise<{ rows: SessionSummary[]; whole: boolean }> {
     const rows: SessionSummary[] = []
     for (let rest = ids; rest.length;) {
+      if (!wanted()) return { rows, whole: false }
       const part = rest.slice(0, FIND_LIMIT)
       const reply = await input.send({ type: "session.list", limit: FIND_LIMIT, ...query, ids: part as SessionId[] }).catch(() => undefined)
       if (!reply?.ok) return { rows, whole: false }
@@ -376,8 +378,8 @@ export function createSidebarBots(ctx: AppContext) {
     return { rows, whole: true }
   }
   /** These chats as they are now, also one nobody wrote in yet; undefined when the service did not answer for all of them. */
-  async function askThese(ids: readonly string[]): Promise<SessionSummary[] | undefined> {
-    const { rows, whole } = await rowsOf(ids, { roots: false })
+  async function askThese(ids: readonly string[], wanted: () => boolean): Promise<SessionSummary[] | undefined> {
+    const { rows, whole } = await rowsOf(ids, { roots: false }, wanted)
     return whole ? rows : undefined
   }
   const joined = (first: readonly SessionSummary[], more: readonly SessionSummary[] = []) => {

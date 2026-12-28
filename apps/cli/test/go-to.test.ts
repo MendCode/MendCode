@@ -516,3 +516,25 @@ test("a chat kept because it is picked takes no place from the last of a full an
   const ids = new Set(goTo.rows().map((row) => row.id))
   expect(full.filter((session) => !ids.has(session.sessionId)).map((session) => session.sessionId)).toEqual([])
 })
+
+test("a chat archived and restored while the window is open is back, also when the answer has no row of it", async () => {
+  // An empty chat, which no search names; and one past the rows of the answer, which it only names.
+  for (const named of [false, true]) {
+    const { goTo, request, names, type } = setup()
+    const one = chat("ses_a", "Ledger one", "/work/app", 900)
+    let there = false
+    let asked = 0
+    let checked = 0
+    await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [one], find: async (_words, _held, matched) => { asked++; matched(there && named ? ["ses_a"] : []); return [] }, check: async () => { checked++; return there ? [one] : [] } } })
+    const answered = async (count: number) => { for (let turn = 0; turn < 100 && asked < count; turn++) await Bun.sleep(5); await Bun.sleep(10) }
+    await type("ledge")
+    await answered(1)
+    expect(names()).toEqual([])
+    there = true
+    await type("r")
+    await answered(2)
+    expect(names()).toEqual(["Ledger one"])
+    // What the answer names is there: it is not asked for.
+    expect(checked).toBe(named ? 1 : 2)
+  }
+})

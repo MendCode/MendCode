@@ -307,6 +307,33 @@ describe("Go to finds a chat this terminal does not hold", () => {
     }
   })
 
+  test("only the chats a search does not name are asked for, and no more of them once the words change", async () => {
+    const held = Array.from({ length: 700 }, (_, n) => ({ ...far, sessionId: ids("session"), title: `Ledger ${n}`, directory: "/work/app" }))
+    for (const named of [true, false]) {
+      const checks: string[][] = []
+      let answer: (() => void) | undefined
+      const h = chatApp({ height: 40, extra: (command) => {
+        const ask = command as Ask & { roots?: boolean; offset?: number; limit?: number }
+        if (ask.type !== "session.list") return undefined
+        if (!ask.ranked && !ask.ids) return reply({ sessions: held.slice(ask.offset ?? 0, (ask.offset ?? 0) + (ask.limit ?? 100)) })
+        if (ask.ranked) return { ok: true, result: { sessions: [], ranked: named ? held.map((row) => row.sessionId) : [] } } as never
+        const rows = reply({ sessions: held.filter((row) => ask.ids!.includes(row.sessionId)) })
+        if (ask.roots !== false) return rows
+        checks.push(ask.ids!)
+        return new Promise((done) => { answer = () => done(rows as never) }) as never
+      } })
+      await search(h)
+      await until(h, "Ledger 1", screenText)
+      for (let turn = 0; turn < 60 && !checks.length; turn++) await Bun.sleep(5)
+      expect(checks.map((asked) => asked.length)).toEqual(named ? [] : [200])
+      if (named) continue
+      await h.type("x")
+      answer!()
+      await Bun.sleep(30)
+      expect(checks).toHaveLength(1)
+    }
+  })
+
   test("an older service that does not rank is asked page after page, past the chats held here", async () => {
     // The first page brings only a chat the list already has.
     const h = chatApp({ height: 40, extra: (command) => {
