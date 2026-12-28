@@ -76,6 +76,10 @@ test("the folder that has the name comes before newer chats of folders under it"
   for (let n = 0; n < 60; n++) store.createSession({ id: ids("session"), title: `Newer ${n}`, directory: "/work/orbit/other" })
   expect(store.listSessions({ find: "orbit", limit: 50 })[0]!.title).toBe("The one")
   expect(store.findSessions({ find: "orbit" })).toHaveLength(61)
+  // What a list shows: the title and the folder's own name, not the folders above it, and never a chat with no title.
+  store.createSession({ id: ids("session"), title: "", directory: "/work/orbit" })
+  expect(store.findSessions({ find: "orbit" }, true)).toHaveLength(1)
+  expect(store.findSessions({ find: "newer orbit" }, true)).toEqual([])
 })
 
 test("the copy of a hub's chat is found by the folder it has there, the one the lists show", () => {

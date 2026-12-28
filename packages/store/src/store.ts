@@ -381,9 +381,10 @@ type FindRow = { id: string; title: string; directory: string; /** The folder on
 /**
  * The ids of the rows that hold every word in the title, the folder or the id, whatever the capitals and accents (SQLite's `lower`
  * knows neither). A title that is the words comes first, then one that starts with them, holds them together, holds each; then the
- * folder's own name, which a list shows, and last the rest of its path and the id. Rows of one kind keep their order.
+ * folder's own name, which a list shows, and last the rest of its path and the id. Rows of one kind keep their order. `shownOnly`: without
+ * that last kind and the chats with no title, for a list that finds a row by what it shows.
  */
-function findRows(rows: readonly FindRow[], words: readonly string[]): string[] {
+function findRows(rows: readonly FindRow[], words: readonly string[], shownOnly: boolean): string[] {
   const phrase = words.join(" ")
   const kinds: string[][] = [[], [], [], [], [], []]
   for (const row of rows) {
@@ -408,9 +409,9 @@ function findRows(rows: readonly FindRow[], words: readonly string[]): string[] 
     }
     if (!held) continue
     const at = title.indexOf(phrase)
-    kinds[title === phrase ? 0 : at === 0 ? 1 : at > 0 ? 2 : inTitle ? 3 : shown ? 4 : 5]!.push(row.id)
+    kinds[title === phrase ? 0 : at === 0 ? 1 : at > 0 ? 2 : inTitle ? 3 : shown && title.trim() ? 4 : 5]!.push(row.id)
   }
-  return kinds.flat()
+  return (shownOnly ? kinds.slice(0, 5) : kinds).flat()
 }
 type SessionRow = { id: SessionId; title: string; directory: string; created_at: number; updated_at: number; last_seq: number; parent_id: string | null; archived_at: number | null; origin: SessionOrigin | null; last_human_at: number | null; launched_by: string | null }
 
@@ -777,14 +778,14 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     return { filter, values, order }
   }
   const findWords = (options: SessionQuery) => foldText(options.find ?? "").split(/\s+/).filter(Boolean)
-  function ranked(options: SessionQuery): string[] {
+  function ranked(options: SessionQuery, shownOnly = false): string[] {
     const words = findWords(options)
     if (!words.length) return []
     const { filter, values, order } = sessionFilter(options)
     // Only a machine that syncs has the table of copies, and only since they keep their folder the column.
     const copies = db.query("SELECT 1 FROM pragma_table_info('sync_sessions') WHERE name = 'hub_dir'").get()
     const hub = copies ? "COALESCE((SELECT hub_dir FROM sync_sessions WHERE session_id = sessions.id AND role = 'mirror'), '')" : "''"
-    return findRows(db.query<FindRow, Array<string | number>>(`SELECT id, title, directory, ${hub} AS hub FROM sessions${filter} ${order}`).all(...values), words)
+    return findRows(db.query<FindRow, Array<string | number>>(`SELECT id, title, directory, ${hub} AS hub FROM sessions${filter} ${order}`).all(...values), words, shownOnly)
   }
   const sessionTree = createSessionTree({ db, now })
   const handoff = createSessionHandoff({ db, now })
@@ -1934,9 +1935,9 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     archivedCount(directory?: string): number {
       return db.query<{ n: number }, [string | null]>("SELECT COUNT(*) AS n FROM sessions WHERE archived_at IS NOT NULL AND parent_id IS NULL AND directory = COALESCE(?, directory)").get(directory ?? null)?.n ?? 0
     },
-    /** The ids of every session that holds the words of `find`, the closest titles first: one read of all the titles, for as many pages as wanted. */
-    findSessions(options: SessionQuery): SessionId[] {
-      return ranked(options) as SessionId[]
+    /** The ids of every session that holds the words of `find`, the closest titles first: one read of all the titles, for as many pages as wanted. `shownOnly`: only those that hold them in what a list shows, the title and the folder's own name. */
+    findSessions(options: SessionQuery, shownOnly = false): SessionId[] {
+      return ranked(options, shownOnly) as SessionId[]
     },
     listSessions(options: SessionQuery = {}) {
       const limit = Math.min(options.limit ?? 100, 500)
