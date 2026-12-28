@@ -550,7 +550,9 @@ export function createSidebarBots(ctx: AppContext) {
       const listed = rest.get(session.sessionId)
       rest.delete(session.sessionId)
       // A row a push made here does not know who wrote in the chat nor when it was made; the list that was asked for does.
-      if (listed?.lastHumanAt === undefined || session.lastHumanAt !== undefined) return session
+      if (listed?.lastHumanAt === undefined || (session.lastHumanAt ?? -1) >= listed.lastHumanAt) return session
+      // A person wrote in it from somewhere else: a push moves the row, and only the list says it was a person.
+      if (session.lastHumanAt !== undefined) return { ...session, lastHumanAt: listed.lastHumanAt }
       return { ...listed, ...session, createdAt: listed.createdAt, lastSeq: Math.max(listed.lastSeq, session.lastSeq), lastHumanAt: listed.lastHumanAt }
     })
     return [...own, ...rest.values()]

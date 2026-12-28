@@ -115,6 +115,15 @@ describe("the chats a person wrote in", () => {
   const written = (title: string, at = 30 * 1440 * MINUTE) => ({ sessionId: ids("session"), title, directory: "/other/old", createdAt: NOW - at, updatedAt: NOW - at, lastHumanAt: NOW - at, lastSeq: 9, state: "idle", queued: 0 }) as SessionSummary
   type Ask = { type: string; typed?: boolean; place?: string; offset?: number; limit?: number; since?: number; find?: string }
 
+  test("one a person wrote in from another terminal goes by that, not by when this one last knew of", async () => {
+    const [older, newer] = [{ ...written("Older chat", 300 * MINUTE), directory: "/work/app" }, { ...written("Newer chat", 200 * MINUTE), directory: "/work/app" }]
+    const h = chatApp({ height: 40, more: [older, newer], extra: (command) => command.type === "session.list" && (command as { directory?: string }).directory === undefined ? reply({ sessions: [{ ...older, updatedAt: NOW, lastHumanAt: NOW }, newer] }) : undefined })
+    await until(h, "Newer chat")
+    for (let turn = 0; turn < 60 && rowOf(h, "Older chat") > rowOf(h, "Newer chat"); turn++) { await Bun.sleep(5); h.app.render() }
+    expect(rowOf(h, "Older chat")).toBeGreaterThan(-1)
+    expect(rowOf(h, "Older chat")).toBeLessThan(rowOf(h, "Newer chat"))
+  })
+
   test("come page after page until none is left, however many there are", async () => {
     const rows = Array.from({ length: 501 }, (_, n) => ({ ...written(`Number ${n}`), directory: n === 500 ? "/other/oldest" : "/other/old" }))
     const h = chatApp({ height: 60, extra: (command) => {
