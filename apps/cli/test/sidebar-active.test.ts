@@ -50,6 +50,10 @@ test("Recent after a restart, with no visits yet, keeps the chats a person wrote
   const ids = multiStops(input)
   for (const id of ["open", "wrote", "botchat"]) expect(ids).toContain(id)
   for (const id of ["yesterday", "agents"]) expect(ids).not.toContain(id)
+  // Another machine's clock can run ahead: its time says nothing here, and a visit still counts.
+  const ahead = { ...input, sessions: [chat("ahead", { lastHumanAt: now + 60_000 })] }
+  expect(multiStops(ahead)).not.toContain("ahead")
+  expect(multiStops({ ...ahead, visits: new Map([["ahead", { at: now - 1_000, updatedAt: now }]]) })).toContain("ahead")
   expect(renderMultiSidebar(input).hits.map(hit => hit.id)).toEqual(ids)
 })
 
