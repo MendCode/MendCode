@@ -380,11 +380,10 @@ type SessionQuery = { /** All but these. */ except?: readonly SessionId[] | unde
 type FindRow = { id: string; title: string; directory: string; /** The folder on the hub of a copy, the one a list names it by. */ hub: string }
 /**
  * The ids of the rows that hold every word in the title, the folder or the id, whatever the capitals and accents (SQLite's `lower`
- * knows neither). The words together come first: a title that is them, one that starts with them, one that holds them, the folder's own
+ * knows neither). The words together, with the spaces they were typed with, come first: a title that is them, one that starts with them, one that holds them, the folder's own
  * name, which a list shows, the rest of its path and the id. Then the words apart, in the same places. Rows of one kind keep their order.
  */
-function findRows(rows: readonly FindRow[], words: readonly string[]): string[] {
-  const phrase = words.join(" ")
+function findRows(rows: readonly FindRow[], phrase: string, words: readonly string[]): string[] {
   const kinds: string[][] = [[], [], [], [], [], [], [], []]
   for (const row of rows) {
     const title = foldText(row.title)
@@ -395,7 +394,7 @@ function findRows(rows: readonly FindRow[], words: readonly string[]): string[] 
     if (name.includes(phrase)) { kinds[3]!.push(row.id); continue }
     const rest = `${folder}\n${row.hub ? `${foldText(row.directory)}\n` : ""}${row.id.toLowerCase()}`
     if (rest.includes(phrase)) { kinds[4]!.push(row.id); continue }
-    if (words.length === 1) continue
+    if (phrase === words[0]) continue
     const apart = words.filter((word) => !title.includes(word))
     if (!apart.length) kinds[5]!.push(row.id)
     else if (apart.every((word) => name.includes(word))) kinds[6]!.push(row.id)
@@ -795,7 +794,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     const copies = db.query("SELECT 1 FROM pragma_table_info('sync_sessions') WHERE name = 'hub_dir'").get()
     const hub = copies ? "COALESCE((SELECT hub_dir FROM sync_sessions WHERE session_id = sessions.id AND role = 'mirror'), '')" : "''"
     const rows = db.query<FindRow, Array<string | number>>(`SELECT id, title, directory, ${hub} AS hub FROM sessions${filter} ${order}`).all(...values)
-    return shownOnly ? shownRows(rows, foldText(options.find!).trim(), words) : findRows(rows, words)
+    return shownOnly ? shownRows(rows, foldText(options.find!).trim(), words) : findRows(rows, foldText(options.find!), words)
   }
   const sessionTree = createSessionTree({ db, now })
   const handoff = createSessionHandoff({ db, now })

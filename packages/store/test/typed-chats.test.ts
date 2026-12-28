@@ -158,3 +158,13 @@ test("a vowel written as a mark is part of the word, in the store as in the term
   expect(store.listSessions({ find: "कतब" })).toEqual([])
   expect(store.findSessions({ find: "   " })).toEqual([])
 })
+
+test("the spaces inside a phrase count: the title that has them comes before those that do not", () => {
+  const store = open()
+  const spaced = ids("session")
+  store.createSession({ id: spaced, title: "Notes on red  blue", directory: "/p" })
+  for (let n = 0; n < 50; n++) store.createSession({ id: ids("session"), title: `red blue ${n}`, directory: "/p" })
+  expect(store.findSessions({ find: "red  blue" })).toHaveLength(51)
+  expect(store.findSessions({ find: "red  blue" })[0]).toBe(spaced)
+  expect(store.findSessions({ find: " blue " })).toHaveLength(51)
+})
