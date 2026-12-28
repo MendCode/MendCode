@@ -337,6 +337,7 @@ describe("past the lists held here", () => {
     await Bun.sleep(220)
     h.app.render()
     expect(sidebarText(h)).toContain("Orbi notes")
+    expect(sidebarText(h)).not.toContain("Orbit plan")
     expect(picked()).toContain("orbital")
   })
 

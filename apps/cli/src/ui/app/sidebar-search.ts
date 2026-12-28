@@ -92,7 +92,8 @@ export function createSidebarSearch(ctx: AppContext) {
     // What the service says now is all there is past the lists held here, and the row picked by hand until the next key. A project row stands on the chats of its folder.
     const now = new Set(sessions.map((session) => session.sessionId))
     const kept = chosen ? found.find((session) => !now.has(session.sessionId) && (session.sessionId === picked || `${GROUP}${session.directory}` === picked)) : undefined
-    found = kept ? [...sessions, kept] : sessions
+    // For a project the chat only names the folder: without a title it is no row of its own.
+    found = kept ? [...sessions, kept.sessionId === picked ? kept : { ...kept, title: "" }] : sessions
     runSearch(ensureIndex(), query)
     if (chosen && picked) keepResult(index!, picked)
     // A result that arrives late does not move the selection off the row the user is on.
