@@ -423,3 +423,24 @@ test("a chat found before and gone since is no longer offered, unless it is the 
   expect(names()).not.toContain("Ledger")
   expect(names()).toContain("Ledger here")
 })
+
+test("a chat of the opening lists that was renamed since is not offered under its old title again", async () => {
+  const member = { bots: [{ name: "calm", description: "", identity: { origin: "mendcode" }, file: "", state: "idle", projects: [{ directory: "/work/app", sessions: [{ sessionId: "ses_b", title: "Invoice of the bot", updatedAt: 5, status: "idle" }] }] }], external: [], problems: [] } as never
+  for (const lists of [{ sessions: [chat("ses_b", "Invoice", "/work/app", 900)], bots: undefined }, { sessions: [], bots: member }]) {
+    const { goTo, request, names, type } = setup()
+    let asked = 0
+    const find = async (words: string) => { asked++; return words === "ledger" ? [chat("ses_b", "Ledger", "/work/app", 900)] : [] }
+    await goTo.show({ ...request, chats: { ...request.chats!, ...lists, find } })
+    const answered = async (count: number) => { for (let turn = 0; turn < 100 && asked < count; turn++) await Bun.sleep(5); await Bun.sleep(10) }
+    await type("ledger")
+    await answered(1)
+    expect(names()).toContain("Ledger")
+    await goTo.key("\x15")
+    await type("invoice")
+    await answered(2)
+    expect(names().filter((name) => name.startsWith("Invoice"))).toEqual([])
+    await goTo.key("\x15")
+    await type("ledger")
+    expect(names()).toContain("Ledger")
+  }
+})

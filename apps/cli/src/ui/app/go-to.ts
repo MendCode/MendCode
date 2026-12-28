@@ -106,6 +106,8 @@ export function createGoTo(ctx: AppContext) {
   let loading = false
   /** What the daemon found for the words typed, past the chats the terminal holds. */
   let past: SessionSummary[] = []
+  /** The chats of the opening lists the service has answered with since: a title they had is not theirs any more. */
+  const renewed = new Map<string, SessionSummary>()
   /** The folders beside the projects that hold no chat yet: offered once something is typed. */
   let nearby: string[] = []
   let finding: ReturnType<typeof setTimeout> | undefined
@@ -232,7 +234,7 @@ export function createGoTo(ctx: AppContext) {
     for (const bot of bots?.external ?? []) botChats.set(`xbot:${bot.origin}:${bot.id}`, (bot.projects ?? []).reduce((sum, project) => sum + project.sessions.length, 0))
     index = buildSearchIndex({
       // What the service answered is newer than what the window opened with.
-      sessions: [past.filter((session) => session.parentId === undefined), sessions.filter((session) => session.parentId === undefined)], bots, chatPaths: true, home: from.home, tmpRoots: [], projects,
+      sessions: [past.filter((session) => session.parentId === undefined), [...renewed.values()], sessions.filter((session) => session.parentId === undefined)], bots, chatPaths: true, home: from.home, tmpRoots: [], projects,
       devices: [{ id: HERE, label: here }, ...(hubStart ? [{ id: HUB, label: hubStart.name }] : [])],
     })
     const chats = index.session.flatMap((session, at) => session ? [{ id: session.sessionId as string, lastHumanAt: (session as SessionSummary).lastHumanAt, activityAt: index!.recency[at]! }] : [])
@@ -338,7 +340,7 @@ export function createGoTo(ctx: AppContext) {
     const mine = opening
     finding = setTimeout(() => {
       finding = undefined
-      const listed = new Map<string, SessionSummary>(request!.chats!.sessions.filter((session) => session.parentId === undefined && session.archivedAt === undefined).map((session) => [session.sessionId, session]))
+      const listed = new Map<string, SessionSummary>(request!.chats!.sessions.filter((session) => session.parentId === undefined && session.archivedAt === undefined).map((session) => [session.sessionId, renewed.get(session.sessionId) ?? session]))
       const asked = words.slice(0, 200)
       // One an earlier answer brought is asked for again too: it keeps its place among the best, with the title it has now.
       for (const session of past) listed.delete(session.sessionId)
@@ -351,6 +353,9 @@ export function createGoTo(ctx: AppContext) {
         // Only the one picked by hand stays until the next key: without it, the pick would fall on another chat.
         const picked = chosen ? past.find((session) => session.sessionId === list.rows[selected]?.id) : undefined
         past = rows.slice(0, FOUND_MAX)
+        const { sessions, bots } = request!.chats!
+        const held = new Set<string>([...sessions, ...(bots?.bots ?? []).flatMap((bot) => bot.projects.flatMap((project) => project.sessions))].map((session) => session.sessionId))
+        for (const session of past) if (held.has(session.sessionId) && session.parentId === undefined) renewed.set(session.sessionId, session)
         if (picked && !past.some((session) => session.sessionId === picked.sessionId)) past = [...past.slice(0, FOUND_MAX - 1), picked]
         reindex()
         return arrived()
@@ -444,6 +449,7 @@ export function createGoTo(ctx: AppContext) {
     if (finding !== undefined) clearTimeout(finding)
     finding = undefined
     past = []
+    renewed.clear()
     nearby = []
     hubStart = undefined
     query = ""
