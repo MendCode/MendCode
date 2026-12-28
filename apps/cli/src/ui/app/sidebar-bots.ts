@@ -376,11 +376,6 @@ export function createSidebarBots(ctx: AppContext) {
     }
     return { rows, whole: true }
   }
-  /** These chats as they are now, also one nobody wrote in yet; undefined when the service did not answer for all of them. */
-  async function askThese(ids: readonly string[], wanted: () => boolean): Promise<SessionSummary[] | undefined> {
-    const { rows, whole } = await rowsOf(ids, { roots: false }, wanted)
-    return whole ? rows : undefined
-  }
   const joined = (first: readonly SessionSummary[], more: readonly SessionSummary[] = []) => {
     const known = new Set(first.map((session) => session.sessionId))
     return [...first, ...more.filter((session) => !known.has(session.sessionId))]
@@ -920,7 +915,8 @@ export function createSidebarBots(ctx: AppContext) {
           return look ? { id: isExternalBotId(host!) ? host! : `bot:${host}`, ...look } : undefined
         },
         find: askFind,
-        check: askThese,
+        // Also one nobody wrote in yet.
+        check: (ids, wanted) => rowsOf(ids, { roots: false }, wanted),
         async open(sessionId) {
           state.sidebarFocus = false
           await deps.switchSession(sessionId)

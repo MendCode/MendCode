@@ -450,7 +450,7 @@ test("a renamed chat of the opening lists that is archived later is no longer of
   const answers: SessionSummary[][] = [[now], [], [], [now]]
   let asked = 0
   const { goTo, request, names, type } = setup()
-  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [chat("ses_b", "Invoice", "/work/app", 900)], find: async () => answers[asked++], check: async () => [] } })
+  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [chat("ses_b", "Invoice", "/work/app", 900)], find: async () => answers[asked++], check: async () => ({ rows: [], whole: true }) } })
   const answered = async (count: number) => { for (let turn = 0; turn < 100 && asked < count; turn++) await Bun.sleep(5); await Bun.sleep(10) }
   await type("ledger")
   await answered(1)
@@ -475,7 +475,7 @@ test("a chat of the opening lists the answer leaves out is asked for: gone, rena
   for (const known of [true, false]) {
     const { goTo, request, names, type } = setup()
     const checked: string[][] = []
-    await goTo.show({ ...request, chats: { ...request.chats!, sessions: opened, bots, find: async () => [], check: async (ids) => { checked.push([...ids].sort()); return known ? [chat("ses_new", "Budget", "/work/app", 800), opened[2]!] : undefined } } })
+    await goTo.show({ ...request, chats: { ...request.chats!, sessions: opened, bots, find: async () => [], check: async (ids) => { checked.push([...ids].sort()); return known ? { rows: [chat("ses_new", "Budget", "/work/app", 800), opened[2]!], whole: true } : { rows: [], whole: false } } } })
     await type("ledger")
     for (let turn = 0; turn < 100 && !checked.length; turn++) await Bun.sleep(5)
     await Bun.sleep(10)
@@ -487,7 +487,7 @@ test("a chat of the opening lists the answer leaves out is asked for: gone, rena
 test("the chat picked by hand stays when it turns out to be gone", async () => {
   const { goTo, request, type } = setup()
   let answer: (() => void) | undefined
-  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [chat("ses_a", "Ledger one", "/work/app", 900), chat("ses_b", "Ledger two", "/work/app", 800)], find: async () => [], check: () => new Promise((done) => { answer = () => done([]) }) } })
+  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [chat("ses_a", "Ledger one", "/work/app", 900), chat("ses_b", "Ledger two", "/work/app", 800)], find: async () => [], check: () => new Promise((done) => { answer = () => done({ rows: [], whole: true }) }) } })
   await type("ledger")
   await goTo.key(DOWN)
   expect(goTo.selected()?.id).toBe("ses_b")
@@ -522,7 +522,7 @@ test("a chat archived and restored while the window is open is back, also when n
   const one = chat("ses_a", "Ledger one", "/work/app", 900)
   let there = false
   let checked = 0
-  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [one], find: async () => [], check: async () => { checked++; return there ? [one] : [] } } })
+  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [one], find: async () => [], check: async () => { checked++; return { rows: there ? [one] : [], whole: true } } } })
   const answered = async (count: number) => { for (let turn = 0; turn < 100 && checked < count; turn++) await Bun.sleep(5); await Bun.sleep(10) }
   await type("ledge")
   await answered(1)
@@ -531,4 +531,19 @@ test("a chat archived and restored while the window is open is back, also when n
   await type("r")
   await answered(2)
   expect(names()).toEqual(["Ledger one"])
+})
+
+test("what came of an answer that was cut short counts: a restored chat is back, and none is taken away", async () => {
+  const { goTo, request, names, type } = setup()
+  const [one, two] = [chat("ses_a", "Ledger one", "/work/app", 900), chat("ses_b", "Ledger two", "/work/app", 800)]
+  const answers = [{ rows: [two], whole: true }, { rows: [one], whole: false }]
+  let checked = 0
+  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [one, two], find: async () => [], check: async () => answers[checked++]! } })
+  const answered = async (count: number) => { for (let turn = 0; turn < 100 && checked < count; turn++) await Bun.sleep(5); await Bun.sleep(10) }
+  await type("ledge")
+  await answered(1)
+  expect(names()).toEqual(["Ledger two"])
+  await type("r")
+  await answered(2)
+  expect(names()).toEqual(["Ledger one", "Ledger two"])
 })

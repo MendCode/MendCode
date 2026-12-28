@@ -42,8 +42,8 @@ export type GoChats = {
   open(sessionId: SessionId): Promise<void>
   /** Chats that hold every word in the title or the folder, among all there are and not only `sessions`. */
   find?(words: string, held: (sessionId: string) => boolean): Promise<readonly SessionSummary[] | undefined>
-  /** These chats as they are now, without the ones that were archived or deleted; undefined when that is not known. No more is asked once `wanted` says no. */
-  check?(sessionIds: readonly string[], wanted: () => boolean): Promise<readonly SessionSummary[] | undefined>
+  /** These chats as they are now. `whole`: the answer is about all of them, so one that is not in it was archived or deleted. No more is asked once `wanted` says no. */
+  check?(sessionIds: readonly string[], wanted: () => boolean): Promise<{ rows: readonly SessionSummary[]; whole: boolean }>
   /** A new chat with the bot, in `directory` or in the open folder. */
   chatWith(botId: string, directory?: string): Promise<void>
 }
@@ -373,12 +373,12 @@ export function createGoTo(ctx: AppContext) {
         // One of the opening lists that matches and has no row in the answer may be gone, renamed, or just left out: only asking for it tells.
         const loose = !past.some((session) => holdsWords(session, asked))
         const unsure = [...opened].filter(([id, session]) => !now.has(id) && holdsWords(renewed.get(id) ?? session, asked, loose)).map(([id]) => id)
-        if (check && unsure.length) void check(unsure, wanted).then((found) => {
-          if (!wanted() || !found) return
+        if (check && unsure.length) void check(unsure, wanted).then(({ rows: found, whole }) => {
+          if (!wanted() || !whole && !found.length) return
           const kept = chosen ? list.rows[selected]?.id : undefined
           const there = new Set<string>(found.map((session) => session.sessionId))
           for (const session of found) if (session.sessionId !== kept) renew(session)
-          for (const id of unsure) if (id !== kept && !there.has(id)) gone.add(id)
+          if (whole) for (const id of unsure) if (id !== kept && !there.has(id)) gone.add(id)
           reindex()
           return arrived()
         })
