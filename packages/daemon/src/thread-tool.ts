@@ -37,7 +37,7 @@ export const threadsTool = defineTool({
     mine: z.boolean().optional().describe("list: a bot's own chats in every folder"),
     scope: z.enum(["project", "all"]).optional().describe("list: project (default) or all"),
     directory: z.string().min(1).max(1_024).optional().describe("start: another project's absolute folder (default: this project); list: only that folder"),
-    title: z.string().min(1).max(120).optional().describe("start: its title"),
+    title: z.string().min(1).max(120).optional().describe("start: its title, 2 to 4 words"),
     model: z.string().min(1).max(200).optional().describe("start: the chat's model, exact id (default: the user's)"),
     effort: z.string().min(1).max(80).optional().describe("start, with model: its reasoning effort"),
     limit: z.number().min(1).optional().describe("list: default 10, max 100; read, search: max 10"),
