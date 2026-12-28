@@ -301,7 +301,7 @@ export function createGoTo(ctx: AppContext) {
     } else {
       runSearch(index!, typed)
       // Don't preselect a device or folder while the initial chat list is still on its way.
-      found = goSections({ index: index!, tab: loading && !typed && tab === TAB_ALL ? TAB_CHATS : tab, places, scope: scope === "here" ? {} : undefined, current: from.chats!.current, botOf: from.chats!.botOf, botChats, ascii: ascii() })
+      found = goSections({ index: index!, keep: chosen ? before : undefined, tab: loading && !typed && tab === TAB_ALL ? TAB_CHATS : tab, places, scope: scope === "here" ? {} : undefined, current: from.chats!.current, botOf: from.chats!.botOf, botChats, ascii: ascii() })
       if (tab === TAB_PROJECTS && !typed && browseRoot) {
         // Right under the open folder: the way to a folder no chat was in yet.
         const choice = browseRow(browseRoot)

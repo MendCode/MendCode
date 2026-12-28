@@ -356,3 +356,24 @@ test("the same words asked twice keep the best of more matches than fit", async 
   }
   expect(asked).toBe(2)
 })
+
+test("a row picked by hand stays, and stays picked, when better matches take the list", async () => {
+  const mine = [chat("ses_a", "Fix the sidebar", "/work/app", 900), chat("ses_b", "Find some bugs", "/work/app", 800), chat("ses_c", "Fast site build", "/work/app", 700)]
+  const answers = { one: [chat("ses_x", "fsb notes", "/work/old", 1)], many: Array.from({ length: 200 }, (_, n) => chat(`ses_y${n}`, `fsb ${n}`, "/work/old", 5)) }
+  for (const found of Object.values(answers)) for (const tab of [0, 1]) {
+    const { goTo, request, names, type } = setup()
+    await goTo.show({ ...request, chats: { ...request.chats!, sessions: mine, find: async () => found } })
+    for (let step = 0; step < tab; step++) await goTo.key(TAB)
+    await type("fsb")
+    await goTo.key(DOWN)
+    const picked = goTo.selected()!.id
+    expect(mine.map((session) => session.sessionId as string)).toContain(picked)
+    for (let turn = 0; turn < 100 && !names().some((name) => name.startsWith("fsb")); turn++) await Bun.sleep(5)
+    expect(names()[0]).toStartWith("fsb")
+    expect(goTo.selected()!.id).toBe(picked)
+    expect(goTo.rows().filter((row) => row.id === picked)).toHaveLength(1)
+    // More typing asks for the best again.
+    await type(" ")
+    expect(goTo.selected()!.name).toStartWith("fsb")
+  }
+})
