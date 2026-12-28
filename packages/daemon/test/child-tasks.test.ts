@@ -56,6 +56,15 @@ test("a count an older build left stands until a person writes after the update,
   const parent = await openSession(old)
   const run = (h: NativeHarness, id: string) => h.client.send({ type: "task.run", sessionId: parent, input: { description: id, prompt: "go", clientRequestId: id } })
   const spawns = `orchestration.spawns:${parent}`, receipts = `orchestration.task-request-count:${parent}`
+  // Each limit on its own, by its reason: with both spent, one would hide that the other lets the call through.
+  const refusesBoth = async (h: NativeHarness) => {
+    for (const [key, reason] of [[spawns, "accumulated-spawn limit"], [receipts, "Task receipt limit"]] as const) {
+      const other = key === spawns ? receipts : spawns
+      h.store.meta.set(other, "0")
+      expect(JSON.stringify(await run(h, reason))).toContain(`${reason} reached`)
+      h.store.meta.set(other, "256")
+    }
+  }
   await writeIn(old, "before the update")
   await close(old)
   // What an older build leaves: a count with no time, and no mark.
@@ -66,15 +75,12 @@ test("a count an older build left stands until a person writes after the update,
   const updated = await start({ dir: old.dir, project: old.project })
   const marked = updated.store.meta.get(mark)
   expect(Number(marked)).toBeGreaterThan(updated.store.sessionSummary(parent)!.lastHumanAt!)
-  expect((await run(updated, "no receipts left")).ok).toBe(false)
-  updated.store.meta.set(receipts, "0")
-  expect((await run(updated, "no spawns left")).ok).toBe(false)
-  updated.store.meta.set(receipts, "256")
+  await refusesBoth(updated)
   await close(updated)
 
   const again = await start({ dir: old.dir, project: old.project, steps: [stop("after"), stop("child")] })
   expect(again.store.meta.get(mark)).toBe(marked)
-  expect((await run(again, "still none")).ok).toBe(false)
+  await refusesBoth(again)
   await writeIn(again, "after the update")
   taskOf(await run(again, "again"))
   const wrote = again.store.sessionSummary(parent)!.lastHumanAt!
