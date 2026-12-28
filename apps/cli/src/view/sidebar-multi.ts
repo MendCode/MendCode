@@ -475,9 +475,10 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   const keep = (session: MultiSession) => !input.activeOnly || holds(session) || familyOf(session).some((member) => {
     const state = mark(member)
     const visit = input.visits?.get(member.sessionId)
-    const conversation = !recentView && member.lastHumanAt !== undefined && !member.parentId ? sessionActivityAt(member) : 0
+    // Visits are this terminal's own and end with it; what a person wrote comes with the session, so Recent is still there after a restart.
+    const conversation = member.lastHumanAt === undefined || member.parentId ? 0 : recentView ? member.lastHumanAt : sessionActivityAt(member)
     const recent = Math.max(visit?.at ?? 0, conversation)
-    return state === "unread" || busyMark(state) || (recent > 0 && recent <= input.now && input.now - recent < 60 * 60_000)
+    return state === "unread" || busyMark(state) || (recent > 0 && recent <= input.now && input.now - recent < (recentView ? FRESH_MS : 60 * 60_000))
   })
   const projectInput: MultiInput = botsShown || families.attached.size || input.activeOnly ? { ...input, sessions: input.sessions.filter((session) => !families.attached.has(session.sessionId) && !(botsShown && ofBot(session)) && keep(session)) } : input
   const lastUsed = (session: MultiSession) => Math.max(...familyOf(session).map(sessionActivityAt))
