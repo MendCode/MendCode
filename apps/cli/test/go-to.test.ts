@@ -278,3 +278,15 @@ test("a full answer keeps its best chat, also when an earlier search had brought
   expect(names()[0]).toBe("Ledger")
   expect(names().some((name) => name.includes("second"))).toBe(true)
 })
+
+test("a chat found before and renamed since is found by its new title while the window is open", async () => {
+  const { goTo, request, names, type } = setup()
+  const answers: Record<string, SessionSummary[]> = { led: [chat("ses_far", "Ledger", "/work/old", 1)], bud: [chat("ses_far", "Budget", "/work/old", 1)] }
+  await goTo.show({ ...request, chats: { ...request.chats!, find: async (words) => answers[words] } })
+  await type("led")
+  for (let turn = 0; turn < 100 && !names().includes("Ledger"); turn++) await Bun.sleep(5)
+  for (let n = 0; n < 3; n++) await goTo.key("\x7f")
+  await type("bud")
+  for (let turn = 0; turn < 100 && !names().includes("Budget"); turn++) await Bun.sleep(5)
+  expect(names()).toContain("Budget")
+})

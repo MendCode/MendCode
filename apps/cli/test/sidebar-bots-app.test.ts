@@ -239,7 +239,7 @@ describe("Go to finds a chat this terminal does not hold", () => {
     await search(h)
     await until(h, "Quarterly ledger", screenText)
     const asked = h.sentOf("session.list").map((command) => command as Ask).filter((ask) => ask.ranked || ask.ids)
-    expect(asked.slice(0, 2)).toMatchObject([{ find: "ledger", ranked: true }, { ids: [far.sessionId, ...many.slice(0, 49)] }])
+    expect(asked.slice(0, 2)).toMatchObject([{ find: "ledger", ranked: true }, { ids: [far.sessionId, ...many.slice(0, 199)] }])
     // The same row again, not one of those left: the asking ends.
     await Bun.sleep(20)
     expect(h.sentOf("session.list").filter((command) => (command as Ask).ids)).toHaveLength(2)
@@ -272,8 +272,8 @@ describe("Go to finds a chat this terminal does not hold", () => {
   })
 
   test("a full page of an older service brings no more chats than a search asks for", async () => {
-    // The best title comes after the fifty that fit: it would be the first row if the whole page were kept.
-    const page = Array.from({ length: 200 }, (_, n) => ({ ...far, sessionId: ids("session"), title: n === 50 ? "Ledger" : `Old ledger ${n}`, directory: n === 50 ? "/other/late" : "/other/old" }))
+    // The best title comes after the ones that fit: it would be the first row if the whole page were kept.
+    const page = Array.from({ length: 220 }, (_, n) => ({ ...far, sessionId: ids("session"), title: n === 200 ? "Ledger" : `Old ledger ${n}`, directory: n === 200 ? "/other/late" : "/other/old" }))
     const h = chatApp({ height: 40, extra: (command) => {
       const ask = command as Ask & { offset?: number }
       if (ask.type !== "session.list" || !ask.find) return undefined

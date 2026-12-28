@@ -1,5 +1,5 @@
 import type { BotListReport, SessionId, SessionSummary } from "@mendcode/protocol"
-import { spaced } from "@mendcode/protocol/wire"
+import { foldText, spaced } from "@mendcode/protocol/wire"
 import { mkdir, stat } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { completeTab, eraseBack, expandTyped, goUp, isGitRepo, kindOfPath, lastSegment, looksLikePath, nameToCreate, parseBrowse, rankNames, readDirectories, usualRoot } from "../../view/folder-browse"
@@ -261,7 +261,7 @@ export function createGoTo(ctx: AppContext) {
     if (!keep) chosen = false
     const before = keep ? list.rows[selected]?.id : undefined
     if (from.attention) {
-      const rows = from.attention.rows.filter((row) => `${row.name} ${row.where}`.toLowerCase().includes(typed.toLowerCase()))
+      const rows = from.attention.rows.filter((row) => foldText(`${row.name} ${row.where}`).includes(foldText(typed)))
       list = { rows, total: rows.length, lines: rows.map((row, at) => ({ row, at })) }
       selected = 0
       requestFrame()
@@ -330,9 +330,8 @@ export function createGoTo(ctx: AppContext) {
       void ask(words.slice(0, 200), (id) => listed.has(id)).then((rows) => {
         if (mine !== opening || query.trim() !== words || !rows) return
         const found = rows.slice(0, FOUND_MAX)
-        const known = new Set(past.map((session) => session.sessionId))
-        if (found.every((session) => known.has(session.sessionId))) return
-        // The answer to these words first, best title first: what earlier words brought makes room for it, never the other way round.
+        if (!found.length) return
+        // The answer to these words first, best title first, as they are now (one may have another title since): what earlier words brought makes room for them.
         const now = new Set(found.map((session) => session.sessionId))
         past = [...found, ...past.filter((session) => !now.has(session.sessionId))].slice(0, FOUND_MAX)
         reindex()

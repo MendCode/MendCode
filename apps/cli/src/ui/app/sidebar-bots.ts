@@ -57,8 +57,8 @@ const PUSHED_MAX = 800
 const CLASSIFIED_MAX = 2000
 /** How many sessions of every folder the all-projects list asks for. */
 const ALL_LIMIT = 200
-/** How many chats past the ones held here a search in Go to asks for. */
-const FIND_LIMIT = 50
+/** How many chats past the ones held here a search in Go to asks for: as many as its Chats tab draws. */
+const FIND_LIMIT = 200
 /** The same from a service that cannot rank: this many rows a page, this many pages at most. */
 const OLD_FIND_PAGE = 200
 const OLD_FIND_PAGES = 10
