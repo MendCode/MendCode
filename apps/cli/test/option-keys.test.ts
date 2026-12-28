@@ -524,6 +524,8 @@ describe("/terminal-setup on a Mac", () => {
     expect(page("darwin", createTerminalSetupState("darwin"), APPLE)).toContain(`Tick "Use Option as Meta key"`)
     expect(page("darwin", createTerminalSetupState("darwin"), { TERM_PROGRAM: "iTerm.app" })).toContain("Esc+")
     expect(page("darwin", createTerminalSetupState("darwin"), { KITTY_WINDOW_ID: "1" })).toContain("macos_option_as_alt both")
+    expect(page("darwin", createTerminalSetupState("darwin"), { KITTY_WINDOW_ID: "1", TERM_PROGRAM: "kitty", TERM: "xterm-256color" })).toContain("macos_option_as_alt both")
+    expect(page("darwin", createTerminalSetupState("darwin"), { ...APPLE, KITTY_WINDOW_ID: "1" })).toContain(`Tick "Use Option as Meta key"`)
     expect(page("darwin", createTerminalSetupState("darwin"), { TERM_PROGRAM: "WezTerm" })).toContain("send_composed_key_when_right_alt_is_pressed = false")
     expect(page("darwin", createTerminalSetupState("darwin"), { ALACRITTY_LOG: "/x" })).toContain(`option_as_alt = "Both"`)
   })

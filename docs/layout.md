@@ -256,7 +256,7 @@ growth and hidden when the context is flat, was just compacted or is over 99 tur
 full, off in minimalist and with no tier; `/footer +forecast` places it anywhere and `/tier forecast off` removes it.
 ### Mouse and command navigation
 
-The terminal enables mouse motion reports unless `MENDCODE_MOUSE=0`. Tab on a slash suggestion only completes its text, with a trailing space for commands accepting arguments. Enter runs the command.
+The terminal enables mouse motion reports unless `MENDCODE_MOUSE=0`; one that reports only presses or drags (Termux on a phone) sends those. Tab on a slash suggestion only completes its text, with a trailing space for commands accepting arguments. Enter runs the command.
 
 Command notices clear on navigation. `/diagram` with no diagram uses a transient toast.
 

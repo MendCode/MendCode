@@ -15,7 +15,16 @@ The session list, memory and long chats get most of this release. Chats can be t
 
 ### Upgrade notes
 
-- Same code as v0.0.23-beta.1.
+- Same code as v0.0.23-beta.2.
+
+## v0.0.23-beta.2 - 2026-12-22
+
+Taps and swipes work in phone terminals that report only presses and drags, and a terminal opened from Kitty no longer shows image codes as text.
+
+### Fixed
+
+- Taps, swipes and drags reach MendCode in terminals that do not report every pointer move, such as Termux on Android.
+- A terminal opened from Kitty is recognized as itself, so pictures are no longer printed as text over the screen.
 
 ## v0.0.23-beta.1 - 2026-12-22
 
