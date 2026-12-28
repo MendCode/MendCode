@@ -330,7 +330,7 @@ export function createSidebarBots(ctx: AppContext) {
         const got = reply?.ok ? (reply.result?.sessions ?? []) as SessionSummary[] : []
         if (!got.length) break
         offset += got.length
-        others.push(...got.filter((session) => !held(session.sessionId)))
+        others.push(...got.filter((session) => !held(session.sessionId)).slice(0, FIND_LIMIT - others.length))
       }
       return others
     }

@@ -209,6 +209,20 @@ describe("Go to finds a chat this terminal does not hold", () => {
     await until(h, "Quarterly ledger", screenText)
   })
 
+  test("a full page of an older service brings no more chats than a search asks for", async () => {
+    // The best title comes after the fifty that fit: it would be the first row if the whole page were kept.
+    const page = Array.from({ length: 200 }, (_, n) => ({ ...far, sessionId: ids("session"), title: n === 50 ? "Ledger" : `Old ledger ${n}`, directory: n === 50 ? "/other/late" : "/other/old" }))
+    const h = chatApp({ height: 40, extra: (command) => {
+      const ask = command as Ask & { offset?: number }
+      if (ask.type !== "session.list" || !ask.find) return undefined
+      if (ask.ranked) return { ok: false, error: { code: "invalid_command", message: "no" } } as never
+      return reply({ sessions: ask.offset === undefined ? page : [] })
+    } })
+    await search(h)
+    await until(h, "Old ledger", screenText)
+    expect(screenText(h)).not.toContain("late")
+  })
+
   test("while the list is not whole, the window asks for the chats of every place, those set aside for later among them", async () => {
     const h = chatApp({ height: 40, extra: (command) => {
       const ask = command as Ask & { typed?: boolean; place?: string }
