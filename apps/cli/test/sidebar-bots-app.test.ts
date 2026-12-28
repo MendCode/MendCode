@@ -254,6 +254,18 @@ describe("Go to finds a chat this terminal does not hold", () => {
     expect(h.sentOf("session.list").filter((command) => (command as Ask).ids)).toHaveLength(2)
   })
 
+  test("a chat held here takes the title it has now, also when the one it had matches too", async () => {
+    const held = { ...far, title: "Old ledger notes", directory: "/work/app", updatedAt: NOW, createdAt: NOW }
+    const h = chatApp({ height: 40, more: [held], extra: (command) => {
+      const ask = command as Ask
+      if (ask.type !== "session.list") return undefined
+      if (ask.ranked) return { ok: true, result: { sessions: [], ranked: [far.sessionId] } } as never
+      return ask.ids ? reply({ sessions: [{ ...held, title: "Ledger renamed" }] }) : undefined
+    } })
+    await search(h)
+    await until(h, "Ledger renamed", screenText)
+  })
+
   test("an answer that stops where its frame is full is gone on from there", async () => {
     const ranked = [ids("session"), ids("session"), far.sessionId]
     const h = chatApp({ height: 40, extra: (command) => {

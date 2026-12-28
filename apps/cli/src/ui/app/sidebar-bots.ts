@@ -339,7 +339,7 @@ export function createSidebarBots(ctx: AppContext) {
     // A full answer that reaches back to `since` has them all: the rest are the ones of that same moment, read already.
     return done(!reply?.ok || (!isLast(used) && used.at(-1)!.updatedAt > since))
   }
-  /** The best matches past the chats held here: every match is asked for in order first, then only the rows that are missing. */
+  /** The best matches as they are now, the chats held here too: one of them may have another title since. Every match is asked for in order first, then the rows of the best. `held`: for an older service, which gives no order. */
   async function askFind(find: string, held: (id: string) => boolean): Promise<SessionSummary[] | undefined> {
     const ask = async (query: object) => await input.send({ type: "session.list", hideEmpty: true, limit: FIND_LIMIT, ...query }).catch(() => undefined)
     const order = await ask({ find, ranked: true })
@@ -356,7 +356,7 @@ export function createSidebarBots(ctx: AppContext) {
       }
       return others
     }
-    let ids = ((order.result?.ranked ?? []) as SessionId[]).filter((id) => !held(id)).slice(0, FIND_LIMIT)
+    let ids = ((order.result?.ranked ?? []) as SessionId[]).slice(0, FIND_LIMIT)
     const rows: SessionSummary[] = []
     // An answer stops where its frame is full: the rest is asked for from there. One gone meanwhile is just not in it.
     while (ids.length) {
