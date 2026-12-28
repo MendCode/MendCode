@@ -54,7 +54,7 @@ import {
   type SessionOrigin,
   type TurnId,
 } from "@mendcode/protocol"
-import { bareText, folderWords, foldText, matchScore } from "@mendcode/protocol/wire"
+import { bareText, folderWords, foldText, matchScore, scatteredScore } from "@mendcode/protocol/wire"
 import type { GlobalEventDraft, SessionEventDraft } from "@mendcode/kernel"
 import { createBlobFiles } from "./blobs"
 import { createCodec, parseEvent, unpackEvent, eventFromRow, eventFromColumns, eventPayload, compactEnvelope, compactProfile, INHERITED_PAYLOAD, type EventRow, type OwnEventRow } from "./compress"
@@ -412,16 +412,24 @@ function findRows(rows: readonly FindRow[], words: readonly string[]): string[] 
   }
   return kinds.flat()
 }
-/** The ids of the rows a list finds by what it shows, the title and the folder's own name, in the order the terminal draws them (`matchScore`). A chat with no title is not listed. */
+/** The ids of the rows a list finds by what it shows, the title and the folder's own name, in the order the terminal draws them (`matchScore`); when none holds the words, the ones whose title has their letters in order. A chat with no title is not listed. */
 function shownRows(rows: readonly FindRow[], query: string, words: readonly string[]): string[] {
   const more = words.length > 1 ? words : []
-  return rows.flatMap((row) => {
+  const found: Array<{ id: string; score: number }> = []
+  const loose: typeof found = []
+  for (const row of rows) {
     const title = row.title.trim()
-    if (!title) return []
+    if (!title) continue
     const folder = folderWords(row.hub || row.directory)
-    const score = matchScore(foldText(title), bareText(title), foldText(folder), bareText(folder), query, more)
-    return score ? [{ id: row.id, score }] : []
-  }).sort((a, b) => b.score - a.score).map((row) => row.id)
+    const lower = foldText(title)
+    const score = matchScore(lower, bareText(title), foldText(folder), bareText(folder), query, more)
+    if (score) found.push({ id: row.id, score })
+    else if (!found.length) {
+      const letters = scatteredScore(lower, bareText(title), query)
+      if (letters) loose.push({ id: row.id, score: letters })
+    }
+  }
+  return (found.length ? found : loose).sort((a, b) => b.score - a.score).map((row) => row.id)
 }
 type SessionRow = { id: SessionId; title: string; directory: string; created_at: number; updated_at: number; last_seq: number; parent_id: string | null; archived_at: number | null; origin: SessionOrigin | null; last_human_at: number | null; launched_by: string | null }
 

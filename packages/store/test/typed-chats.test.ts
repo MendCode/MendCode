@@ -93,6 +93,17 @@ test("what a list shows is ranked as the terminal draws it: a folder of that nam
   expect([first, second, third]).toEqual(["Ledger", "Budget", "My ledger"])
 })
 
+test("loose letters find a title for a list only when no chat holds what was typed", () => {
+  const store = open()
+  const add = (title: string) => store.createSession({ id: ids("session"), title, directory: "/p" })
+  add("Fix the sidebar")
+  add("Other")
+  const titles = () => store.findSessions({ find: "fsb" }, true).map((id) => store.listSessions({ ids: [id] })[0]!.title)
+  expect(titles()).toEqual(["Fix the sidebar"])
+  add("The fsb speed")
+  expect(titles()).toEqual(["The fsb speed"])
+})
+
 test("the copy of a hub's chat is found by the folder it has there, the one the lists show", () => {
   const store = open()
   const copy = ids("session")

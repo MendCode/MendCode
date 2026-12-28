@@ -1,5 +1,5 @@
 import type { BotListReport, SessionSummary } from "@mendcode/protocol"
-import { bareText, folderWords, foldText as fold, matchScore, packed, TIER_SCATTERED, TIER_WORDS, wordStart } from "@mendcode/protocol/wire"
+import { bareText, folderWords, foldText as fold, matchScore, packed, scatteredScore, TIER_WORDS, wordStart } from "@mendcode/protocol/wire"
 
 /** One character per letter with its accent, as folder names on a Mac are not. */
 const whole = (text: string) => text.normalize("NFC")
@@ -171,24 +171,6 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
     size, kind: Uint8Array.from(kind), id, label, lower, path, pathLower, bare, pathBare, mask, recency: Float64Array.from(recency), session, botState, botLook, note,
     hits: new Int32Array(size), hitCount: 0, scanned: 0, score: new Int32Array(size), top: new Int32Array(Math.min(SEARCH_TOP, size)), topCount: 0, query: undefined,
   }
-}
-
-/** The letters of `query` in order, with the fewest gaps and the most word starts first; its spaces are skipped. 0 when `hay` lacks one. */
-function scatteredScore(hay: string, raw: string, query: string): number {
-  let from = 0
-  let begin = -1
-  let end = 0
-  let starts = 0
-  for (let index = 0; index < query.length; index++) {
-    const code = query.charCodeAt(index)
-    if (code === 32) continue
-    while (from < hay.length && hay.charCodeAt(from) !== code) from++
-    if (from === hay.length) return 0
-    if (begin < 0) begin = from
-    if (wordStart(raw, from)) starts++
-    end = from++
-  }
-  return begin < 0 ? 0 : packed(TIER_SCATTERED * 2 + 1, 32768 + starts * 512 - (end - begin) * 8 - begin)
 }
 
 /** An item's score: what holds the words, by the order the store shares (`matchScore`), and after all of those the loose letters of a label. */
