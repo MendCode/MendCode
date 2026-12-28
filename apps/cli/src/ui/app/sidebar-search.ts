@@ -1,6 +1,6 @@
 import type { SessionId, SessionSummary } from "@mendcode/protocol"
 import { homedir, tmpdir } from "node:os"
-import { buildSearchIndex, keepResult, KIND_BOT, KIND_PROJECT, KIND_SESSION, renderSidebarSearch, resultIds, runSearch, type SearchIndex } from "../../view/sidebar-search"
+import { buildSearchIndex, GROUP, keepResult, KIND_BOT, KIND_PROJECT, KIND_SESSION, renderSidebarSearch, resultIds, runSearch, type SearchIndex } from "../../view/sidebar-search"
 import type { Glyphs, Line } from "../theme"
 import type { AppContext } from "./context"
 import { startNewChatPanel } from "./session-look"
@@ -62,6 +62,8 @@ export function createSidebarSearch(ctx: AppContext) {
     query = next
     selected = 0
     chosen = false
+    // An answer still on its way is to other words.
+    asked++
     runSearch(ensureIndex(), query)
     syncSelection()
     scheduleFind()
@@ -87,8 +89,9 @@ export function createSidebarSearch(ctx: AppContext) {
     const sessions = (reply.result?.sessions as SessionSummary[] | undefined) ?? []
     if (!sessions.length && !found.length) return
     const picked = state.sidebarSelected
-    // What the service says now is all there is past the lists held here, and the row picked by hand until the next key.
-    const kept = chosen ? found.find((session) => session.sessionId === picked && !sessions.some((other) => other.sessionId === picked)) : undefined
+    // What the service says now is all there is past the lists held here, and the row picked by hand until the next key. A project row stands on the chats of its folder.
+    const now = new Set(sessions.map((session) => session.sessionId))
+    const kept = chosen ? found.find((session) => !now.has(session.sessionId) && (session.sessionId === picked || `${GROUP}${session.directory}` === picked)) : undefined
     found = kept ? [...sessions, kept] : sessions
     runSearch(ensureIndex(), query)
     if (chosen && picked) keepResult(index!, picked)

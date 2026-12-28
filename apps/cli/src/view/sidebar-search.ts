@@ -63,7 +63,7 @@ export const KIND_DEVICE = 3
 /** Results kept in rank order; the count says how many matched in all. */
 export const SEARCH_TOP = 64
 /** A session row id is its own id; these are the sidebar's own (view/sidebar-multi.ts). */
-const GROUP = "group:"
+export const GROUP = "group:"
 const BOT = "bot:"
 const EXTERNAL = "xbot:"
 /** The real name of a MendCode bot's row, which its icon derives from; its label may be the name a person gave it. */
@@ -239,6 +239,8 @@ export function runSearch(index: SearchIndex, query: string): void {
 export function keepResult(index: SearchIndex, id: string): void {
   const item = index.id.indexOf(id)
   if (item < 0 || index.top.subarray(0, index.topCount).includes(item)) return
+  // One the search left out counts as one more row.
+  if (!index.hits.subarray(0, index.hitCount).includes(item)) index.hitCount++
   if (index.topCount < index.top.length) index.topCount++
   index.top[index.topCount - 1] = item
 }
