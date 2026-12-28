@@ -41,7 +41,9 @@ export type GoChats = {
   botOf(session: SessionSummary): { id: string; name: string; shape?: BotShape | undefined; color?: BotColor | undefined } | undefined
   open(sessionId: SessionId): Promise<void>
   /** Chats that hold every word in the title or the folder, among all there are and not only `sessions`. */
-  find?(words: string, held: (sessionId: string) => boolean, /** Called when the answer holds every match, so what is not in it is gone. */ whole: () => void): Promise<readonly SessionSummary[] | undefined>
+  find?(words: string, held: (sessionId: string) => boolean): Promise<readonly SessionSummary[] | undefined>
+  /** These chats as they are now, without the ones that were archived or deleted; undefined when that is not known. */
+  check?(sessionIds: readonly string[]): Promise<readonly SessionSummary[] | undefined>
   /** A new chat with the bot, in `directory` or in the open folder. */
   chatWith(botId: string, directory?: string): Promise<void>
 }
@@ -108,7 +110,7 @@ export function createGoTo(ctx: AppContext) {
   let past: SessionSummary[] = []
   /** The chats of the opening lists the service has answered with since: a title they had is not theirs any more. */
   const renewed = new Map<string, SessionSummary>()
-  /** Those of `renewed` a later answer no longer gave though they match: archived, deleted or renamed. */
+  /** Those of the opening lists the service has no longer: archived or deleted. */
   const gone = new Set<string>()
   /** The folders beside the projects that hold no chat yet: offered once something is typed. */
   let nearby: string[] = []
@@ -349,24 +351,37 @@ export function createGoTo(ctx: AppContext) {
       for (const id of renewed.keys()) listed.delete(id)
       // One held here under a title that does not match has another title by now, and one archived is back if it is found: both are asked for again.
       const held = (id: string) => { const session = listed.get(id); return session !== undefined && holdsWords(session, asked) }
-      let whole = false
-      void ask(asked, held, () => { whole = true }).then((rows) => {
+      void ask(asked, held).then((rows) => {
         if (mine !== opening || turn !== asking || !rows) return
-        if (!rows.length && !past.length && !renewed.size) return
         // What the service says now is all there is past the chats held here: one it no longer gives was archived, deleted or renamed.
         // Only the one picked by hand stays until the next key: without it, the pick would fall on another chat.
-        const pickedId = chosen ? list.rows[selected]?.id : undefined
-        const picked = past.find((session) => session.sessionId === pickedId)
+        const picked = chosen ? past.find((session) => session.sessionId === list.rows[selected]?.id) : undefined
+        const changed = rows.length > 0 || past.length > 0
         past = rows.slice(0, FOUND_MAX)
-        const { sessions, bots } = request!.chats!
-        const held = new Set<string>([...sessions, ...(bots?.bots ?? []).flatMap((bot) => bot.projects.flatMap((project) => project.sessions))].map((session) => session.sessionId))
-        for (const session of past) if (held.has(session.sessionId) && session.parentId === undefined) renewed.set(session.sessionId, session)
-        for (const session of past) gone.delete(session.sessionId)
-        // An answer cut short says nothing of what it leaves out. Loose letters count when nothing holds the words.
-        const loose = !past.some((session) => holdsWords(session, asked))
         const now = new Set<string>(past.map((session) => session.sessionId))
-        if (whole) for (const [id, session] of renewed) if (id !== pickedId && !now.has(id) && holdsWords(session, asked, loose)) gone.add(id)
-        if (picked && !past.some((session) => session.sessionId === picked.sessionId)) past = [...past.slice(0, FOUND_MAX - 1), picked]
+        const { sessions, bots, check } = request!.chats!
+        const opened = new Map<string, Parameters<typeof holdsWords>[0]>()
+        for (const bot of bots?.bots ?? []) for (const project of bot.projects) for (const session of project.sessions) opened.set(session.sessionId, { title: session.title, directory: project.directory })
+        for (const session of sessions) if (session.parentId === undefined && session.archivedAt === undefined) opened.set(session.sessionId, session)
+        const renew = (session: SessionSummary) => {
+          gone.delete(session.sessionId)
+          if (opened.has(session.sessionId) && session.parentId === undefined) renewed.set(session.sessionId, session)
+        }
+        past.forEach(renew)
+        if (picked && !now.has(picked.sessionId)) past = [...past, picked]
+        // One of the opening lists that matches and is not in the answer may be gone, renamed, or just left out: only asking for it tells.
+        const loose = !past.some((session) => holdsWords(session, asked))
+        const unsure = [...opened].filter(([id, session]) => !now.has(id) && !gone.has(id) && holdsWords(renewed.get(id) ?? session, asked, loose)).map(([id]) => id)
+        if (check && unsure.length) void check(unsure).then((found) => {
+          if (mine !== opening || turn !== asking || !found) return
+          const kept = chosen ? list.rows[selected]?.id : undefined
+          const there = new Set<string>(found.map((session) => session.sessionId))
+          for (const session of found) if (session.sessionId !== kept) renew(session)
+          for (const id of unsure) if (id !== kept && !there.has(id)) gone.add(id)
+          reindex()
+          return arrived()
+        })
+        if (!changed) return
         reindex()
         return arrived()
       })

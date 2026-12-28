@@ -450,7 +450,7 @@ test("a renamed chat of the opening lists that is archived later is no longer of
   const answers: SessionSummary[][] = [[now], [], [], [now]]
   let asked = 0
   const { goTo, request, names, type } = setup()
-  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [chat("ses_b", "Invoice", "/work/app", 900)], find: async (_words, _held, whole) => { whole(); return answers[asked++] } } })
+  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [chat("ses_b", "Invoice", "/work/app", 900)], find: async () => answers[asked++], check: async () => [] } })
   const answered = async (count: number) => { for (let turn = 0; turn < 100 && asked < count; turn++) await Bun.sleep(5); await Bun.sleep(10) }
   await type("ledger")
   await answered(1)
@@ -467,4 +467,52 @@ test("a renamed chat of the opening lists that is archived later is no longer of
   await type("ledger")
   await answered(4)
   expect(names()).toContain("Ledger")
+})
+
+test("a chat of the opening lists the answer leaves out is asked for: gone, renamed, still there or not known", async () => {
+  const opened = [chat("ses_gone", "Ledger gone", "/work/app", 900), chat("ses_new", "Ledger before", "/work/app", 800), chat("ses_empty", "Ledger empty", "/work/app", 700), chat("ses_other", "Something else", "/work/app", 600)]
+  const bots = { bots: [{ name: "calm", description: "", identity: { origin: "mendcode" }, file: "", state: "idle", projects: [{ directory: "/work/app", sessions: [{ sessionId: "ses_member", title: "Ledger of the bot", updatedAt: 5, status: "idle" }] }] }], external: [], problems: [] } as never
+  for (const known of [true, false]) {
+    const { goTo, request, names, type } = setup()
+    const checked: string[][] = []
+    await goTo.show({ ...request, chats: { ...request.chats!, sessions: opened, bots, find: async () => [], check: async (ids) => { checked.push([...ids].sort()); return known ? [chat("ses_new", "Budget", "/work/app", 800), opened[2]!] : undefined } } })
+    await type("ledger")
+    for (let turn = 0; turn < 100 && !checked.length; turn++) await Bun.sleep(5)
+    await Bun.sleep(10)
+    expect(checked).toEqual([["ses_empty", "ses_gone", "ses_member", "ses_new"]])
+    expect(names().filter((name) => name.startsWith("Ledger")).sort()).toEqual(known ? ["Ledger empty"] : ["Ledger before", "Ledger empty", "Ledger gone", "Ledger of the bot"])
+  }
+})
+
+test("the chat picked by hand stays when it turns out to be gone", async () => {
+  const { goTo, request, type } = setup()
+  let answer: (() => void) | undefined
+  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [chat("ses_a", "Ledger one", "/work/app", 900), chat("ses_b", "Ledger two", "/work/app", 800)], find: async () => [], check: () => new Promise((done) => { answer = () => done([]) }) } })
+  await type("ledger")
+  await goTo.key(DOWN)
+  expect(goTo.selected()?.id).toBe("ses_b")
+  for (let turn = 0; turn < 100 && !answer; turn++) await Bun.sleep(5)
+  answer!()
+  await Bun.sleep(10)
+  expect(goTo.selected()?.id).toBe("ses_b")
+  expect(goTo.rows().some((row) => row.id === "ses_a")).toBe(false)
+})
+
+test("a chat kept because it is picked takes no place from the last of a full answer", async () => {
+  const kept = chat("ses_kept", "Ledger kept", "/work/old", 1)
+  const full = Array.from({ length: 200 }, (_, n) => chat(`ses_n${n}`, `Ledge ${n}`, "/work/old", 5))
+  let asked = 0
+  const { goTo, request, type, pick } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [], find: async () => asked++ ? full : [kept] } })
+  await type("ledger")
+  for (let turn = 0; turn < 100 && !goTo.rows().some((row) => row.id === "ses_kept"); turn++) await Bun.sleep(5)
+  await goTo.key("\x7f")
+  await goTo.key(DOWN)
+  await pick("Ledger kept")
+  for (let turn = 0; turn < 100 && asked < 2; turn++) await Bun.sleep(5)
+  await Bun.sleep(10)
+  expect(goTo.selected()?.id).toBe("ses_kept")
+  await goTo.key(TAB)
+  const ids = new Set(goTo.rows().map((row) => row.id))
+  expect(full.filter((session) => !ids.has(session.sessionId)).map((session) => session.sessionId)).toEqual([])
 })

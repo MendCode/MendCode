@@ -280,26 +280,30 @@ describe("Go to finds a chat this terminal does not hold", () => {
     expect(h.sentOf("session.list").map((command) => (command as Ask).ids?.length).filter(Boolean)).toEqual([3, 2, 1])
   })
 
-  test("a chat left out by an answer that was cut short stays; one left out by a whole answer goes", async () => {
+  test("a chat of the list that a search leaves out goes only when the service has it no longer", async () => {
     const held = { ...far, title: "Old ledger notes", directory: "/work/app", updatedAt: NOW, createdAt: NOW }
-    const other = { ...far, sessionId: ids("session"), title: "Ledge of the roof" }
-    for (const cut of ["failed", "many", "old service", undefined]) {
-      let searches = 0
+    const other = { ...far, sessionId: ids("session"), title: "Ledger of the roof" }
+    for (const now of ["gone", "there", "not known"]) {
+      const asks: object[] = []
       const h = chatApp({ height: 40, more: [held], extra: (command) => {
-        const ask = command as Ask & { offset?: number }
-        if (ask.type !== "session.list" || !ask.ranked && !ask.ids && !ask.find) return undefined
-        if (ask.ranked) searches++
-        if (searches === 1) return ask.ranked ? { ok: true, result: { sessions: [], ranked: [held.sessionId] } } as never : reply({ sessions: [{ ...held, title: "Ledger renamed" }] })
-        const refused = (code: string) => ({ ok: false, error: { code, message: "no" } }) as never
-        if (ask.ranked) return cut === "old service" ? refused("invalid_command") : { ok: true, result: { sessions: [], ranked: [other.sessionId, ...(cut === "failed" ? [held.sessionId] : cut === "many" ? Array.from({ length: 200 }, () => ids("session")) : [])] } } as never
-        if (ask.find) return ask.offset ? refused("internal") : reply({ sessions: [other] })
-        return ask.ids![0] === other.sessionId ? reply({ sessions: [other] }) : cut === "failed" ? refused("internal") : reply({ sessions: [] })
+        const ask = command as Ask & { hideEmpty?: boolean }
+        if (ask.type !== "session.list" || !ask.ranked && !ask.ids) return undefined
+        if (ask.ranked) return { ok: true, result: { sessions: [], ranked: [other.sessionId] } } as never
+        if (ask.ids![0] === other.sessionId) return reply({ sessions: [other] })
+        asks.push(ask)
+        return now === "not known" ? { ok: false, error: { code: "internal", message: "no" } } as never : reply({ sessions: now === "there" ? [held] : [] })
       } })
       await search(h)
-      await until(h, "Ledger renamed", screenText)
-      await h.type("\x7f")
-      await until(h, "Ledge of the roof", screenText)
-      expect([cut, screenText(h).includes("Ledger renamed")]).toEqual([cut, cut !== undefined])
+      await until(h, "Ledger of the roof", screenText)
+      for (let turn = 0; turn < 80 && !asks.length; turn++) await Bun.sleep(5)
+      await Bun.sleep(10)
+      h.app.render()
+      expect(asks).toHaveLength(1)
+      expect(asks[0]).toMatchObject({ ids: [held.sessionId], roots: false })
+      // One nobody wrote in yet is there too.
+      expect(asks[0]).not.toHaveProperty("hideEmpty")
+      // The left list behind the window shows its title cut.
+      expect([now, screenText(h).includes("Old ledger notes")]).toEqual([now, now !== "gone"])
     }
   })
 

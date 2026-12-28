@@ -340,7 +340,7 @@ export function createSidebarBots(ctx: AppContext) {
     return done(!reply?.ok || (!isLast(used) && used.at(-1)!.updatedAt > since))
   }
   /** The best matches as they are now, the chats held here too: one of them may have another title since. Every match is asked for in order first, then the rows of the best. `held`: for an older service, which gives no order. */
-  async function askFind(find: string, held: (id: string) => boolean, whole: () => void): Promise<SessionSummary[] | undefined> {
+  async function askFind(find: string, held: (id: string) => boolean): Promise<SessionSummary[] | undefined> {
     const ask = async (query: object) => await input.send({ type: "session.list", hideEmpty: true, limit: FIND_LIMIT, ...query }).catch(() => undefined)
     const order = await ask({ find, ranked: true })
     if (!order?.ok) {
@@ -350,30 +350,35 @@ export function createSidebarBots(ctx: AppContext) {
       for (let page = 0, offset = 0; page < OLD_FIND_PAGES && others.length < FIND_LIMIT; page++) {
         const reply = await ask({ find, limit: OLD_FIND_PAGE, ...(offset ? { offset } : {}) })
         const got = reply?.ok ? (reply.result?.sessions ?? []) as SessionSummary[] : []
-        if (!got.length) {
-          if (reply?.ok) whole()
-          break
-        }
+        if (!got.length) break
         offset += got.length
         others.push(...got.filter((session) => !held(session.sessionId)).slice(0, FIND_LIMIT - others.length))
       }
       return others
     }
-    const ranked = (order.result?.ranked ?? []) as SessionId[]
-    let ids = ranked.slice(0, FIND_LIMIT)
+    const ids = ((order.result?.ranked ?? []) as SessionId[]).slice(0, FIND_LIMIT)
+    const { rows, whole } = await rowsOf(ids, { hideEmpty: true })
+    return rows.length || whole ? rows : undefined
+  }
+  /** The rows of these chats. An answer stops where its frame is full: the rest is asked for from there. One that is gone is just not in it. */
+  async function rowsOf(ids: readonly string[], query: object): Promise<{ rows: SessionSummary[]; whole: boolean }> {
     const rows: SessionSummary[] = []
-    // An answer stops where its frame is full: the rest is asked for from there. One gone meanwhile is just not in it.
-    while (ids.length) {
-      const reply = await ask({ ids })
-      if (!reply?.ok) return rows.length ? rows : undefined
+    for (let rest = ids; rest.length;) {
+      const part = rest.slice(0, FIND_LIMIT)
+      const reply = await input.send({ type: "session.list", limit: FIND_LIMIT, ...query, ids: part as SessionId[] }).catch(() => undefined)
+      if (!reply?.ok) return { rows, whole: false }
       const got = (reply.result?.sessions ?? []) as SessionSummary[]
-      const last = got.length ? ids.indexOf(got.at(-1)!.sessionId) : -1
-      if (last < 0) break
       rows.push(...got)
-      ids = ids.slice(last + 1)
+      const last = got.length ? part.indexOf(got.at(-1)!.sessionId) : part.length - 1
+      if (last < 0) return { rows, whole: false }
+      rest = rest.slice(last + 1)
     }
-    if (ranked.length <= FIND_LIMIT) whole()
-    return rows
+    return { rows, whole: true }
+  }
+  /** These chats as they are now, also one nobody wrote in yet; undefined when the service did not answer for all of them. */
+  async function askThese(ids: readonly string[]): Promise<SessionSummary[] | undefined> {
+    const { rows, whole } = await rowsOf(ids, { roots: false })
+    return whole ? rows : undefined
   }
   const joined = (first: readonly SessionSummary[], more: readonly SessionSummary[] = []) => {
     const known = new Set(first.map((session) => session.sessionId))
@@ -914,6 +919,7 @@ export function createSidebarBots(ctx: AppContext) {
           return look ? { id: isExternalBotId(host!) ? host! : `bot:${host}`, ...look } : undefined
         },
         find: askFind,
+        check: askThese,
         async open(sessionId) {
           state.sidebarFocus = false
           await deps.switchSession(sessionId)
