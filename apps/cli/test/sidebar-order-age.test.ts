@@ -164,3 +164,13 @@ describe("the project lists share the row marks", () => {
     expect(folded).toContain("1 active")
   })
 })
+
+test("the list reads each session a few times however many projects there are", () => {
+  let reads = 0
+  const sessions = Array.from({ length: 600 }, (_, n) => {
+    const row = session(`s-${n}`, "", n * MINUTE, { lastHumanAt: NOW - n * MINUTE })
+    return Object.defineProperty(row, "directory", { enumerable: true, get: () => { reads++; return `/work/p${n}` } })
+  })
+  renderMultiSidebar(input({ sessions, current: "s-0", directory: "/work/p0" }))
+  expect(reads).toBeLessThan(600 * 60)
+})

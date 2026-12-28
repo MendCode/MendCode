@@ -703,14 +703,30 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
 
   // The projects in rank order, worked out once per build: the top row's numbers and the projects section read them.
   let rankedOnce: ReturnType<typeof directoriesOf> | undefined
+  /** The chats of each folder in drawing order: the sessions are split by folder once, not read whole again for every project. */
+  let byFolder: Map<string, MultiSession[]> | undefined
+  const drawnOf = new Map<string, MultiSession[]>()
+  const chatsIn = (directory: string): MultiSession[] => {
+    if (!byFolder) {
+      byFolder = new Map()
+      for (const session of projectInput.sessions) {
+        const held = byFolder.get(session.directory)
+        if (held) held.push(session)
+        else byFolder.set(session.directory, [session])
+      }
+    }
+    let chats = drawnOf.get(directory)
+    if (!chats) drawnOf.set(directory, chats = live(byFolder.get(directory) ?? [], directory, input))
+    return chats
+  }
   /** Whether the opened folder gets no row: all its chats stand elsewhere, under a bot or under another folder's chat. */
-  const openedIsBare = () => !input.activeOnly && input.scope !== "folder" && (botsShown || input.sessions.some((session) => session.directory === input.directory && families.attached.has(session.sessionId))) && live(projectInput.sessions, input.directory, input).length === 0
+  const openedIsBare = () => !input.activeOnly && input.scope !== "folder" && (botsShown || input.sessions.some((session) => session.directory === input.directory && families.attached.has(session.sessionId))) && chatsIn(input.directory).length === 0
   /** The place a fixed number of projects keeps for the opened folder goes to the next one when that folder gets no row. */
   const roomy = (): MultiInput => projectInput.projects?.count && openedIsBare() ? { ...projectInput, projects: { ...projectInput.projects, count: projectInput.projects.count + 1 } } : projectInput
   /** Beside the bots a project is listed for its own chats: one whose chats are all a bot's (the opened folder too) has no row. */
   const withChats = (ranked: ReturnType<typeof directoriesOf>): ReturnType<typeof directoriesOf> => {
     if (input.activeOnly) {
-      const all = ranked.all.filter((directory) => live(projectInput.sessions, directory, input).length > 0)
+      const all = ranked.all.filter((directory) => chatsIn(directory).length > 0)
       return { ...ranked, all, shown: all, rest: [] }
     }
     if (!openedIsBare()) return ranked
@@ -730,7 +746,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     /** What works and what waits for you now among the sessions the list can show, folded or not: the numbers an extension's `sidebar.top` view is given. */
     const numbers = () => {
       const roots = [
-        ...(sections.includes("projects") ? rankedNow().all.flatMap((directory) => live(projectInput.sessions, directory, input)) : sections.includes("sessions") ? live(projectInput.sessions, input.directory, input) : []),
+        ...(sections.includes("projects") ? rankedNow().all.flatMap((directory) => chatsIn(directory)) : sections.includes("sessions") ? chatsIn(input.directory) : []),
         ...(botsShown ? input.sessions.filter((session) => ofBot(session) && !families.attached.has(session.sessionId)) : []),
       ]
       const marks = roots.flatMap(familyOf).map(mark)
@@ -876,7 +892,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       let listed = 0
       let folded = 0
       for (const [at, directory] of directories.entries()) {
-        const list = live(projectInput.sessions, directory, input)
+        const list = chatsIn(directory)
         // The opened, busy and used-today folders show past the height cut as they do past the count.
         const forced = input.activeOnly || directory === input.directory || ranked.always.has(directory) || list.some(ownBusy)
         // Quiet, automatic count: past a few folded projects the rest wait behind the more-projects row, so the list never ends in a wall of names.
@@ -949,7 +965,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
         push([{ text: "  " }, { text: waiting > 0 ? `${quiet ? "" : "+ "}${waiting} more projects` : "show fewer", fg: "muted", bold: MORE_PROJECTS === picked }], MORE_PROJECTS)
       }
     } else {
-      const loose = live(projectInput.sessions, input.directory, input)
+      const loose = chatsIn(input.directory)
       if (input.activeOnly && !loose.length) continue
       blankBetween()
       if (!input.icons) heading("Sessions", loose.length)
