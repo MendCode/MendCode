@@ -54,7 +54,7 @@ test("concurrent pending and restart after uncertain dispatch never repeat an ef
   expect(calls).toBe(1)
   expect([...values.values()].join(" ")).not.toContain('"hi"')
 })
-test("a receipt spent while an isolated child's worktree is made is not lost, and the child counts after it", async () => {
+test("an isolated child is counted before its worktree is made: nothing spent meanwhile is lost, and a refused one makes none", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "mend-receipts-")); dirs.push(dir)
   const store = openStore({ dir })
   try {
@@ -62,17 +62,19 @@ test("a receipt spent while an isolated child's worktree is made is not lost, an
     const parent = ids("session") as SessionId
     store.createSession({ id: parent, directory: dir, title: "Parent" })
     const count = `orchestration.task-request-count:${parent}`
-    let during = "7 0"
+    let made = 0
     const tasks = createChildTasks({
       store, now: () => 1_000, id: () => ids("session") as SessionId, queueId: () => ids("queue"), changed() {}, wake() {}, background() {},
-      isolation: { refused: () => undefined, worktrees: { async create(directory: string) { await Bun.sleep(1); store.meta.set(count, during); return { directory, worktree: { path: directory, base: "base" } } } } as never },
+      isolation: { refused: () => undefined, worktrees: { async create(directory: string) { made++; expect(store.meta.get(count)).toBe("1 0"); await Bun.sleep(1); store.meta.set(count, "7 0"); return { directory, worktree: { path: directory, base: "base" } } } } as never },
       agent: () => true, model: () => undefined, permission: () => "full", bare() {}, async submit() {}, async cancel() {},
     } as Parameters<typeof createChildTasks>[0])
     const run = (id: string) => tasks.port.run(parent, { description: id, prompt: "go", background: true, isolation: "worktree", clientRequestId: id }, new AbortController().signal)
     await run("one")
-    expect(store.meta.get(count)).toBe("8 0")
-    during = "256 0"
+    expect(store.meta.get(count)).toBe("7 0")
+    store.meta.set(count, "256 0")
     await expect(run("two")).rejects.toThrow("Task receipt limit reached")
-    expect(store.tasks.list(parent)).toHaveLength(1)
+    store.meta.set(count, "7 0"); store.meta.set(`orchestration.spawns:${parent}`, "256 0")
+    await expect(run("three")).rejects.toThrow("accumulated-spawn limit reached")
+    expect([made, store.tasks.list(parent).length, store.meta.get(count)]).toEqual([1, 1, "7 0"])
   } finally { store.close() }
 })

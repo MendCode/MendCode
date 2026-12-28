@@ -42,31 +42,27 @@ test("a person's message starts the spawn and receipt budgets again; a program's
   person.close()
 })
 
-test("a count from an older build becomes what started since the last message, so agents that go on alone get no second budget", async () => {
-  const h = await start({ steps: ["person", "child", "child"].map((text) => stop(text)) })
+test("a count an older build left stands until a person writes after the update", async () => {
+  const h = await start({ steps: ["before", "after", "child", "child"].map((text) => stop(text)) })
   const parent = await openSession(h)
   const person = createClient({ socketPath: h.daemon.socketPath, name: "mendcode", capabilities: ["extension-dialogs"] })
   await person.connect()
-  await say({ ...h, client: person }, parent, "go on")
-  person.close()
+  await say({ ...h, client: person }, parent, "before the update")
+  await Bun.sleep(2)
+  h.store.meta.set("orchestration.budgets-since", String(Date.now()))
   const run = (id: string) => h.client.send({ type: "task.run", sessionId: parent, input: { description: id, prompt: "go", clientRequestId: id } })
-  const first = taskOf(await run("first"))
-  const keys = [`orchestration.spawns:${parent}`, `orchestration.task-request-count:${parent}`]
-  for (const key of keys) h.store.meta.set(key, "256")
-  taskOf(await run("second"))
+  const spawns = `orchestration.spawns:${parent}`, receipts = `orchestration.task-request-count:${parent}`
+  h.store.meta.set(spawns, "256")
+  expect((await run("no spawns left")).ok).toBe(false)
+  h.store.meta.set(spawns, "0"); h.store.meta.set(receipts, "256")
+  expect((await run("no receipts left")).ok).toBe(false)
+  h.store.meta.set(spawns, "256")
+  await Bun.sleep(2)
+  await say({ ...h, client: person }, parent, "after the update")
+  person.close()
+  taskOf(await run("again"))
   const wrote = h.store.sessionSummary(parent)!.lastHumanAt!
-  for (const key of keys) expect(h.store.meta.get(key)).toBe(`2 ${wrote}`)
-  const ids = createIdFactory()
-  for (let n = 0; n < 254; n++) {
-    const taskId = ids("session") as SessionId
-    h.store.createSession({ id: taskId, directory: h.project, title: "old", parentId: parent })
-    h.store.tasks.put({ ...first, taskId })
-  }
-  for (const key of keys) {
-    for (const each of keys) h.store.meta.set(each, `0 ${wrote}`)
-    h.store.meta.set(key, "256")
-    expect((await run(`${key} spent`)).ok).toBe(false)
-  }
+  for (const key of [spawns, receipts]) expect(h.store.meta.get(key)).toBe(`1 ${wrote}`)
 })
 
 test("task request retries return the original child and reject changed prompts", async () => {

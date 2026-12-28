@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import type { Store } from "@mendcode/store"
 import type { BlobRef, ModelChoice, PermissionMode, QueueId, SessionEvent, SessionId, TaskInput, TaskRecord } from "@mendcode/protocol"
 import { featureOn } from "@mendcode/protocol/wire"
-import { RUN_BUDGET, runBudget } from "./run-budget"
+import { markRunBudgets, RUN_BUDGET, runBudget } from "./run-budget"
 import { worktreeFooter, type TaskWorktrees } from "./task-worktree"
 import type { ToolLimits } from "./tool-inheritance"
 
@@ -74,10 +74,10 @@ export function createChildTasks(options: {
     return saved ? JSON.parse(saved) : { rootId: id, depth: 0 }
   }
   /** Counted for the whole tree: a person's message in its root chat starts it again. */
-  const budget = (key: string, rootId: SessionId, counts: (task: TaskRecord, wrote: number) => boolean) =>
-    runBudget(store.meta, key, store.sessionSummary(rootId)?.lastHumanAt, (wrote) => store.tasks.list().filter((task) => counts(task, wrote)).length)
+  const budget = (key: string, rootId: SessionId) => runBudget(store.meta, key, store.sessionSummary(rootId)?.lastHumanAt)
+  markRunBudgets(store.meta, now())
   const admit = (rootId: SessionId) => {
-    const spawns = budget(`orchestration.spawns:${rootId}`, rootId, (task, wrote) => task.rootId === rootId && task.createdAt >= wrote)
+    const spawns = budget(`orchestration.spawns:${rootId}`, rootId)
     if (spawns.spent) throw new Error(`subagent accumulated-spawn limit reached: ${RUN_BUDGET} sub-agents started since the user last wrote in this conversation; continue a finished one with its task_id, or go on when the user writes again`)
     spawns.spend()
   }
@@ -142,13 +142,8 @@ export function createChildTasks(options: {
         return task
       }
       const parent = lineage(parentId)
-      const receiptBudget = () => {
-        if (!requestKey) return undefined
-        const receipts = budget(`orchestration.task-request-count:${parentId}`, parent.rootId, (task, wrote) => task.parentId === parentId && (task.startedAt ?? task.createdAt) >= wrote)
-        if (receipts.spent) throw new Error(`Task receipt limit reached: ${RUN_BUDGET} calls with a clientRequestId since the user last wrote in this conversation; call without one, or go on when the user writes again`)
-        return receipts
-      }
-      receiptBudget()
+      const receipts = requestKey ? budget(`orchestration.task-request-count:${parentId}`, parent.rootId) : undefined
+      if (receipts?.spent) throw new Error(`Task receipt limit reached: ${RUN_BUDGET} calls with a clientRequestId since the user last wrote in this conversation; call without one, or go on when the user writes again`)
       const previous = input.task_id ? get(input.task_id) : undefined
       if (input.task_id && (!previous || previous.parentId !== parentId)) throw new Error("task_id is not a child of this session")
       if (previous && ACTIVE.has(previous.state)) throw new Error("task is already active")
@@ -177,17 +172,17 @@ export function createChildTasks(options: {
       if (limitsRefusal) throw new Error(limitsRefusal)
       // Logical admissions, not active concurrency. Deleting old task rows cannot reset this tree's budget.
       const taskId = previous?.taskId ?? options.id()
-      // A resumed child stays where it is; only a new one gets a worktree, made before it counts against the budget.
+      const isolate = !previous && input.isolation === "worktree"
+      const refused = isolate ? options.isolation ? options.isolation.refused(parentId) : "isolation is not available here" : undefined
+      if (refused) throw new Error(`isolation: "worktree" ${refused}`)
+      // Counted before anything waits, so no other call or message comes between the check and the count, and a refused child leaves no
+      // worktree behind. A worktree that then fails to be made still counts.
+      if (!previous) admit(rootId)
+      receipts?.spend()
+      // A resumed child stays where it is; only a new one gets a worktree.
       let isolated: Awaited<ReturnType<TaskWorktrees["create"]>> | undefined
-      if (!previous && input.isolation === "worktree") {
-        const refused = options.isolation ? options.isolation.refused(parentId) : "isolation is not available here"
-        if (refused) throw new Error(`isolation: "worktree" ${refused}`)
-        isolated = await options.isolation!.worktrees.create(store.sessionDirectory(parentId)!, taskId)
-      }
-      // Read again: while the worktree was made a person may have written, or another call spent. Nothing waits from here to `spend`.
-      const receipts = receiptBudget()
+      if (isolate) isolated = await options.isolation!.worktrees.create(store.sessionDirectory(parentId)!, taskId)
       if (!previous) {
-        admit(rootId)
         store.meta.set(`orchestration.lineage:${taskId}`, JSON.stringify({ rootId, depth }))
         store.createSession({ id: taskId, directory: isolated?.directory ?? store.sessionDirectory(parentId)!, title: input.description, parentId })
         store.secrets.copy(parentId, taskId)
@@ -210,10 +205,7 @@ export function createChildTasks(options: {
       const run = options.describe?.(parentId, model ?? store.sessionModel(taskId))
       if (run) task.run = run
       store.tasks.put(task)
-      if (requestKey) {
-        receipts?.spend()
-        store.meta.set(requestKey, JSON.stringify({ digest, taskId, generation: task.generation }))
-      }
+      if (requestKey) store.meta.set(requestKey, JSON.stringify({ digest, taskId, generation: task.generation }))
       options.changed(task)
       if (task.background) options.background(task)
       // The parent's turn stopped: its child stops too, unless it was detached meanwhile or the user stopped only the turn
