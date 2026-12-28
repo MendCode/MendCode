@@ -310,11 +310,11 @@ export function createSidebarBots(ctx: AppContext) {
    * The chats a person wrote in, on their own: the newest ones can all be an agent's, and none leaves the list for being older. Page after
    * page: one answer holds `OWN_LIMIT` rows at most, or fewer when they fill a frame. The list can move between two pages: each one starts
    * inside the one before, and the chats used since the first are asked for at the end. `failed`: a page did not come, or does not join the
-   * one before (`rows` has what came); a service that does not know the question is no failure.
+   * one before (`rows` has what came); a service that does not know the question is no failure. `later`: every chat set aside, whoever wrote.
    */
   async function askTyped(place?: "list" | "later"): Promise<{ rows: SessionSummary[]; failed: boolean }> {
     const rows = new Map<string, SessionSummary>()
-    const ask = async (from: object) => await input.send({ type: "session.list", ...(place ? { place } : {}), hideEmpty: true, typed: true, limit: OWN_LIMIT, ...from }).catch(() => undefined)
+    const ask = async (from: object) => await input.send({ type: "session.list", ...(place ? { place } : {}), hideEmpty: true, ...(place === "later" ? {} : { typed: true }), limit: OWN_LIMIT, ...from }).catch(() => undefined)
     const isLast = (got: readonly SessionSummary[]) => !got.length || (got.length < OWN_LIMIT && Buffer.byteLength(JSON.stringify(got)) < MAX_FRAME_BYTES / 2)
     const done = (failed: boolean) => ({ rows: [...rows.values()], failed })
     let since: number | undefined
@@ -859,12 +859,12 @@ export function createSidebarBots(ctx: AppContext) {
   function askSessions(): Promise<readonly SessionSummary[]> | undefined {
     // A fresh list has every chat but those set aside for later, whose folders are offered too.
     if (allProjects() && othersGood && !othersStale && !stale) return places.inLater() ? withPushes(async (caughtUp) => { const later = await askTyped("later"); return joined(sessions(), caughtUp(later.rows)) }) : undefined
-    const own = askTyped()
+    const own = Promise.all([askTyped(), askTyped("later")])
     return withPushes((caughtUp) => input.send({ type: "session.list", limit: ALL_LIMIT, hideEmpty: true }).then(async (reply) => {
       const asked = reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
       if (!asked) return sessions()
-      const typed = await own
-      return caughtUp(joined(joined(asked, typed.rows), typed.failed ? sessions() : state.sessions))
+      const [typed, aside] = await own
+      return caughtUp(joined(joined(joined(asked, typed.rows), aside.rows), typed.failed || aside.failed ? sessions() : state.sessions))
     }, () => sessions()))
   }
   /** The bots for that window: undefined when the report is fresh (or there are none to ask for). */

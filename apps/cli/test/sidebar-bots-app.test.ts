@@ -301,7 +301,8 @@ describe("Go to finds a chat this terminal does not hold", () => {
       const h = chatApp({ height: 40, extra: (command) => {
         const ask = command as Ask & { typed?: boolean; place?: string }
         if (ask.type !== "session.list") return undefined
-        if (ask.typed) return reply({ sessions: ask.place === "later" ? [{ ...far, directory: "/other/aside" }] : [] })
+        if (ask.typed) return reply({ sessions: [] })
+        if (ask.place === "later") return reply({ sessions: [{ ...far, directory: "/other/aside" }] })
         return ask.place === "list" ? { ok: true, result: { sessions: [], counts: { later, tucked: 0 } } } as never : undefined
       } })
       await until(h, "Bots")
@@ -310,7 +311,9 @@ describe("Go to finds a chat this terminal does not hold", () => {
       await h.type("\x0b")
       if (later) await until(h, "aside", screenText)
       else await until(h, "Go to", screenText)
-      expect(h.sentOf("session.list").slice(before)).toMatchObject(later ? [{ place: "later", typed: true }] : [])
+      const asked = h.sentOf("session.list").slice(before) as Array<{ place?: string; typed?: boolean }>
+      // Whoever wrote in them: an agent's chat set aside has a folder too.
+      expect(asked.map(({ place, typed }) => ({ place, typed }))).toEqual(later ? [{ place: "later", typed: undefined }] : [])
     }
   })
 })
