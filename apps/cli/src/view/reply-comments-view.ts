@@ -188,7 +188,7 @@ export function commentList({ comments, selected, width, maxRows, lastItemId, li
     const top: Line = [{ text: INSET }, { text: lead, fg: on ? "commentMark" : "muted", bold: on }, { text: quote, fg: "commentQuote" }, ...(note ? [{ text: `  ${note}`, fg: "muted", dim: true } as Span] : [])]
     const words = truncateEnd(comment.text.replace(/\s+/g, " "), Math.max(4, width - INSET.length - lead.length - PROMPT_MARGIN))
     const bottom: Line = [{ text: INSET }, { text: " ".repeat(lead.length) }, ...(messageRows(words, (comment.attachments ?? []).map((item) => ({ mime: "ref" in item ? item.ref.mime : "text/plain", label: item.label! })), width, [])[0] ?? [])]
-    for (const row of [top, bottom]) rows.push(on ? fit(row, width).map((span) => ({ ...span, bg: "element" as const })) : fit(row, width))
+    for (const row of [top, bottom]) rows.push(on ? fit(row, width).map((span) => ({ ...span, bg: span.bg ?? ("element" as const) })) : fit(row, width))
   })
   return rows
 }

@@ -3,6 +3,7 @@ import type { CommandInput, CommandReply } from "@mendcode/client"
 import { layoutAttachments } from "@mendcode/protocol"
 import { buildCommentMessage, parseCommentMessage } from "../src/view/reply-comments"
 import { sentRows } from "../src/view/reply-comments-sent"
+import { commentList } from "../src/view/reply-comments-view"
 import { glyphs } from "../src/ui/theme"
 import { CODEX, daemon, dragOver, ALT_L, ALT_Q, ENTER, ESC, has, key, OPUS, prompt, scene, screen, submitted, typeText, type Scene, type SceneOptions } from "./reply-comments-helpers"
 import { FILES, paste } from "./inline-attachments-helpers"
@@ -224,6 +225,13 @@ describe("attachments in a comment", () => {
     expect(prompt(s)).toBe("in @src/app.ts @ap")
     await key(s, ESC)
     expect(prompt(s)).toBe("")
+  })
+
+  test("the selected row of the list keeps the token's own fill, so its dark letters stay readable", () => {
+    const comments = [{ id: 1, quote: OPUS, text: "like [Image #1]", attachments: [{ kind: "image" as const, name: "one.png", label: "[Image #1]", ref: { sha256: "7".repeat(64), bytes: 1, mime: "image/png" } }] }]
+    const spans = commentList({ comments, selected: 0, width: 80, maxRows: 9 }, glyphs({})).flat()
+    expect(spans.find((span) => span.text === "[Image #1]")?.bg).toBe("accent")
+    expect(spans.find((span) => span.text.includes("like"))?.bg).toBe("element")
   })
 
   test("the sent message draws a comment's token as a chip and names a file that has none", async () => {
