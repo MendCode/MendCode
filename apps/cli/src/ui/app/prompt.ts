@@ -2,7 +2,7 @@ import { expandPastes, livePastes, pasteLabel, type PendingPaste } from "../../v
 import { createCompositionMemory } from "../../view/composition-memory"
 import type { AttachmentPasteResult, BlobRef, SessionId, SessionSummary } from "@mendcode/protocol"
 import { truncateEnd } from "../../view/wrap"
-import { claimAttachments, draftRefs, editedAttachments, liveAttachments, pendingFromRefs, type PendingAttachment } from "../../view/attachments"
+import { claimAttachments, draftRefs, editedAttachments, liveAttachments, notRestored, pendingFromRefs, type PendingAttachment } from "../../view/attachments"
 import { DIAGNOSTIC_COMMANDS, slashSuggestions, type SlashCommand } from "../../view/commands"
 import { COMMIT_TEMPLATES } from "../../view/slash-aliases"
 import { loadEditorLauncher, type EditorLauncher } from "../external-editor"
@@ -131,6 +131,8 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     const typing: TypingComment | undefined = found && { ...found, attachments: own }
     if (draft?.comments && target === state.sessionId) ctx.comments.restore(texts.slice(0, list.length) as ReplyComment[], draft.comments.parked, "draft")
     if (draft && target === state.sessionId) {
+      const missing = notRestored([draft.text, ...texts.map((item) => item.text)].join("\n"))
+      if (missing) say(missing, "warning")
       // The prompt and, when its passage is gone, the comment that was being typed.
       const joined = typing ? [draft.text, typing.text].filter((part) => part.trim() !== "").join("\n\n") : draft.text
       if (editor.isEmpty() && state.attachments.length === 0) {
@@ -147,7 +149,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
       } else if (joined !== editor.text && !(typing && ctx.comments.resumed(typing))) {
         // Typed before the draft arrived: the prompt stays as it is and the draft waits in the stash, which the next save would otherwise replace.
         const parked = stash.push(joined, [...rest, ...own])
-        if (parked.ok) say(`Unsent draft kept in the stash (${draftSize(contentSize(draft))}) · ${actionHint(state.bindings, "stash.pop") ?? "/stash"} restore`, "info")
+        if (parked.ok) say([`Unsent draft kept in the stash (${draftSize(contentSize(draft))}) · ${actionHint(state.bindings, "stash.pop") ?? "/stash"} restore`, missing].filter(Boolean).join(" · "), missing ? "warning" : "info")
         else fail(parked.error)
       }
     }
@@ -200,6 +202,8 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     await input.send({ type: "draft.set", sessionId, text: "" })
     state.unsent = state.unsent.filter((item) => item.sessionId !== sessionId)
     state.notice = ""
+    const missing = notRestored(withComments ? readableMessage(draft.text, { quotes: false }) : draft.text)
+    if (missing) return say(missing, "warning")
     say(hadPrompt ? "draft restored · the prompt you had is in /stash" : "draft restored", "success", { quiet: !hadPrompt })
   }
 

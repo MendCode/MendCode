@@ -389,6 +389,19 @@ describe("attachments in a comment", () => {
     expect(where(lastSent(again))).toEqual(Array(20).fill(1))
   })
 
+  for (const [what, inComment] of [["a comment", true], ["the prompt", false]] as const) {
+    test(`a file that goes by its path and cannot come back to ${what} after a restart is named, not lost in silence`, async () => {
+      const { reply } = files()
+      const s = await open({}, reply)
+      if (inComment) await begin(s, OPUS, "see ")
+      await attach(s, "/docs/board.excalidraw")
+      await Bun.sleep(450)
+      const again = await restart(s, reply)
+      expect(prompt(again)).toContain("[File: board.excalidraw")
+      expect(has(screen(again.h), "attach it again")).toBe(true)
+    })
+  }
+
   test("in numbered decisions a file stays with the first one that has its token; naming it in another sends one file", async () => {
     const s = await open()
     await key(s, ALT_Q)

@@ -151,6 +151,12 @@ export const refOf = (item: PendingAttachment & { kind: "image" | "document" }):
 /** The media refs a saved draft keeps for the prompt as it is now (a text file or folder is not part of a draft). */
 export const draftRefs = (pending: readonly PendingAttachment[], text: string): BlobRef[] => liveAttachments(pending, text).flatMap((item) => (item.kind === "image" || item.kind === "document" ? [refOf(item)] : []))
 
+/** The files a restored text names that a draft does not keep (one that goes by its path has no stored copy), as a notice; undefined when there are none. */
+export function notRestored(text: string): string | undefined {
+  const [first, ...others] = new Set(text.match(/\[File: [^\[\]\n]+ · [\d.]+ (?:B|KB|MB|GB)(?: #\d+)?\]/g))
+  return first && `${first}${others.length ? ` and ${others.length} more` : ""} did not come back with the draft · attach it again`
+}
+
 /**
  * Refs from a draft, the queue or an earlier message as pending attachments. A ref that carries its token keeps it (the restored
  * text holds the token too); one that does not, from before tokens, is sent after the text like any chip.
