@@ -21,6 +21,10 @@ export type Composing = {
   decide?: ReadonlyArray<{ number: number; text: string }> | undefined
   /** A long paste of it is being stored: Enter was pressed and must not save it twice. */
   storing?: boolean
+  /** Files pasted into it that the service has not answered yet. */
+  pasting?: number
+  /** Enter was pressed while one was on its way: the comment is saved once it is in. */
+  enter?: boolean
 }
 
 export type ReplyState = { itemId: string; units: ReplyUnit[]; index: number }

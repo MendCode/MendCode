@@ -240,4 +240,67 @@ describe("attachments in a comment", () => {
     expect(rows.flat().find((span) => span.text === "[Image #1]")?.bg).toBe("accent")
     expect(rows.map((row) => row.map((span) => span.text).join("")).join("\n")).toContain("■ loose.png")
   })
+
+  /** A paste the service answers late, and what the user does meanwhile. */
+  const slow = () => {
+    const { reply } = files()
+    return ((command: CommandInput) => {
+      const now = command.type === "attachment.clipboard" ? { ok: true, result: { attachment: FILES["/shots/two.png"]!.attachment, name: "clipboard.png" } } as CommandReply : reply(command)
+      return command.type.startsWith("attachment.") ? new Promise((done) => setTimeout(() => done(now), 40)) : now
+    }) as typeof reply
+  }
+  const arrives = async (s: Scene) => { await Bun.sleep(120); s.h.app.render() }
+
+  for (const [what, path] of [["an image", "/shots/one.png"], ["a text file", "/docs/notes.txt"]] as const) {
+    test(`${what} still arriving when the comment is closed goes nowhere, and says so`, async () => {
+      const s = await open({}, slow())
+      await begin(s, OPUS, "one ")
+      void s.h.app.onInput(paste(path))
+      await Bun.sleep(5)
+      await key(s, ESC)
+      await begin(s, CODEX, "two ")
+      await arrives(s)
+      expect(prompt(s)).toBe("two ")
+      expect(has(screen(s.h), "not attached")).toBe(true)
+      await key(s, ESC)
+      expect(prompt(s)).toBe("")
+    })
+
+    test(`Enter waits for ${what} still arriving`, async () => {
+      const s = await open({}, slow())
+      await begin(s, OPUS, "one ")
+      void s.h.app.onInput(paste(path))
+      await Bun.sleep(5)
+      await key(s, ENTER)
+      await arrives(s)
+      expect(prompt(s)).toBe("")
+      await key(s, ENTER)
+      await arrives(s)
+      const sent = lastSent(s)
+      expect(parseCommentMessage(sent.text)!.comments[0]!.text).toStartWith("one [")
+      expect(sent.attachments).toHaveLength(1)
+    })
+  }
+
+  test("the clipboard's image does not follow the user out of the comment it was pasted in", async () => {
+    const s = await open({}, slow())
+    await begin(s, OPUS, "one ")
+    void s.h.app.onInput("\x16")
+    await Bun.sleep(5)
+    expect(s.h.sentOf("attachment.clipboard")).toHaveLength(1)
+    await key(s, ESC)
+    await arrives(s)
+    expect(prompt(s)).toBe("")
+  })
+
+  test("a file refused after Enter leaves the comment open instead of saving it without the file", async () => {
+    const { reply } = files()
+    const s = await open({}, ((command: CommandInput) => command.type === "attachment.paste" ? new Promise((done) => setTimeout(() => done({ ok: false, error: { code: "invalid_command", message: "too big" } }), 40)) : reply(command)) as typeof reply)
+    await begin(s, OPUS, "one ")
+    void s.h.app.onInput(paste("/shots/one.png"))
+    await Bun.sleep(5)
+    await key(s, ENTER)
+    await arrives(s)
+    expect(prompt(s)).toBe("one ")
+  })
 })

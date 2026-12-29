@@ -188,7 +188,12 @@ export function createInput(ctx: AppContext, actions: {
         if (token.text === "") continue
         const paths = parseSlash(token.text.trim()) ? undefined : pastedPaths(token.text)
         if (paths) {
-          for (const raw of paths) if (!(await attachPasted(raw))) editor.insert(`${raw}\n`)
+          await ctx.comments.pasting(async (still) => {
+            for (const raw of paths) {
+              if (!(await attachPasted(raw, still))) editor.insert(`${raw}\n`)
+              if (!still()) break
+            }
+          })
           syncMentions()
           requestFrame()
           continue

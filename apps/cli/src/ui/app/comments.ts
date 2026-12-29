@@ -192,6 +192,7 @@ export function createComments(ctx: AppContext, actions: {
   function saveCompose() {
     const composing = store.composing
     if (!composing || composing.storing) return
+    if (composing.pasting) return void (composing.enter = true)
     const pastes = livePastes(state.pastes, editor.text)
     const typed = expandPastes(editor.text, pastes).trim()
     if (typed.length > MAX_COMMENT_CHARS) {
@@ -216,6 +217,42 @@ export function createComments(ctx: AppContext, actions: {
     }
     endCompose()
   }
+
+  /**
+   * Runs a paste that waits for the service. Keys go on meanwhile, so `still()` is asked after every wait: false, with a notice, once the
+   * comment or prompt it was pasted into is no longer the open one. Enter pressed meanwhile saves the comment when the paste is in.
+   */
+  async function pasting<T>(run: (still: () => boolean) => Promise<T>): Promise<T> {
+    const composing = store.composing
+    const sessionId = state.sessionId
+    let told = false
+    const still = () => {
+      const same = store.composing === composing && state.sessionId === sessionId
+      if (!same && !told) say("not attached: what it was pasted into is closed", "warning")
+      told ||= !same
+      return same
+    }
+    if (composing) composing.pasting = (composing.pasting ?? 0) + 1
+    let done = false
+    try {
+      const result = await run(still)
+      done = true
+      return result
+    } finally {
+      if (composing) {
+        composing.pasting!--
+        if (!done) composing.enter = false
+        if (!composing.pasting && composing.enter && store.composing === composing) {
+          composing.enter = false
+          saveCompose()
+          requestFrame()
+        }
+      }
+    }
+  }
+
+  /** The comment stays open though Enter was pressed: its file was refused, or the user typed on. */
+  const stayOpen = () => { if (store.composing) store.composing.enter = false }
 
   /** The largest pastes of a comment stored as text files until its words fit, then it is saved. */
   async function storePastes(composing: NonNullable<typeof store.composing>, pastes: ReturnType<typeof livePastes>) {
@@ -401,6 +438,7 @@ export function createComments(ctx: AppContext, actions: {
       if (state.mentionToken !== undefined && state.mentionResults.length > 0 && (input === "\r" || input === "\x1b")) return false
       if (input === "\r") return saveCompose(), true
       if (input === "\x1b" || input === "\x03") return endCompose(), true
+      if (!MOUSE_SGR.test(input) && !SCROLL_KEYS.has(input)) stayOpen()
       return false
     }
     if (store.reply) return replyKey(input)
@@ -789,6 +827,8 @@ export function createComments(ctx: AppContext, actions: {
     keys,
     letters,
     composing: () => store.composing !== undefined,
+    pasting,
+    stayOpen,
     tokenFor,
     /** True while the offer after a copy is open: the passage just copied that the comment key takes. */
     offering: () => store.offer !== undefined,

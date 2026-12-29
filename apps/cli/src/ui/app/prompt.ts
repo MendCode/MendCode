@@ -230,28 +230,32 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
   }
 
   /** A text file in the prompt goes inside the message; in a comment it goes as an attachment, so the comment stays short and keeps it as a draft. */
-  async function addTextFile(file: PendingAttachment & { kind: "text" }) {
-    const composing = ctx.comments.store.composing
-    if (!composing) return addAttachment(file)
+  async function addTextFile(file: PendingAttachment & { kind: "text" }, still: () => boolean) {
+    if (!ctx.comments.composing()) return addAttachment(file)
     const stored = await fileAttachment({ send: input.send, file })
-    if ("error" in stored) return fail(stored.error)
-    // The comment was closed while the file was stored: it is not put in whatever is open now.
-    if (ctx.comments.store.composing === composing) addAttachment(stored, file)
+    if (!still()) return
+    if ("error" in stored) return (ctx.comments.stayOpen(), fail(stored.error))
+    addAttachment(stored, file)
   }
 
-  /** Resolves a local path: media becomes a chip, project files/directories a mention, external text a chip. */
-  async function attachPasted(rawPath: string) {
+  /**
+   * Resolves a local path: media becomes a chip, project files/directories a mention, external text a chip. `still` is the paste it is
+   * part of (`comments.pasting`); on its own it is one.
+   */
+  async function attachPasted(rawPath: string, still?: () => boolean): Promise<boolean> {
+    if (!still) return ctx.comments.pasting((mine) => attachPasted(rawPath, mine))
     if (input.remote) {
       say("path attachments disabled while remote", "warning")
       requestFrame()
       return false
     }
     const reply = await input.send({ type: "attachment.paste", path: rawPath, ...(input.directory ? { directory: input.directory } : {}) })
+    if (!still()) return true
     if (!reply.ok) {
       // A line that is no file stays the text it was, quietly: pasting a path to talk about it is no error. A file the limits refuse
       // (too big, not a supported type) adds nothing, token or path, and says why.
       const notFile = /^(not a file|path must be absolute)/.test(reply.error.message.replace(/^\[[A-Z]+\]: /, ""))
-      if (!notFile) fail(reply.error.message)
+      if (!notFile) (ctx.comments.stayOpen(), fail(reply.error.message))
       requestFrame()
       return !notFile
     }
@@ -259,7 +263,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     if (result.kind === "image" || result.kind === "document") addAttachment(result.kind === "image" ? { kind: "image", ref: result.attachment, name: result.name, ...(result.width && result.height ? { width: result.width, height: result.height } : {}) } : { kind: "document", ref: result.attachment, name: result.name })
     else if (result.kind === "mention") editor.insert(`@${/\s/.test(result.path) ? JSON.stringify(result.path) : result.path} `)
     else if (result.kind === "file") addAttachment({ kind: "file", name: result.name, path: result.path, size: result.size, type: result.type })
-    else await addTextFile({ kind: "text", name: result.name, content: result.content, ...(result.directory ? { directory: true } : {}) })
+    else await addTextFile({ kind: "text", name: result.name, content: result.content, ...(result.directory ? { directory: true } : {}) }, still)
     state.notice = ""
     requestFrame()
     return true
@@ -274,24 +278,28 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
       requestFrame()
       return
     }
-    const reply = await input.send({ type: "attachment.clipboard", text })
-    if (!reply.ok) {
-      fail(reply.error.message)
+    await ctx.comments.pasting(async (still) => {
+      const reply = await input.send({ type: "attachment.clipboard", text })
+      if (!still()) return
+      if (!reply.ok) {
+        ctx.comments.stayOpen()
+        fail(reply.error.message)
+        requestFrame()
+        return
+      }
+      if (reply.result?.kind === "text") {
+        insertPasted(String(reply.result.text))
+        syncDraft()
+        drafts.flush()
+        syncMentions()
+      }
+      else {
+        const { width, height } = reply.result ?? {}
+        addAttachment({ kind: "image", ref: reply.result?.attachment as BlobRef, name: String(reply.result?.name ?? "clipboard.png"), ...(typeof width === "number" && typeof height === "number" ? { width, height } : {}) })
+      }
+      state.notice = ""
       requestFrame()
-      return
-    }
-    if (reply.result?.kind === "text") {
-      insertPasted(String(reply.result.text))
-      syncDraft()
-      drafts.flush()
-      syncMentions()
-    }
-    else {
-      const { width, height } = reply.result ?? {}
-      addAttachment({ kind: "image", ref: reply.result?.attachment as BlobRef, name: String(reply.result?.name ?? "clipboard.png"), ...(typeof width === "number" && typeof height === "number" ? { width, height } : {}) })
-    }
-    state.notice = ""
-    requestFrame()
+    })
   }
 
   /** What the prompt changed to by undo, redo, a stash or the external editor: popups and the draft follow the text. */
