@@ -38,7 +38,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     const clean = text.replace(/\r\n?/g, "\n")
     state.pastes = livePastes(state.pastes, editor.text)
     if (!state.tuiProfile.pasteSummary || clean.length < state.tuiProfile.pasteSummaryMinChars) return void editor.insert(clean)
-    const label = pasteLabel(clean.length, state.pastes)
+    const label = pasteLabel(clean.length, state.pastes, [editor.text, clean, ...state.pastes.map((paste) => paste.text)].join("\n"))
     state.pastes.push({ label, text: clean })
     editor.insert(label)
   }

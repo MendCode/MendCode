@@ -378,6 +378,19 @@ describe("attachments in a comment", () => {
     expect(lastSent(again).attachments).toHaveLength(2)
   })
 
+  test("the file of a restored paste is the one that was pasted: first indentation, last line break and all", async () => {
+    const { reply, texts } = files()
+    const s = await open({}, reply)
+    const code = `    def first():\n${"        return 1\n".repeat(300)}`
+    await begin(s, OPUS, "")
+    await typeText(s, paste(code))
+    await Bun.sleep(450)
+    const again = await restart(s, reply)
+    await key(again, ENTER)
+    await Bun.sleep(10)
+    expect(texts).toEqual([code])
+  })
+
   /** A terminal whose saved draft arrives only when `release` is called. */
   async function late(s: Scene, reply: (command: CommandInput) => CommandReply | undefined) {
     let release = () => {}
@@ -450,7 +463,7 @@ describe("attachments in a comment", () => {
     await typeText(s, "now ")
     await Bun.sleep(450)
     const again = await restart(s, reply)
-    expect(prompt(again)).toEndWith("now")
+    expect(prompt(again)).toEndWith("now ")
     await key(again, ENTER)
     await key(again, ENTER)
     expect(new Set(lastSent(again).attachments.map((file) => file.at)).size).toBe(20)

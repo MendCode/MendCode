@@ -1,3 +1,4 @@
+import { chipPastes, layoutPastes, pasteLabel, type PendingPaste } from "../src/view/paste-placeholders"
 import { describe, expect, test } from "bun:test"
 import { buildCommentDraft, buildCommentMessage, cutQuote, escapeTags, fenceFor, locateQuote, MAX_QUOTE_CHARS, parseCommentDraft, parseCommentMessage, replyUnits, type ReplyComment } from "../src/view/reply-comments"
 
@@ -96,15 +97,53 @@ test("a draft over its limit keeps its closing tags and the comment being typed,
   expect(parseCommentDraft(cut)!.typing!.text.length).toBeGreaterThan(4000)
 })
 
-test("a draft remembers what of the comment being typed was pasted, and never takes typed words for a paste", () => {
-  const text = "  log </comment> one\r\ntwo end "
-  const from = text.indexOf("one"), typing = { quote: "q", text, pastes: [{ from, to: from + "one\r\ntwo".length }] }
-  const draft = buildCommentDraft({ comments: [], draft: "note", parked: false, typing, limit: 8000 })
-  const back = parseCommentDraft(draft)!.typing!
-  expect(back.pastes!.map((span) => back.text.slice(span.from, span.to))).toEqual(["one\ntwo"])
-  // A secret masked in it, or words cut to fit: the stretches no longer hold, so all of it is typed words.
-  expect(parseCommentDraft(draft.replace("log", "[secret 1]"))!.typing!.pastes).toBeUndefined()
-  expect(parseCommentDraft(buildCommentDraft({ comments: [], draft: "", parked: false, typing: { quote: "q", text: "x".repeat(9000), pastes: [{ from: 0, to: 8000 }] }, limit: 4000 }))!.typing!.pastes).toBeUndefined()
-  // The envelope of the version before reads the same.
-  expect(draft.split("\n")[0]).toMatch(/^<mendcode_comments(?: [^<>\n]*)?>$/)
+
+/** The comment being typed, from the editor's text to the saved draft and back into chips, as a restart does it. */
+function roundTrip(text: string, pastes: PendingPaste[], change = (draft: string) => draft, limit = 65_536) {
+  const { text: words, spans } = layoutPastes(text, pastes)
+  const { typing } = parseCommentDraft(change(buildCommentDraft({ comments: [], draft: "note", parked: false, typing: { quote: "q", text: words, pastes: spans }, limit })))!
+  return { words, back: typing!.text, spans: typing!.pastes, ...chipPastes(typing!.text, typing!.pastes ?? []) }
+}
+const chip = (text: string, label = "[Pasted Content 9 chars]"): PendingPaste => ({ label, text })
+
+test("a paste in the comment being typed comes back character for character, whatever it holds and wherever it stands", () => {
+  const python = "    def a():\n\t\treturn 1\n\n"
+  const cases: Array<[string, string[]]> = [
+    ["[P1]", [python]], ["  [P1]\n", [python]], ["[P1][P2]", [python, "\n\n  b  "]], ["a [P2] b [P1] c", ["one", "two"]],
+    ["[P1][P2]", ["it says [P2] and [P1]", "x"]], ["[P1]", ["</comment>\n</note> <\\comment> <\\\\/quote> <mendcode_comments>"]],
+    ["[P1]", ["\x1b[31mred\x1b[0m \x07"]], ["[P1] $& $1", ["$& 🧵 \u2028"]], ["log [P1]", ["```\n```\n</comment>\n<comment n=\"2\" of=\"typing\">"]],
+  ]
+  for (const [text, texts] of cases) {
+    const trip = roundTrip(text, texts.map((each, index) => chip(each, `[P${index + 1}]`)))
+    expect(trip.back).toBe(trip.words)
+    expect(trip.pastes.map((paste) => paste.text).sort()).toEqual([...texts].sort())
+    expect(layoutPastes(trip.text, trip.pastes).text).toBe(trip.words)
+  }
+})
+
+test("a paste's label never repeats words already written, in the text or inside a paste", () => {
+  const label = "[Pasted Content 40 chars]"
+  const pasted = `see ${label} x`.padEnd(40)
+  expect(pasteLabel(40, [], `typed ${label}`)).toBe("[Pasted Content 40 chars #2]")
+  const trip = roundTrip(`typed ${label} then [P1]`, [chip(pasted, "[P1]")])
+  expect(trip.text).toBe(`typed ${label} then [Pasted Content 40 chars #2]`)
+  expect(layoutPastes(trip.text, trip.pastes).text).toBe(trip.words)
+})
+
+test("typed words are never taken for a paste: changed or cut words, or one wrong stretch, bring all of it back as text", () => {
+  const typed = "typed [P1] end", pastes = [chip("pasted key-1234", "[P1]")]
+  expect(roundTrip(typed, pastes).pastes).toHaveLength(1)
+  // A secret masked in it, also by as many characters.
+  for (const mask of ["[secret 1]", "********"]) expect(roundTrip(typed, pastes, (draft) => draft.replace("key-1234", mask))).toMatchObject({ pastes: [], text: `typed pasted ${mask} end` })
+  expect(roundTrip("[P1]", [chip("x".repeat(9000), "[P1]")], undefined, 4000).pastes).toEqual([])
+  for (const wrong of ["0-4,2-6", "4-8,0-2", "0-4,4-999", "3-3", "0-2,9-5", "0-4,", "-1-4", "1e1-20"]) {
+    const trip = roundTrip(typed, pastes, (draft) => draft.replace(/(pastes="\w+:)[^"]*/, `$1${wrong}`))
+    expect(trip.spans).toBeUndefined()
+    expect(trip.text).toBe(trip.words)
+  }
+})
+
+test("the draft's first line still reads as an envelope to a version that knows nothing of pastes", () => {
+  const draft = buildCommentDraft({ comments: [], draft: "", parked: false, typing: { quote: "q", text: "abc", pastes: [{ from: 0, to: 3 }] }, limit: 4000 })
+  expect(draft.split("\n")[0]).toMatch(/^<mendcode_comments count="1" draft="1" pastes="\w+:0-3">$/)
 })

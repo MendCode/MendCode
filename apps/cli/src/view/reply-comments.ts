@@ -53,22 +53,22 @@ export function fenceFor(text: string): string {
 }
 
 const FORMAT_TAGS = ["comment", "note", "quote", TAG]
-const tagPattern = (names: readonly string[]) => new RegExp(`<(/?)(${names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?![\\w-])`, "gi")
+const tagPattern = (names: readonly string[]) => new RegExp(`<(/?)(\\\\*)(${names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?![\\w-])`, "gi")
 const FORMAT_PATTERN = tagPattern(FORMAT_TAGS)
-const UNESCAPE_PATTERN = /<(\/?)\\(comment|note|quote|mendcode_comments)(?![\w-])/gi
+const UNESCAPE_PATTERN = /<(\/?)\\(\\*)(comment|note|quote|mendcode_comments)(?![\w-])/gi
 
 /** The tag names a template writes, so words typed by the user cannot close any of them either. */
 export const tagsOf = (...templates: readonly string[]): string[] => [...new Set(templates.flatMap((template) => [...template.matchAll(/<\/?([A-Za-z][\w:-]*)/g)].map((match) => match[1]!.toLowerCase())))]
 
 /**
- * The user's own words with every tag of the format defused (`</comment>` becomes `</\comment>`), so nothing typed can close a block
+ * The user's own words with every tag of the format defused (`</comment>` becomes `</\comment>`, and one written so gets one backslash more), so nothing typed can close a block
  * early. `extra` adds the tags of a custom wording; matching ignores case.
  */
 export function escapeTags(text: string, extra: readonly string[] = []): string {
   const names = [...new Set([...FORMAT_TAGS, ...extra.map((name) => name.toLowerCase())])]
-  return text.replace(names.length === FORMAT_TAGS.length ? FORMAT_PATTERN : tagPattern(names), (_all, slash: string, name: string) => `<${slash}\\${name}`)
+  return text.replace(names.length === FORMAT_TAGS.length ? FORMAT_PATTERN : tagPattern(names), (_all, slash: string, already: string, name: string) => `<${slash}\\${already}${name}`)
 }
-const unescapeTags = (text: string) => text.replace(UNESCAPE_PATTERN, "<$1$2")
+const unescapeTags = (text: string) => text.replace(UNESCAPE_PATTERN, "<$1$2$3")
 
 /**
  * A comments message with every quote blanked out, character for character: where the token of an attachment is looked for, since a
@@ -94,8 +94,7 @@ export function cutQuote(quote: string): { text: string; cut: number } {
 
 /** The words a comment may hold: a bound, and control characters other than a line break dropped. */
 export const commentText = (text: string) => printable(text).slice(0, MAX_COMMENT_CHARS)
-const CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/g
-const printable = (text: string) => clean(text).replace(CONTROL, "")
+const printable = (text: string) => clean(text).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "")
 
 /** The wording a user may replace. Empty or undefined is the built-in one. */
 export type CommentWording = { envelope?: string | undefined; entry?: string | undefined }
@@ -208,7 +207,8 @@ type DraftParts = { comments: readonly ReplyComment[]; draft: string; parked: bo
 
 /** The same text, where the words of each comment (the one being typed is the last) and the draft stand in it, and whether anything was cut. */
 export function layoutCommentDraft({ comments, draft, parked, lastItemId, typing, limit }: DraftParts): { text: string; words: Span[]; note: Span; cut: boolean } {
-  let words = typing ? printable(typing.text) : ""
+  // As it was typed and pasted, the spaces at its ends too: a paste in it must come back character for character.
+  let words = typing?.text.trim() ? typing.text.replace(/\r\n?/g, "\n") : ""
   if (comments.length === 0 && !words) return { text: draft, words: [], note: { from: 0, to: draft.length }, cut: false }
   const blocks = comments.map((comment, index) => entryText(DRAFT_ENTRY, FORMAT_TAGS, index + 1, prepared(comment, lastItemId)))
   // A comment still being typed is one more entry; its `of` says so, and an older terminal restores it as an ordinary comment.
@@ -241,23 +241,19 @@ export function layoutCommentDraft({ comments, draft, parked, lastItemId, typing
 }
 
 /**
- * Which stretches of the comment being typed were pasted, as an attribute of the draft's envelope (any version reads past it): the length
- * of the words, then `from-to` of each paste. Nothing when they do not come back character for character.
+ * Which stretches of the comment being typed were pasted, as an attribute of the draft's envelope (any version reads past it): a hash of
+ * the words, then `from-to` of each paste.
  */
-function pastesAttribute({ text, pastes = [] }: TypingComment, words: string): string {
-  const bare = (part: string) => part.replace(/\r\n?/g, "\n").replace(CONTROL, "")
-  const all = bare(text)
-  if (!pastes.length || all.trim() !== words || unescapeTags(escapeTags(words)) !== words) return ""
-  const lead = all.length - all.trimStart().length
-  const at = (offset: number) => Math.min(words.length, Math.max(0, bare(text.slice(0, offset)).length - lead))
-  return ` pastes="${words.length}:${pastes.map(({ from, to }) => `${at(from)}-${at(to)}`).join(",")}"`
-}
+const pastesAttribute = ({ text, pastes }: TypingComment, words: string): string =>
+  pastes?.length && words === text ? ` pastes="${hashOf(words)}:${pastes.map(({ from, to }) => `${from}-${to}`).join(",")}"` : ""
+const hashOf = (words: string) => Bun.hash(words).toString(36)
 
-/** The pastes of that attribute; none when the words are not the ones it was written for (cut to fit, or a secret masked in them): what was typed is never taken for a paste. */
+/** The pastes of that attribute; none when the words are not the ones it was written for (cut to fit, or a secret masked in them) or one stretch is wrong: what was typed is never taken for a paste. */
 function pastesIn(draft: string, words: string): Span[] {
-  const found = /^<mendcode_comments [^<>\n]* pastes="(\d+):([\d,-]+)"/.exec(draft)
-  if (!found || Number(found[1]) !== words.length) return []
-  return found[2]!.split(",").map((pair) => pair.split("-").map(Number)).map(([from = 0, to = 0]) => ({ from, to })).filter(({ from, to }) => from < to)
+  const found = /^<mendcode_comments [^<>\n]* pastes="(\w+):(\d+-\d+(?:,\d+-\d+)*)"/.exec(draft)
+  if (found?.[1] !== hashOf(words)) return []
+  const spans = found[2]!.split(",").map((pair) => { const [from, to] = pair.split("-").map(Number); return { from: from!, to: to! } })
+  return spans.every(({ from, to }, index) => from >= (spans[index - 1]?.to ?? 0) && from < to && to <= words.length) ? spans : []
 }
 
 /**

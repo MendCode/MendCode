@@ -1,7 +1,7 @@
 import type { AppContext } from "./context"
 import { createCommentStore, type Offer, type SavedPrompt } from "../comment-store"
 import { attachmentToken, claimAttachments, draftRefs, liveAttachments, MAX_MESSAGE_FILES, sentImageNumber, type PendingAttachment, type Span, type TokenSearch } from "../../view/attachments"
-import { chipPastes, expandPastes, livePastes, pasteSpans, type PendingPaste } from "../../view/paste-placeholders"
+import { chipPastes, expandPastes, layoutPastes, livePastes, type PendingPaste } from "../../view/paste-placeholders"
 import { pasteAttachment } from "./paste-upload"
 import { hintKey, inlineKeyNames } from "../keymap"
 import { keyText } from "../key-labels"
@@ -581,11 +581,10 @@ export function createComments(ctx: AppContext, actions: {
     if (!composing) return base
     // A comment on one passage travels in the envelope. A numbered decision has no passage of its own: its words join the prompt it replaced.
     const aside = expandPastes(composing.saved.text, livePastes(composing.saved.pastes, composing.saved.text))
-    const pastes = livePastes(state.pastes, editor.text)
-    const typed = expandPastes(editor.text, pastes)
+    const { text: typed, spans } = layoutPastes(editor.text, livePastes(state.pastes, editor.text))
     if (composing.decide) return { ...base, draft: [aside, typed].filter((part) => part.trim() !== "").join("\n\n") }
     const edit = composing.editId === undefined ? -1 : store.list.findIndex((comment) => comment.id === composing.editId)
-    return { ...base, draft: aside, typing: { quote: composing.quote, text: typed, pastes: pasteSpans(editor.text, pastes), itemId: composing.itemId, ...(edit >= 0 ? { edit: edit + 1 } : {}) } }
+    return { ...base, draft: aside, typing: { quote: composing.quote, text: typed, pastes: spans, itemId: composing.itemId, ...(edit >= 0 ? { edit: edit + 1 } : {}) } }
   }
 
   /**
