@@ -40,12 +40,64 @@ test("answers of other sessions are read after the next tool, together, without 
   expect(await h.manual.last().input.takeQueued?.({ userOnly: true })).toBeUndefined()
   await h.actor.handle({ type: "user.submit", id: h.h.ids("command"), clientId: h.h.ids("client"), sessionId: h.actor.sessionId, text: "person", attachments: [] }, undefined, "tui")
   expect((await h.manual.last().input.takeQueued?.())?.text).toBe("person")
-  // Also while tools run, as Claude Code takes them.
-  expect(await h.manual.last().input.takeQueued?.({ whileTools: true })).toEqual({ text: "one\n\ntwo", attachments: [] })
+  expect(await h.manual.last().input.takeQueued?.()).toEqual({ text: "one\n\ntwo", attachments: [] })
   expect(h.actor.snapshot().queue).toEqual([])
   h.manual.last().finish()
   await flush()
   expect(h.manual.turns).toHaveLength(1)
+})
+
+test("an answer handed over while tools run comes back to the queue when the engine drops it unread", async () => {
+  const h = setup("after-tools")
+  await h.submit("start")
+  const id = await h.actor.peerReply("one")
+  await h.actor.peerReply("two")
+  const input = h.manual.last().input
+  const shown = () => h.h.events.filter((e) => e.type === "item.completed" && "text" in e && e.text === "one").length
+  const taken = await input.takeQueued?.({ whileTools: true })
+  expect(taken).toMatchObject({ text: "one", attachments: [] })
+  expect(taken).not.toHaveProperty("authority")
+  expect(shown()).toBe(0)
+  taken!.read!(false)
+  await flush()
+  expect(h.actor.snapshot().queue[0]).toBe(id!)
+  const again = await input.takeQueued?.({ whileTools: true })
+  expect(again?.text).toBe("one")
+  again!.read!(true)
+  await flush()
+  expect(shown()).toBe(1)
+  expect(h.h.events.filter((e) => e.type === "item.started" && e.kind === "user_message").at(-1)).toMatchObject({ meta: { notice: true } })
+})
+
+test("answers are read in the order the user gave them, and never past a message placed between them", async () => {
+  const h = setup("after-tools")
+  await h.submit("start")
+  await h.actor.peerReply("one")
+  h.h.clock.advance(1)
+  const two = await h.actor.peerReply("two")
+  await h.command({ type: "queue.reorder", queueId: two, to: "top" })
+  await h.submit("person")
+  h.h.clock.advance(1)
+  await h.actor.peerReply("three")
+  const input = h.manual.last().input
+  expect((await input.takeQueued?.())?.text).toBe("two\n\none")
+  expect((await input.takeQueued?.())?.text).toBe("person")
+  expect((await input.takeQueued?.())?.text).toBe("three")
+})
+
+test("a restored answer with limits of its own is never read with the others: it keeps its own turn", async () => {
+  const h = createHarness(), manual = createManualEngine(), sessionId = h.ids("session"), start = h.ids("queue")
+  const turnOptions = { excludeTools: ["threads"] }
+  const answer = (text: string) => ({ queueId: h.ids("queue"), text, attachments: [], notice: true as const, reply: true as const })
+  const actor = createSessionActor({ sessionId, clock: h.clock, scope: h.root.child("session"), engine: manual.engine, sink: h.sink, ids: h.ids, queueMode: () => "after-tools", restoredQueue: [{ queueId: start, text: "start", attachments: [] }, answer("plain"), { ...answer("limited"), turnOptions }] })
+  cleanups.push(() => h.root.dispose())
+  await actor.handle({ type: "queue.promote", id: h.ids("command"), clientId: h.ids("client"), sessionId, queueId: start })
+  await flush()
+  expect((await manual.last().input.takeQueued?.())?.text).toBe("plain")
+  expect(await manual.last().input.takeQueued?.()).toBeUndefined()
+  manual.last().finish()
+  await flush()
+  expect(manual.last().input).toMatchObject({ text: "limited", turnOptions })
 })
 
 test("another session's request still waits for a turn of its own, and holds back no answer behind it", async () => {
