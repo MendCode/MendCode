@@ -71,6 +71,8 @@ export type GoSources = {
   botOf(session: SessionSummary): { name: string; shape?: BotShape | undefined; color?: BotColor | undefined } | undefined
   /** How many chats a bot has, by row id. */
   botChats: ReadonlyMap<string, number>
+  /** The row picked by hand: it stays in its section, last, also when better matches leave no place for it. */
+  keep?: string | undefined
   ascii?: boolean | undefined
 }
 
@@ -98,16 +100,21 @@ export function goSections(input: GoSources): GoList {
   if (!held) for (const item of loose) byKind.get(index.kind[item]!)!.push(item)
   const typed = Boolean(index.query)
   for (const items of byKind.values()) items.sort((a, b) => (typed ? index.score[b]! - index.score[a]! : 0) || index.recency[b]! - index.recency[a]! || a - b)
+  const kept = input.keep === undefined ? -1 : index.id.indexOf(input.keep)
   const shown = (own === undefined ? ORDER : [own]).filter((kind) => byKind.get(kind)!.length)
   if (typed && own === undefined) shown.sort((a, b) => index.score[byKind.get(b)![0]!]! - index.score[byKind.get(a)![0]!]!)
+  if (kept >= 0 && !shown.includes(index.kind[kept]!) && (own === undefined || own === index.kind[kept])) shown.push(index.kind[kept]!)
   const list: GoList = { lines: [], rows: [], total: 0 }
   for (const kind of shown) {
     const items = byKind.get(kind)!
+    if (kept >= 0 && index.kind[kept] === kind && !items.includes(kept)) items.push(kept)
     list.total += items.length
     const recent = !typed && kind === KIND_SESSION
     if (own === undefined) list.lines.push({ head: recent ? "RECENT CHATS" : HEAD[kind]!, total: items.length })
     const limit = own !== undefined ? OWN : typed ? TYPED : recent ? 7 : kind === KIND_BOT ? 3 : 2
-    for (const item of items.slice(0, limit)) pushRow(list, rowOf(input, item))
+    const rows = items.slice(0, limit)
+    if (kept >= 0 && !rows.includes(kept) && items.includes(kept)) rows.push(kept)
+    for (const item of rows) pushRow(list, rowOf(input, item))
   }
   return list
 }

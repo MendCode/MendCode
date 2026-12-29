@@ -93,6 +93,17 @@ test("what a list shows is ranked as the terminal draws it: a folder of that nam
   expect([first, second, third]).toEqual(["Ledger", "Budget", "My ledger"])
 })
 
+test("loose letters find a title for a list only when no chat holds what was typed", () => {
+  const store = open()
+  const add = (title: string) => store.createSession({ id: ids("session"), title, directory: "/p" })
+  add("Fix the sidebar")
+  add("Other")
+  const titles = () => store.findSessions({ find: "fsb" }, true).map((id) => store.listSessions({ ids: [id] })[0]!.title)
+  expect(titles()).toEqual(["Fix the sidebar"])
+  add("The fsb speed")
+  expect(titles()).toEqual(["The fsb speed"])
+})
+
 test("the copy of a hub's chat is found by the folder it has there, the one the lists show", () => {
   const store = open()
   const copy = ids("session")
@@ -104,6 +115,17 @@ test("the copy of a hub's chat is found by the folder it has there, the one the 
   db.close()
   expect(store.findSessions({ find: "orbit" })[0]).toBe(copy)
   expect(store.findSessions({ find: "local" })).toEqual([copy])
+})
+
+test("the words together in a folder come before titles that hold them apart, so a quoted phrase is found", () => {
+  const store = open()
+  const folder = ids("session")
+  store.createSession({ id: folder, title: "Notes", directory: "/work/red blue" })
+  const under = ids("session")
+  store.createSession({ id: under, title: "Notes", directory: "/work/red blue/api" })
+  for (let n = 0; n < 50; n++) store.createSession({ id: ids("session"), title: `Blue ${n} and red`, directory: "/p" })
+  expect(store.findSessions({ find: "red blue" })).toHaveLength(52)
+  expect(store.findSessions({ find: "red blue" }).slice(0, 2)).toEqual([folder, under])
 })
 
 test("every word of a long search counts, not only the first eight", () => {
@@ -135,4 +157,14 @@ test("a vowel written as a mark is part of the word, in the store as in the term
   expect(store.listSessions({ find: "किताब" })).toHaveLength(1)
   expect(store.listSessions({ find: "कतब" })).toEqual([])
   expect(store.findSessions({ find: "   " })).toEqual([])
+})
+
+test("the spaces inside a phrase count: the title that has them comes before those that do not", () => {
+  const store = open()
+  const spaced = ids("session")
+  store.createSession({ id: spaced, title: "Notes on red  blue", directory: "/p" })
+  for (let n = 0; n < 50; n++) store.createSession({ id: ids("session"), title: `red blue ${n}`, directory: "/p" })
+  expect(store.findSessions({ find: "red  blue" })).toHaveLength(51)
+  expect(store.findSessions({ find: "red  blue" })[0]).toBe(spaced)
+  expect(store.findSessions({ find: " blue " })).toHaveLength(51)
 })

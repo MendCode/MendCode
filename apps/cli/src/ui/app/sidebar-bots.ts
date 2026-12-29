@@ -57,8 +57,8 @@ const PUSHED_MAX = 800
 const CLASSIFIED_MAX = 2000
 /** How many sessions of every folder the all-projects list asks for. */
 const ALL_LIMIT = 200
-/** How many chats past the ones held here a search in Go to asks for. */
-const FIND_LIMIT = 50
+/** How many chats past the ones held here a search in Go to asks for: as many as its Chats tab draws. */
+const FIND_LIMIT = 200
 /** The same from a service that cannot rank: this many rows a page, this many pages at most. */
 const OLD_FIND_PAGE = 200
 const OLD_FIND_PAGES = 10
@@ -150,7 +150,7 @@ export function createSidebarBots(ctx: AppContext) {
   const tmpRoots = [tmpdir(), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
   /** The folders that are projects, asked of the disk once each and off the render path; a remote terminal has no local disk to ask. */
   const probe = input.remote
-    ? { isProject: (directory: string) => eligibleDirectory({ directory, home, tmpRoots }), eligible: (directory: string) => eligibleDirectory({ directory, home, tmpRoots }), canonical: (directory: string) => directory }
+    ? { isProject: (directory: string) => eligibleDirectory({ directory, home, tmpRoots }), eligible: (directory: string) => eligibleDirectory({ directory, home, tmpRoots }), canonical: (directory: string) => directory, resolved: async (directory: string) => directory }
     : createProjectProbe({ home, tmpRoots, inspect: input.inspectProject ?? inspectOnDisk, onChange: () => { release(); requestFrame() } })
 
   /**
@@ -310,11 +310,11 @@ export function createSidebarBots(ctx: AppContext) {
    * The chats a person wrote in, on their own: the newest ones can all be an agent's, and none leaves the list for being older. Page after
    * page: one answer holds `OWN_LIMIT` rows at most, or fewer when they fill a frame. The list can move between two pages: each one starts
    * inside the one before, and the chats used since the first are asked for at the end. `failed`: a page did not come, or does not join the
-   * one before (`rows` has what came); a service that does not know the question is no failure.
+   * one before (`rows` has what came); a service that does not know the question is no failure. `later`: every chat set aside, whoever wrote.
    */
   async function askTyped(place?: "list" | "later"): Promise<{ rows: SessionSummary[]; failed: boolean }> {
     const rows = new Map<string, SessionSummary>()
-    const ask = async (from: object) => await input.send({ type: "session.list", ...(place ? { place } : {}), hideEmpty: true, typed: true, limit: OWN_LIMIT, ...from }).catch(() => undefined)
+    const ask = async (from: object) => await input.send({ type: "session.list", ...(place ? { place } : {}), hideEmpty: true, ...(place === "later" ? {} : { typed: true }), limit: OWN_LIMIT, ...from }).catch(() => undefined)
     const isLast = (got: readonly SessionSummary[]) => !got.length || (got.length < OWN_LIMIT && Buffer.byteLength(JSON.stringify(got)) < MAX_FRAME_BYTES / 2)
     const done = (failed: boolean) => ({ rows: [...rows.values()], failed })
     let since: number | undefined
@@ -336,9 +336,10 @@ export function createSidebarBots(ctx: AppContext) {
     const reply = await ask({ since })
     const used = (reply?.ok ? reply.result?.sessions ?? [] : []) as SessionSummary[]
     for (const session of used) rows.set(session.sessionId, session)
-    return done(!reply?.ok || !isLast(used))
+    // A full answer that reaches back to `since` has them all: the rest are the ones of that same moment, read already.
+    return done(!reply?.ok || (!isLast(used) && used.at(-1)!.updatedAt > since))
   }
-  /** The best matches past the chats held here: every match is asked for in order first, then only the rows that are missing. */
+  /** The best matches as they are now, the chats held here too: one of them may have another title since. Every match is asked for in order first, then the rows of the best. `held`: for an older service, which gives no order. */
   async function askFind(find: string, held: (id: string) => boolean): Promise<SessionSummary[] | undefined> {
     const ask = async (query: object) => await input.send({ type: "session.list", hideEmpty: true, limit: FIND_LIMIT, ...query }).catch(() => undefined)
     const order = await ask({ find, ranked: true })
@@ -355,19 +356,25 @@ export function createSidebarBots(ctx: AppContext) {
       }
       return others
     }
-    let ids = ((order.result?.ranked ?? []) as SessionId[]).filter((id) => !held(id)).slice(0, FIND_LIMIT)
+    const ids = ((order.result?.ranked ?? []) as SessionId[]).slice(0, FIND_LIMIT)
+    const { rows, whole } = await rowsOf(ids, { hideEmpty: true })
+    return rows.length || whole ? rows : undefined
+  }
+  /** The rows of these chats. An answer stops where its frame is full: the rest is asked for from there. One that is gone is just not in it. */
+  async function rowsOf(ids: readonly string[], query: object, wanted = () => true): Promise<{ rows: SessionSummary[]; whole: boolean }> {
     const rows: SessionSummary[] = []
-    // An answer stops where its frame is full: the rest is asked for from there. One gone meanwhile is just not in it.
-    while (ids.length) {
-      const reply = await ask({ ids })
-      if (!reply?.ok) return rows.length ? rows : undefined
+    for (let rest = ids; rest.length;) {
+      if (!wanted()) return { rows, whole: false }
+      const part = rest.slice(0, FIND_LIMIT)
+      const reply = await input.send({ type: "session.list", limit: FIND_LIMIT, ...query, ids: part as SessionId[] }).catch(() => undefined)
+      if (!reply?.ok) return { rows, whole: false }
       const got = (reply.result?.sessions ?? []) as SessionSummary[]
-      const last = got.length ? ids.indexOf(got.at(-1)!.sessionId) : -1
-      if (last < 0) break
       rows.push(...got)
-      ids = ids.slice(last + 1)
+      const last = got.length ? part.indexOf(got.at(-1)!.sessionId) : part.length - 1
+      if (last < 0) return { rows, whole: false }
+      rest = rest.slice(last + 1)
     }
-    return rows
+    return { rows, whole: true }
   }
   const joined = (first: readonly SessionSummary[], more: readonly SessionSummary[] = []) => {
     const known = new Set(first.map((session) => session.sessionId))
@@ -544,8 +551,17 @@ export function createSidebarBots(ctx: AppContext) {
   /** The sessions the list knows: this terminal's own list, then the other folders' that the all-projects request brought. */
   function sessions(): SessionSummary[] {
     if (!allProjects()) return state.sessions
-    const known = new Set(state.sessions.map((session) => session.sessionId))
-    return [...state.sessions, ...others.filter((session) => !known.has(session.sessionId))]
+    const rest = new Map(others.map((session) => [session.sessionId, session]))
+    const own = state.sessions.map((session) => {
+      const listed = rest.get(session.sessionId)
+      rest.delete(session.sessionId)
+      // A row a push made here does not know who wrote in the chat nor when it was made; the list that was asked for does.
+      if (listed?.lastHumanAt === undefined || (session.lastHumanAt ?? -1) >= listed.lastHumanAt) return session
+      // A person wrote in it from somewhere else: a push moves the row, and only the list says it was a person.
+      if (session.lastHumanAt !== undefined) return { ...session, lastHumanAt: listed.lastHumanAt }
+      return { ...listed, ...session, createdAt: listed.createdAt, lastSeq: Math.max(listed.lastSeq, session.lastSeq), lastHumanAt: listed.lastHumanAt }
+    })
+    return [...own, ...rest.values()]
   }
 
   /**
@@ -854,12 +870,12 @@ export function createSidebarBots(ctx: AppContext) {
   function askSessions(): Promise<readonly SessionSummary[]> | undefined {
     // A fresh list has every chat but those set aside for later, whose folders are offered too.
     if (allProjects() && othersGood && !othersStale && !stale) return places.inLater() ? withPushes(async (caughtUp) => { const later = await askTyped("later"); return joined(sessions(), caughtUp(later.rows)) }) : undefined
-    const own = askTyped()
+    const own = Promise.all([askTyped(), askTyped("later")])
     return withPushes((caughtUp) => input.send({ type: "session.list", limit: ALL_LIMIT, hideEmpty: true }).then(async (reply) => {
       const asked = reply.ok ? reply.result?.sessions as SessionSummary[] | undefined : undefined
       if (!asked) return sessions()
-      const typed = await own
-      return caughtUp(joined(joined(asked, typed.rows), typed.failed ? sessions() : state.sessions))
+      const [typed, aside] = await own
+      return caughtUp(joined(joined(joined(asked, typed.rows), aside.rows), typed.failed || aside.failed ? sessions() : state.sessions))
     }, () => sessions()))
   }
   /** The bots for that window: undefined when the report is fresh (or there are none to ask for). */
@@ -868,7 +884,7 @@ export function createSidebarBots(ctx: AppContext) {
   /** What every form of the window needs to offer folders, from a list of sessions. */
   function folderRequest(list: readonly SessionSummary[], latest = folderTimes(list)): Pick<GoToRequest, "folders" | "base" | "home" | "remote" | "hubFolders" | "skip"> {
     return {
-      skip: (directory) => !probe.eligible(directory) || (hiddenSet().size > 0 && hiddenSet().has(probe.canonical(directory))),
+      skip: async (directory) => !probe.eligible(directory) || (hiddenSet().size > 0 && hiddenSet().has(await probe.resolved(directory))),
       folders: knownFolders(latest),
       base: openedDirectory() || home,
       home,
@@ -902,6 +918,8 @@ export function createSidebarBots(ctx: AppContext) {
           return look ? { id: isExternalBotId(host!) ? host! : `bot:${host}`, ...look } : undefined
         },
         find: askFind,
+        // Also one nobody wrote in yet.
+        check: (ids, wanted) => rowsOf(ids, { roots: false }, wanted),
         async open(sessionId) {
           state.sidebarFocus = false
           await deps.switchSession(sessionId)

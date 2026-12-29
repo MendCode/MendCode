@@ -115,14 +115,25 @@ describe("the chats a person wrote in", () => {
   const written = (title: string, at = 30 * 1440 * MINUTE) => ({ sessionId: ids("session"), title, directory: "/other/old", createdAt: NOW - at, updatedAt: NOW - at, lastHumanAt: NOW - at, lastSeq: 9, state: "idle", queued: 0 }) as SessionSummary
   type Ask = { type: string; typed?: boolean; place?: string; offset?: number; limit?: number; since?: number; find?: string }
 
+  test("one a person wrote in from another terminal goes by that, not by when this one last knew of", async () => {
+    const [older, newer] = [{ ...written("Older chat", 300 * MINUTE), directory: "/work/app" }, { ...written("Newer chat", 200 * MINUTE), directory: "/work/app" }]
+    const h = chatApp({ height: 40, more: [older, newer], extra: (command) => command.type === "session.list" && (command as { directory?: string }).directory === undefined ? reply({ sessions: [{ ...older, updatedAt: NOW, lastHumanAt: NOW }, newer] }) : undefined })
+    await until(h, "Newer chat")
+    for (let turn = 0; turn < 60 && rowOf(h, "Older chat") > rowOf(h, "Newer chat"); turn++) { await Bun.sleep(5); h.app.render() }
+    expect(rowOf(h, "Older chat")).toBeGreaterThan(-1)
+    expect(rowOf(h, "Older chat")).toBeLessThan(rowOf(h, "Newer chat"))
+  })
+
   test("come page after page until none is left, however many there are", async () => {
     const rows = Array.from({ length: 501 }, (_, n) => ({ ...written(`Number ${n}`), directory: n === 500 ? "/other/oldest" : "/other/old" }))
     const h = chatApp({ height: 60, extra: (command) => {
       const ask = command as Ask
       if (ask.type !== "session.list" || !ask.typed) return undefined
-      return reply({ sessions: ask.since === undefined ? rows.slice(ask.offset ?? 0, (ask.offset ?? 0) + ask.limit!) : [] })
+      return reply({ sessions: rows.filter((row) => row.updatedAt >= (ask.since ?? 0)).slice(ask.offset ?? 0, (ask.offset ?? 0) + ask.limit!) })
     } })
     await until(h, "oldest")
+    // They all share one moment: the last answer is full of rows read already, and the list is whole.
+    expect(sidebarText(h)).not.toContain("stale")
     // The next page starts inside the one before; what was used meanwhile comes last.
     expect(h.sentOf("session.list").map((command) => command as Ask).filter((ask) => ask.typed).map((ask) => ask.since ?? ask.offset ?? 0)).toEqual([0, 450, rows[0]!.updatedAt])
   })
@@ -162,6 +173,15 @@ describe("the chats a person wrote in", () => {
     await until(h, "oldest")
     for (const gone of ["deleted", "tucked", "later"]) expect(sidebarText(h)).not.toContain(`▾ ${gone}`)
     for (const gone of ["deleted", "tucked", "later"]) expect(sidebarText(h)).not.toContain(`▸ ${gone}`)
+  })
+
+  test("keep their project listed when a push that does not say who wrote in it arrives", async () => {
+    const old = written("Written last month")
+    const h = chatApp({ height: 40, inspect: async () => ({ git: false }), extra: (command) => command.type === "session.list" && (command as Ask).typed ? reply({ sessions: [old] }) : undefined })
+    await until(h, "Written last month")
+    h.app.onGlobal({ type: "session.activity", gseq: 1, at: NOW, sessionId: old.sessionId, directory: old.directory, title: "Renamed since", state: "idle", updatedAt: old.updatedAt } as never)
+    h.app.render()
+    expect(sidebarText(h)).toContain("Renamed since")
   })
 
   test("stay however many chats of agents are pushed after", async () => {
@@ -228,10 +248,22 @@ describe("Go to finds a chat this terminal does not hold", () => {
     await search(h)
     await until(h, "Quarterly ledger", screenText)
     const asked = h.sentOf("session.list").map((command) => command as Ask).filter((ask) => ask.ranked || ask.ids)
-    expect(asked.slice(0, 2)).toMatchObject([{ find: "ledger", ranked: true }, { ids: [far.sessionId, ...many.slice(0, 49)] }])
+    expect(asked.slice(0, 2)).toMatchObject([{ find: "ledger", ranked: true }, { ids: [far.sessionId, ...many.slice(0, 199)] }])
     // The same row again, not one of those left: the asking ends.
     await Bun.sleep(20)
     expect(h.sentOf("session.list").filter((command) => (command as Ask).ids)).toHaveLength(2)
+  })
+
+  test("a chat held here takes the title it has now, also when the one it had matches too", async () => {
+    const held = { ...far, title: "Old ledger notes", directory: "/work/app", updatedAt: NOW, createdAt: NOW }
+    const h = chatApp({ height: 40, more: [held], extra: (command) => {
+      const ask = command as Ask
+      if (ask.type !== "session.list") return undefined
+      if (ask.ranked) return { ok: true, result: { sessions: [], ranked: [far.sessionId] } } as never
+      return ask.ids ? reply({ sessions: [{ ...held, title: "Ledger renamed" }] }) : undefined
+    } })
+    await search(h)
+    await until(h, "Ledger renamed", screenText)
   })
 
   test("an answer that stops where its frame is full is gone on from there", async () => {
@@ -248,6 +280,63 @@ describe("Go to finds a chat this terminal does not hold", () => {
     expect(h.sentOf("session.list").map((command) => (command as Ask).ids?.length).filter(Boolean)).toEqual([3, 2, 1])
   })
 
+  test("a chat of the list that a search leaves out goes only when the service has it no longer", async () => {
+    const held = { ...far, title: "Old ledger notes", directory: "/work/app", updatedAt: NOW, createdAt: NOW }
+    const other = { ...far, sessionId: ids("session"), title: "Ledger of the roof" }
+    for (const now of ["gone", "there", "not known"]) {
+      const asks: object[] = []
+      const h = chatApp({ height: 40, more: [held], extra: (command) => {
+        const ask = command as Ask & { hideEmpty?: boolean }
+        if (ask.type !== "session.list" || !ask.ranked && !ask.ids) return undefined
+        if (ask.ranked) return { ok: true, result: { sessions: [], ranked: [other.sessionId] } } as never
+        if (ask.ids![0] === other.sessionId) return reply({ sessions: [other] })
+        asks.push(ask)
+        return now === "not known" ? { ok: false, error: { code: "internal", message: "no" } } as never : reply({ sessions: now === "there" ? [held] : [] })
+      } })
+      await search(h)
+      await until(h, "Ledger of the roof", screenText)
+      for (let turn = 0; turn < 80 && !asks.length; turn++) await Bun.sleep(5)
+      await Bun.sleep(10)
+      h.app.render()
+      expect(asks).toHaveLength(1)
+      expect(asks[0]).toMatchObject({ ids: [held.sessionId], roots: false })
+      // One nobody wrote in yet is there too.
+      expect(asks[0]).not.toHaveProperty("hideEmpty")
+      // The left list behind the window shows its title cut.
+      expect([now, screenText(h).includes("Old ledger notes")]).toEqual([now, now !== "gone"])
+    }
+  })
+
+  test("the chats of the list with no row in the answer are asked for in parts, and no more of them once the words change", async () => {
+    // The search names every one, the first with the title it has now: past the rows of the answer, only asking tells it.
+    const held = Array.from({ length: 700 }, (_, n) => ({ ...far, sessionId: ids("session"), title: n === 699 ? "Ledger" : `Ledger ${n}`, directory: "/work/app" }))
+    const now = held.map((row, n) => n === 699 ? { ...row, title: "Old notes of the ledger" } : row)
+    for (const leave of [false, true]) {
+      const checks: string[][] = []
+      let answer: (() => void) | undefined
+      const h = chatApp({ height: 40, extra: (command) => {
+        const ask = command as Ask & { roots?: boolean; offset?: number; limit?: number }
+        if (ask.type !== "session.list") return undefined
+        if (ask.ranked) return { ok: true, result: { sessions: [], ranked: held.map((row) => row.sessionId) } } as never
+        if (!ask.ids) return reply({ sessions: held.slice(ask.offset ?? 0, (ask.offset ?? 0) + (ask.limit ?? 100)) })
+        const rows = reply({ sessions: now.filter((row) => ask.ids!.includes(row.sessionId)) })
+        if (ask.roots !== false) return rows
+        checks.push(ask.ids!)
+        return (leave ? new Promise((done) => { answer = () => done(rows as never) }) : rows) as never
+      } })
+      await search(h)
+      for (let turn = 0; turn < 100 && checks.length < (leave ? 1 : 3); turn++) await Bun.sleep(5)
+      if (leave) {
+        await h.type("x")
+        answer!()
+      }
+      await Bun.sleep(30)
+      h.app.render()
+      expect(checks.map((asked) => asked.length)).toEqual(leave ? [200] : [200, 200, 100])
+      if (!leave) expect(screenText(h)).not.toMatch(/ Ledger {3}/)
+    }
+  })
+
   test("an older service that does not rank is asked page after page, past the chats held here", async () => {
     // The first page brings only a chat the list already has.
     const h = chatApp({ height: 40, extra: (command) => {
@@ -261,8 +350,8 @@ describe("Go to finds a chat this terminal does not hold", () => {
   })
 
   test("a full page of an older service brings no more chats than a search asks for", async () => {
-    // The best title comes after the fifty that fit: it would be the first row if the whole page were kept.
-    const page = Array.from({ length: 200 }, (_, n) => ({ ...far, sessionId: ids("session"), title: n === 50 ? "Ledger" : `Old ledger ${n}`, directory: n === 50 ? "/other/late" : "/other/old" }))
+    // The best title comes after the ones that fit: it would be the first row if the whole page were kept.
+    const page = Array.from({ length: 220 }, (_, n) => ({ ...far, sessionId: ids("session"), title: n === 200 ? "Ledger" : `Old ledger ${n}`, directory: n === 200 ? "/other/late" : "/other/old" }))
     const h = chatApp({ height: 40, extra: (command) => {
       const ask = command as Ask & { offset?: number }
       if (ask.type !== "session.list" || !ask.find) return undefined
@@ -290,7 +379,8 @@ describe("Go to finds a chat this terminal does not hold", () => {
       const h = chatApp({ height: 40, extra: (command) => {
         const ask = command as Ask & { typed?: boolean; place?: string }
         if (ask.type !== "session.list") return undefined
-        if (ask.typed) return reply({ sessions: ask.place === "later" ? [{ ...far, directory: "/other/aside" }] : [] })
+        if (ask.typed) return reply({ sessions: [] })
+        if (ask.place === "later") return reply({ sessions: [{ ...far, directory: "/other/aside" }] })
         return ask.place === "list" ? { ok: true, result: { sessions: [], counts: { later, tucked: 0 } } } as never : undefined
       } })
       await until(h, "Bots")
@@ -299,7 +389,9 @@ describe("Go to finds a chat this terminal does not hold", () => {
       await h.type("\x0b")
       if (later) await until(h, "aside", screenText)
       else await until(h, "Go to", screenText)
-      expect(h.sentOf("session.list").slice(before)).toMatchObject(later ? [{ place: "later", typed: true }] : [])
+      const asked = h.sentOf("session.list").slice(before) as Array<{ place?: string; typed?: boolean }>
+      // Whoever wrote in them: an agent's chat set aside has a folder too.
+      expect(asked.map(({ place, typed }) => ({ place, typed }))).toEqual(later ? [{ place: "later", typed: undefined }] : [])
     }
   })
 })

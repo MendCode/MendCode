@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import type { SessionSummary } from "@mendcode/protocol"
 import { createSessionListState, filterSessions, type SessionListState } from "../src/view/session-list"
-import { findTerm, SESSION_PAGE } from "../src/view/session-query"
+import { findTerm, selectSessions, SESSION_PAGE } from "../src/view/session-query"
 import { folderEntries, renderSessionList, SEARCH_PLACEHOLDER, sessionListKey, sessionsHints } from "../src/view/sessions-page"
 import type { Line } from "../src/ui/theme"
 import { appHarness, cleanTemps, ids, NOW, tempDir } from "./session-ui-harness"
@@ -96,6 +96,15 @@ describe("/sessions finds sessions past the loaded page", () => {
     expect(screen).toContain("Obsidian (1)")
   })
 
+  test("a shorter page that ended where its frame was full asks the daemon too", async () => {
+    const cut = page.slice(0, 150).map((session) => ({ ...session, draft: { preview: "an unsent message ".repeat(60), at: NOW } }) as SessionSummary)
+    const h = appHarness({ dataDir: tempDir(), reply: (command) => (command.type === "session.list" ? { ok: true, result: { sessions: (command as { find?: string }).find ? [older] : cut } } : undefined) })
+    h.app.applySettings({ onboarded: true })
+    await h.type("/sessions\r")
+    await h.type("glass")
+    expect(h.text().join("\n")).toContain("Tema glassmorphism")
+  })
+
   test("a page that holds every session does not ask the daemon", async () => {
     const few = page.slice(0, 5)
     const h = appHarness({ dataDir: tempDir(), reply: (command) => (command.type === "session.list" ? { ok: true, result: { sessions: few } } : undefined) })
@@ -165,4 +174,13 @@ describe("/sessions folder picker", () => {
     expect(back.state).toMatchObject({ scope: "project", directory: DIRS[0] })
     expect(back.state.folders).toBeUndefined()
   })
+})
+
+test("a search on /sessions takes accents and a hub's folder as the service does, so it shows what that found", () => {
+  const row = (title: string, over = {}) => ({ sessionId: `ses_${title}`, title, directory: "/work/app", createdAt: 1, updatedAt: 1, lastSeq: 9, state: "idle", queued: 0, ...over }) as never
+  const rows = [row("Café"), row("Cafe migration"), row("Other", { hubDirectory: "/srv/cafe" }), row("Tea")]
+  const found = (filter: string) => selectSessions(rows, filter, {}).map((session) => session.title)
+  expect(found("cafe")).toEqual(["Café", "Cafe migration", "Other"])
+  expect(found("CAFÉ")).toEqual(["Café", "Cafe migration", "Other"])
+  expect(found("re:café")).toEqual(["Café"])
 })

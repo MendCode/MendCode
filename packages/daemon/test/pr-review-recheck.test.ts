@@ -157,6 +157,22 @@ describe("D1b: a fix that inserts a line next to the flagged one", () => {
     expect((await review("rejected", true)).state.published[old.id]!.resolved).toBeUndefined()
   })
 
+  test("a stacked pull request read whole, because its branch lacks its parent's head, re-checks its open findings too", async () => {
+    const repo = await pullRequest()
+    await git(repo.dir, "checkout", "-q", "-b", "parent", repo.base)
+    writeFileSync(path.join(repo.dir, "parent.ts"), "export const parent = 1\n")
+    await git(repo.dir, "add", "-A")
+    await git(repo.dir, "commit", "-q", "-m", "the parent moved on")
+    const parent = await git(repo.dir, "rev-parse", "HEAD")
+    const kids = verifier("rejected")
+    const run = await runPrReview({
+      repo: "acme/app", number: 8, directory: repo.dir, base: repo.base, head: repo.fix, publish: false, sessionFactory: kids.factory,
+      state: { version: 1, lastHead: repo.reviewed, published: { [NO_REFUND.id]: { finding: NO_REFUND } } }, stack: { parent: 7, base: parent, parentFindings: [] },
+    })
+    expect(run.incremental).toBe(false)
+    expect(run.fixed).toEqual([NO_REFUND.id])
+  })
+
   test("a finding the round set out to fix but nobody published is re-checked too, and stays open when the verifier still finds it", async () => {
     const repo = await pullRequest()
     const kids = verifier("confirmed")

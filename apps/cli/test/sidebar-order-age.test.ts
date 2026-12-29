@@ -164,3 +164,23 @@ describe("the project lists share the row marks", () => {
     expect(folded).toContain("1 active")
   })
 })
+
+test("the list reads each session a few times however many projects there are", () => {
+  let reads = 0
+  const sessions = Array.from({ length: 600 }, (_, n) => {
+    const row = session(`s-${n}`, "", n * MINUTE, { lastHumanAt: NOW - n * MINUTE })
+    return Object.defineProperty(row, "directory", { enumerable: true, get: () => { reads++; return `/work/p${n}` } })
+  })
+  renderMultiSidebar(input({ sessions, current: "s-0", directory: "/work/p0" }))
+  expect(reads).toBeLessThan(600 * 60)
+})
+
+test("a bot with a long history is gathered in one pass, not by copying its chats for each one", () => {
+  const sessions = Array.from({ length: 1500 }, (_, n) => session(`s-${n}`, "/work/app", n * MINUTE, { agent: "calm", lastHumanAt: NOW - n * MINUTE }))
+  const bots = { bots: [{ name: "calm", description: "", identity: { origin: "mendcode" }, state: "idle", projects: [] }], external: [], origins: [] } as never
+  const real = Array.prototype[Symbol.iterator]
+  let walked = 0
+  Array.prototype[Symbol.iterator] = function (this: unknown[]) { walked += this.length; return real.call(this) } as typeof real
+  try { renderMultiSidebar(input({ sessions, bots })) } finally { Array.prototype[Symbol.iterator] = real }
+  expect(walked).toBeLessThan(1500 * 100)
+})

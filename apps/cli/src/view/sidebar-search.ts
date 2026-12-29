@@ -1,5 +1,5 @@
 import type { BotListReport, SessionSummary } from "@mendcode/protocol"
-import { bareText, folderWords, foldText as fold, matchScore, packed, TIER_SCATTERED, TIER_WORDS, wordStart } from "@mendcode/protocol/wire"
+import { bareText, folderWords, foldText as fold, matchScore, packed, scatteredScore, TIER_WORDS, wordStart } from "@mendcode/protocol/wire"
 
 /** One character per letter with its accent, as folder names on a Mac are not. */
 const whole = (text: string) => text.normalize("NFC")
@@ -44,6 +44,8 @@ export type SearchSources = {
   /** Lists of sessions, the first one winning for a session in several (this terminal's own list, then the other folders'). */
   sessions: ReadonlyArray<readonly SearchSession[]>
   bots?: BotListReport | undefined
+  /** Chats the service no longer has: left out whatever list holds them. */
+  gone?: ReadonlySet<string> | undefined
   home: string
   tmpRoots: readonly string[]
   /** `sidebarHiddenProjects`: never offered. */
@@ -63,7 +65,7 @@ export const KIND_DEVICE = 3
 /** Results kept in rank order; the count says how many matched in all. */
 export const SEARCH_TOP = 64
 /** A session row id is its own id; these are the sidebar's own (view/sidebar-multi.ts). */
-const GROUP = "group:"
+export const GROUP = "group:"
 const BOT = "bot:"
 const EXTERNAL = "xbot:"
 /** The real name of a MendCode bot's row, which its icon derives from; its label may be the name a person gave it. */
@@ -124,7 +126,7 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
   const note: string[] = []
   const recency: number[] = []
   const kind: number[] = []
-  const seen = new Set<string>()
+  const seen = new Set<string>(sources.gone)
   const projects = new Map<string, number>()
   const add = (item: { kind: number; id: string; label: string; recency: number; path?: string; session?: SearchSession; state?: ShownState; look?: SearchIndex["botLook"][number]; note?: string }) => {
     kind.push(item.kind); id.push(item.id); label.push(whole(item.label)); recency.push(item.recency); path.push(whole(item.path ?? ""))
@@ -173,27 +175,16 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
   }
 }
 
-/** The letters of `query` in order, with the fewest gaps and the most word starts first; its spaces are skipped. 0 when `hay` lacks one. */
-function scatteredScore(hay: string, raw: string, query: string): number {
-  let from = 0
-  let begin = -1
-  let end = 0
-  let starts = 0
-  for (let index = 0; index < query.length; index++) {
-    const code = query.charCodeAt(index)
-    if (code === 32) continue
-    while (from < hay.length && hay.charCodeAt(from) !== code) from++
-    if (from === hay.length) return 0
-    if (begin < 0) begin = from
-    if (wordStart(raw, from)) starts++
-    end = from++
-  }
-  return begin < 0 ? 0 : packed(TIER_SCATTERED * 2 + 1, 32768 + starts * 512 - (end - begin) * 8 - begin)
-}
-
 /** An item's score: what holds the words, by the order the store shares (`matchScore`), and after all of those the loose letters of a label. */
 const scoreOf = (index: SearchIndex, item: number, query: string, words: readonly string[]): number =>
   matchScore(index.lower[item]!, index.bare[item]!, index.pathLower[item]!, index.pathBare[item]!, query, words) || scatteredScore(index.lower[item]!, index.bare[item]!, query)
+/** Whether a chat holds what was typed, by the title and folder known here; `loose`: also by letters in order with gaps. */
+export function holdsWords(session: Pick<SearchSession, "title" | "directory" | "hubDirectory">, query: string, loose = false): boolean {
+  const needle = fold(query).trim()
+  const title = whole(session.title.trim())
+  const folder = whole(folderWords(session.hubDirectory ?? session.directory))
+  return matchScore(fold(title), bareText(title), fold(folder), bareText(folder), needle, needle.includes(" ") ? needle.split(/\s+/) : []) > 0 || loose && scatteredScore(fold(title), bareText(title), needle) > 0
+}
 /** Scores under this are letters in order with gaps: kept only when nothing holds the words themselves. */
 const LOOSE = packed(TIER_WORDS * 2, 0)
 /** Whether an item matched the last query by loose letters only. */
@@ -244,6 +235,16 @@ export function runSearch(index: SearchIndex, query: string): void {
     top[at] = item
   }
   index.topCount = size
+}
+
+/** Keeps the item `id` among the drawn results of the last query, last, when better ones left no place for it. */
+export function keepResult(index: SearchIndex, id: string): void {
+  const item = index.id.indexOf(id)
+  if (item < 0 || index.top.subarray(0, index.topCount).includes(item)) return
+  // One the search left out counts as one more row.
+  if (!index.hits.subarray(0, index.hitCount).includes(item)) index.hitCount++
+  if (index.topCount < index.top.length) index.topCount++
+  index.top[index.topCount - 1] = item
 }
 
 /** The ids of the kept results, best first (tests and the controller's lookups; drawing reads `top` directly). */

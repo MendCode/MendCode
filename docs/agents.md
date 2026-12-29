@@ -251,7 +251,7 @@ Restart marks unfinished children interrupted. After an orderly stop, [restart r
 
 A child works in its parent's directory unless the parent asks for isolation (below): there is no automatic worktree per sub-agent (the `worktree` tool is the main session's, and a child session cannot change worktree), and no scratch folder per session (`/scratch` is one private note per project, 8,000 characters, that never reaches a model).
 
-A conversation tree can start at most 256 children over its whole life, finished ones included (`subagent accumulated-spawn limit reached`; continue an existing `task_id` instead).
+A conversation tree can start at most 256 children between two messages you write in its main chat, finished ones included (`subagent accumulated-spawn limit reached`; continue an existing `task_id`, or write in the chat). It stops agents that go on starting others by themselves.
 
 ### Worktree isolation
 

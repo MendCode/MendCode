@@ -54,7 +54,7 @@ import {
   type SessionOrigin,
   type TurnId,
 } from "@mendcode/protocol"
-import { bareText, folderWords, foldText, matchScore } from "@mendcode/protocol/wire"
+import { bareText, folderWords, foldText, matchScore, scatteredScore } from "@mendcode/protocol/wire"
 import type { GlobalEventDraft, SessionEventDraft } from "@mendcode/kernel"
 import { createBlobFiles } from "./blobs"
 import { createCodec, parseEvent, unpackEvent, eventFromRow, eventFromColumns, eventPayload, compactEnvelope, compactProfile, INHERITED_PAYLOAD, type EventRow, type OwnEventRow } from "./compress"
@@ -380,48 +380,46 @@ type SessionQuery = { /** All but these. */ except?: readonly SessionId[] | unde
 type FindRow = { id: string; title: string; directory: string; /** The folder on the hub of a copy, the one a list names it by. */ hub: string }
 /**
  * The ids of the rows that hold every word in the title, the folder or the id, whatever the capitals and accents (SQLite's `lower`
- * knows neither). A title that is the words comes first, then one that starts with them, holds them together, holds each; then the
- * folder's own name, which a list shows, and last the rest of its path and the id. Rows of one kind keep their order.
+ * knows neither). The words together, with the spaces they were typed with, come first: a title that is them, one that starts with them, one that holds them, the folder's own
+ * name, which a list shows, the rest of its path and the id. Then the words apart, in the same places. Rows of one kind keep their order.
  */
-function findRows(rows: readonly FindRow[], words: readonly string[]): string[] {
-  const phrase = words.join(" ")
-  const kinds: string[][] = [[], [], [], [], [], []]
+function findRows(rows: readonly FindRow[], phrase: string, words: readonly string[]): string[] {
+  const kinds: string[][] = [[], [], [], [], [], [], [], []]
   for (const row of rows) {
     const title = foldText(row.title)
-    let folder = ""
-    let name = ""
-    let rest = ""
-    let inTitle = true
-    let shown = true
-    let held = true
-    for (const word of words) {
-      if (title.includes(word)) continue
-      inTitle = false
-      if (!folder) {
-        folder = foldText(row.hub || row.directory)
-        name = /[^\\/]*(?=[\\/]*$)/.exec(folder)![0]
-      }
-      if (name.includes(word)) continue
-      shown = false
-      rest ||= `${folder}\n${row.hub ? `${foldText(row.directory)}\n` : ""}${row.id.toLowerCase()}`
-      if (!rest.includes(word)) { held = false; break }
-    }
-    if (!held) continue
     const at = title.indexOf(phrase)
-    kinds[title === phrase ? 0 : at === 0 ? 1 : at > 0 ? 2 : inTitle ? 3 : shown ? 4 : 5]!.push(row.id)
+    if (at >= 0) { kinds[title === phrase ? 0 : at === 0 ? 1 : 2]!.push(row.id); continue }
+    const folder = foldText(row.hub || row.directory)
+    const name = /[^\\/]*(?=[\\/]*$)/.exec(folder)![0]
+    if (name.includes(phrase)) { kinds[3]!.push(row.id); continue }
+    const rest = `${folder}\n${row.hub ? `${foldText(row.directory)}\n` : ""}${row.id.toLowerCase()}`
+    if (rest.includes(phrase)) { kinds[4]!.push(row.id); continue }
+    if (phrase === words[0]) continue
+    const apart = words.filter((word) => !title.includes(word))
+    if (!apart.length) kinds[5]!.push(row.id)
+    else if (apart.every((word) => name.includes(word))) kinds[6]!.push(row.id)
+    else if (apart.every((word) => rest.includes(word))) kinds[7]!.push(row.id)
   }
   return kinds.flat()
 }
-/** The ids of the rows a list finds by what it shows, the title and the folder's own name, in the order the terminal draws them (`matchScore`). A chat with no title is not listed. */
+/** The ids of the rows a list finds by what it shows, the title and the folder's own name, in the order the terminal draws them (`matchScore`); when none holds the words, the ones whose title has their letters in order. A chat with no title is not listed. */
 function shownRows(rows: readonly FindRow[], query: string, words: readonly string[]): string[] {
   const more = words.length > 1 ? words : []
-  return rows.flatMap((row) => {
+  const found: Array<{ id: string; score: number }> = []
+  const loose: typeof found = []
+  for (const row of rows) {
     const title = row.title.trim()
-    if (!title) return []
+    if (!title) continue
     const folder = folderWords(row.hub || row.directory)
-    const score = matchScore(foldText(title), bareText(title), foldText(folder), bareText(folder), query, more)
-    return score ? [{ id: row.id, score }] : []
-  }).sort((a, b) => b.score - a.score).map((row) => row.id)
+    const lower = foldText(title)
+    const score = matchScore(lower, bareText(title), foldText(folder), bareText(folder), query, more)
+    if (score) found.push({ id: row.id, score })
+    else if (!found.length) {
+      const letters = scatteredScore(lower, bareText(title), query)
+      if (letters) loose.push({ id: row.id, score: letters })
+    }
+  }
+  return (found.length ? found : loose).sort((a, b) => b.score - a.score).map((row) => row.id)
 }
 type SessionRow = { id: SessionId; title: string; directory: string; created_at: number; updated_at: number; last_seq: number; parent_id: string | null; archived_at: number | null; origin: SessionOrigin | null; last_human_at: number | null; launched_by: string | null }
 
@@ -796,7 +794,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     const copies = db.query("SELECT 1 FROM pragma_table_info('sync_sessions') WHERE name = 'hub_dir'").get()
     const hub = copies ? "COALESCE((SELECT hub_dir FROM sync_sessions WHERE session_id = sessions.id AND role = 'mirror'), '')" : "''"
     const rows = db.query<FindRow, Array<string | number>>(`SELECT id, title, directory, ${hub} AS hub FROM sessions${filter} ${order}`).all(...values)
-    return shownOnly ? shownRows(rows, foldText(options.find!).trim(), words) : findRows(rows, words)
+    return shownOnly ? shownRows(rows, foldText(options.find!).trim(), words) : findRows(rows, foldText(options.find!), words)
   }
   const sessionTree = createSessionTree({ db, now })
   const handoff = createSessionHandoff({ db, now })

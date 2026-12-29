@@ -26,6 +26,8 @@ Ideas can be thought through in a chat before anything is built.
 
 ### Changed
 
+- **Recent**, in the session list, also shows the chats you wrote in during the last 24 hours, so it is no longer empty after a restart. Chats you only visit stay there for a day instead of an hour ([sidebar](docs/sidebar.md)).
+- The limit of 256 sub-agents a chat can start begins again each time you write in it, so long chats can keep starting them. It still stops agents that go on starting others by themselves ([sub-agents](docs/agents.md#sub-agents)).
 - When a background sub-agent of a Claude chat ends, the chat shows one row at that moment among the tool calls, as it already did for MendCode's own: how it ended, its title, the model, a line of its answer and how long it ran. A click opens it, and older chats show it too.
 - The session count in `/usage` and `mendcode stats` says that it includes sub-agents.
 - The performance runs of the pull request reviewer use only the processor time your other work leaves free, run one at a time, and never run on battery.
@@ -34,8 +36,10 @@ Ideas can be thought through in a chat before anything is built.
 
 - Claude Code's own sub-agents can list, read and search your other chats when you send them to review one. Writing to a chat, opening one or stopping it stays with the main agent ([sub-agents](docs/agents.md#sub-agents)).
 - Your chats stay in the sidebar however many others arrive or change while the list loads, and a list with many unsent drafts no longer fails to load.
-- **Go to** finds a chat by a single letter or by any number of words, puts first the folder that has the name you typed, and no longer offers projects you hid.
+- **Go to** finds a chat by a single letter or by any number of words, puts first the folder that has the name you typed, takes the new title of a chat renamed while it is open, and no longer offers projects you hid. `/sessions` and the folder picker of a bot's chat ignore accents too.
+- The sidebar stays quick with a long history, however many projects or chats of one bot it has.
 - The pull request reviewer closes a fixed finding that never got a thread on GitHub, and checks again the ones in files the pull request no longer changes. Before, they kept the review red for good.
+- The reviewer also checks earlier findings again on a pull request stacked on another one, so a fix closes them there too.
 - The right panel no longer jumps: a card that is empty for a moment keeps its rows, so the galaxy's Focus card does not come in under it and leave again. Extensions also stop starting again when Claude Code updates its own marketplace copies.
 - **All** no longer loses your chats: the ones you wrote in stay listed however old they are and however many chats your agents opened since. The limit of seven days is off by default (`/customize` › Top & side › Recent days sets one) ([sidebar](docs/sidebar.md)).
 - [Go to](docs/sidebar.md#go-to) (`ctrl+k`, `⌘K`) searches every chat, not only the newest 200, by title or folder, including the copies of the chats on your hub. A capital or an accent no longer hides a match, and scattered letters fill the list only when nothing holds what you typed.

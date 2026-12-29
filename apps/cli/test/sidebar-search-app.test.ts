@@ -12,7 +12,7 @@ const LEFT = "\x1b[D"
 const DOWN = "\x1b[B"
 
 /** Sessions in two folders and two bots; `bots: false` is the classic one-folder list. */
-function searchApp({ bots = true, profile = {}, found = [], working = [] }: { /** Titles of the sessions that work now. */ working?: string[]; bots?: boolean; profile?: Partial<TuiProfile>; /** What `session.list` with `find` answers. */ found?: SessionSummary[] } = {}) {
+function searchApp({ bots = true, profile = {}, found = [], working = [], find }: { /** What a search answers, by its words. */ find?: (words: string) => SessionSummary[] | Promise<SessionSummary[]>; /** Titles of the sessions that work now. */ working?: string[]; bots?: boolean; profile?: Partial<TuiProfile>; /** What `session.list` with `find` answers. */ found?: SessionSummary[] } = {}) {
   const current = ids("session")
   const second = ids("session")
   const elsewhere = ids("session")
@@ -34,7 +34,10 @@ function searchApp({ bots = true, profile = {}, found = [], working = [] }: { /*
   const clock = { at: NOW }
   writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, ...(bots ? {} : { sidebarProjects: "folder" }), ...profile })
   const h = appHarness({ width: 120, height: 24, mode: "balanced", inspectProject: async () => ({ git: true }), sessionId: current, dataDir, now: () => clock.at, directory: "/work/app", reply: (command: CommandInput) => {
-    if (command.type === "session.list" && (command as { find?: string }).find) return reply({ sessions: found })
+    if (command.type === "session.list" && (command as { find?: string }).find) {
+      const rows = find?.((command as { find: string }).find) ?? [...found]
+      return rows instanceof Promise ? rows.then((sessions) => reply({ sessions })) : reply({ sessions: rows })
+    }
     if (command.type === "session.list") return reply({ sessions: (command as { directory?: string }).directory ? sessions.filter((session) => session.directory === (command as { directory?: string }).directory) : sessions })
     if (command.type === "bot.list") return reply(report)
     if (command.type === "session.create") return reply({ sessionId: created })
@@ -279,6 +282,63 @@ describe("past the lists held here", () => {
     expect(asked).toHaveLength(1)
     expect(asked[0]).toMatchObject({ find: "migra", limit: 50 })
     expect(sidebarText(h)).toContain("Ancient migration")
+  })
+
+  test("a match picked by hand stays picked when a better one arrives, and one gone since is no longer listed", async () => {
+    const found = [{ ...old, title: "dps notes" }]
+    const h = searchApp({ found })
+    await until(h, "scout")
+    await search(h, "dps")
+    const picked = () => side(h).find((row) => row.startsWith(" › ")) ?? ""
+    expect(picked()).toContain("Docs pass")
+    // Around to the same row: picked by hand.
+    await h.type(DOWN)
+    expect(picked()).toContain("Docs pass")
+    await Bun.sleep(220)
+    h.app.render()
+    expect(sidebarText(h)).toContain("dps notes")
+    expect(side(h)[0]).toMatch(/dps +2 │$/)
+    expect(picked()).toContain("Docs pass")
+    found.length = 0
+    await h.type("\x7f")
+    await h.type("s")
+    await Bun.sleep(220)
+    h.app.render()
+    expect(sidebarText(h)).not.toContain("dps notes")
+  })
+
+  test("an answer to words typed before does not replace what these words found", async () => {
+    let late: (() => void) | undefined
+    const h = searchApp({ find: (words) => words === "migra" ? [old] : new Promise((done) => { late = () => done([]) }) })
+    await until(h, "scout")
+    await search(h, "migra")
+    await Bun.sleep(220)
+    await h.type("x")
+    await Bun.sleep(220)
+    expect(late).toBeDefined()
+    await h.type("\x7f")
+    late!()
+    await Bun.sleep(20)
+    h.app.render()
+    expect(sidebarText(h)).toContain("Ancient migration")
+  })
+
+  test("a project picked by hand stays picked when the chats it came with are not in the next answer", async () => {
+    const far = { ...old, title: "Orbit plan", directory: "/srv/orbital" }
+    const h = searchApp({ find: (words) => words === "orbit" ? [far] : [{ ...old, sessionId: ids("session"), title: "Orbi notes" }] })
+    await until(h, "scout")
+    await search(h, "orbit")
+    await Bun.sleep(220)
+    await h.type("\x7f")
+    const picked = () => side(h).find((row) => row.startsWith(" › ")) ?? ""
+    await h.type(DOWN)
+    for (let step = 0; step < 4 && !picked().includes("orbital"); step++) await h.type(DOWN)
+    expect(picked()).toContain("orbital")
+    await Bun.sleep(220)
+    h.app.render()
+    expect(sidebarText(h)).toContain("Orbi notes")
+    expect(sidebarText(h)).not.toContain("Orbit plan")
+    expect(picked()).toContain("orbital")
   })
 
   test("closed before the pause, nothing is asked", async () => {

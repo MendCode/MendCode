@@ -588,8 +588,9 @@ async function reviewRun(input: RunPrReviewInput, status?: ReturnType<typeof com
     const previous = [...published, ...(input.recheck ?? []).filter((finding) => !published.some((known) => known.id === finding.id))]
     // A measured cost rise is decided by this head's measurement, never by a model: a head measured without a rise fixes it.
     const asked = previous.filter((finding) => !isMeasuredRise(finding))
-    // An explicit full review re-checks the open findings too: otherwise asking again after a fix could never close their threads.
-    const rechecked = complete && !nothingLeft && (incremental || !!input.full)
+    // An explicit full review re-checks the open findings too, and so does any whole review of a newer head: a stacked pull request is read whole on every push while its branch lacks its parent's head,
+    // and a fix could then never close a finding. The rest of a review that stopped on this same head judges nothing twice.
+    const rechecked = complete && !nothingLeft && (incremental || !!input.full || (!!last && last !== input.head))
     const recheckFactory = (factory: ReviewSessionFactory) => meteredSessions({ factory, account: input.account, calling: input.calling, resuming: false, failures: [], language: config.template.language })
     // Asked of git only when an open finding is in a file this review's diff does not have.
     const whole = rechecked && asked.some((finding) => !context.files.some((file) => file.path === finding.path)) ? await pullRequestFiles({ git, directory: input.directory, base: input.base, head: input.head }) : undefined

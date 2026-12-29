@@ -424,3 +424,9 @@ describe("whose projects the all-projects list shows", () => {
     expect(out.rest).toEqual([])
   })
 })
+
+test("a folder just found is known as its main repository's worktree once the disk has answered", async () => {
+  const probe = createProjectProbe({ home: HOME, tmpRoots: TMP, inspect: async () => { await Bun.sleep(5); return { git: true, main: "/work/app" } }, onChange: () => {} })
+  expect(probe.canonical("/work/app-fix")).toBe("/work/app-fix")
+  expect(await probe.resolved("/work/app-fix")).toBe("/work/app")
+})

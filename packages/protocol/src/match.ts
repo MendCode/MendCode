@@ -6,8 +6,8 @@ export const TIER_PREFIX = 5
 const TIER_WORD = 4
 const TIER_INSIDE = 3
 export const TIER_WORDS = 2
-export const TIER_SCATTERED = 1
-export const SUB = 65535
+const TIER_SCATTERED = 1
+const SUB = 65535
 export const packed = (tier: number, sub: number) => (tier << 16) | Math.max(0, Math.min(SUB, sub))
 
 const isLowerCode = (code: number) => code >= 97 && code <= 122
@@ -62,4 +62,22 @@ export function matchScore(lower: string, raw: string, pathLower: string, pathRa
     else if (!pathLower.includes(word)) return 0
   }
   return packed(TIER_WORDS * 2, inLabel)
+}
+
+/** The letters of `query` in order, with the fewest gaps and the most word starts first; its spaces are skipped. 0 when `hay` lacks one. */
+export function scatteredScore(hay: string, raw: string, query: string): number {
+  let from = 0
+  let begin = -1
+  let end = 0
+  let starts = 0
+  for (let index = 0; index < query.length; index++) {
+    const code = query.charCodeAt(index)
+    if (code === 32) continue
+    while (from < hay.length && hay.charCodeAt(from) !== code) from++
+    if (from === hay.length) return 0
+    if (begin < 0) begin = from
+    if (wordStart(raw, from)) starts++
+    end = from++
+  }
+  return begin < 0 ? 0 : packed(TIER_SCATTERED * 2 + 1, 32768 + starts * 512 - (end - begin) * 8 - begin)
 }
