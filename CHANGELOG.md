@@ -23,6 +23,7 @@ Ideas can be thought through in a chat before anything is built.
 - Opening a chat or leaving a message in its queue keeps its place in the sidebar. The chat moves up when the AI's turn starts.
 - A pending Hermes delegation no longer marks the bot as working when it has no active run or chat.
 - The DeepSeek API recognizes `deepseek-flash` and the one million token context of Flash and Pro.
+- A comment on an answer takes what the prompt takes: images, PDFs, text files, `@` mentions and long pastes. Each file goes to the model with the comment it was put in, and a comment you had not finished comes back with its files after a restart ([editor](docs/editor.md)).
 
 ### Changed
 
@@ -34,6 +35,7 @@ Ideas can be thought through in a chat before anything is built.
 
 ### Fixed
 
+- With the queue on **After tools**, an answer from another chat is read after the next tool, together with the others that wait, instead of when the whole task ends. It gives the agent no more permissions, and another chat's request still waits for its own turn ([messages between chats](docs/peers.md)).
 - Commenting on an answer no longer turns the replies to English: only your own words decide the language, not MendCode's notices or the quoted text.
 - A question from a chat that another chat started says its text once, explains each option, names the chat that asks and takes an answer of your own.
 - MendCode keeps answering while a very long chat is opened or read by another agent. Before, every chat could stay blank with "no reply to session.events" until that read ended.

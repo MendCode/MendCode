@@ -1,13 +1,15 @@
 import type { AppContext } from "./context"
 import { createCommentStore, type Offer, type SavedPrompt } from "../comment-store"
-import { liveAttachments } from "../../view/attachments"
+import { attachmentToken, draftRefs, liveAttachments, sentImageNumber, type PendingAttachment, type Span, type TokenSearch } from "../../view/attachments"
+import { expandPastes, livePastes } from "../../view/paste-placeholders"
+import { pasteAttachment } from "./paste-upload"
 import { hintKey, inlineKeyNames } from "../keymap"
 import { keyText } from "../key-labels"
 import { bodyText, highlightLine, type Selection } from "../selection"
 import type { Line } from "../theme"
 import type { PromptFrame } from "../../view/prompt-chrome"
 import type { ViewLine } from "../../view/transcript"
-import { buildCommentMessage, locateQuote, MAX_MESSAGE_CHARS, replyUnits, type ReplyComment, type ReplyUnit, type TypingComment } from "../../view/reply-comments"
+import { commentText, escapeTags, layoutCommentMessage, locateQuote, MAX_COMMENT_CHARS, MAX_MESSAGE_CHARS, withoutQuotes, replyUnits, type ReplyComment, type ReplyUnit, type TypingComment } from "../../view/reply-comments"
 import { chipPill, chipRow, commentHint, commentList, commentToastHint, composeHeader, decideHeader, hintByPassage, hintOnRule, lettersOf, markRows, parkedRow, parseDecisions, replyBar, REPLY_KEYS, tintRule, type ChipModel, type ReplyKeys } from "../../view/reply-comments-view"
 import { MOUSE_SGR } from "./constants"
 import { logCommentEvent, type CommentOrigin } from "./comment-log"
@@ -33,6 +35,8 @@ const UP = new Set(["\x1b[A", "\x1bOA"])
 const DOWN = new Set(["\x1b[B", "\x1bOB"])
 /** The extra rows composing takes above the transcript are capped so a short terminal keeps its conversation. */
 const LIST_MAX_ROWS = 9
+/** The most files one message carries (the wire's own limit), the prompt's and every comment's together. */
+const MAX_MESSAGE_FILES = 32
 /** What a comment key says when the feature is off, with the way back on. */
 const COMMENTS_OFF = "comments are off · /comments on"
 
@@ -143,10 +147,13 @@ export function createComments(ctx: AppContext, actions: {
 
   // ----- composing ---------------------------------------------------------------------------------------------------------
 
-  function startCompose({ quote, itemId, editId, decide, text = "" }: { quote: string; itemId?: string | undefined; editId?: number | undefined; decide?: ReadonlyArray<{ number: number; text: string }>; text?: string }) {
-    const saved: SavedPrompt = { text: editor.text, cursor: editor.cursorOffset, shell: state.shellMode }
+  function startCompose({ quote, itemId, editId, decide, text = "", attachments = [] }: { quote: string; itemId?: string | undefined; editId?: number | undefined; decide?: ReadonlyArray<{ number: number; text: string }>; text?: string; attachments?: readonly PendingAttachment[] }) {
+    const saved: SavedPrompt = { text: editor.text, cursor: editor.cursorOffset, shell: state.shellMode, attachments: state.attachments, pastes: state.pastes }
     ctx.vim.reset()
     state.shellMode = false
+    // The prompt's files wait with its text: what is attached from here on belongs to the comment.
+    state.attachments = [...attachments]
+    state.pastes = []
     state.selection = undefined
     state.suggestion = 0
     state.mentionToken = undefined
@@ -161,6 +168,10 @@ export function createComments(ctx: AppContext, actions: {
   }
 
   function restorePrompt(saved: SavedPrompt) {
+    state.attachments = saved.attachments
+    state.pastes = saved.pastes
+    state.mentionToken = undefined
+    state.mentionResults = []
     editor.replaceAll(saved.text)
     editor.moveTo(saved.cursor)
     editor.resetHistory()
@@ -180,24 +191,107 @@ export function createComments(ctx: AppContext, actions: {
   /** Enter while composing: stores the comment (or the decisions), puts the prompt back as it was. */
   function saveCompose() {
     const composing = store.composing
-    if (!composing) return
-    const typed = editor.text.trim()
+    if (!composing || composing.storing) return
+    if (composing.pasting) return void (composing.enter = true)
+    const pastes = livePastes(state.pastes, editor.text)
+    const typed = expandPastes(editor.text, pastes).trim()
+    if (typed.length > MAX_COMMENT_CHARS) {
+      // A paste too long for a comment goes with it as a text file, under its label; typed words are never cut.
+      if (pastes.length) return void storePastes(composing, pastes)
+      return say(`a comment holds ${MAX_COMMENT_CHARS} characters, this one has ${typed.length} · shorten it`, "warning")
+    }
+    const attachments = liveAttachments(state.attachments, typed)
     if (composing.decide) {
       const { pairs, unknown } = parseDecisions(typed, composing.decide)
       if (unknown.length) return say(`no option ${unknown.join(", ")} in that answer`, "warning")
       if (!pairs.length) return say("write each choice as 1: yes, 2: no", "warning")
       let added = 0
-      for (const pair of pairs) if (store.add({ quote: composing.decide.find((option) => option.number === pair.number)!.text, text: pair.text, itemId: composing.itemId }, limit())) added++
+      for (const pair of pairs) if (store.add({ quote: composing.decide.find((option) => option.number === pair.number)!.text, text: pair.text, itemId: composing.itemId, attachments: attachments.filter((item) => item.label !== undefined && pair.text.includes(item.label)) }, limit())) added++
       if (added < pairs.length) say(`${limit()} comments is the most: ${added} of ${pairs.length} kept`, "warning")
     } else if (composing.editId !== undefined) {
       if (!typed) return say("a comment needs words · esc cancels", "warning")
-      store.edit(composing.editId, typed)
+      store.edit(composing.editId, typed, attachments)
     } else {
       if (!typed) return say("a comment needs words · esc cancels", "warning")
-      if (!store.add({ quote: composing.quote, text: typed, itemId: composing.itemId }, limit())) say(`${limit()} comments is the most`, "warning")
+      if (!store.add({ quote: composing.quote, text: typed, itemId: composing.itemId, attachments }, limit())) say(`${limit()} comments is the most`, "warning")
     }
     endCompose()
   }
+
+  /**
+   * Runs a paste that waits for the service. Keys go on meanwhile, so `still()` is asked after every wait: false, with a notice, once the
+   * comment or prompt it was pasted into is no longer the open one. Enter pressed meanwhile saves the comment when the paste is in.
+   */
+  async function pasting<T>(run: (still: () => boolean) => Promise<T>): Promise<T> {
+    const composing = store.composing
+    const sessionId = state.sessionId
+    let told = false
+    const still = () => {
+      const same = store.composing === composing && state.sessionId === sessionId
+      if (!same && !told) say("not attached: what it was pasted into is closed", "warning")
+      told ||= !same
+      return same
+    }
+    if (composing) composing.pasting = (composing.pasting ?? 0) + 1
+    let done = false
+    try {
+      const result = await run(still)
+      done = true
+      return result
+    } finally {
+      if (composing) {
+        composing.pasting!--
+        if (!done) composing.enter = false
+        if (!composing.pasting && composing.enter && store.composing === composing) {
+          composing.enter = false
+          saveCompose()
+          requestFrame()
+        }
+      }
+    }
+  }
+
+  /** The comment stays open though Enter was pressed: its file was refused, or the user typed on. */
+  const stayOpen = () => { if (store.composing) store.composing.enter = false }
+
+  /** The largest pastes of a comment stored as text files until its words fit, then it is saved. */
+  async function storePastes(composing: NonNullable<typeof store.composing>, pastes: ReturnType<typeof livePastes>) {
+    composing.storing = true
+    const typed = editor.text
+    let left = pastes
+    try {
+      for (const paste of [...pastes].sort((a, b) => b.text.length - a.text.length)) {
+        if (expandPastes(typed, left).trim().length <= MAX_COMMENT_CHARS) break
+        const stored = await pasteAttachment({ send: ctx.input.send, paste })
+        // Cancelled, or another chat, while it was stored: nothing of it is put anywhere.
+        if (store.composing !== composing) return
+        if ("error" in stored) return void ctx.fail(stored.error)
+        left = left.filter((other) => other !== paste)
+        state.pastes = state.pastes.filter((other) => other.label !== paste.label)
+        state.attachments = [...state.attachments, stored]
+      }
+    } finally {
+      composing.storing = false
+    }
+    // Typed on while it was stored: the comment stays open with the paste already under its label.
+    if (editor.text === typed) saveCompose()
+    requestFrame()
+  }
+
+  /** Files that belong to a comment or wait with the prompt a comment replaced: their tokens are taken, so a new one is numbered after them. */
+  const held = (): PendingAttachment[] => [...store.list.flatMap((comment) => comment.attachments ?? []), ...(store.composing?.saved.attachments ?? [])]
+
+  /** With comments in the message, the words and quotes a token may already be written in: a new file never takes one of those. */
+  const written = (): string => {
+    const composing = store.composing
+    if (!composing && !store.count) return ""
+    const pastes = [...state.pastes, ...(composing?.saved.pastes ?? [])].map((paste) => paste.text)
+    return [editor.text, composing?.saved.text ?? "", composing?.quote ?? "", ...pastes, ...store.list.flatMap((comment) => [comment.quote, comment.text])].join("\n")
+  }
+
+  /** The token a new file takes in the prompt or a comment: numbered after every one in use, wherever it is. */
+  const tokenFor = (item: PendingAttachment): string =>
+    attachmentToken([...state.attachments, ...held()], item, sentImageNumber(state.transcript.blocks().filter((block) => block.kind === "user_message")), written())
 
   /** Whether another comment fits; says so when it does not. */
   function room(): boolean {
@@ -318,7 +412,7 @@ export function createComments(ctx: AppContext, actions: {
       return requestFrame(), true
     }
     if ((key === "e" || key === "\r") && selected) {
-      startCompose({ quote: selected.quote, itemId: selected.itemId, editId: selected.id, text: selected.text })
+      startCompose({ quote: selected.quote, itemId: selected.itemId, editId: selected.id, text: selected.text, attachments: selected.attachments ?? [] })
       return true
     }
     if (key === "d" && selected) {
@@ -348,8 +442,11 @@ export function createComments(ctx: AppContext, actions: {
   /** The keys of an open mode. True when the key was used; false lets it through to the prompt (a closed mode gives the key back too). */
   function key(input: string): boolean {
     if (store.composing) {
+      // An open @ or : list takes its keys first, as in the prompt.
+      if (state.mentionToken !== undefined && state.mentionResults.length > 0 && (input === "\r" || input === "\x1b")) return false
       if (input === "\r") return saveCompose(), true
       if (input === "\x1b" || input === "\x03") return endCompose(), true
+      if (!MOUSE_SGR.test(input) && !SCROLL_KEYS.has(input)) stayOpen()
       return false
     }
     if (store.reply) return replyKey(input)
@@ -422,16 +519,36 @@ export function createComments(ctx: AppContext, actions: {
    * What the pending comments and the typed text become: the envelope message (an extension may reshape it), or an error to show. Undefined
    * when there is nothing to attach (feature off, no comments, a mode still open): the text goes as typed.
    */
-  function attach(general: string): { message: string; comments: readonly ReplyComment[] } | { error: string } | undefined {
+  function attach(general: string): { message: string; comments: readonly ReplyComment[]; attachments: PendingAttachment[]; /** Where the token of each of `attachments`, and of the prompt's own after them, is looked for. */ within: TokenSearch } | { error: string } | undefined {
     const comments = store.active()
     if (!enabled() || !comments.length || store.composing) return undefined
     const profile = state.tuiProfile
-    let message = buildCommentMessage({ comments, general, lastItemId: newestAnswer()?.itemId, wording: { envelope: profile.commentTemplate, entry: profile.commentEntry } })
-    const reshaped = state.ext?.commentEnvelope({ message, comments: infoOf(comments), note: general })
-    if (reshaped !== undefined) message = reshaped
+    const built = layoutCommentMessage({ comments, general, lastItemId: newestAnswer()?.itemId, wording: { envelope: profile.commentTemplate, entry: profile.commentEntry } })
+    const reshaped = state.ext?.commentEnvelope({ message: built.message, comments: infoOf(comments), note: general })
+    const message = reshaped ?? built.message
     if (!message.trim()) return { error: "nothing to send" }
     if (message.length > MAX_MESSAGE_CHARS) return { error: `comments and text are ${message.length} characters, over the ${MAX_MESSAGE_CHARS} limit · shorten or drop some` }
-    return { message, comments }
+    const { text, words, note } = reshaped === undefined || reshaped === built.message ? { text: message, ...built } : wordsIn(message, comments)
+    const owned = comments.map((comment) => liveAttachments(comment.attachments ?? [], comment.text))
+    const attachments = owned.flat()
+    const spans = owned.flatMap((own, index) => own.map(() => words[index]))
+    const files = attachments.length + liveAttachments(state.attachments, editor.text).length
+    if (files > MAX_MESSAGE_FILES) return { error: `${files} files are attached, a message carries ${MAX_MESSAGE_FILES} · remove some` }
+    return { message, comments, attachments, within: { text, span: (index) => index < spans.length ? spans[index] : note } }
+  }
+
+  /** Where each comment's words stand in a message an extension reshaped, in order; anything it moved or reworded is looked for in the whole message. */
+  function wordsIn(message: string, comments: readonly ReplyComment[]): { text: string; words: Span[]; note: Span } {
+    const text = withoutQuotes(message, comments)
+    let end = 0
+    const words = comments.map((comment) => {
+      const said = [escapeTags(commentText(comment.text)), commentText(comment.text)].find((each) => text.includes(each, end))
+      if (said === undefined) return { from: 0, to: text.length }
+      const from = text.indexOf(said, end)
+      end = from + said.length
+      return { from, to: end }
+    })
+    return { text, words, note: { from: end, to: text.length } }
   }
 
   /** The message was sent (or is kept to be sent): the comments it carries are spent. One written while it went belongs to the next message. */
@@ -459,20 +576,25 @@ export function createComments(ctx: AppContext, actions: {
   function draftView(sessionId: string) {
     if (sessionId !== state.sessionId || (!store.count && !store.composing)) return undefined
     const composing = store.composing
-    const base = { comments: store.list, parked: store.parked, lastItemId: newestAnswer()?.itemId }
+    const files = store.list.map((comment) => draftRefs(comment.attachments ?? [], comment.text))
+    // While a comment is typed the prompt's own files are aside with its text; the comment's come from the editor.
+    const base = { comments: store.list, parked: store.parked, lastItemId: newestAnswer()?.itemId, files, ...(composing ? { aside: draftRefs(composing.saved.attachments, composing.saved.text) } : {}) }
     if (!composing) return base
     // A comment on one passage travels in the envelope. A numbered decision has no passage of its own: its words join the prompt it replaced.
-    if (composing.decide) return { ...base, draft: [composing.saved.text, editor.text].filter((part) => part.trim() !== "").join("\n\n") }
+    const aside = expandPastes(composing.saved.text, livePastes(composing.saved.pastes, composing.saved.text))
+    const typed = expandPastes(editor.text, livePastes(state.pastes, editor.text))
+    if (composing.decide) return { ...base, draft: [aside, typed].filter((part) => part.trim() !== "").join("\n\n") }
     const edit = composing.editId === undefined ? -1 : store.list.findIndex((comment) => comment.id === composing.editId)
-    return { ...base, draft: composing.saved.text, typing: { quote: composing.quote, text: editor.text, itemId: composing.itemId, ...(edit >= 0 ? { edit: edit + 1 } : {}) } }
+    return { ...base, draft: aside, typing: { quote: composing.quote, text: typed, itemId: composing.itemId, ...(edit >= 0 ? { edit: edit + 1 } : {}) } }
   }
 
   /**
    * A comment that was being typed when the draft was saved: opened again on its passage with its words. False when it cannot be
    * (the passage is gone, or comments are off): the caller then keeps the words as ordinary prompt text.
    */
-  function resume(typing: TypingComment): boolean {    if (!enabled() || store.composing || (typing.itemId !== undefined && compactedAway(typing.itemId))) return false
-    startCompose({ quote: typing.quote, itemId: typing.itemId, editId: typing.edit !== undefined && store.list.some((comment) => comment.id === typing.edit) ? typing.edit : undefined, text: typing.text })
+  function resume(typing: TypingComment): boolean {
+    if (!enabled() || store.composing || (typing.itemId !== undefined && compactedAway(typing.itemId))) return false
+    startCompose({ quote: typing.quote, itemId: typing.itemId, editId: typing.edit !== undefined && store.list.some((comment) => comment.id === typing.edit) ? typing.edit : undefined, text: typing.text, attachments: typing.attachments ?? [] })
     editor.moveTo(editor.text.length)
     return true
   }
@@ -548,7 +670,7 @@ export function createComments(ctx: AppContext, actions: {
 
   const chipsOf = (): ChipModel[] => {
     const last = newestAnswer()?.itemId
-    return store.list.map((comment, index) => ({ n: index + 1, quote: comment.quote, ...(!comment.other && (comment.itemId === undefined || comment.itemId !== last) ? { earlier: true } : {}) }))
+    return store.list.map((comment, index) => ({ n: index + 1, quote: comment.quote, ...(!comment.other && (comment.itemId === undefined || comment.itemId !== last) ? { earlier: true } : {}), ...(comment.attachments?.length ? { files: comment.attachments.length } : {}) }))
   }
 
   /** The rows above the prompt (the reply bar, then the chips, the list or the parked-draft line) and under it. `chip` is the index of the chip row in `above`. */
@@ -730,6 +852,9 @@ export function createComments(ctx: AppContext, actions: {
     keys,
     letters,
     composing: () => store.composing !== undefined,
+    pasting,
+    stayOpen,
+    tokenFor,
     /** True while the offer after a copy is open: the passage just copied that the comment key takes. */
     offering: () => store.offer !== undefined,
     modal: () => store.modal,

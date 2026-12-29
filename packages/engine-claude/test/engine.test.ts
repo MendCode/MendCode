@@ -249,12 +249,16 @@ test("the reply language holds beyond the user's own messages: a standing rule i
   const agent = turnInput({ sessionId: first.input.sessionId, text: "You review the code and report what is wrong with it.\n\nrevisa el pago" })
   await h.engine.runTurn({ ...agent.input, authority: { sourceId: "item-agent", text: "revisa el pago" } })
   expect(asked.at(-1)).toBe("revisa el pago")
+  // A message that is only a paste is judged by the paste, not by its label.
+  const pasted = turnInput({ sessionId: first.input.sessionId, text: "[Pasted Content 9000 chars]\n<pasted>\nrevisa el disco\n</pasted>\n" })
+  await h.engine.runTurn({ ...pasted.input, authority: { sourceId: "item-paste", text: "[Pasted Content 9000 chars]", pasted: "revisa el disco" } })
+  expect(asked.at(-1)).toBe("revisa el disco")
   h.engine.stop()
 })
 
 test("a notice written into a running turn is no language of the user's, and a message of theirs written there is", async () => {
   const notice = "Internal notification. A session you started is blocked waiting for the user's approval."
-  const queued = [{ text: notice, attachments: [], authority: { sourceId: "n", text: notice, synthetic: true } }, { text: "Background command ended and the output is there", attachments: [] }, { text: "You review the code.\n\nahora el pago", attachments: [], authority: { sourceId: "u", text: "ahora el pago" } }]
+  const queued = [{ text: notice, attachments: [], authority: { sourceId: "n", text: notice, synthetic: true } }, { text: "Background command ended and the output is there", attachments: [] }, { text: "You review the code.\n\nahora el pago", attachments: [], authority: { sourceId: "u", text: "[Pasted Content 9000 chars]", pasted: "ahora el pago" } }]
   let hooks = 0
   let written = 0
   const fake = fakeClaude({

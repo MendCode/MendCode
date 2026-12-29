@@ -72,7 +72,7 @@ import { createSessionRecall, SessionRecallError } from "./session-recall"
 import type { ComputerOptions } from "./computer"
 import type { BrowserOptions } from "./browser"
 import { createLazyComputerControl, createLazyBrowserControl } from "./lazy-controls"
-import { keepResetCredits, parseRemoteAddress, replaceSecretMarkers } from "@mendcode/protocol/wire"
+import { keepResetCredits, parseRemoteAddress, replaceSecretMarkers, shiftPlaced } from "@mendcode/protocol/wire"
 import { botPeerRefusal } from "./bot-peer"
 import { remoteBackoff, remoteTokens, tailscaleAddress, validateRemoteListener, type RemoteListenerOptions } from "./remote"
 import { isLoopbackHost, isReadOnlyCommand } from "@mendcode/protocol/wire"
@@ -206,6 +206,7 @@ import {
   PROMPT_BODY_MAX_BYTES,
   TEXT_PUT_MAX_BYTES,
   inlineTexts,
+  onlyPasted,
   pastedText,
   ATTACHMENT_READ_CHUNK,
   PROTOCOL_VERSION,
@@ -251,6 +252,7 @@ import {
   type SessionActor,
   type SessionEventDraft,
   type SideQuestion,
+  type TurnInput,
 } from "@mendcode/kernel"
 import { openStore, type Store } from "@mendcode/store"
 import type { CreateLoopInput } from "@mendcode/loops"
@@ -1952,14 +1954,15 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
 
   /** The text and the other attachments of a message whose `text/plain` attachments are put back in where their labels stand. */
-  function withPastedTexts(input: { text: string; attachments: BlobRef[] }): { text: string; attachments: BlobRef[] } {
+  function withPastedTexts(input: Pick<TurnInput, "text" | "attachments" | "authority">): Pick<TurnInput, "text" | "attachments" | "authority"> {
     const texts = new Map<number, string>()
     input.attachments.forEach((ref, index) => {
       if (ref.mime !== "text/plain") return
       try { texts.set(index, pastedText(store.readBlob(ref.sha256))) } catch { texts.set(index, "\n[a pasted text is no longer available]\n") }
     })
     const inlined = inlineTexts(input.text, input.attachments, texts)
-    return { text: inlined.text, attachments: inlined.refs }
+    const pasted = input.authority && onlyPasted(input.authority.text, input.attachments, texts)
+    return { text: inlined.text, attachments: inlined.refs, ...(input.authority && pasted ? { authority: { ...input.authority, pasted } } : {}) }
   }
 
   /** Loop notices the creator's model has not read yet: one entry per loop, folded into the user's next message. In memory only; the transcript keeps every notice. */
@@ -2000,7 +2003,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       if (unread?.size) {
         loopNotes.delete(turn.sessionId)
         const { foldRunNotices } = await import("@mendcode/loops")
-        turn = { ...turn, text: `${foldRunNotices([...unread.values()])}\n\n${turn.text}` }
+        const notices = `${foldRunNotices([...unread.values()])}\n\n`
+        turn = { ...turn, text: notices + turn.text, attachments: shiftPlaced(turn.attachments, notices.length) }
       }
       // A system continuation must not acquire tools its paused peer turn could not call, including after restart.
       const restrictionKey = `session.local-tools.restricted:${turn.sessionId}`
@@ -3508,7 +3512,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       sink: sessionSink,
       ids,
       ...(options.cancelGraceMs ? { cancelGraceMs: options.cancelGraceMs } : {}),
-      restoredQueue: store.queueOf(sessionId).map((entry) => (entry.notice && isBackgroundNotice(entry.text) ? { ...entry, rides: true as const } : entry)),
+      restoredQueue: store.queueOf(sessionId).map((entry) => (entry.notice && isBackgroundNotice(entry.text) ? { ...entry, rides: true as const } : entry.notice && !entry.turnOptions && entry.text.startsWith("[reply from session ") ? { ...entry, reply: true as const } : entry)),
       permissionMode: store.permissionModeOf(sessionId),
       queueMode: () => queueModeOf(sessionId),
       runsAs: (turnId, selection) => runsAs(sessionId, turnId, selection),

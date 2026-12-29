@@ -123,7 +123,7 @@ export type TurnInput = {
   text: string
   attachments: BlobRef[]
   /** Original user authority, before file expansion or synthetic notices. */
-  authority?: { sourceId: string; text: string; synthetic?: boolean; /** Every message of the turn was typed in the user's own local terminal (not remote, a peer, a script or a session's shell). Never persisted. */ attended?: boolean }
+  authority?: { sourceId: string; text: string; synthetic?: boolean; /** The pasted texts of a message that is nothing else (`onlyPasted`): they tell the user's language, never a permission. */ pasted?: string; /** Every message of the turn was typed in the user's own local terminal (not remote, a peer, a script or a session's shell). Never persisted. */ attended?: boolean }
   selection?: { model?: import("@mendcode/protocol").ModelChoice | undefined; agent?: string | undefined } | undefined
   /** Narrowing options of this turn only (`noReply`, `excludeTools`, `format`); the daemon refuses them for engines that cannot honour them. */
   turnOptions?: import("@mendcode/protocol").TurnOptions | undefined

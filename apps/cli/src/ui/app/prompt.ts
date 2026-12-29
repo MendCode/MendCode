@@ -2,14 +2,14 @@ import { expandPastes, livePastes, pasteLabel, type PendingPaste } from "../../v
 import { createCompositionMemory } from "../../view/composition-memory"
 import type { AttachmentPasteResult, BlobRef, SessionId, SessionSummary } from "@mendcode/protocol"
 import { truncateEnd } from "../../view/wrap"
-import { attachmentToken, draftRefs, sentImageNumber, liveAttachments, pendingFromRefs, type PendingAttachment } from "../../view/attachments"
+import { claimAttachments, draftRefs, liveAttachments, pendingFromRefs, type PendingAttachment } from "../../view/attachments"
 import { DIAGNOSTIC_COMMANDS, slashSuggestions, type SlashCommand } from "../../view/commands"
 import { COMMIT_TEMPLATES } from "../../view/slash-aliases"
 import { loadEditorLauncher, type EditorLauncher } from "../external-editor"
 import { osc52Copy } from "../osc52"
 import { contentSize, draftSize, unsentNotice, type UnsentDraft } from "../drafts"
 import { actionHint } from "../keymap"
-import { parseCommentDraft, readableMessage } from "../../view/reply-comments"
+import { commentPlaces, parseCommentDraft, readableMessage, type ReplyComment, type TypingComment } from "../../view/reply-comments"
 import { customEmojiNames, emojiMentions, endsInShortcode, completedShortcode, findEmojiToken, loadEmojiTable, loadedEmojiTable } from "../../view/emoji-shortcodes"
 import { graphemes } from "../../view/editor"
 import { withoutUnfinished } from "@mendcode/protocol/unfinished"
@@ -17,6 +17,7 @@ import { featureOn } from "@mendcode/protocol/wire"
 import { agentMentions, commandMentions, findMentionToken, findSlashToken, threadMentions, wantsThreads, type MentionEntry } from "../../view/mentions"
 import { worthKeeping, type RecallEntry, type RecallKind } from "../../view/prompt-search"
 import type { AppContext } from "./context"
+import { fileAttachment } from "./paste-upload"
 import { preload } from "../lazy-pages"
 
 export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A saved workflow typed as `/name args`: started by the terminal, no model turn. */ runWorkflow(command: { name: string; args: string; kind: "script" | "plan" }): Promise<void> }) {
@@ -87,17 +88,19 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
 
   /**
    * Adds an attachment to the prompt. With tokens on (`attachmentChips` inline or both) it also puts its token in the text at the
-   * cursor, where the model will read it; with the chip row only (`above`) it waits after the text.
+   * cursor, where the model will read it; with the chip row only (`above`) it waits after the text, except in a comment, whose files are
+   * known by their token. `named` is what the token is made
+   * from, when that is not what is sent (a text file stored as an attachment keeps its own name).
    */
-  function addAttachment(item: PendingAttachment) {
+  function addAttachment(item: PendingAttachment, named: PendingAttachment = item) {
     // A chat a hub owns gets the file while the prompt is still being written; the daemon ignores any other chat.
     if ((item.kind === "image" || item.kind === "document") && !input.remote) void input.send({ type: "attachment.stage", sessionId: state.sessionId, attachment: item.ref }).catch(() => {})
-    if (state.tuiProfile.attachmentChips === "above") {
+    if (state.tuiProfile.attachmentChips === "above" && !ctx.comments.composing()) {
       state.attachments = [...state.attachments, item]
       previewAdded(item)
       return
     }
-    const tokened = { ...item, label: attachmentToken(state.attachments, item, sentImageNumber(state.transcript.blocks().filter((block) => block.kind === "user_message"))) }
+    const tokened = { ...item, label: ctx.comments.tokenFor(named) }
     state.attachments = [...state.attachments, tokened]
     editor.insertToken(tokened.label)
     syncDraft()
@@ -118,21 +121,29 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
   async function restoreDraft(target: SessionId, options: { announce?: boolean } = {}) {
     const draft = await drafts.restore(target)
     // Pending comments saved with the draft come back as chips, whatever the prompt holds by now; a parked set stays parked.
-    if (draft?.comments && target === state.sessionId) ctx.comments.restore(draft.comments.list, draft.comments.parked, "draft")
+    // Each file goes back to the comment that has its token; the rest are the prompt's.
+    const typed = draft?.comments?.typing
+    const list = draft?.comments?.list ?? []
+    const { texts, rest } = claimAttachments<ReplyComment | TypingComment>([...list, ...(typed ? [typed] : [])], attachmentsOf(draft?.images ?? []), draft?.comments?.places)
+    const typing: TypingComment | undefined = texts[list.length]
+    const own = typing?.attachments ?? []
+    if (draft?.comments && target === state.sessionId) ctx.comments.restore(texts.slice(0, list.length) as ReplyComment[], draft.comments.parked, "draft")
     if (draft && target === state.sessionId) {
       if (editor.isEmpty() && state.attachments.length === 0) {
         // Text, attachments and their tokens come back as they were, the cursor at the end, with no notice: it is simply the session's prompt.
         editor.insert(chipped(draft.text))
         // A comment typed when it was saved opens again on its passage; with the passage gone its words join the prompt.
-        const typing = draft.comments?.typing
-        if (typing && !ctx.comments.resume(typing)) editor.insert([draft.text, typing.text].every((part) => part.trim() !== "") ? `\n\n${typing.text}` : typing.text)
-        state.attachments = attachmentsOf(draft.images)
+        state.attachments = rest
+        if (typing && !ctx.comments.resume(typing)) {
+          editor.insert([draft.text, typing.text].every((part) => part.trim() !== "") ? `\n\n${typing.text}` : typing.text)
+          state.attachments = [...rest, ...own]
+        }
         syncMentions()
         requestFrame()
       } else if (draft.text !== editor.text) {
         // Typed before the draft arrived: the prompt stays as it is and the draft waits in the stash, which the next save would otherwise replace.
         const words = draft.comments?.typing?.text ?? ""
-        const parked = stash.push([draft.text, words].filter((part) => part.trim() !== "").join("\n\n"), attachmentsOf(draft.images))
+        const parked = stash.push([draft.text, words].filter((part) => part.trim() !== "").join("\n\n"), [...rest, ...own])
         if (parked.ok) say(`Unsent draft kept in the stash (${draftSize(contentSize(draft))}) · ${actionHint(state.bindings, "stash.pop") ?? "/stash"} restore`, "info")
         else fail(parked.error)
       }
@@ -172,11 +183,14 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     state.pastes = []
     // A draft with comments on another session's answer: its chips come along (no longer tied to a message) unless some are pending here.
     const withComments = parseCommentDraft(draft.text)
+    let attachments = attachmentsOf(Array.isArray(draft.attachments) ? draft.attachments as BlobRef[] : [])
     if (withComments && !ctx.comments.store.count) {
       editor.replaceAll(chipped([withComments.draft, withComments.typing?.text ?? ""].filter((part) => part.trim() !== "").join("\n\n")))
-      ctx.comments.restore(withComments.comments.map(({ itemId: _other, ...comment }) => comment), withComments.parked, "stash")
+      const claimed = claimAttachments(withComments.comments, attachments, commentPlaces(draft.text, draft.attachments as BlobRef[] ?? []))
+      attachments = claimed.rest
+      ctx.comments.restore(claimed.texts.map(({ itemId: _other, ...comment }) => comment), withComments.parked, "stash")
     } else editor.replaceAll(chipped(withComments ? readableMessage(draft.text) : draft.text))
-    state.attachments = attachmentsOf(Array.isArray(draft.attachments) ? draft.attachments as BlobRef[] : [])
+    state.attachments = attachments
     promptReplaced()
     await drafts.settled()
     await input.send({ type: "draft.set", sessionId, text: "" })
@@ -216,19 +230,33 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     requestFrame()
   }
 
-  /** Resolves a local path: media becomes a chip, project files/directories a mention, external text a chip. */
-  async function attachPasted(rawPath: string) {
+  /** A text file in the prompt goes inside the message; in a comment it goes as an attachment, so the comment stays short and keeps it as a draft. */
+  async function addTextFile(file: PendingAttachment & { kind: "text" }, still: () => boolean) {
+    if (!ctx.comments.composing()) return addAttachment(file)
+    const stored = await fileAttachment({ send: input.send, file })
+    if (!still()) return
+    if ("error" in stored) return (ctx.comments.stayOpen(), fail(stored.error))
+    addAttachment(stored, file)
+  }
+
+  /**
+   * Resolves a local path: media becomes a chip, project files/directories a mention, external text a chip. `still` is the paste it is
+   * part of (`comments.pasting`); on its own it is one.
+   */
+  async function attachPasted(rawPath: string, still?: () => boolean): Promise<boolean> {
+    if (!still) return ctx.comments.pasting((mine) => attachPasted(rawPath, mine))
     if (input.remote) {
       say("path attachments disabled while remote", "warning")
       requestFrame()
       return false
     }
     const reply = await input.send({ type: "attachment.paste", path: rawPath, ...(input.directory ? { directory: input.directory } : {}) })
+    if (!still()) return true
     if (!reply.ok) {
       // A line that is no file stays the text it was, quietly: pasting a path to talk about it is no error. A file the limits refuse
       // (too big, not a supported type) adds nothing, token or path, and says why.
       const notFile = /^(not a file|path must be absolute)/.test(reply.error.message.replace(/^\[[A-Z]+\]: /, ""))
-      if (!notFile) fail(reply.error.message)
+      if (!notFile) (ctx.comments.stayOpen(), fail(reply.error.message))
       requestFrame()
       return !notFile
     }
@@ -236,7 +264,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     if (result.kind === "image" || result.kind === "document") addAttachment(result.kind === "image" ? { kind: "image", ref: result.attachment, name: result.name, ...(result.width && result.height ? { width: result.width, height: result.height } : {}) } : { kind: "document", ref: result.attachment, name: result.name })
     else if (result.kind === "mention") editor.insert(`@${/\s/.test(result.path) ? JSON.stringify(result.path) : result.path} `)
     else if (result.kind === "file") addAttachment({ kind: "file", name: result.name, path: result.path, size: result.size, type: result.type })
-    else addAttachment({ kind: "text", name: result.name, content: result.content, ...(result.directory ? { directory: true } : {}) })
+    else await addTextFile({ kind: "text", name: result.name, content: result.content, ...(result.directory ? { directory: true } : {}) }, still)
     state.notice = ""
     requestFrame()
     return true
@@ -251,24 +279,28 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
       requestFrame()
       return
     }
-    const reply = await input.send({ type: "attachment.clipboard", text })
-    if (!reply.ok) {
-      fail(reply.error.message)
+    await ctx.comments.pasting(async (still) => {
+      const reply = await input.send({ type: "attachment.clipboard", text })
+      if (!still()) return
+      if (!reply.ok) {
+        ctx.comments.stayOpen()
+        fail(reply.error.message)
+        requestFrame()
+        return
+      }
+      if (reply.result?.kind === "text") {
+        insertPasted(String(reply.result.text))
+        syncDraft()
+        drafts.flush()
+        syncMentions()
+      }
+      else {
+        const { width, height } = reply.result ?? {}
+        addAttachment({ kind: "image", ref: reply.result?.attachment as BlobRef, name: String(reply.result?.name ?? "clipboard.png"), ...(typeof width === "number" && typeof height === "number" ? { width, height } : {}) })
+      }
+      state.notice = ""
       requestFrame()
-      return
-    }
-    if (reply.result?.kind === "text") {
-      insertPasted(String(reply.result.text))
-      syncDraft()
-      drafts.flush()
-      syncMentions()
-    }
-    else {
-      const { width, height } = reply.result ?? {}
-      addAttachment({ kind: "image", ref: reply.result?.attachment as BlobRef, name: String(reply.result?.name ?? "clipboard.png"), ...(typeof width === "number" && typeof height === "number" ? { width, height } : {}) })
-    }
-    state.notice = ""
-    requestFrame()
+    })
   }
 
   /** What the prompt changed to by undo, redo, a stash or the external editor: popups and the draft follow the text. */

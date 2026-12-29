@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { BlobRef, Command, QueueAdded, createIdFactory } from "../src"
-import { attachmentOrder, attachmentPlacementProblem, layoutAttachments } from "../src/wire"
+import { attachmentOrder, attachmentPlacementProblem, inlineTexts, layoutAttachments } from "../src/wire"
 
 const ids = createIdFactory()
 const sha = (seed: string) => seed.repeat(64).slice(0, 64)
@@ -42,6 +42,12 @@ describe("layoutAttachments", () => {
     expect(attachmentOrder("[B] then [A]", [{ label: "[A]" }, { label: "[B]" }, {}])).toEqual([1, 0, 2])
     expect(attachmentOrder("plain", [{}, {}])).toEqual([0, 1])
   })
+})
+
+test("a text put back into the message does not move the file after it", () => {
+  const text = "> [Image #1]\n[a.txt] and [Image #1]"
+  const out = inlineTexts(text, [{ label: "[a.txt]", at: 20 }, { label: "[Image #1]", at: text.length }], new Map([[0, "long ".repeat(9)]]))
+  expect(out.text.slice(0, out.refs[0]!.at)).toEndWith("and [Image #1]")
 })
 
 describe("attachmentPlacementProblem", () => {
