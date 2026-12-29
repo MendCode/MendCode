@@ -94,7 +94,8 @@ export function cutQuote(quote: string): { text: string; cut: number } {
 
 /** The words a comment may hold: a bound, and control characters other than a line break dropped. */
 export const commentText = (text: string) => printable(text).slice(0, MAX_COMMENT_CHARS)
-const printable = (text: string) => clean(text).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "")
+const CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/g
+const printable = (text: string) => clean(text).replace(CONTROL, "")
 
 /** The wording a user may replace. Empty or undefined is the built-in one. */
 export type CommentWording = { envelope?: string | undefined; entry?: string | undefined }
@@ -215,7 +216,7 @@ export function layoutCommentDraft({ comments, draft, parked, lastItemId, typing
   const kept = blocks.length
   const type = () => { if (typed) blocks[kept] = entryText(DRAFT_ENTRY, FORMAT_TAGS, kept + 1, { ...typed, text: words }) }
   type()
-  const open = `<${TAG} count="${blocks.length}" draft="1"${parked ? ' parked="1"' : ""}>`
+  const open = `<${TAG} count="${blocks.length}" draft="1"${parked ? ' parked="1"' : ""}${typed ? pastesAttribute(typing!, words) : ""}>`
   const close = `</${TAG}>`
   const wrapped = () => [open, ...blocks.map((block) => block.text), close].join("\n").length + "\n<note>\n\n</note>".length
   let fixed = wrapped()
@@ -240,6 +241,26 @@ export function layoutCommentDraft({ comments, draft, parked, lastItemId, typing
 }
 
 /**
+ * Which stretches of the comment being typed were pasted, as an attribute of the draft's envelope (any version reads past it): the length
+ * of the words, then `from-to` of each paste. Nothing when they do not come back character for character.
+ */
+function pastesAttribute({ text, pastes = [] }: TypingComment, words: string): string {
+  const bare = (part: string) => part.replace(/\r\n?/g, "\n").replace(CONTROL, "")
+  const all = bare(text)
+  if (!pastes.length || all.trim() !== words || unescapeTags(escapeTags(words)) !== words) return ""
+  const lead = all.length - all.trimStart().length
+  const at = (offset: number) => Math.min(words.length, Math.max(0, bare(text.slice(0, offset)).length - lead))
+  return ` pastes="${words.length}:${pastes.map(({ from, to }) => `${at(from)}-${at(to)}`).join(",")}"`
+}
+
+/** The pastes of that attribute; none when the words are not the ones it was written for (cut to fit, or a secret masked in them): what was typed is never taken for a paste. */
+function pastesIn(draft: string, words: string): Span[] {
+  const found = /^<mendcode_comments [^<>\n]* pastes="(\d+):([\d,-]+)"/.exec(draft)
+  if (!found || Number(found[1]) !== words.length) return []
+  return found[2]!.split(",").map((pair) => pair.split("-").map(Number)).map(([from = 0, to = 0]) => ({ from, to })).filter(({ from, to }) => from < to)
+}
+
+/**
  * Which comment of a stored message or draft each of its files goes with: its index, or -1 for one that stands outside every comment.
  * Undefined when the file does not say where it stands (an older draft): its token is then looked for.
  */
@@ -251,7 +272,7 @@ const placesIn = (message: string, words: readonly Span[], refs: ReadonlyArray<P
   refs.map(({ at, label }) => at === undefined || !label || !message.startsWith(label, at - label.length) ? undefined : words.findIndex((span) => at > span.from && at <= span.to))
 
 /** A comment typed and not added yet: its passage, its words so far and, when it edits comment number `edit`, which. */
-export type TypingComment = { quote: string; text: string; attachments?: readonly PendingAttachment[] | undefined; itemId?: string | undefined; edit?: number | undefined }
+export type TypingComment = { quote: string; text: string; /** What of `text` was pasted under a label. */ pastes?: Span[] | undefined; attachments?: readonly PendingAttachment[] | undefined; itemId?: string | undefined; edit?: number | undefined }
 const TYPING_OF = "typing"
 
 export type ParsedComment = { n: number; of: string; quote: string; cut: number; text: string; item?: string }
@@ -323,7 +344,8 @@ export function parseCommentDraft(text: string): { comments: ReplyComment[]; dra
   const isTyping = (comment: ParsedComment) => comment.of === TYPING_OF || comment.of.startsWith(`${TYPING_OF}:`)
   const typed = parsed.comments.find(isTyping)
   const edit = typed && typed.of.length > TYPING_OF.length ? Number(typed.of.slice(TYPING_OF.length + 1)) : undefined
-  const typing = typed ? { quote: typed.quote, text: typed.text, ...(typed.item ? { itemId: typed.item } : {}), ...(edit !== undefined && Number.isInteger(edit) ? { edit } : {}) } : undefined
+  const pastes = typed ? pastesIn(text, typed.text) : []
+  const typing = typed ? { quote: typed.quote, text: typed.text, ...(pastes.length ? { pastes } : {}), ...(typed.item ? { itemId: typed.item } : {}), ...(edit !== undefined && Number.isInteger(edit) ? { edit } : {}) } : undefined
   const comments = parsed.comments.filter((comment) => !isTyping(comment)).map((comment, index) => replyComment(comment, index, comment.item))
   return { comments, draft: parsed.note, parked: parsed.parked === true, ...(typing ? { typing } : {}) }
 }

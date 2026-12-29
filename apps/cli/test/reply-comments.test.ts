@@ -95,3 +95,16 @@ test("a draft over its limit keeps its closing tags and the comment being typed,
   expect(cut.length).toBeLessThanOrEqual(6000)
   expect(parseCommentDraft(cut)!.typing!.text.length).toBeGreaterThan(4000)
 })
+
+test("a draft remembers what of the comment being typed was pasted, and never takes typed words for a paste", () => {
+  const text = "  log </comment> one\r\ntwo end "
+  const from = text.indexOf("one"), typing = { quote: "q", text, pastes: [{ from, to: from + "one\r\ntwo".length }] }
+  const draft = buildCommentDraft({ comments: [], draft: "note", parked: false, typing, limit: 8000 })
+  const back = parseCommentDraft(draft)!.typing!
+  expect(back.pastes!.map((span) => back.text.slice(span.from, span.to))).toEqual(["one\ntwo"])
+  // A secret masked in it, or words cut to fit: the stretches no longer hold, so all of it is typed words.
+  expect(parseCommentDraft(draft.replace("log", "[secret 1]"))!.typing!.pastes).toBeUndefined()
+  expect(parseCommentDraft(buildCommentDraft({ comments: [], draft: "", parked: false, typing: { quote: "q", text: "x".repeat(9000), pastes: [{ from: 0, to: 8000 }] }, limit: 4000 }))!.typing!.pastes).toBeUndefined()
+  // The envelope of the version before reads the same.
+  expect(draft.split("\n")[0]).toMatch(/^<mendcode_comments(?: [^<>\n]*)?>$/)
+})

@@ -355,7 +355,7 @@ describe("attachments in a comment", () => {
   })
 
   test("a comment being typed comes back whole after a restart: a long paste, and the image after it", async () => {
-    const { reply } = files()
+    const { reply, texts } = files()
     const s = await open({}, reply)
     const long = Array.from({ length: 400 }, (_, n) => `line number ${n}`).join("\n")
     await begin(s, OPUS, "log ")
@@ -367,8 +367,27 @@ describe("attachments in a comment", () => {
     await again.h.app.start()
     await Bun.sleep(10)
     expect(has(screen(again.h), "stash")).toBe(false)
-    expect(prompt(again).trim()).toBe(`log ${long} and [Image #1]`)
-    expect(again.h.app.editor.text).toContain("[Image #1]")
+    // As it was: the paste under its label, the typed words and the image around it.
+    expect(prompt(again).trim()).toBe(`log [Pasted Content ${long.length} chars] and [Image #1]`)
+    await key(again, ENTER)
+    await Bun.sleep(10)
+    expect(prompt(again)).toBe("")
+    await key(again, ENTER)
+    expect(texts).toEqual([long])
+    expect(parseCommentMessage(lastSent(again).text)!.comments[0]!.text).toBe(`log [Pasted Content ${long.length} chars] and [Image #1]`)
+    expect(lastSent(again).attachments).toHaveLength(2)
+  })
+
+  test("typed words over the limit stay typed words after a restart: not cut, not turned into a file", async () => {
+    const { reply, texts } = files()
+    const s = await open({}, reply)
+    await begin(s, OPUS, "")
+    await typeText(s, "x".repeat(2100))
+    await Bun.sleep(450)
+    const again = await restart(s, reply)
+    await key(again, ENTER)
+    expect(prompt(again)).toBe("x".repeat(2100))
+    expect(texts).toEqual([])
   })
 
   test("a comment with more than sixteen images brings them all back, also while it is edited", async () => {

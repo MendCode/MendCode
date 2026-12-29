@@ -1,7 +1,7 @@
 import type { AppContext } from "./context"
 import { createCommentStore, type Offer, type SavedPrompt } from "../comment-store"
 import { attachmentToken, claimAttachments, draftRefs, liveAttachments, MAX_MESSAGE_FILES, sentImageNumber, type PendingAttachment, type Span, type TokenSearch } from "../../view/attachments"
-import { expandPastes, livePastes } from "../../view/paste-placeholders"
+import { chipPastes, expandPastes, livePastes, pasteSpans, type PendingPaste } from "../../view/paste-placeholders"
 import { pasteAttachment } from "./paste-upload"
 import { hintKey, inlineKeyNames } from "../keymap"
 import { keyText } from "../key-labels"
@@ -145,13 +145,13 @@ export function createComments(ctx: AppContext, actions: {
 
   // ----- composing ---------------------------------------------------------------------------------------------------------
 
-  function startCompose({ quote, itemId, editId, decide, text = "", attachments = [] }: { quote: string; itemId?: string | undefined; editId?: number | undefined; decide?: ReadonlyArray<{ number: number; text: string }>; text?: string; attachments?: readonly PendingAttachment[] }) {
+  function startCompose({ quote, itemId, editId, decide, text = "", attachments = [], pastes = [] }: { quote: string; itemId?: string | undefined; editId?: number | undefined; decide?: ReadonlyArray<{ number: number; text: string }>; text?: string; attachments?: readonly PendingAttachment[]; pastes?: PendingPaste[] }) {
     const saved: SavedPrompt = { text: editor.text, cursor: editor.cursorOffset, shell: state.shellMode, attachments: state.attachments, pastes: state.pastes }
     ctx.vim.reset()
     state.shellMode = false
     // The prompt's files wait with its text: what is attached from here on belongs to the comment.
     state.attachments = [...attachments]
-    state.pastes = []
+    state.pastes = pastes
     state.selection = undefined
     state.suggestion = 0
     state.mentionToken = undefined
@@ -581,10 +581,11 @@ export function createComments(ctx: AppContext, actions: {
     if (!composing) return base
     // A comment on one passage travels in the envelope. A numbered decision has no passage of its own: its words join the prompt it replaced.
     const aside = expandPastes(composing.saved.text, livePastes(composing.saved.pastes, composing.saved.text))
-    const typed = expandPastes(editor.text, livePastes(state.pastes, editor.text))
+    const pastes = livePastes(state.pastes, editor.text)
+    const typed = expandPastes(editor.text, pastes)
     if (composing.decide) return { ...base, draft: [aside, typed].filter((part) => part.trim() !== "").join("\n\n") }
     const edit = composing.editId === undefined ? -1 : store.list.findIndex((comment) => comment.id === composing.editId)
-    return { ...base, draft: aside, typing: { quote: composing.quote, text: typed, itemId: composing.itemId, ...(edit >= 0 ? { edit: edit + 1 } : {}) } }
+    return { ...base, draft: aside, typing: { quote: composing.quote, text: typed, pastes: pasteSpans(editor.text, pastes), itemId: composing.itemId, ...(edit >= 0 ? { edit: edit + 1 } : {}) } }
   }
 
   /**
@@ -593,7 +594,8 @@ export function createComments(ctx: AppContext, actions: {
    */
   function resume(typing: TypingComment): boolean {
     if (!enabled() || store.composing || (typing.itemId !== undefined && compactedAway(typing.itemId))) return false
-    startCompose({ quote: typing.quote, itemId: typing.itemId, editId: typing.edit !== undefined && store.list.some((comment) => comment.id === typing.edit) ? typing.edit : undefined, text: typing.text, attachments: typing.attachments ?? [] })
+    // What was pasted is a chip again, so a long one can still go as a file.
+    startCompose({ quote: typing.quote, itemId: typing.itemId, ...chipPastes(typing.text, typing.pastes ?? []), editId: typing.edit !== undefined && store.list.some((comment) => comment.id === typing.edit) ? typing.edit : undefined, attachments: typing.attachments ?? [] })
     editor.moveTo(editor.text.length)
     return true
   }

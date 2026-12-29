@@ -1,3 +1,5 @@
+import type { Span } from "./attachments"
+
 /** A large paste kept out of the prompt: the prompt holds `label`, the message gets `text` in its place. */
 export type PendingPaste = { label: string; text: string }
 
@@ -19,6 +21,32 @@ export function pasteLabel(chars: number, pending: readonly PendingPaste[]): str
 /** The pastes whose label is still in `text`: a label the user deleted or edited took its paste with it. */
 export function livePastes(pending: readonly PendingPaste[], text: string): PendingPaste[] {
   return pending.filter((paste) => text.includes(paste.label))
+}
+
+/** Where each paste stands in the expanded text, in order. */
+export function pasteSpans(text: string, pending: readonly PendingPaste[]): Span[] {
+  const whole = expandPastes(text, pending)
+  let grown = 0
+  return pending.map((paste) => ({ paste, at: text.indexOf(paste.label) })).filter(({ at }) => at >= 0).sort((a, b) => a.at - b.at).flatMap(({ paste, at }) => {
+    const from = at + grown
+    grown += paste.text.length - paste.label.length
+    const span = { from, to: from + paste.text.length }
+    return whole.slice(span.from, span.to) === paste.text ? [span] : []
+  })
+}
+
+/** The inverse: an expanded text with the stretches that were pasted as labels again. */
+export function chipPastes(text: string, spans: readonly Span[]): { text: string; pastes: PendingPaste[] } {
+  const pastes: PendingPaste[] = []
+  let out = ""
+  let at = 0
+  for (const { from, to } of spans) {
+    const label = pasteLabel(to - from, pastes)
+    pastes.push({ label, text: text.slice(from, to) })
+    out += text.slice(at, from) + label
+    at = to
+  }
+  return { text: out + text.slice(at), pastes }
 }
 
 /** `text` with each paste's label replaced by the pasted text (its first occurrence; the label is unique while it is pending). */
