@@ -55,8 +55,8 @@ export function truncateMessage(text: string, limits: { lines?: number; chars?: 
   return { text: shown, hiddenChars: Math.max(0, text.length - shown.length), hiddenLines: Math.max(0, all.length - kept.length) }
 }
 
-/** `label` is the token the attachment stood for in the sent text (`[Image #1]`), when it had one. */
-export type Attachment = { name?: string; mime: string; sha256?: string; label?: string; bytes?: number }
+/** `label` is the token the attachment stood for in the sent text (`[Image #1]`), when it had one, and `at` where that token ends in it. */
+export type Attachment = { name?: string; mime: string; sha256?: string; label?: string; at?: number; bytes?: number }
 
 /** The attachments the sentence does not show: those with no token, and those whose token is not in the part of the text on screen. Those get a chip row under the message. */
 export function outsideText(attachments: readonly Attachment[], shown: string): Attachment[] {

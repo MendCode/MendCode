@@ -241,6 +241,26 @@ describe("attachments in a comment", () => {
     expect(rows.map((row) => row.map((span) => span.text).join("")).join("\n")).toContain("■ loose.png")
   })
 
+  test("the sent message draws a file only in the comment it goes with, or in the note, wherever else its token is named", async () => {
+    const chips = async (s: Scene) => {
+      await key(s, ENTER)
+      const { text, attachments } = lastSent(s)
+      s.talk.emit({ type: "turn.started", turnId: "turn_mine", queueId: "queue_mine" })
+      s.talk.emit({ type: "item.started", turnId: "turn_mine", itemId: "itm_mine", kind: "user_message" })
+      s.talk.emit({ type: "item.completed", turnId: "turn_mine", itemId: "itm_mine", status: "ok", text, attachments: attachments as never })
+      s.h.app.render()
+      return s.h.frames.at(-1)!.filter((row) => row.some((span) => span.bg === "accent" && span.text === "[Image #1]")).map((row) => row.map((span) => span.text).join("").trim())
+    }
+    const s = await open()
+    await namedAndOwned(s)
+    expect(await chips(s)).toEqual([expect.stringMatching(/mine \[Image #1\]$/)])
+    const other = await open()
+    await attach(other, "/shots/one.png")
+    await begin(other, OPUS, "compare with [Image #1]")
+    await key(other, ENTER)
+    expect(await chips(other)).toEqual([expect.not.stringContaining("compare")])
+  })
+
   /** Which comment each file of the sent message stands in: its number, or 0 for the note. */
   const where = (sent: Sent) => sent.attachments.map(({ at }) => {
     const head = sent.text.lastIndexOf("<comment n=", at)

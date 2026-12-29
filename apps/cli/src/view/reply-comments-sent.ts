@@ -1,6 +1,7 @@
 import type { UserMessageModel } from "@mendcode/extension-api/views"
 import type { Glyphs, Line, Span } from "../ui/theme"
 import { messageRows, outsideText, type Attachment } from "./chat-blocks"
+import { claimAttachments } from "./attachments"
 import { fit } from "./deck"
 import { CHIP_MIN_QUOTE, quoteLabel, REPLY_KEYS, REPLY_MARKS, type ReplyKeys } from "./reply-comments-view"
 import { lineWidth, textWidth, wrap } from "./wrap"
@@ -21,12 +22,12 @@ const THEN = " → "
 const flat = (text: string) => text.replace(/\s+/g, " ").trim()
 const rowsOf = (text: string, room: number) => text.split("\n").flatMap((line) => wrap(line || " ", Math.max(1, room)))
 /** A comment's words as rows, the tokens of its images and files drawn as chips; plain text when it has none. */
-const wordRows = (text: string, room: number, files: readonly Attachment[]): Line[] => files.some((file) => file.label && text.includes(file.label)) ? messageRows(text, files, Math.max(1, room), []) : rowsOf(text, room).map((row): Line => [{ text: row, fg: "text" }])
+const wordRows = (text: string, room: number, files: readonly Attachment[] = []): Line[] => files.some((file) => file.label && text.includes(file.label)) ? messageRows(text, files, Math.max(1, room), []) : rowsOf(text, room).map((row): Line => [{ text: row, fg: "text" }])
 const spaces = (count: number): Span => ({ text: " ".repeat(Math.max(0, count)) })
 
 /** The pairs of one message, and whether opening them would show more than is drawn. */
 type Pairs = { rows: Line[]; hidden: boolean }
-type PairsInput = { comments: Sent["comments"]; room: number; expanded: boolean; /** The bar behind an opened quote. */ bar: string; attachments: readonly Attachment[] }
+type PairsInput = { comments: ReadonlyArray<SentComment & { attachments?: readonly Attachment[] }>; room: number; expanded: boolean; /** The bar behind an opened quote. */ bar: string }
 
 /** What the folded form leaves out of a quote: words past the row, the line breaks, and the part cut before it was sent. */
 const hides = (comment: SentComment, shown: number) => comment.cut > 0 || /\n/.test(comment.quote.trim()) || textWidth(flat(comment.quote)) + 2 > shown
@@ -45,7 +46,7 @@ function openQuote({ comment, lead, room, bar }: { comment: SentComment; lead: n
 }
 
 /** `stack` and `rail`: the number and the quote, the comment under the quote at the quote's column. */
-function twoRowPairs({ comments, room, expanded, bar, attachments }: PairsInput): Pairs {
+function twoRowPairs({ comments, room, expanded, bar }: PairsInput): Pairs {
   const lead = columnOf(comments)
   const inner = room - lead
   const rows: Line[] = []
@@ -56,7 +57,7 @@ function twoRowPairs({ comments, room, expanded, bar, attachments }: PairsInput)
       hidden ||= hides(comment, inner)
       rows.push([...numberCell(comment, lead), { text: quoteLabel(comment.quote, inner), fg: "commentQuote" }])
     }
-    for (const row of wordRows(comment.text, inner, attachments)) rows.push([spaces(lead), ...row])
+    for (const row of wordRows(comment.text, inner, comment.attachments)) rows.push([spaces(lead), ...row])
   }
   return { rows, hidden }
 }
@@ -65,7 +66,7 @@ function twoRowPairs({ comments, room, expanded, bar, attachments }: PairsInput)
  * `inline`: `1 “quote” → comment` on one row while the quote keeps `collapse` cells (or all of it, when it is shorter), else the quote
  * with `→ comment` under it. The arrows of the pairs that fit line up on the widest quote shown.
  */
-function inlinePairs({ comments, room, expanded, collapse, bar, attachments }: PairsInput & { collapse: number }): Pairs {
+function inlinePairs({ comments, room, expanded, collapse, bar }: PairsInput & { collapse: number }): Pairs {
   const lead = columnOf(comments)
   const inner = Math.max(1, room - lead)
   const natural = comments.map((comment) => textWidth(flat(comment.quote)) + 2)
@@ -79,7 +80,7 @@ function inlinePairs({ comments, room, expanded, collapse, bar, attachments }: P
     if (oneRow[index]) {
       const shown = Math.min(natural[index]!, share[index]!)
       hidden ||= hides(comment, shown)
-      rows.push([...numberCell(comment, lead), { text: quoteLabel(comment.quote, shown), fg: "commentQuote" }, spaces(Math.min(column - shown, share[index]! - shown)), { text: THEN, fg: "muted" }, ...(wordRows(flat(comment.text), room, attachments)[0] ?? [])])
+      rows.push([...numberCell(comment, lead), { text: quoteLabel(comment.quote, shown), fg: "commentQuote" }, spaces(Math.min(column - shown, share[index]! - shown)), { text: THEN, fg: "muted" }, ...(wordRows(flat(comment.text), room, comment.attachments)[0] ?? [])])
       return
     }
     if (expanded) rows.push(...openQuote({ comment, lead, room, bar }))
@@ -87,7 +88,7 @@ function inlinePairs({ comments, room, expanded, collapse, bar, attachments }: P
       hidden ||= hides(comment, inner)
       rows.push([...numberCell(comment, lead), { text: quoteLabel(comment.quote, inner), fg: "commentQuote" }])
     }
-    wordRows(comment.text, inner - 2, attachments).forEach((row, at) => rows.push([spaces(lead), { text: at === 0 ? "→ " : "  ", fg: "muted" }, ...row]))
+    wordRows(comment.text, inner - 2, comment.attachments).forEach((row, at) => rows.push([spaces(lead), { text: at === 0 ? "→ " : "  ", fg: "muted" }, ...row]))
   })
   return { rows, hidden }
 }
@@ -124,15 +125,15 @@ export function sentRows({ parsed, width, style, expanded, attachments = [], key
   const body: Line[] = []
   const text = (value: string | undefined, fg: "text" | "muted") => { for (const row of value ? rowsOf(value, room) : []) body.push([{ text: row, fg }]) }
   text(parsed.head, "muted")
-  // A token in a comment and in the note is the comment's: that is where it stands first in what was sent.
-  const inNote = attachments.filter((file) => !file.label || !parsed.comments.some((comment) => comment.text.includes(file.label!)))
-  if (parsed.note) body.push(...wordRows(parsed.note, room, inNote))
+  // Each file is drawn where it stands in what was sent; one that does not say, in the first comment that has its token, else in the note.
+  const { texts: comments, rest } = claimAttachments(parsed.comments, attachments, parsed.places)
+  if (parsed.note) body.push(...wordRows(parsed.note, room, rest))
   if (parsed.comments.length) {
     // The pairs hang under the message as an attachment, set apart from it: a blank row (stack), a count line and a rail (rail),
     // or two cells in (inline). With no message they start at the lead.
     const message = body.length > 0
     const inset: Span[] = layout === "rail" ? [{ text: `${g.rail} `, fg: "commentRule" }] : layout === "inline" && message ? [spaces(2)] : []
-    const input = { comments: parsed.comments, room: room - lineWidth(inset), expanded, bar: layout === "rail" ? g.track : g.rail, attachments }
+    const input = { comments, room: room - lineWidth(inset), expanded, bar: layout === "rail" ? g.track : g.rail }
     const { rows, hidden } = layout === "inline" ? inlinePairs({ ...input, collapse: parsed.collapse ?? CHIP_MIN_QUOTE }) : twoRowPairs(input)
     const hint = hidden && !expanded ? `${keys.expand} quotes` : ""
     if (layout === "stack" && message) body.push([])

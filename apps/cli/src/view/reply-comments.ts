@@ -245,9 +245,10 @@ export function layoutCommentDraft({ comments, draft, parked, lastItemId, typing
  */
 export function commentPlaces(message: string, refs: readonly BlobRef[]): Array<number | undefined> {
   const words: Span[] = []
-  if (!refs.length || !parseCommentMessage(message, words)) return []
-  return refs.map(({ at, label }) => at === undefined || !label || !message.startsWith(label, at - label.length) ? undefined : words.findIndex((span) => at > span.from && at <= span.to))
+  return refs.length && parseCommentMessage(message, words) ? placesIn(message, words, refs) : []
 }
+const placesIn = (message: string, words: readonly Span[], refs: ReadonlyArray<Pick<BlobRef, "at" | "label">>): Array<number | undefined> =>
+  refs.map(({ at, label }) => at === undefined || !label || !message.startsWith(label, at - label.length) ? undefined : words.findIndex((span) => at > span.from && at <= span.to))
 
 /** A comment typed and not added yet: its passage, its words so far and, when it edits comment number `edit`, which. */
 export type TypingComment = { quote: string; text: string; attachments?: readonly PendingAttachment[] | undefined; itemId?: string | undefined; edit?: number | undefined }
@@ -260,9 +261,10 @@ export type ParsedComments = { comments: ParsedComment[]; note: string; /** Text
 export type SentLook = { layout: "stack" | "rail" | "inline"; collapse: number }
 
 /** The envelope's parts in the form a view model carries them (readonly), or nothing when `text` is not one. */
-export const commentsOf = (text: string, look?: SentLook): { comments?: ParsedComments & Partial<SentLook> } => {
-  const comments = parseCommentMessage(text)
-  return comments ? { comments: look ? { ...comments, ...look } : comments } : {}
+export const commentsOf = (text: string, look?: SentLook, files: ReadonlyArray<Pick<BlobRef, "at" | "label">> = []): { comments?: ParsedComments & Partial<SentLook> & { places?: Array<number | undefined> } } => {
+  const words: Span[] = []
+  const comments = parseCommentMessage(text, files.length ? words : undefined)
+  return comments ? { comments: { ...comments, ...look, ...(files.length ? { places: placesIn(text, words, files) } : {}) } } : {}
 }
 
 /** The inverse of `buildCommentMessage`; undefined for any text that is not one (the transcript then draws it as an ordinary message). `words` takes where each comment's own words stand. */

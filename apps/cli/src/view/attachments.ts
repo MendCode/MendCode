@@ -99,8 +99,8 @@ export const tokenLooks = (pending: readonly PendingAttachment[]): TokenLook[] =
  * still in the text. A deleted token takes its attachment with it; undo brings both back, so the entry itself is kept until the
  * prompt is sent or cleared. Two entries with one label (queued prompts merged into one) need that many copies of it.
  */
-export function liveAttachments(pending: readonly PendingAttachment[], text: string): PendingAttachment[] {
-  if (!pending.some((item) => item.label)) return pending as PendingAttachment[]
+export function liveAttachments<A extends { label?: string }>(pending: readonly A[], text: string): A[] {
+  if (!pending.some((item) => item.label)) return pending as A[]
   const seen = new Map<string, number>()
   return pending.filter((item) => {
     if (!item.label) return true
@@ -115,7 +115,7 @@ export function liveAttachments(pending: readonly PendingAttachment[], text: str
  * `rest`, the prompt's own. `places` says which text each one goes with (`commentPlaces`); one that has no place goes to the first text
  * that has its token.
  */
-export function claimAttachments<T extends { text: string }>(texts: readonly T[], pending: readonly PendingAttachment[], places: ReadonlyArray<number | undefined> = []): { texts: Array<T & { attachments?: PendingAttachment[] }>; rest: PendingAttachment[] } {
+export function claimAttachments<T extends { text: string }, A extends { label?: string } = PendingAttachment>(texts: readonly T[], pending: readonly A[], places: ReadonlyArray<number | undefined> = []): { texts: Array<T & { attachments?: A[] }>; rest: A[] } {
   let rest = [...pending]
   const placed = new Map(pending.map((attachment, index) => [attachment, places[index]]))
   const claimed = texts.map((item, index) => {
