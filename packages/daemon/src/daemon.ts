@@ -72,7 +72,7 @@ import { createSessionRecall, SessionRecallError } from "./session-recall"
 import type { ComputerOptions } from "./computer"
 import type { BrowserOptions } from "./browser"
 import { createLazyComputerControl, createLazyBrowserControl } from "./lazy-controls"
-import { keepResetCredits, parseRemoteAddress, replaceSecretMarkers, shiftPlaced } from "@mendcode/protocol/wire"
+import { keepResetCredits, parseRemoteAddress, replaceSecretMarkers, followPlaced, shiftPlaced } from "@mendcode/protocol/wire"
 import { botPeerRefusal } from "./bot-peer"
 import { remoteBackoff, remoteTokens, tailscaleAddress, validateRemoteListener, type RemoteListenerOptions } from "./remote"
 import { isLoopbackHost, isReadOnlyCommand } from "@mendcode/protocol/wire"
@@ -5995,7 +5995,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           const swapped = captured(command.sessionId, typed)
           if ("ok" in swapped) return reply(connection, command.id, swapped)
           if (swapped.text !== typed) {
-            if (safe.type === "user.submit" || safe.type === "session.compaction.set") safe = { ...safe, text: swapped.text }
+            if (safe.type === "user.submit") safe = { ...safe, text: swapped.text, attachments: followPlaced(safe.attachments, typed, swapped.text) }
+            else if (safe.type === "session.compaction.set") safe = { ...safe, text: swapped.text }
             else if (safe.type === "user.shell") safe = { ...safe, command: swapped.text }
           }
           if (safe.type === "user.submit" && safe.displayText !== undefined) {
@@ -7792,7 +7793,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const draftText = captured(command.sessionId, command.text)
         if ("ok" in draftText) return reply(connection, command.id, draftText)
         const before = store.drafts.heads([command.sessionId]).get(command.sessionId)
-        if (!store.drafts.set(command.sessionId, draftText.text, command.attachments ?? [])) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
+        if (!store.drafts.set(command.sessionId, draftText.text, followPlaced(command.attachments ?? [], command.text, draftText.text))) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
         // Other terminals label an untitled session by its draft: they hear when it appears, changes its first line or goes (not on every keystroke).
         const after = store.drafts.heads([command.sessionId]).get(command.sessionId)
         if (before?.preview !== after?.preview || before?.attachments !== after?.attachments || before?.images !== after?.images || (before === undefined) !== (after === undefined)) {

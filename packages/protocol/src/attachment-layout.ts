@@ -43,6 +43,17 @@ function locate(text: string, refs: readonly PlacedRef[]): Located[] {
   return found.sort((a, b) => a.start - b.start)
 }
 
+/** The refs of `from` in `to`, the same text with its secrets masked: each stays at the same one of its label's places (the second stays the second). One whose place is not certain is left to its label. */
+export function followPlaced<T extends PlacedRef>(refs: readonly T[], from: string, to: string): T[] {
+  return refs.map((ref) => {
+    if (ref.at === undefined || !ref.label || from === to) return ref
+    const [before, after] = [occurrences(from, ref.label), occurrences(to, ref.label)]
+    const start = before.length === after.length ? after[before.indexOf(ref.at - ref.label.length)] : undefined
+    const { at: _moved, ...rest } = ref
+    return start === undefined ? rest as T : { ...ref, at: start + ref.label.length }
+  })
+}
+
 /** The refs of a text that `by` characters were put in front of (negative: taken off): each place moves with its token. One that no longer fits is left to its label. */
 export function shiftPlaced<T extends PlacedRef>(refs: readonly T[], by: number): T[] {
   return refs.map((ref) => {

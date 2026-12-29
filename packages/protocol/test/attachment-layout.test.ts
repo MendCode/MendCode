@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { BlobRef, Command, QueueAdded, createIdFactory } from "../src"
-import { attachmentOrder, attachmentPlacementProblem, inlineTexts, layoutAttachments } from "../src/wire"
+import { attachmentOrder, attachmentPlacementProblem, followPlaced, inlineTexts, layoutAttachments, type PlacedRef } from "../src/wire"
 
 const ids = createIdFactory()
 const sha = (seed: string) => seed.repeat(64).slice(0, 64)
@@ -48,6 +48,13 @@ describe("layoutAttachments", () => {
     expect(attachmentOrder("[B] then [A]", [{ label: "[A]" }, { label: "[B]" }, {}])).toEqual([1, 0, 2])
     expect(attachmentOrder("plain", [{}, {}])).toEqual([0, 1])
   })
+})
+
+test("masking a secret before a token leaves each file at its own one of two equal tokens", () => {
+  const from = "key-123456 > [Image #1] mine [Image #1]", to = "[secret 1] is longer > [Image #1] mine [Image #1]"
+  expect(followPlaced<PlacedRef>([{ label: "[Image #1]", at: from.length }, { label: "[Image #1]" }, {}], from, to)).toEqual([{ label: "[Image #1]", at: to.length }, { label: "[Image #1]" }, {}])
+  // The token itself was masked: its label alone is left.
+  expect(followPlaced<PlacedRef>([{ label: "[a]", at: 3 }], "[a] [a]", "* [a]")).toEqual([{ label: "[a]" }])
 })
 
 test("a text put back into the message does not move the file after it", () => {
