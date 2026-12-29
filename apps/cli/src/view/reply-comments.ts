@@ -93,7 +93,8 @@ export function cutQuote(quote: string): { text: string; cut: number } {
 }
 
 /** The words a comment may hold: a bound, and control characters other than a line break dropped. */
-export const commentText = (text: string) => clean(text).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").slice(0, MAX_COMMENT_CHARS)
+export const commentText = (text: string) => printable(text).slice(0, MAX_COMMENT_CHARS)
+const printable = (text: string) => clean(text).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "")
 
 /** The wording a user may replace. Empty or undefined is the built-in one. */
 export type CommentWording = { envelope?: string | undefined; entry?: string | undefined }
@@ -196,33 +197,46 @@ export function layoutCommentMessage({ comments, general = "", lastItemId, wordi
 
 /**
  * The comments and the draft as the saved draft keeps them: the wire format with `draft="1"` on the envelope, each comment's message
- * (`item`) and, when they were set aside with ctrl+c, `parked="1"`. Fixed wording, whatever the settings say. The note is cut first when
- * the whole would not fit the draft's limit, so the closing tags always survive.
+ * (`item`) and, when they were set aside with ctrl+c, `parked="1"`. Fixed wording, whatever the settings say. The comment being typed is
+ * kept whole, however long (a paste may be in it). Only when the whole would not fit the draft's limit are the note and then that comment
+ * cut, never the closing tags; a quarter of the limit stays the note's.
  */
 export const buildCommentDraft = (input: DraftParts): string => layoutCommentDraft(input).text
 
 type DraftParts = { comments: readonly ReplyComment[]; draft: string; parked: boolean; lastItemId?: string | undefined; typing?: TypingComment | undefined; limit: number }
 
-/** The same text, and where the words of each comment (the one being typed is the last) and the draft stand in it. */
-export function layoutCommentDraft({ comments, draft, parked, lastItemId, typing, limit }: DraftParts): { text: string; words: Span[]; note: Span } {
-  const words = typing ? commentText(typing.text) : ""
-  if (comments.length === 0 && !words) return { text: draft, words: [], note: { from: 0, to: draft.length } }
+/** The same text, where the words of each comment (the one being typed is the last) and the draft stand in it, and whether anything was cut. */
+export function layoutCommentDraft({ comments, draft, parked, lastItemId, typing, limit }: DraftParts): { text: string; words: Span[]; note: Span; cut: boolean } {
+  let words = typing ? printable(typing.text) : ""
+  if (comments.length === 0 && !words) return { text: draft, words: [], note: { from: 0, to: draft.length }, cut: false }
   const blocks = comments.map((comment, index) => entryText(DRAFT_ENTRY, FORMAT_TAGS, index + 1, prepared(comment, lastItemId)))
   // A comment still being typed is one more entry; its `of` says so, and an older terminal restores it as an ordinary comment.
-  if (typing && words) blocks.push(entryText(DRAFT_ENTRY, FORMAT_TAGS, comments.length + 1, { ...prepared({ id: 0, quote: typing.quote, text: words, ...(typing.itemId !== undefined ? { itemId: typing.itemId } : {}) }, lastItemId), of: typing.edit !== undefined ? `${TYPING_OF}:${typing.edit}` : TYPING_OF }))
+  const typed = typing && words ? { ...prepared({ id: 0, quote: typing.quote, text: "", ...(typing.itemId !== undefined ? { itemId: typing.itemId } : {}) }, lastItemId), of: typing.edit !== undefined ? `${TYPING_OF}:${typing.edit}` : TYPING_OF } : undefined
+  const kept = blocks.length
+  const type = () => { if (typed) blocks[kept] = entryText(DRAFT_ENTRY, FORMAT_TAGS, kept + 1, { ...typed, text: words }) }
+  type()
   const open = `<${TAG} count="${blocks.length}" draft="1"${parked ? ' parked="1"' : ""}>`
   const close = `</${TAG}>`
+  const wrapped = () => [open, ...blocks.map((block) => block.text), close].join("\n").length + "\n<note>\n\n</note>".length
+  let fixed = wrapped()
+  const most = limit - Math.min(draft.length, limit >> 2)
+  let cut = typed !== undefined && fixed > most
+  for (let pass = 0; pass < 4 && typed && fixed > most; pass++) {
+    words = words.slice(0, Math.max(0, words.length - (fixed - most)))
+    type()
+    fixed = wrapped()
+  }
   const body = joined(blocks, open.length + 1)
-  const fixed = [open, body.text, close].join("\n").length + "\n<note>\n\n</note>".length
   const assemble = (room: number) => [open, body.text, ...(draft.trim() ? ["<note>", escapeTags(draft.slice(0, room)), "</note>"] : []), close].join("\n")
   let room = Math.max(0, limit - fixed)
   let out = assemble(room)
+  cut ||= room < draft.length
   // Escaping adds a backslash per defused tag: cut a little more until the whole fits.
   for (let pass = 0; pass < 3 && out.length > limit; pass++) {
     room = Math.max(0, room - (out.length - limit))
     out = assemble(room)
   }
-  return { text: out, words: body.words, note: { from: Math.min(out.length, open.length + body.text.length + "\n\n<note>\n".length), to: out.length } }
+  return { text: out, words: body.words, note: { from: Math.min(out.length, open.length + body.text.length + "\n\n<note>\n".length), to: out.length }, cut }
 }
 
 /**

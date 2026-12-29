@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { buildCommentMessage, cutQuote, escapeTags, fenceFor, locateQuote, MAX_QUOTE_CHARS, parseCommentMessage, replyUnits, type ReplyComment } from "../src/view/reply-comments"
+import { buildCommentDraft, buildCommentMessage, cutQuote, escapeTags, fenceFor, locateQuote, MAX_QUOTE_CHARS, parseCommentDraft, parseCommentMessage, replyUnits, type ReplyComment } from "../src/view/reply-comments"
 
 const comment = (id: number, quote: string, text: string, itemId = "item_a"): ReplyComment => ({ id, quote, text, itemId })
 
@@ -84,4 +84,14 @@ describe("locate a quote in drawn rows", () => {
     const twice = ["same words", "other", "same words"]
     expect(locateQuote({ rows: twice, quote: "same words", after: 1 })).toEqual({ from: 2, to: 2 })
   })
+})
+
+test("a draft over its limit keeps its closing tags and the comment being typed, cut only when it alone does not fit", () => {
+  const typing = { quote: "q", text: "word ".repeat(1000).trim() }
+  const kept = parseCommentDraft(buildCommentDraft({ comments: [], draft: "note ".repeat(1000), parked: false, typing, limit: 8000 }))!
+  expect(kept.typing!.text).toBe(typing.text)
+  expect(kept.draft.length).toBeLessThan(3000)
+  const cut = buildCommentDraft({ comments: [], draft: "note", parked: false, typing: { quote: "q", text: "</comment>".repeat(1000) }, limit: 6000 })
+  expect(cut.length).toBeLessThanOrEqual(6000)
+  expect(parseCommentDraft(cut)!.typing!.text.length).toBeGreaterThan(4000)
 })

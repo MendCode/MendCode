@@ -46,11 +46,11 @@ export function unsentNotice(drafts: readonly UnsentDraft[], key: string): strin
 }
 
 /** The draft of a prompt with comments: one text, and every file with the place its token has in it. */
-function withComments(view: CommentsView, typed: DraftContent): DraftContent {
-  const { text, words, note } = layoutCommentDraft({ comments: view.comments, draft: view.draft ?? typed.text, parked: view.parked, lastItemId: view.lastItemId, typing: view.typing, limit: MAX_DRAFT_CHARS })
+function withComments(view: CommentsView, typed: DraftContent): DraftContent & { cut: boolean } {
+  const { text, words, note, cut } = layoutCommentDraft({ comments: view.comments, draft: view.draft ?? typed.text, parked: view.parked, lastItemId: view.lastItemId, typing: view.typing, limit: MAX_DRAFT_CHARS })
   const own = view.files.flatMap((refs, index) => placeRefs(refs, text, words[index]))
   // While a comment is typed the editor's files are the comment's; the prompt's are the ones set aside.
-  return { text, images: [...own, ...placeRefs(view.aside ?? [], text, note), ...placeRefs(typed.images, text, view.typing ? words[view.comments.length] : note)] }
+  return { text, images: [...own, ...placeRefs(view.aside ?? [], text, note), ...placeRefs(typed.images, text, view.typing ? words[view.comments.length] : note)], cut }
 }
 
 /** A prompt with no text but whitespace and no attachment is no draft. */
@@ -110,7 +110,8 @@ export function createDraftSync(input: {
     changed(sessionId: SessionId, typed: DraftContent): boolean {
       const view = input.comments?.(sessionId)
       // A comment being typed is saved inside the envelope, never as the draft itself: `view.draft` is the prompt it replaced.
-      const composed = view ? withComments(view, typed) : typed
+      const composed = view ? withComments(view, typed) : { ...typed, cut: false }
+      const over = composed.cut || typed.text.length > MAX_DRAFT_CHARS
       // Spaces and line breaks alone are an empty prompt: they save no draft and take a saved one away.
       const content = blank(composed) ? { text: "", images: [] } : composed
       const key = keyOf(content)
@@ -119,7 +120,7 @@ export function createDraftSync(input: {
       if (queued && queued.sessionId !== sessionId) flush()
       if ((saved.get(sessionId) ?? EMPTY_KEY) === key) {
         cancel()
-        return typed.text.length > MAX_DRAFT_CHARS
+        return over
       }
       if (key === EMPTY_KEY) {
         cancel()
@@ -128,10 +129,10 @@ export function createDraftSync(input: {
       }
       queued = { sessionId, content, key }
       // The first save of a prompt does not wait for a pause: the daemon gets a slow external agent ready while the rest is typed.
-      if (timer !== undefined && (saved.get(sessionId) ?? EMPTY_KEY) === EMPTY_KEY) return typed.text.length > MAX_DRAFT_CHARS
+      if (timer !== undefined && (saved.get(sessionId) ?? EMPTY_KEY) === EMPTY_KEY) return over
       if (timer !== undefined) clearTimer(timer)
       timer = setTimer(flush, delayMs)
-      return typed.text.length > MAX_DRAFT_CHARS
+      return over
     },
     /** Saves a pending change now (before switching session or quitting). */
     flush,

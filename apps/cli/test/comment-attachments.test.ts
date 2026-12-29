@@ -326,6 +326,22 @@ describe("attachments in a comment", () => {
     expect(where(lastSent(again))).toEqual([2, 0])
   })
 
+  test("a comment being typed comes back whole after a restart: a long paste, and the image after it", async () => {
+    const { reply } = files()
+    const s = await open({}, reply)
+    const long = Array.from({ length: 400 }, (_, n) => `line number ${n}`).join("\n")
+    await begin(s, OPUS, "log ")
+    await typeText(s, paste(long))
+    await typeText(s, " and ")
+    await attach(s, "/shots/one.png")
+    await Bun.sleep(450)
+    const again = await scene(SIZE, { reply, dataDir: s.dataDir, directory: s.directory, sessionId: s.h.sessionId, replay: s.log })
+    await again.h.app.start()
+    await Bun.sleep(10)
+    expect(prompt(again).trim()).toBe(`log ${long} and [Image #1]`)
+    expect(again.h.app.editor.text).toContain("[Image #1]")
+  })
+
   /** A paste the service answers late, and what the user does meanwhile. */
   const slow = () => {
     const { reply } = files()
