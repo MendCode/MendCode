@@ -249,11 +249,14 @@ export function createSessionActor(options: SessionActorOptions) {
   const editable = (entry: QueueEntry) => (entry.shell || kindOf(entry) === "message") && entry.displayText === undefined && entry.authorityText === undefined
   /** A running native turn takes a steered message after its next tool result; anything else keeps it queued. */
   const steerable = () => Boolean(active && active.phase === "turn" && !active.cancelBy && !active.interruptReason && !paused && (options.canSteer?.() ?? true))
+  function firstNoticePlace(entry: QueueEntry) {
+    return entry.notice && (active?.handedOff || active?.cancelBy === "promotion") && queue[0]?.alone && !queue[0]?.notice ? 1 : 0
+  }
   /** Steered messages go ahead of the plain queue, in the order they were steered. */
   function placeSteered(entry: QueueEntry) {
     const from = queue.indexOf(entry)
     if (from >= 0) queue.splice(from, 1)
-    let at = 0
+    let at = firstNoticePlace(entry)
     while (queue[at]?.delivery === "steer") at++
     queue.splice(at, 0, entry)
   }
@@ -525,9 +528,13 @@ export function createSessionActor(options: SessionActorOptions) {
       if (turn.cancelBy || turn.interruptReason || outcome.status === "error") {
         // A message sent now (`promotion`) was put first to start alone: it keeps that place.
         let at = 0
-        while (turn.cancelBy === "promotion" && queue[at]?.alone) at++
+        const reservedHanded = turn.cancelBy === "promotion" && unread.some((each) => each.entry.alone && !each.entry.notice)
+        while (turn.cancelBy === "promotion" && queue[at]?.alone && !(reservedHanded && queue[at]?.notice)) at++
         for (const each of unread) sent.splice(sent.indexOf(each), 1)
-        queue.splice(at, 0, ...unread.map((each) => each.entry))
+        for (const each of unread) {
+          at = Math.max(at, firstNoticePlace(each.entry))
+          queue.splice(at++, 0, each.entry)
+        }
       } else for (const each of unread) showRead(each)
       emitQueue()
     }
@@ -805,8 +812,7 @@ export function createSessionActor(options: SessionActorOptions) {
         if (index < 0) return { ok: false, code: "target_mismatch", message: "[ACTOR]: queued message not found" }
         const [entry] = queue.splice(index, 1)
         if (entry) {
-          const reserved = entry.notice && (active?.handedOff || active?.cancelBy === "promotion") && queue[0]?.alone && !queue[0]?.notice
-          queue.splice(reserved ? 1 : 0, 0, { ...entry, alone: true })
+          queue.splice(firstNoticePlace(entry), 0, { ...entry, alone: true })
         }
         held = false
         emitQueue()
@@ -1147,7 +1153,7 @@ export function createSessionActor(options: SessionActorOptions) {
         else {
           // The engine dropped it unread: it waits in the queue again, first, for the next boundary or turn.
           sent.splice(sent.indexOf(each), 1)
-          queue.unshift(each.entry)
+          queue.splice(firstNoticePlace(each.entry), 0, each.entry)
         }
         emitQueue()
         if (!message.started) settleIdle()
