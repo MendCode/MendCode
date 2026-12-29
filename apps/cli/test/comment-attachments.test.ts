@@ -378,6 +378,55 @@ describe("attachments in a comment", () => {
     expect(lastSent(again).attachments).toHaveLength(2)
   })
 
+  /** A terminal whose saved draft arrives only when `release` is called. */
+  async function late(s: Scene, reply: (command: CommandInput) => CommandReply | undefined) {
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const again = await scene(SIZE, { reply: ((command: CommandInput) => command.type === "draft.get" ? gate.then(() => reply(command)) : reply(command)) as SceneOptions["reply"], dataDir: s.dataDir, directory: s.directory, sessionId: s.h.sessionId, replay: s.log })
+    const started = again.h.app.start()
+    await Bun.sleep(5)
+    again.h.app.render()
+    return { again, arrive: async () => { release(); await started; await Bun.sleep(10); again.h.app.render() } }
+  }
+
+  test("a saved draft with the same comment but another prompt and file is kept, not taken for the one on screen", async () => {
+    const { reply } = files()
+    const s = await open({}, reply)
+    await typeText(s, "the prompt I had ")
+    await attach(s, "/shots/one.png")
+    await begin(s, OPUS, "same words")
+    await Bun.sleep(450)
+    const { again, arrive } = await late(s, reply)
+    await begin(again, OPUS, "same words")
+    await arrive()
+    expect(prompt(again)).toBe("same words")
+    expect(has(screen(again.h), "kept in the stash")).toBe(true)
+    await key(again, ESC)
+    await typeText(again, "\x18o")
+    expect(prompt(again)).toContain("the prompt I had [Image #1]")
+    await key(again, ENTER)
+    expect(lastSent(again).attachments).toHaveLength(1)
+  })
+
+  test("saved comments that arrive while another one is typed join it, and nothing goes into its words", async () => {
+    const { reply } = files()
+    const s = await open({}, reply)
+    await begin(s, OPUS, "saved ")
+    await attach(s, "/shots/one.png")
+    await key(s, ENTER)
+    await typeText(s, "general")
+    await Bun.sleep(450)
+    const { again, arrive } = await late(s, reply)
+    await begin(again, CODEX, "")
+    await arrive()
+    expect(prompt(again)).toBe("")
+    await typeText(again, "new")
+    await key(again, ENTER)
+    await key(again, ENTER)
+    expect(parseCommentMessage(lastSent(again).text)!.comments.map((one) => one.text)).toEqual(["saved [Image #1]", "new"])
+    expect(where(lastSent(again))).toEqual([1])
+  })
+
   test("typed words over the limit stay typed words after a restart: not cut, not turned into a file", async () => {
     const { reply, texts } = files()
     const s = await open({}, reply)

@@ -67,7 +67,7 @@ function withComments(view: CommentsView, typed: DraftContent): DraftContent & {
 /** A prompt with no text but whitespace and no attachment is no draft. */
 const blank = (content: DraftContent) => content.text.trim() === "" && content.images.length === 0
 
-const keyOf = (content: DraftContent) => `${content.text}\u0000${content.images.map((ref) => ref.sha256).join(",")}`
+const keyOf = (content: DraftContent) => `${content.text}\u0000${content.images.map((ref) => `${ref.sha256}${ref.label ?? ""}`).join(",")}`
 const EMPTY_KEY = keyOf({ text: "", images: [] })
 
 /**
@@ -89,6 +89,8 @@ export function createDraftSync(input: {
   const clearTimer = input.clearTimer ?? ((timer) => clearTimeout(timer as ReturnType<typeof setTimeout>))
   /** What the daemon holds per session, as a comparison key. */
   const saved = new Map<SessionId, string>()
+  /** The draft this prompt already had since its session was opened, brought back or saved from it: asked for again (the start asks twice), there is nothing to bring back. */
+  const here = new Map<SessionId, string>()
   let timer: unknown
   let queued: { sessionId: SessionId; content: DraftContent; key: string } | undefined
   /** Saves sent and not yet answered, so quitting or a closing terminal can wait for them. */
@@ -101,6 +103,7 @@ export function createDraftSync(input: {
 
   function save(sessionId: SessionId, content: DraftContent, key: string) {
     saved.set(sessionId, key)
+    here.set(sessionId, key)
     const put = (files: number) => input.send({ type: "draft.set", sessionId, text: content.text.slice(0, MAX_DRAFT_CHARS), ...(content.images.length ? { attachments: content.images.slice(0, files) } : {}) })
     const sent = put(MAX_MESSAGE_FILES).then(async (reply) => {
       // Not when something newer was saved meanwhile.
@@ -162,8 +165,9 @@ export function createDraftSync(input: {
     /** A session is being opened: until `restore` answers for it, an empty prompt there keeps its saved draft. */
     opening(sessionId: SessionId) {
       restoring.add(sessionId)
+      here.delete(sessionId)
     },
-    /** The saved draft of a session, remembered as saved so opening it does not write it back. */
+    /** The saved draft of a session, remembered as saved so opening it does not write it back. Undefined when it has none, or the prompt already had it. */
     async restore(sessionId: SessionId): Promise<RestoredDraft | undefined> {
       const reply = await input.send({ type: "draft.get", sessionId }).finally(() => restoring.delete(sessionId))
       const draft = reply.ok ? (reply.result?.draft as { text?: unknown; attachments?: unknown } | undefined) : undefined
@@ -174,7 +178,10 @@ export function createDraftSync(input: {
         save(sessionId, { text: "", images: [] }, EMPTY_KEY)
         return undefined
       }
-      saved.set(sessionId, keyOf(content))
+      const key = keyOf(content)
+      saved.set(sessionId, key)
+      if (here.get(sessionId) === key) return undefined
+      here.set(sessionId, key)
       const comments = parseCommentDraft(draft.text)
       return comments ? { text: comments.draft, images: content.images, comments: { list: comments.comments, parked: comments.parked, ...(comments.typing ? { typing: comments.typing } : {}), places: commentPlaces(draft.text, content.images) } } : content
     },

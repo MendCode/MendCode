@@ -129,13 +129,19 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     const found: TypingComment | undefined = texts[list.length]
     const own = found ? editedAttachments(found.text, found.attachments ?? [], found.edit === undefined ? [] : texts[found.edit - 1]?.attachments ?? []) : []
     const typing: TypingComment | undefined = found && { ...found, attachments: own }
-    if (draft?.comments && target === state.sessionId) ctx.comments.restore(texts.slice(0, list.length) as ReplyComment[], draft.comments.parked, "draft")
+    const comments = texts.slice(0, list.length) as ReplyComment[]
+    // No room beside the ones written since: their words wait in the stash with their files.
+    if (draft?.comments && target === state.sessionId && !ctx.comments.restore(comments, draft.comments.parked, "draft")) {
+      const parked = stash.push(comments.map((comment) => comment.text).join("\n\n"), comments.flatMap((comment) => comment.attachments ?? []))
+      if (parked.ok) say("the saved comments do not fit beside these: their words are in the stash", "warning")
+      else fail(parked.error)
+    }
     if (draft && target === state.sessionId) {
       const missing = notRestored([draft.text, ...texts.map((item) => item.text)].join("\n"))
       if (missing) say(missing, "warning")
       // The prompt and, when its passage is gone, the comment that was being typed.
       const joined = typing ? [draft.text, typing.text].filter((part) => part.trim() !== "").join("\n\n") : draft.text
-      if (editor.isEmpty() && state.attachments.length === 0) {
+      if (editor.isEmpty() && state.attachments.length === 0 && !ctx.comments.composing()) {
         // Text, attachments and their tokens come back as they were, the cursor at the end, with no notice: it is simply the session's prompt.
         editor.insert(chipped(draft.text))
         // A comment typed when it was saved opens again on its passage; with the passage gone its words join the prompt.
@@ -146,7 +152,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
         }
         syncMentions()
         requestFrame()
-      } else if (joined !== editor.text && !(typing && ctx.comments.resumed(typing))) {
+      } else if ((joined.trim() !== "" || rest.length + own.length > 0) && (joined !== editor.text || rest.length + own.length > 0 || ctx.comments.composing())) {
         // Typed before the draft arrived: the prompt stays as it is and the draft waits in the stash, which the next save would otherwise replace.
         const parked = stash.push(joined, [...rest, ...own])
         if (parked.ok) say([`Unsent draft kept in the stash (${draftSize(contentSize(draft))}) · ${actionHint(state.bindings, "stash.pop") ?? "/stash"} restore`, missing].filter(Boolean).join(" · "), missing ? "warning" : "info")

@@ -600,18 +600,14 @@ export function createComments(ctx: AppContext, actions: {
     return true
   }
 
-  /** Whether that comment is the one open now, word for word: the start asks for the draft twice, and the second time there is nothing left to bring back. */
-  function resumed(typing: TypingComment): boolean {
-    return store.composing?.quote === typing.quote && expandPastes(editor.text, livePastes(state.pastes, editor.text)).trim() === typing.text
-  }
-
-  /** Comments from a restored draft; nothing is taken when some are pending already. */
-  function restore(comments: readonly ReplyComment[], parked: boolean, origin: CommentOrigin) {
-    if (store.count || store.composing) return
+  /** Comments from a restored draft, before the ones written since. False, and nothing is taken, when they do not all fit. */
+  function restore(comments: readonly ReplyComment[], parked: boolean, origin: CommentOrigin): boolean {
+    if (store.count || store.composing) return !comments.length || unsent(comments)
     logCommentEvent(ctx.input.dataDir, { kind: origin, sessionId: state.sessionId, count: comments.length, parked })
     store.restore(comments, parked)
     store.owner = state.sessionId
     requestFrame()
+    return true
   }
 
   /** A session switch: the open mode ends with the prompt intact, then (after the draft is saved) the store is emptied for the next session. */
@@ -884,7 +880,6 @@ export function createComments(ctx: AppContext, actions: {
     draftView,
     restore,
     resume,
-    resumed,
     refresh,
     beginFrame,
     frame,
