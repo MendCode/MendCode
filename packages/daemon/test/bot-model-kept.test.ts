@@ -141,8 +141,9 @@ test("a bot's native model reaches the real router instead of the Claude default
   expect(replies[1]).toMatchObject({ result: { content: [{ type: "text", text: "found" }], isError: false } })
 
   const noticeCalls = calls.length
+  const beforeNotice = store.turns.list(sessionId).filter((turn) => turn.status === "completed").length
   notify(sessionId, "A notice")
-  await until(() => store.turns.list(sessionId).filter((turn) => turn.status === "completed").length === 3)
+  await until(() => store.turns.list(sessionId).filter((turn) => turn.status === "completed").length === beforeNotice + 1)
   expect(calls.slice(noticeCalls)).toEqual([calls[0]!])
 
   const conflicting = await client.send({ type: "session.create", directory: dir, agent: "helper", choice: { model: "claude-opus" } })
