@@ -128,7 +128,7 @@ type ActiveTurn = {
   /** Of those, the ones taken while tools ran: told when Claude Code takes each in, so it shows as queued until then. */
   reads: Map<string, (started: boolean) => void>
   /** What each of those says in the user's own words ("" for a notice of MendCode's), until its `UserPromptSubmit` hook asks. */
-  steeredWords: Array<{ text: string; words: string }>
+  steeredWords: Array<{ uuid: string; text: string; words: string }>
   /** A `taken` loop is running, so a second tool result does not start another. */
   steering?: boolean
   /** Asked again while that loop ran (a message queued meanwhile): it reads the queue once more before it stops. */
@@ -830,6 +830,8 @@ export function createClaudeEngine(options: {
           return
         }
       }
+      // Done or dropped: no hook asks about it any more, and its words must not answer for another message.
+      if (steered && message.state !== "queued" && message.state !== "started") steered.steeredWords = steered.steeredWords.filter((each) => each.uuid !== message.command_uuid)
       if (steered && typeof message.command_uuid === "string" && steered.steered.has(message.command_uuid) && message.state !== "queued") {
         steered.steered.delete(message.command_uuid)
         const read = steered.reads.get(message.command_uuid)
@@ -1030,7 +1032,7 @@ export function createClaudeEngine(options: {
         turn.steered.add(uuid)
         if (queued.read) turn.reads.set(uuid, queued.read)
         // No `authority`: a notice about the session's own background work.
-        if (options.replyLanguage && queued.text) turn.steeredWords.push({ text: queued.text.slice(0, 200), words: !queued.authority || queued.authority.synthetic ? "" : queued.authority.text })
+        if (options.replyLanguage && queued.text) turn.steeredWords.push({ uuid, text: queued.text.slice(0, 200), words: !queued.authority || queued.authority.synthetic ? "" : queued.authority.text })
         write(connection, userMessage(body, uuid))
       }
     } catch {
