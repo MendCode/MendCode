@@ -1,4 +1,4 @@
-import { isPlanningOnlyPacket, MAX_INLINE_TEXT, MAX_JOINED_QUEUE_ENTRIES, MAX_QUEUE_ENTRIES } from "@mendcode/protocol"
+import { isPlanningOnlyPacket, MAX_INLINE_TEXT, MAX_JOINED_QUEUE_ENTRIES, MAX_QUEUE_ENTRIES, placedInShown, shiftPlaced } from "@mendcode/protocol"
 import type {
   BlobRef,
   Command,
@@ -376,7 +376,7 @@ export function createSessionActor(options: SessionActorOptions) {
       status: "ok",
       text: entry.steer ? entry.steer.label : entry.displayText ?? entry.text,
       ...(entry.authorityText !== undefined ? { authorityText: entry.authorityText } : {}),
-      ...(entry.attachments.length > 0 ? { attachments: entry.attachments } : {}),
+      ...(entry.attachments.length > 0 ? { attachments: placedInShown(entry.attachments, entry.text, entry.displayText ?? entry.text) } : {}),
     })
     // Each joined message keeps its own transcript item; the engine receives them as one request, in order.
     for (const other of joined) {
@@ -389,17 +389,23 @@ export function createSessionActor(options: SessionActorOptions) {
         status: "ok",
         text: other.displayText ?? other.text,
         ...(other.authorityText !== undefined ? { authorityText: other.authorityText } : {}),
-        ...(other.attachments.length > 0 ? { attachments: other.attachments } : {}),
+        ...(other.attachments.length > 0 ? { attachments: placedInShown(other.attachments, other.text, other.displayText ?? other.text) } : {}),
       })
     }
     setForeground(entry.shell ? "tool" : "generating")
     const all = [entry, ...joined]
+    let ahead = 0
+    const attachments = all.flatMap((part) => {
+      const placed = shiftPlaced(part.attachments, ahead)
+      ahead += part.text.length + JOINED_SEPARATOR.length
+      return placed
+    })
     const input: TurnInput = {
       sessionId,
       turnId,
       ...(entry.notice && !joined.length ? { deliveryId: entry.queueId } : {}),
       text: all.map((part) => part.text).join(JOINED_SEPARATOR),
-      attachments: all.flatMap((part) => part.attachments),
+      attachments,
       ...(entry.shell && entry.local ? { localShell: true as const } : {}),
       authority: { sourceId: userItem, text: all.map((part) => part.authorityText ?? part.text).join(JOINED_SEPARATOR), ...(entry.notice || entry.steer ? { synthetic: true } : all.every((part) => part.attended) ? { attended: true } : {}) },
       ...(entry.selection ? { selection: entry.selection } : {}),
@@ -752,11 +758,12 @@ export function createSessionActor(options: SessionActorOptions) {
         const folded = waited.length
           ? { text: `[while the session was stopped, this happened]\n${waited.map((notice) => notice.text).join("\n\n")}\n\n[the user's message]\n${command.text}`, displayText: command.displayText ?? command.text, authorityText: authorityText ?? command.text }
           : {}
+        const attachments = !folded.text ? command.attachments : shiftPlaced(command.attachments, folded.text.length - command.text.length)
         // Stored first: a message the store refuses (too large once serialized) changes nothing and is answered as refused.
-        const stored = attempt(() => emit({ type: "queue.added", sessionId, queueId, text: command.text, attachments: command.attachments, ...authority, ...display, ...folded, ...stable, ...turnOptions, ...(command.selection ? { selection: command.selection } : {}), origin, ...(program ? { program } : {}) }))
+        const stored = attempt(() => emit({ type: "queue.added", sessionId, queueId, text: command.text, attachments, ...authority, ...display, ...folded, ...stable, ...turnOptions, ...(command.selection ? { selection: command.selection } : {}), origin, ...(program ? { program } : {}) }))
         if (stored) return stored
         for (const notice of waited) queue.splice(queue.indexOf(notice), 1)
-        const entry: QueueEntry = { queueId, text: command.text, attachments: command.attachments, ...authority, ...display, ...folded, ...stable, ...turnOptions, ...(command.selection ? { selection: command.selection } : {}), ...(delivery ? { delivery } : {}), ...(attended ? { attended } : {}) }
+        const entry: QueueEntry = { queueId, text: command.text, attachments, ...authority, ...display, ...folded, ...stable, ...turnOptions, ...(command.selection ? { selection: command.selection } : {}), ...(delivery ? { delivery } : {}), ...(attended ? { attended } : {}) }
         if (delivery === "steer") placeSteered(entry)
         else if (delivery === "restart") queue.unshift({ ...entry, alone: true })
         else enqueuePrompt(entry, origin)

@@ -45,6 +45,18 @@ function locate(text: string, refs: readonly PlacedRef[]): Located[] {
   return found.sort((a, b) => a.start - b.start || a.ref - b.ref)
 }
 
+/** The refs of a text that `by` characters were put in front of (negative: taken off): each place moves with its token. One that no longer fits is left to its label. */
+export function shiftPlaced<T extends PlacedRef>(refs: readonly T[], by: number): T[] {
+  return refs.map((ref) => {
+    if (ref.at === undefined || by === 0) return ref
+    const { at, ...rest } = ref
+    return at + by >= (ref.label?.length ?? 0) ? { ...ref, at: at + by } : rest as T
+  })
+}
+
+/** The refs of `text` as they stand in what is shown of it: the message alone, without what was put in front for the model. */
+export const placedInShown = <T extends PlacedRef>(refs: readonly T[], text: string, shown: string): T[] => text.endsWith(shown) ? shiftPlaced(refs, shown.length - text.length) : [...refs]
+
 /**
  * The message as an ordered list: the text up to and including each token, then the attachment it names, and so on. An attachment
  * with no label, or whose label is no longer in the text, goes at the end in its original order. Undefined when no ref is placed:
@@ -127,8 +139,17 @@ export function pastedText(bytes: Uint8Array): string {
 export function inlineTexts<T extends PlacedRef>(text: string, refs: readonly T[], texts: ReadonlyMap<number, string>): { text: string; refs: T[] } {
   if (!texts.size) return { text, refs: [...refs] }
   const parts = layoutAttachments(text, refs)
-  const body = parts ? parts.map((part) => ("text" in part ? part.text : texts.get(part.ref) ?? "")).join("") : text + [...texts.values()].join("")
-  return { text: body, refs: refs.filter((_, index) => !texts.has(index)) }
+  if (!parts) return { text: text + [...texts.values()].join(""), refs: refs.filter((_, index) => !texts.has(index)) }
+  let body = ""
+  const moved = [...refs]
+  for (const part of parts) {
+    if ("text" in part) { body += part.text; continue }
+    const ref = refs[part.ref]!
+    // Its token stands where it did in the text: only the texts put back before it move it.
+    if (ref.at !== undefined && ref.label && body.endsWith(ref.label)) moved[part.ref] = { ...ref, at: body.length }
+    body += texts.get(part.ref) ?? ""
+  }
+  return { text: body, refs: moved.filter((_, index) => !texts.has(index)) }
 }
 
 /** What the user wrote when `text` (their message as sent) says nothing outside its attachments' labels: the pasted texts. Undefined when they typed words of their own. */
