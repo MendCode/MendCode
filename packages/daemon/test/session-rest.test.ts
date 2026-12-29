@@ -307,6 +307,20 @@ test("R7 prompts keep the caller's message id and honour synthetic, ignored, fil
   expect(h.daemon.store.lastSeq(session.id)).toBe(before)
 }, 15_000)
 
+test("a file part that names its words in the prompt keeps them, and one without or with too many stays unplaced", async () => {
+  const h = await boot(), session = await h.create()
+  const image = (filename: string, source?: unknown) => ({ type: "file", mime: "image/png", filename, url: `data:image/png;base64,${PNG}`, ...(source === undefined ? {} : { source }) })
+  const response = await h.request(`/session/${session.id}/message`, { value: { parts: [
+    { type: "text", text: "This one [Image #1] and the rest" },
+    image("a.png", { type: "file", path: "a.png", text: { value: "[Image #1]", start: 9, end: 19 } }),
+    image("b.png"), image("c.png", { text: { value: "x".repeat(81) } }), image("d.png", { text: null }),
+  ] } })
+  expect(response.status).toBe(200)
+  const { user } = await userAndAnswer(h, session.id)
+  const labels = user.parts.filter((part) => part.type === "file").map((part) => (part as { blob?: { label?: string } }).blob?.label)
+  expect(labels).toEqual(["[Image #1]", undefined, undefined, undefined])
+}, 15_000)
+
 test("R7 a deferred v2 prompt returns the id its message keeps, and v2 files and agents are composed", async () => {
   const h = await boot(), session = await h.create()
   const deferred = await (await h.request(`/api/session/${session.id}/prompt`, { value: { prompt: { text: "later", files: [{ uri: dataText("spec"), mime: "text/plain", name: "spec.txt" }], agents: [{ name: "explore" }] }, delivery: "deferred" } })).json()

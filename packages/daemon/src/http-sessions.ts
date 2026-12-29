@@ -1,4 +1,4 @@
-import { ATTACHMENT_PART_BYTES, PROMPT_BODY_MAX_BYTES, createIdFactory, redactSecrets, RestCommand, RestInit, RestModel, RestPartUpdate, RestPrompt, RestReadInput, RestSessionCreate, RestSessionUpdate, RestShell, RestSummarize, RestV2Prompt, RestSessionDto, RestMessageDto, RestAgentViewDto, SessionId, ItemId, RequestId, TEXT_PUT_MAX_BYTES, TurnOptions, type BlobRef, type RestMessage, type RestSession, type RestReadInput as ReadInput } from "@mendcode/protocol"
+import { ATTACHMENT_PART_BYTES, MAX_ATTACHMENT_LABEL, PROMPT_BODY_MAX_BYTES, createIdFactory, redactSecrets, RestCommand, RestInit, RestModel, RestPartUpdate, RestPrompt, RestReadInput, RestSessionCreate, RestSessionUpdate, RestShell, RestSummarize, RestV2Prompt, RestSessionDto, RestMessageDto, RestAgentViewDto, SessionId, ItemId, RequestId, TEXT_PUT_MAX_BYTES, TurnOptions, type BlobRef, type RestMessage, type RestSession, type RestReadInput as ReadInput } from "@mendcode/protocol"
 import { fitPrompt, MAX_ATTACHMENTS, PromptTooLong, tooLong, type PromptPiece } from "./http-prompt"
 import type { HttpPeer } from "./http"
 
@@ -160,6 +160,11 @@ export function createHttpSessions(input: {
       }
       return stored.attachment as BlobRef
     }
+    /** The words of the prompt that stand for a file (`[Image #1]`), as its `source` tells: the file then goes right after them. */
+    const labelOf = (source: unknown) => {
+      const value = (source as { text?: { value?: unknown } } | null | undefined)?.text?.value
+      return typeof value === "string" && value && value.length <= MAX_ATTACHMENT_LABEL ? { label: value } : {}
+    }
     /** Prompt parts to what the model reads (`text`), what the transcript shows (`displayText`) and the stored attachments. */
     const compose = async (parts: Array<{ type: string; [key: string]: unknown }>, system?: string) => {
       const pieces: PromptPiece[] = system ? [{ text: `[Instructions for this turn]\n${system}`, model: true, shown: false }] : []
@@ -173,7 +178,7 @@ export function createHttpSessions(input: {
           if (data.text !== undefined || mime.startsWith("text/") || mime === "application/json") {
             const text = data.text ?? Buffer.from(data.base64!, "base64").toString("utf8")
             pieces.push({ text, file: name, model: true, shown: true })
-          } else media.push(await put(name, Buffer.from(data.base64!, "base64")))
+          } else media.push({ ...await put(name, Buffer.from(data.base64!, "base64")), ...labelOf(part.source) })
         } else if (part.type === "agent") {
           const hint = `Use the ${String(part.name)} agent for this request through the task tool.`
           pieces.push({ text: hint, model: true, shown: false })
