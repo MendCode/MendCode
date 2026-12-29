@@ -1,6 +1,7 @@
 import { createProjectSyncRecords } from "./project-sync"
 import { SessionOwnedElsewhere } from "./session-owned"
 import type { createSyncState } from "./sync-state"
+import { ITEM_ROWS } from "./item-rows"
 import { createLimitCheckpoints } from "./limit-checkpoints"
 import { createContinuityRecords } from "./continuity"
 import { createMemoryProfiles } from "./memory-profiles"
@@ -1851,7 +1852,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     },
     itemStart(sessionId: SessionId, itemId: string): Extract<SessionEvent, { type: "item.started" }> | undefined {
       const row = sealedTurns.withId(sessionId, "itemId", itemId, ["item.started"])[0]
-        ?? db.query<OwnEventRow, [string, string]>("SELECT seq, type, at, payload FROM events_read WHERE session_id = ? AND type = 'item.started' AND json_extract(payload, '$.itemId')= ? ORDER BY seq LIMIT 1").get(sessionId, itemId)
+        ?? db.query<OwnEventRow, [string, string]>(`SELECT seq, type, at, payload FROM (${ITEM_ROWS}) WHERE type = 'item.started' ORDER BY seq LIMIT 1`).get(sessionId, itemId)
       return row ? eventFromColumns<Extract<SessionEvent, { type: "item.started" }>>(sessionId, row.seq, row.at, row.type, row.payload) : undefined
     },
     /** The assistant message items that started in event numbers `fromSeq` up to (not including) `toSeq`, oldest first. */

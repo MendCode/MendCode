@@ -34,6 +34,7 @@ Ideas can be thought through in a chat before anything is built.
 
 ### Fixed
 
+- MendCode keeps answering while a very long chat is opened or read by another agent. Before, every chat could stay blank with "no reply to session.events" until that read ended.
 - Claude Code's own sub-agents can list, read and search your other chats when you send them to review one. Writing to a chat, opening one or stopping it stays with the main agent ([sub-agents](docs/agents.md#sub-agents)).
 - Your chats stay in the sidebar however many others arrive or change while the list loads, and a list with many unsent drafts no longer fails to load.
 - **Go to** finds a chat by a single letter or by any number of words, puts first the folder that has the name you typed, takes the new title of a chat renamed while it is open, and no longer offers projects you hid. `/sessions` and the folder picker of a bot's chat ignore accents too.
