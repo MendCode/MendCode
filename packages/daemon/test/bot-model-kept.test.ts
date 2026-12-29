@@ -9,6 +9,7 @@ import { startDaemon } from "../src"
 import { CLAUDE_MODELS } from "../src/claude-models"
 import { createEngineRouter } from "../src/engine-router"
 import { modelEngine, resolveModel, type ModelCatalog } from "../src/models"
+import { remoteTokens } from "../src/remote"
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => { for (const fn of cleanups.splice(0).reverse()) await fn() })
@@ -129,3 +130,104 @@ test("a bot's native model reaches the real router instead of the Claude default
   expect(replies[0]).toMatchObject({ result: { instructions: expect.stringContaining("/tier thread_mcp on claude") } })
   expect(replies[1]).toMatchObject({ result: { content: [{ type: "text", text: "found" }], isError: false } })
 }, 12000)
+
+test("a bot keeps its native model when main changes engines", async () => {
+  const dir = realpathSync(mkdtempSync(path.join(process.cwd(), "bot-main-test-")))
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  mkdirSync(path.join(dir, "agents"))
+  writeFileSync(path.join(dir, "agents", "helper.md"), "---\ndescription: Helps\nmode: primary\nmodel: gpt-6-luna\n---\nHelp.")
+  const catalog: ModelCatalog = { selectable: true, defaults: { model: "claude-opus" }, list: () => [{ id: "gpt-6-luna", name: "Luna", efforts: [] }, ...CLAUDE_MODELS] }
+  const calls: Array<{ engine: string; model: string | undefined }> = []
+  const daemon = await startDaemon({
+    dir, socketPath: path.join(dir, "d.sock"), log: () => {}, info: { engine: "native" }, models: catalog,
+    engine: ({ store }) => {
+      const recording = (engine: string): EnginePort => ({ runTurn: async (turn) => { calls.push({ engine, model: turn.selection?.model?.model }); return { status: "ok" } }, needsCompaction: () => false, compact: async () => ({ status: "ok" }) })
+      return createEngineRouter({ primary: recording("native"), claude: async () => recording("claude"), usesClaude: (id, override) => modelEngine(override ?? resolveModel({ role: "main", session: store.sessionModel(id), roles: store.settings.get().models ?? {}, catalog }), catalog) === "claude" })
+    },
+  })
+  cleanups.push(() => daemon.stop())
+  const client = createClient({ socketPath: daemon.socketPath, name: "local", reconnect: false })
+  await client.connect()
+  cleanups.push(() => client.close())
+  expect(await client.send({ type: "settings.set", patch: { models: { main: { model: "claude-opus" } } } })).toMatchObject({ ok: true })
+  const created = await client.send({ type: "session.create", directory: dir, agent: "helper" })
+  if (!created.ok) throw new Error(created.error.message)
+  const id = created.result!.sessionId as SessionId
+  for (const [index, model] of ["claude-opus", "gpt-6-luna"].entries()) {
+    expect(await client.send({ type: "settings.set", patch: { models: { main: { model } } } })).toMatchObject({ ok: true })
+    expect(await client.send({ type: "user.submit", sessionId: id, text: "go", attachments: [] })).toMatchObject({ ok: true })
+    const deadline = Date.now() + 8000
+    while (daemon.store.turns.list(id).filter((turn) => turn.status === "completed").length <= index && Date.now() < deadline) await Bun.sleep(10)
+    expect(daemon.store.turns.list(id).filter((turn) => turn.status === "completed")).toHaveLength(index + 1)
+    expect(daemon.store.meta.get(`session.followed-default:${id}`)).toBeUndefined()
+    expect(daemon.store.sessionModel(id)).toBeUndefined()
+  }
+  expect(calls).toEqual([{ engine: "native", model: "gpt-6-luna" }, { engine: "native", model: "gpt-6-luna" }])
+})
+
+test("a Claude bot enforces its permission ceiling on a native main", async () => {
+  const dir = realpathSync(mkdtempSync(path.join(process.cwd(), "bot-permission-test-")))
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  mkdirSync(path.join(dir, "agents"))
+  writeFileSync(path.join(dir, "agents", "reader.md"), "---\ndescription: Reads\nmode: primary\nmodel: claude-opus-5-5\npermission: plan\n---\nRead.")
+  const catalog: ModelCatalog = { selectable: true, defaults: { model: "gpt-6-luna" }, list: () => [{ id: "gpt-6-luna", name: "Luna", efforts: [] }, ...CLAUDE_MODELS] }
+  const calls: Array<{ engine: string; model: string | undefined; before: string; after: string }> = []
+  const daemon = await startDaemon({
+    dir, socketPath: path.join(dir, "d.sock"), log: () => {}, info: { engine: "native" }, models: catalog,
+    engine: () => {
+      const recording = (engine: string): EnginePort => ({ runTurn: async (turn) => { const before = turn.permissionMode(); turn.setPermissionMode("full"); calls.push({ engine, model: turn.selection?.model?.model, before, after: turn.permissionMode() }); return { status: "ok" } }, needsCompaction: () => false, compact: async () => ({ status: "ok" }) })
+      return createEngineRouter({ primary: recording("native"), claude: async () => recording("claude"), usesClaude: (_id, override) => modelEngine(override ?? catalog.defaults, catalog) === "claude" })
+    },
+  })
+  cleanups.push(() => daemon.stop())
+  const client = createClient({ socketPath: daemon.socketPath, name: "local", reconnect: false })
+  await client.connect()
+  cleanups.push(() => client.close())
+  const created = await client.send({ type: "session.create", directory: dir, agent: "reader" })
+  if (!created.ok) throw new Error(created.error.message)
+  const id = created.result!.sessionId as SessionId
+  expect(await client.send({ type: "session.permission.set", sessionId: id, mode: "full" })).toMatchObject({ ok: true })
+  expect(await client.send({ type: "user.submit", sessionId: id, text: "go", attachments: [] })).toMatchObject({ ok: true })
+  const deadline = Date.now() + 8000
+  while (daemon.store.turns.list(id).at(-1)?.status !== "completed" && Date.now() < deadline) await Bun.sleep(10)
+  expect(daemon.store.turns.list(id).at(-1)?.status).toBe("completed")
+  expect(calls).toEqual([{ engine: "claude", model: "claude-opus-5-5", before: "plan", after: "plan" }])
+})
+
+test("a mirrored hub chat uses the hub bot and catalog", async () => {
+  const root = realpathSync(mkdtempSync(path.join(process.cwd(), "bot-hub-test-")))
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+  const hubDir = path.join(root, "hub"), deviceDir = path.join(root, "device"), project = path.join(root, "project"), mirror = path.join(root, "mirror")
+  for (const dir of [hubDir, deviceDir, project, mirror]) mkdirSync(dir, { recursive: true })
+  for (const [dir, model] of [[hubDir, "gpt-6-luna"], [deviceDir, "claude-opus"]]) {
+    mkdirSync(path.join(dir!, "agents"))
+    writeFileSync(path.join(dir!, "agents", "helper.md"), `---\ndescription: Helps\nmode: primary\nmodel: ${model}\n---\nHelp.`)
+  }
+  const calls: Array<{ where: string; model: string | undefined }> = []
+  const engine = (where: string) => (): EnginePort => ({ runTurn: async (turn) => { calls.push({ where, model: turn.selection?.model?.model }); return { status: "ok" } }, needsCompaction: () => false, compact: async () => ({ status: "ok" }) })
+  const hub = await startDaemon({ dir: hubDir, socketPath: path.join(hubDir, "d.sock"), listen: "127.0.0.1:0", sync: { leaseMs: 60_000 }, log: () => {}, info: { engine: "native" }, models: { selectable: true, defaults: { model: "gpt-6-luna" }, list: () => [{ id: "gpt-6-luna", name: "Luna", efforts: [] }] }, engine: engine("hub") })
+  cleanups.push(() => hub.stop())
+  const hubClient = createClient({ socketPath: hub.socketPath, name: "local", reconnect: false })
+  await hubClient.connect()
+  cleanups.push(() => hubClient.close())
+  const created = await hubClient.send({ type: "session.create", directory: project, agent: "helper" })
+  if (!created.ok) throw new Error(created.error.message)
+  const id = created.result!.sessionId as SessionId
+  const token = remoteTokens(hubDir).create({ name: "device", sync: true, run: true }).token
+  mkdirSync(path.join(deviceDir, "remote"))
+  writeFileSync(path.join(deviceDir, "remote", "hub.sync-token"), `${token}\n`, { mode: 0o600 })
+  writeFileSync(path.join(deviceDir, "remotes.json"), JSON.stringify({ remotes: { hub: { connect: `127.0.0.1:${hub.remotePort}` } } }), { mode: 0o600 })
+  writeFileSync(path.join(deviceDir, "sync.json"), JSON.stringify({ remote: "hub", tokenFile: path.join(deviceDir, "remote", "hub.sync-token"), pathMap: [{ from: mirror, to: project }] }), { mode: 0o600 })
+  const device = await startDaemon({ dir: deviceDir, socketPath: path.join(deviceDir, "d.sock"), sync: { tickMs: 600_000, leaseMs: 60_000, idleReleaseMs: 600_000 }, log: () => {}, info: { engine: "native" }, models: { selectable: true, defaults: { model: "claude-opus" }, list: () => CLAUDE_MODELS }, engine: engine("device") })
+  cleanups.push(() => device.stop())
+  const client = createClient({ socketPath: device.socketPath, name: "local", reconnect: false })
+  await client.connect()
+  cleanups.push(() => client.close())
+  expect(await client.send({ type: "sync.control", input: { action: "now" } } as never)).toMatchObject({ ok: true })
+  expect(device.store.hasSession(id)).toBe(true)
+  expect(await client.send({ type: "user.submit", sessionId: id, text: "go", attachments: [] })).toMatchObject({ ok: true })
+  const deadline = Date.now() + 8000
+  while (hub.store.turns.list(id).at(-1)?.status !== "completed" && Date.now() < deadline) await Bun.sleep(10)
+  expect(hub.store.turns.list(id).at(-1)?.status).toBe("completed")
+  expect(calls).toEqual([{ where: "hub", model: "gpt-6-luna" }])
+}, 30000)
