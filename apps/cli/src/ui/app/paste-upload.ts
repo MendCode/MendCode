@@ -23,6 +23,19 @@ async function store({ send, name, text, what, head = "" }: { send: Send; name: 
   return stored.ok ? { ref: stored.ref } : { error: `${what} could not be sent: ${stored.message}` }
 }
 
+/** A paste stored as the text attachment that stands under its label. */
+export async function pasteAttachment({ send, paste }: { send: Send; paste: PendingPaste }): Promise<(PendingAttachment & { kind: "document" }) | { error: string }> {
+  const stored = await store({ send, name: "paste.txt", text: paste.text, what: "the long paste" })
+  return "error" in stored ? stored : { kind: "document", ref: stored.ref, name: "paste.txt", label: paste.label }
+}
+
+/** A text file or folder stored as an attachment, so it is kept with a draft and never takes room from the words around it. */
+export async function fileAttachment({ send, file }: { send: Send; file: PendingAttachment & { kind: "text" } }): Promise<(PendingAttachment & { kind: "document" }) | { error: string }> {
+  const name = file.name.endsWith(".txt") ? file.name : `${file.name.slice(0, 250)}.txt`
+  const stored = await store({ send, name, text: file.content, what: file.name })
+  return "error" in stored ? stored : { kind: "document", ref: stored.ref, name }
+}
+
 /** The longest stretch of `text` that holds none of `labels`, so cutting it never separates a label from its attachment. */
 function longestStretch(text: string, labels: readonly string[]): { start: number; end: number } {
   const marks = labels.flatMap((label) => { const at = text.indexOf(label); return at < 0 ? [] : [{ start: at, end: at + label.length }] }).sort((a, b) => a.start - b.start)

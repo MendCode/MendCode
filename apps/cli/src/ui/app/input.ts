@@ -412,7 +412,8 @@ export function createInput(ctx: AppContext, actions: {
       if (state.pendingBot === botChat) state.pendingBot = undefined
     }
     // A file attached as a path is made readable where this chat runs: a chat the hub owns gets it copied there first.
-    const uploaded = await uploadFiles(live, submissionSession)
+    const sending = [...(attached?.attachments ?? []), ...live]
+    const uploaded = await uploadFiles(sending, submissionSession)
     if ("error" in uploaded) {
       fail(uploaded.error)
       keepFailed()
@@ -426,12 +427,11 @@ export function createInput(ctx: AppContext, actions: {
       keepFailed()
       return requestFrame()
     }
-    const sending = live
     // The bot assignment above is awaited: another chat may be open by now, and the message stays bound to the one it was written in.
     const stillHere = state.sessionId === submissionSession
     if (stillHere) state.attachments = state.attachments.filter((attachment) => !attachedNow.includes(attachment))
     const executable = expanded !== undefined && typeof expanded !== "string" ? expanded : undefined
-    const composed = composeSubmission(attached ? attached.message : typeof expanded === "string" ? expanded : executable ? "" : text, files.attachments, executable ? "" : ide.text)
+    const composed = composeSubmission(attached ? attached.message : typeof expanded === "string" ? expanded : executable ? "" : text, files.attachments, executable ? "" : ide.text, attached?.search)
     // A command's arguments keep the label of a long text, so its attachment names it: the model reads it there.
     if (executable) {
       const labels = files.attachments.flatMap((item) => item.kind === "image" || item.kind === "document" ? [item.label] : [])
@@ -455,7 +455,8 @@ export function createInput(ctx: AppContext, actions: {
     // Sent to an idle chat of this machine, the daemon's own copy comes in milliseconds. When it is busy and does not, the message shows as sent meanwhile.
     const late = !executable && stillHere && !optimistic && !inChat ? { transcript: state.transcript, key: clientRequestId } : undefined
     const lateTimer = late ? setTimeout(() => { late.transcript.sending.add({ key: late.key, text: shownText, at: now() }); requestFrame() }, SENT_SHOWS_AFTER_MS) : undefined
-    const putBack = () => { state.attachments = sending; if (typed.pastes.length || long) restoreTyped(); else editor.replaceAll(text) }
+    // The comments keep their own files and are still pending: only the prompt's go back to it.
+    const putBack = () => { state.attachments = live; if (typed.pastes.length || long) restoreTyped(); else editor.replaceAll(text) }
     /** What went with the message does not go with the next one. Another chat opened meanwhile has its own comments: those are not touched. */
     const spend = () => { if (attached && state.sessionId === submissionSession) ctx.comments.sent(attached.comments); ide.markSent() }
     let reply: Awaited<ReturnType<typeof input.send>>

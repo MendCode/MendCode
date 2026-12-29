@@ -105,6 +105,20 @@ export function liveAttachments(pending: readonly PendingAttachment[], text: str
   })
 }
 
+/**
+ * Hands each attachment to the text that holds its token (a comment brought back from a draft or the queue); the ones no text holds are
+ * `rest`, the prompt's own. A token stands for one attachment, so the first text that has it takes it.
+ */
+export function claimAttachments<T extends { text: string }>(texts: readonly T[], pending: readonly PendingAttachment[]): { texts: Array<T & { attachments?: PendingAttachment[] }>; rest: PendingAttachment[] } {
+  let rest = [...pending]
+  const claimed = texts.map((item) => {
+    const own = liveAttachments(rest.filter((attachment) => attachment.label), item.text)
+    rest = rest.filter((attachment) => !own.includes(attachment))
+    return own.length ? { ...item, attachments: own } : item
+  })
+  return { texts: claimed, rest }
+}
+
 function occurrences(text: string, label: string): number {
   let count = 0
   for (let at = text.indexOf(label); at >= 0; at = text.indexOf(label, at + label.length)) count++
@@ -129,7 +143,8 @@ export function pendingFromRefs(refs: readonly BlobRef[]): PendingAttachment[] {
   return refs.map((full): PendingAttachment => {
     const { label, at: _at, ...ref } = full
     const pdf = ref.mime === "application/pdf"
-    return { kind: pdf ? "document" : "image", ref, name: ref.name ?? (pdf ? "document.pdf" : "image"), ...(label ? { label } : {}) }
+    // A long text or a text file that went as an attachment is no picture: only an image is drawn and numbered as one.
+    return { kind: pdf || ref.mime === "text/plain" ? "document" : "image", ref, name: ref.name ?? (pdf ? "document.pdf" : ref.mime === "text/plain" ? "text.txt" : "image"), ...(label ? { label } : {}) }
   })
 }
 
@@ -139,16 +154,17 @@ export function pendingFromRefs(refs: readonly BlobRef[]): PendingAttachment[] {
  * afterwards), and a text file's block follows the line its token is on, so the model reads that sentence whole and the file right
  * after it. An attachment
  * without a token, or whose token the text no longer holds, goes after the text as it always has. `text` is the final text before
- * `prefix`; the offsets are computed on what is returned.
+ * `prefix`; the offsets are computed on what is returned. `search` is where the tokens are looked for when that is not all of `text`: the
+ * same text with the parts that only quote a token blanked out, character for character.
  */
-export function composeSubmission(text: string, pending: readonly PendingAttachment[], prefix = ""): { text: string; attachments: BlobRef[] } {
+export function composeSubmission(text: string, pending: readonly PendingAttachment[], prefix = "", search = text): { text: string; attachments: BlobRef[] } {
   const claimed = new Set<number>()
   const placed: Array<{ item: PendingAttachment; start: number; end: number }> = []
   const loose: PendingAttachment[] = []
   for (const item of pending) {
     let start = -1
     if (item.label) {
-      for (let at = text.indexOf(item.label); at >= 0; at = text.indexOf(item.label, at + item.label.length)) {
+      for (let at = search.indexOf(item.label); at >= 0; at = search.indexOf(item.label, at + item.label.length)) {
         if (!claimed.has(at)) {
           start = at
           break

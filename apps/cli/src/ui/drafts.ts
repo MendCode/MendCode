@@ -15,7 +15,7 @@ export type DraftContent = { text: string; images: BlobRef[] }
  * one gets an envelope it can send as it is. `view` says what the comments of a session are right now; the draft's own text is `draft`
  * while a comment is typed in its place, else the prompt's.
  */
-export type CommentsView = { comments: readonly ReplyComment[]; parked: boolean; lastItemId?: string | undefined; draft?: string | undefined; typing?: TypingComment | undefined }
+export type CommentsView = { comments: readonly ReplyComment[]; parked: boolean; lastItemId?: string | undefined; draft?: string | undefined; typing?: TypingComment | undefined; /** The files of the comments, and of the prompt a comment being typed replaced. */ images?: BlobRef[] }
 export type RestoredDraft = DraftContent & { comments?: { list: ReplyComment[]; parked: boolean; typing?: TypingComment } }
 
 /**
@@ -101,7 +101,7 @@ export function createDraftSync(input: {
     changed(sessionId: SessionId, typed: DraftContent): boolean {
       const view = input.comments?.(sessionId)
       // A comment being typed is saved inside the envelope, never as the draft itself: `view.draft` is the prompt it replaced.
-      const composed = view ? { ...typed, text: buildCommentDraft({ comments: view.comments, draft: view.draft ?? typed.text, parked: view.parked, lastItemId: view.lastItemId, typing: view.typing, limit: MAX_DRAFT_CHARS }) } : typed
+      const composed = view ? { ...typed, text: buildCommentDraft({ comments: view.comments, draft: view.draft ?? typed.text, parked: view.parked, lastItemId: view.lastItemId, typing: view.typing, limit: MAX_DRAFT_CHARS }), images: [...(view.images ?? []), ...typed.images] } : typed
       // Spaces and line breaks alone are an empty prompt: they save no draft and take a saved one away.
       const content = blank(composed) ? { text: "", images: [] } : composed
       const key = keyOf(content)

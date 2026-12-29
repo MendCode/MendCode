@@ -1,5 +1,5 @@
 import type { BlobRef } from "@mendcode/protocol"
-import { liveAttachments } from "../../view/attachments"
+import { claimAttachments, liveAttachments } from "../../view/attachments"
 import { PROMPT_MARGIN } from "../../view/prompt-chrome"
 import { PROMPT_SEARCH_MAX_QUERY, PROMPT_SEARCH_PROMPTS, promptSearchBar, searchPrompts, type RecallEntry } from "../../view/prompt-search"
 import { MAX_COMMENTS, parseSentComments, readableMessage, type ReplyComment } from "../../view/reply-comments"
@@ -55,20 +55,25 @@ export function createComposerRecovery(ctx: AppContext, actions: {
   /**
    * The entries' text as the user composed it: a message sent with comments gives its typed words to the prompt and its comments back
    * to the chips (as long as none are pending; else they come back as readable lines), so the envelope never shows and a resend keeps them.
+   * Each comment takes the files whose tokens it holds; `attachments` are the ones left for the prompt.
    */
-  function composed(entries: readonly QueuedPrompt[]): string[] {
+  function composed(entries: readonly QueuedPrompt[]): { texts: string[]; attachments: typeof state.attachments } {
+    const attachments: typeof state.attachments = []
     const lastItemId = state.transcript.blocks().findLast((block) => block.kind === "agent_message")?.itemId
     const free = !ctx.comments.store.count && !ctx.comments.composing()
     const comments: ReplyComment[] = []
     const texts = entries.map((entry) => {
+      const files = actions.attachmentsOf(entry.attachments)
       const parsed = entry.kind === "message" ? parseSentComments(entry.text, lastItemId) : undefined
-      if (!parsed) return entry.text
-      if (!free || comments.length + parsed.comments.length > MAX_COMMENTS) return readableMessage(entry.text)
-      comments.push(...parsed.comments)
+      if (!parsed) return (attachments.push(...files), entry.text)
+      if (!free || comments.length + parsed.comments.length > MAX_COMMENTS) return (attachments.push(...files), readableMessage(entry.text))
+      const claimed = claimAttachments(parsed.comments, files)
+      attachments.push(...claimed.rest)
+      comments.push(...claimed.texts)
       return parsed.text
     })
     if (comments.length) ctx.comments.restore(comments, false, "queue")
-    return texts.filter((text, index) => text || entries[index]!.kind !== "message")
+    return { texts: texts.filter((text, index) => text || entries[index]!.kind !== "message"), attachments }
   }
 
   /** Puts a taken entry in front of what is in the prompt (so pulling back several rebuilds the order they were queued in). */
@@ -76,8 +81,9 @@ export function createComposerRecovery(ctx: AppContext, actions: {
     const shell = entries.find((entry) => entry.kind === "shell")
     if (shell) state.shellMode = true
     const typed = editor.text
-    editor.replaceAll([...composed(entries).map(actions.chipped), ...(typed ? [typed] : [])].join("\n"))
-    state.attachments = [...entries.flatMap((entry) => actions.attachmentsOf(entry.attachments)), ...state.attachments]
+    const back = composed(entries)
+    editor.replaceAll([...back.texts.map(actions.chipped), ...(typed ? [typed] : [])].join("\n"))
+    state.attachments = [...back.attachments, ...state.attachments]
     refresh()
   }
 

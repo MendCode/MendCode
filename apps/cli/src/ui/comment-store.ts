@@ -1,3 +1,5 @@
+import type { PendingAttachment } from "../view/attachments"
+import type { PendingPaste } from "../view/paste-placeholders"
 import { commentText, MAX_COMMENTS, type ReplyComment, type ReplyUnit } from "../view/reply-comments"
 
 /**
@@ -6,8 +8,8 @@ import { commentText, MAX_COMMENTS, type ReplyComment, type ReplyUnit } from "..
  * whole terminal and holds one session at a time (a session switch saves the draft, then `reset`s it).
  */
 
-/** The prompt's text and cursor while a comment is typed in its place: they come back untouched when the comment is stored or dropped. */
-export type SavedPrompt = { text: string; cursor: number; shell: boolean }
+/** The prompt's text, cursor, attachments and pastes while a comment is typed in its place: they come back untouched when the comment is stored or dropped. */
+export type SavedPrompt = { text: string; cursor: number; shell: boolean; attachments: PendingAttachment[]; pastes: PendingPaste[] }
 
 export type Composing = {
   quote: string
@@ -17,6 +19,8 @@ export type Composing = {
   saved: SavedPrompt
   /** A numbered decision (`1: yes, 2: no`) is being typed for these options of the answer `itemId`, instead of one comment. */
   decide?: ReadonlyArray<{ number: number; text: string }> | undefined
+  /** A long paste of it is being stored: Enter was pressed and must not save it twice. */
+  storing?: boolean
 }
 
 export type ReplyState = { itemId: string; units: ReplyUnit[]; index: number }
@@ -90,21 +94,25 @@ export function createCommentStore() {
       return true
     },
     /** Adds a comment; undefined when `max` are held already or the words are empty. A parked set comes back with it. */
-    add({ quote, text, itemId, other }: { quote: string; text: string; itemId?: string | undefined; other?: boolean }, max = MAX_COMMENTS): ReplyComment | undefined {
+    add({ quote, text, itemId, other, attachments }: { quote: string; text: string; itemId?: string | undefined; other?: boolean; attachments?: readonly PendingAttachment[] }, max = MAX_COMMENTS): ReplyComment | undefined {
       const words = commentText(text)
       if (!words || !quote.trim() || store.list.length >= Math.min(max, MAX_COMMENTS)) return undefined
-      const comment: ReplyComment = { id: store.nextId++, quote, text: words, ...(itemId !== undefined ? { itemId } : {}), ...(other ? { other: true as const } : {}) }
+      const comment: ReplyComment = { id: store.nextId++, quote, text: words, ...(itemId !== undefined ? { itemId } : {}), ...(other ? { other: true as const } : {}), ...(attachments?.length ? { attachments } : {}) }
       store.list = [...store.list, comment]
       store.parked = false
       store.revision++
       return comment
     },
-    /** Replaces a comment's words; false when it is gone or the words are empty. */
-    edit(id: number, text: string): boolean {
+    /** Replaces a comment's words and what goes with them; false when it is gone or the words are empty. */
+    edit(id: number, text: string, attachments: readonly PendingAttachment[] = []): boolean {
       const words = commentText(text)
       const at = store.list.findIndex((comment) => comment.id === id)
       if (at < 0 || !words) return false
-      store.list = store.list.map((comment, index) => (index === at ? { ...comment, text: words } : comment))
+      store.list = store.list.map((comment, index) => {
+        if (index !== at) return comment
+        const { attachments: _before, ...rest } = comment
+        return { ...rest, text: words, ...(attachments.length ? { attachments } : {}) }
+      })
       store.revision++
       return true
     },

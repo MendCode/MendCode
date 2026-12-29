@@ -1,3 +1,5 @@
+import type { PendingAttachment } from "./attachments"
+
 /**
  * Comments on passages of the assistant's answer: the pure model behind the chips. A comment is a quoted passage plus the user's
  * words; several of them travel in ONE user message that stays one input in the TUI. This file owns the wire format the model
@@ -29,6 +31,8 @@ export type ReplyComment = {
   itemId?: string
   /** Added by code (an extension), about something that is not an answer (a diff hunk, a file): the wire says `context`, never `earlier answer`. */
   other?: true
+  /** The images and files that go with it: each has its token in `text` (`[Image #1]`), which is what ties it to this comment on the wire. */
+  attachments?: readonly PendingAttachment[]
 }
 
 export const TAG = "mendcode_comments"
@@ -64,6 +68,20 @@ export function escapeTags(text: string, extra: readonly string[] = []): string 
   return text.replace(names.length === FORMAT_TAGS.length ? FORMAT_PATTERN : tagPattern(names), (_all, slash: string, name: string) => `<${slash}\\${name}`)
 }
 const unescapeTags = (text: string) => text.replace(UNESCAPE_PATTERN, "<$1$2")
+
+/**
+ * A comments message with every quote blanked out, character for character: where the token of an attachment is looked for, since a
+ * passage may quote the very same words (`[notes.txt]`).
+ */
+export function withoutQuotes(message: string, comments: readonly ReplyComment[]): string {
+  let out = message
+  for (const comment of comments) {
+    const { text } = cutQuote(comment.quote)
+    const fence = fenceFor(text)
+    out = out.replace(`${fence}\n${text}\n${fence}`, (block) => " ".repeat(block.length))
+  }
+  return out
+}
 
 const clean = (text: string) => text.replace(/\r\n?/g, "\n").trim()
 
@@ -170,7 +188,7 @@ export function buildCommentDraft({ comments, draft, parked, lastItemId, typing,
 }
 
 /** A comment typed and not added yet: its passage, its words so far and, when it edits comment number `edit`, which. */
-export type TypingComment = { quote: string; text: string; itemId?: string | undefined; edit?: number | undefined }
+export type TypingComment = { quote: string; text: string; attachments?: readonly PendingAttachment[] | undefined; itemId?: string | undefined; edit?: number | undefined }
 const TYPING_OF = "typing"
 
 export type ParsedComment = { n: number; of: string; quote: string; cut: number; text: string; item?: string }
