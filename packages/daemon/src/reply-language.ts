@@ -61,18 +61,22 @@ const MACHINE_ENVELOPES = /^(?:task-notification|system-reminder|local-command-[
 /**
  * The user's own words in a message that comments on an answer, or in several sent together (`<mendcode_comments>`, apps/cli/src/view/reply-comments.ts): the
  * envelope's explanation is English and the quotes are the model's words, so only the comments, the note and what surrounds them count.
- * A quote is verbatim, closing tags included, inside a fence nothing in it closes: the fences go first, and a tag left is the format's.
+ * A quote is verbatim, closing tags included, inside a fence nothing in it closes: the quotes go first, and a tag left is the format's.
+ * The user's own fences stay out of the pairing: a quote is known by its tag, which a comment cannot write. A custom entry
+ * (`commentEntry`) may have no such tag; there every fenced block goes, the user's code included, which names no language.
  */
 export function withoutCommentEnvelope(text: string): string {
   const start = text.search(/^<mendcode_comments(?: [^<>\n]*)?>$/m)
   if (start < 0) return text
-  const unquoted = text.slice(start).replace(/^(`{3,})\n[\s\S]*?\n\1$/gm, " ")
-  return text.slice(0, start) + unquoted.replace(/<mendcode_comments\b[^>]*>([\s\S]*?)<\/mendcode_comments>/g, (_whole, body: string) => {
-    // The explanation names `<comment>` too: the first numbered one starts the user's words.
-    const first = body.search(/<comment n="/)
-    return (first < 0 ? body : body.slice(first)).replace(/<\/?(?:comment|note|quote)\b[^>]*>/g, " ")
-  })
+  const sent = text.slice(start)
+  const tagged = sent.replace(/^<quote\b[^>\n]*>\n(`{3,})\n[\s\S]*?\n\1\n<\/quote>$/gm, " ")
+  const unquoted = tagged !== sent ? tagged : sent.replace(/^(`{3,})[^`\n]*\n[\s\S]*?\n\1$/gm, " ")
+  return text.slice(0, start) + unquoted.replace(/<mendcode_comments\b[^>]*>([\s\S]*?)<\/mendcode_comments>/g, (_whole, body: string) =>
+    body.replace(COMMENTS_PREFACE, " ").replace(/<\/?(?:comment|note|quote)\b[^>]*>/g, " "))
 }
+
+/** The envelope's explanation (`PREFACE`, apps/cli/src/view/reply-comments.ts; Space writes the same line). */
+const COMMENTS_PREFACE = /^Comments on your answer\. Each <comment> has a verbatim <quote>.*$/m
 
 /**
  * `replyLanguageLine` per session: the language last found in the user's own words is kept, so a notice or a message too short or

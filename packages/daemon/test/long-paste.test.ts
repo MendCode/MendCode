@@ -1,5 +1,12 @@
 import { afterEach, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { createClient } from "@mendcode/client"
+import type { TurnInput } from "@mendcode/kernel"
 import { inlineTexts, pastedText } from "@mendcode/protocol"
+import { CLAUDE_MODELS } from "../src/claude-models"
+import { startDaemon } from "../src/daemon"
 import { boot, openSession, stop, until, type NativeHarness } from "./native-harness"
 
 let h: NativeHarness | undefined
@@ -37,4 +44,36 @@ test("for an engine that reads text, each text attachment goes back after its la
   const out = inlineTexts("see [P1] then", refs, texts)
   expect(out.text).toBe("see [P1]\n<pasted>\nPASTED\n</pasted>\n then\n<pasted>\nLATE\n</pasted>\n")
   expect(out.refs).toEqual([{ mime: "image/png" }])
+})
+
+test("a message that is only a long paste gives another program's engine the paste as the user's words, apart from what it authorizes", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "mendcode-only-paste-"))
+  const turns: TurnInput[] = []
+  const daemon = await startDaemon({ dir, socketPath: path.join(dir, "d.sock"), extensionsEnabled: false, log() {}, models: { selectable: true, list: () => CLAUDE_MODELS, defaults: { model: "claude-opus" } }, info: { engine: "native" }, engine: () => ({ needsCompaction: () => false, async compact() { return { status: "ok" } }, async runShell() { return { status: "ok" } }, async runTurn(turn) { turns.push(turn); return { status: "ok" } } }) })
+  const client = createClient({ name: "only-paste", socketPath: daemon.socketPath })
+  try {
+    await client.connect()
+    const created = await client.send({ type: "session.create", directory: dir })
+    const sessionId = (created as unknown as { result: { sessionId: string } }).result.sessionId as never
+    const paste = "arregla el test que falla y dime qué cambió\n".repeat(300)
+    const put = await client.send({ type: "attachment.put", name: "paste-1.txt", data: Buffer.from(paste).toString("base64") })
+    const attachment = (put as unknown as { result: { attachment: Record<string, unknown> } }).result.attachment
+    const label = "[Pasted Content 13200 chars]"
+    const say = async (text: string) => {
+      const before = turns.length
+      expect((await client.send({ type: "user.submit", sessionId, text, attachments: [{ ...attachment, label, at: text.indexOf(label) + label.length } as never] })).ok).toBe(true)
+      await until(() => turns.length > before)
+      return turns.at(-1)!
+    }
+    const only = await say(label)
+    expect(only.text).toContain("arregla el test")
+    expect(only.authority?.text).toBe(label)
+    expect(only.authority?.pasted).toContain("arregla el test")
+    // With words of their own next to it, those are the ones judged.
+    expect((await say(`what is this? ${label}`)).authority?.pasted).toBeUndefined()
+  } finally {
+    await client.close()
+    await daemon.stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

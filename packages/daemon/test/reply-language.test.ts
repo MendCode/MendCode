@@ -66,6 +66,23 @@ test("comments on an answer are judged by the user's words, never by the envelop
   expect(line("s1", undefined, comments("Lo que más ocupa son los proyectos de la carpeta y las copias.", "what is this and why is it there?"))).toBe("Reply in English.")
 })
 
+test("code in a comment, or a wording of the user's own, leaves no quote or explanation to judge", () => {
+  const preface = "Comments on your answer. Each <comment> has a verbatim <quote> and my comment on it: answer each by number. A <note> is general."
+  const block = (n: number, quote: string, text: string) => `<comment n="${n}" of="last answer">\n<quote>\n\`\`\`\n${quote}\n\`\`\`\n</quote>\n${text}\n</comment>`
+  const envelope = (body: string) => `<mendcode_comments count="2">\n${preface}\n\n${body}\n</mendcode_comments>`
+  const quote = "This is what the test does and that is why it is the one that fails."
+  const english = "Fix the failing test and tell me what changed in the session"
+  for (const [name, message] of [
+    ["a closed block with its language", envelope(`${block(1, quote, "gracias\n```js\nrun()\n```")}\n${block(2, quote, "dale")}`)],
+    ["a fence left open", envelope(`${block(1, quote, "gracias\n```")}\n${block(2, quote, "dale")}`)],
+    ["an entry with no tags", envelope(`\`\`\`\n${quote}\n\`\`\`\ngracias\n\`\`\`js\nrun()\n\`\`\`\n\`\`\`\n${quote}\n\`\`\`\ndale`)],
+  ] as const) {
+    const line = createReplyLanguage()
+    expect(line(name, undefined, english)).toBe("Reply in English.")
+    expect(`${name}: ${line(name, undefined, message)}`).toBe(`${name}: Reply in Spanish.`)
+  }
+})
+
 test("a Spanish message mixed with English words is never named French for its \"tu\"", () => {
   // The full lists tie Spanish and Portuguese here; the short words may only choose among those, so the line names none.
   expect(replyLanguageLine(undefined, "rename tu title chat para que otro agente te de instrucciones de como hacerlo")).toBe(UNSURE_LINE)

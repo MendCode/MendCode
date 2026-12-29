@@ -752,7 +752,7 @@ export function createClaudeEngine(options: {
       // One written while the turn runs is not the turn's own: a notice among them is no more the user's words than one that starts a turn.
       const steered = connection.turn?.steeredWords ?? []
       const at = steered.findIndex((each) => prompt.includes(each.text))
-      const words = at >= 0 ? steered.splice(at, 1)[0]!.words : !own ? prompt : input.authority?.synthetic === true ? "" : input.authority?.text ?? prompt
+      const words = at >= 0 ? steered.splice(at, 1)[0]!.words : !own ? prompt : input.authority?.synthetic === true ? "" : input.authority?.pasted ?? input.authority?.text ?? prompt
       const line = await Promise.resolve(options.replyLanguage?.(connection.sessionId, words)).catch(() => undefined)
       if (line) await keepLanguage(connection.sessionId, line)
       if (!connection.closed) write(connection, controlResponse(String(message.request_id), line ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: line } } : {}))
@@ -1001,7 +1001,7 @@ export function createClaudeEngine(options: {
         turn.steered.add(uuid)
         if (queued.read) turn.reads.set(uuid, queued.read)
         // No `authority`: a notice about the session's own background work.
-        if (options.replyLanguage && queued.text) turn.steeredWords.push({ uuid, text: queued.text.slice(0, 200), words: !queued.authority || queued.authority.synthetic ? "" : queued.authority.text })
+        if (options.replyLanguage && queued.text) turn.steeredWords.push({ uuid, text: queued.text.slice(0, 200), words: !queued.authority || queued.authority.synthetic ? "" : queued.authority.pasted ?? queued.authority.text })
         write(connection, userMessage(body, uuid))
       }
     } catch {
