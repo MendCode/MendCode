@@ -366,6 +366,7 @@ describe("attachments in a comment", () => {
     const again = await scene(SIZE, { reply, dataDir: s.dataDir, directory: s.directory, sessionId: s.h.sessionId, replay: s.log })
     await again.h.app.start()
     await Bun.sleep(10)
+    expect(has(screen(again.h), "stash")).toBe(false)
     expect(prompt(again).trim()).toBe(`log ${long} and [Image #1]`)
     expect(again.h.app.editor.text).toContain("[Image #1]")
   })

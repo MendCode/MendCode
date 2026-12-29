@@ -598,6 +598,11 @@ export function createComments(ctx: AppContext, actions: {
     return true
   }
 
+  /** Whether that comment is the one open now, word for word: the start asks for the draft twice, and the second time there is nothing left to bring back. */
+  function resumed(typing: TypingComment): boolean {
+    return store.composing?.quote === typing.quote && expandPastes(editor.text, livePastes(state.pastes, editor.text)).trim() === typing.text
+  }
+
   /** Comments from a restored draft; nothing is taken when some are pending already. */
   function restore(comments: readonly ReplyComment[], parked: boolean, origin: CommentOrigin) {
     if (store.count || store.composing) return
@@ -877,6 +882,7 @@ export function createComments(ctx: AppContext, actions: {
     draftView,
     restore,
     resume,
+    resumed,
     refresh,
     beginFrame,
     frame,
