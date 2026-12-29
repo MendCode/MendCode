@@ -21,7 +21,7 @@ test("a bot's native model reaches the real router instead of the Claude default
   writeFileSync(path.join(dir, "agents", "helper.md"), "---\ndescription: Helps\nmode: primary\nmodel: gpt-6-luna\neffort: high\n---\nHelp.")
   writeFileSync(path.join(dir, "agents", "missing.md"), "---\ndescription: Helps\nmode: primary\nmodel: absent-model\n---\nHelp.")
   writeFileSync(path.join(dir, "agents", "external.md"), "---\ndescription: Helps\nmode: primary\nmodel: claude-opus-5-5\n---\nHelp.")
-  const catalog: ModelCatalog = { selectable: true, defaults: { model: "claude-opus" }, list: () => [{ id: "gpt-6-luna", name: "Luna", efforts: ["high"] }, ...CLAUDE_MODELS] }
+  const catalog: ModelCatalog = { selectable: true, defaults: { model: "claude-opus" }, list: () => [{ id: "gpt-6-luna", name: "Luna", efforts: ["high", "low"] }, ...CLAUDE_MODELS] }
   const calls: Array<{ engine: string; selection: TurnInput["selection"] }> = []
   const compacted: Array<{ engine: string; selection: TurnInput["selection"] }> = []
   let release!: () => void
@@ -100,6 +100,7 @@ test("a bot's native model reaches the real router instead of the Claude default
   expect(await client.send({ type: "session.compact", sessionId: missingId })).toMatchObject({ ok: true })
   while (store.readAfter(missingId, 0, 100).filter((event) => event.type === "turn.failed").length < 2 && Date.now() < deadline) await Bun.sleep(10)
   expect(store.readAfter(missingId, 0, 100).filter((event) => event.type === "turn.failed")).toHaveLength(2)
+  expect(store.readAfter(missingId, 0, 100).filter((event) => event.type === "turn.failed")[1]).toMatchObject({ error: { code: "engine_unavailable", message: expect.stringContaining("Bot missing names unavailable model absent-model; use /model") } })
   expect(compacted).toHaveLength(2)
   expect(await client.send({ type: "session.model.set", sessionId: missingId, choice: { model: "claude-opus" } })).toMatchObject({ ok: true })
   expect(await client.send({ type: "user.submit", sessionId: missingId, text: "retry", attachments: [] })).toMatchObject({ ok: true })
@@ -114,9 +115,9 @@ test("a bot's native model reaches the real router instead of the Claude default
   while (!store.turns.list(pickedId).some((turn) => turn.status === "completed") && Date.now() < deadline) await Bun.sleep(10)
   expect(calls.at(-1)).toEqual(calls[0])
   expect(await client.send({ type: "session.model.set", sessionId: pickedId, choice: { model: "claude-opus" } })).toMatchObject({ ok: true })
-  expect(await client.send({ type: "user.submit", sessionId: pickedId, text: "override", attachments: [], selection: { agent: "helper", model: { model: "gpt-6-luna", effort: "high" } } })).toMatchObject({ ok: true })
+  expect(await client.send({ type: "user.submit", sessionId: pickedId, text: "override", attachments: [], selection: { agent: "helper", model: { model: "gpt-6-luna", effort: "low" } } })).toMatchObject({ ok: true })
   while (store.turns.list(pickedId).filter((turn) => turn.status === "completed").length < 2 && Date.now() < deadline) await Bun.sleep(10)
-  expect(calls.at(-1)).toEqual({ engine: "native", selection: { agent: "helper", model: { model: "gpt-6-luna", effort: "high" } } })
+  expect(calls.at(-1)).toEqual({ engine: "native", selection: { agent: "helper", model: { model: "gpt-6-luna", effort: "low" } } })
   const beforeMissing = calls.length
   expect(await client.send({ type: "user.submit", sessionId: pickedId, text: "missing override", attachments: [], selection: { agent: "missing" } })).toMatchObject({ ok: true })
   while (!store.readAfter(pickedId, 0, 100).some((event) => event.type === "turn.failed") && Date.now() < deadline) await Bun.sleep(10)
