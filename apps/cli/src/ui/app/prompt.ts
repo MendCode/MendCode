@@ -7,7 +7,7 @@ import { DIAGNOSTIC_COMMANDS, slashSuggestions, type SlashCommand } from "../../
 import { COMMIT_TEMPLATES } from "../../view/slash-aliases"
 import { loadEditorLauncher, type EditorLauncher } from "../external-editor"
 import { osc52Copy } from "../osc52"
-import { contentSize, draftSize, unsentNotice, type UnsentDraft } from "../drafts"
+import { contentSize, draftSize, unsentNotice, type DraftContent, type UnsentDraft } from "../drafts"
 import { actionHint } from "../keymap"
 import { commentPlaces, parseCommentDraft, readableMessage, type ReplyComment, type TypingComment } from "../../view/reply-comments"
 import { customEmojiNames, emojiMentions, endsInShortcode, completedShortcode, findEmojiToken, loadEmojiTable, loadedEmojiTable } from "../../view/emoji-shortcodes"
@@ -115,47 +115,58 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     void import("./image-preview").then(({ createImagePreview }) => (state.imagePreview ??= createImagePreview(ctx)).added(item, at)).catch(() => {})
   }
 
+  /** Everything typed in a saved draft: the prompt, its comments and the one that was being written. */
+  function wordsOf(text: string): string {
+    const saved = parseCommentDraft(text)
+    return saved ? [saved.draft, ...saved.comments.map((comment) => comment.text), saved.typing?.text ?? ""].filter(Boolean).join("\n") : text
+  }
+
+  /** Nothing typed, attached or commented: the only screen a saved draft goes back into. */
+  const nothingHere = () => editor.isEmpty() && !state.attachments.length && !ctx.comments.composing() && !ctx.comments.store.count
+
   /**
-   * Puts a session's saved draft back into an empty prompt. `announce` (the start) then looks for the unsent drafts of the
-   * project's other sessions, for example a terminal that was closed mid-typing, and says so in a notice.
+   * Puts a saved draft on the screen as it was: the prompt, its comments (a parked set stays parked) and the one being typed, each
+   * file with the text that has its token. The caller made sure no comments are there.
+   */
+  function place({ text, images }: DraftContent, origin: "draft" | "stash") {
+    const saved = parseCommentDraft(text)
+    const list: Array<ReplyComment | TypingComment> = saved?.comments ?? []
+    const { texts, rest } = claimAttachments(saved?.typing ? [...list, saved.typing] : list, attachmentsOf(images), commentPlaces(text, images))
+    if (saved) ctx.comments.restore(texts.slice(0, list.length) as ReplyComment[], saved.parked, origin)
+    state.pastes = []
+    editor.replaceAll(chipped(saved ? saved.draft : text))
+    state.attachments = rest
+    const typing: TypingComment | undefined = texts[list.length]
+    if (!typing) return
+    const own = editedAttachments(typing.text, typing.attachments ?? [], typing.edit === undefined ? [] : texts[typing.edit - 1]?.attachments ?? [])
+    if (ctx.comments.resume({ ...typing, attachments: own })) return
+    // Its passage is gone: the words join the prompt.
+    editor.insert(editor.text.trim() ? `\n\n${typing.text}` : typing.text)
+    state.attachments = [...rest, ...own]
+  }
+
+  /**
+   * Puts a session's saved draft back, only on an empty screen; else all of it waits in the stash. `announce` (the start) then looks
+   * for the unsent drafts of the project's other sessions, for example a terminal that was closed mid-typing, and says so in a notice.
    */
   async function restoreDraft(target: SessionId, options: { announce?: boolean } = {}) {
     const draft = await drafts.restore(target)
-    // Pending comments saved with the draft come back as chips, whatever the prompt holds by now; a parked set stays parked.
-    // Each file goes back to the comment that has its token; the rest are the prompt's.
-    const typed = draft?.comments?.typing
-    const list = draft?.comments?.list ?? []
-    const { texts, rest } = claimAttachments<ReplyComment | TypingComment>([...list, ...(typed ? [typed] : [])], attachmentsOf(draft?.images ?? []), draft?.comments?.places)
-    const found: TypingComment | undefined = texts[list.length]
-    const own = found ? editedAttachments(found.text, found.attachments ?? [], found.edit === undefined ? [] : texts[found.edit - 1]?.attachments ?? []) : []
-    const typing: TypingComment | undefined = found && { ...found, attachments: own }
-    const comments = texts.slice(0, list.length) as ReplyComment[]
-    // No room beside the ones written since: their words wait in the stash with their files.
-    if (draft?.comments && target === state.sessionId && !ctx.comments.restore(comments, draft.comments.parked, "draft")) {
-      const parked = stash.push(comments.map((comment) => comment.text).join("\n\n"), comments.flatMap((comment) => comment.attachments ?? []))
-      if (parked.ok) say("the saved comments do not fit beside these: their words are in the stash", "warning")
-      else fail(parked.error)
-    }
     if (draft && target === state.sessionId) {
-      const missing = notRestored([draft.text, ...texts.map((item) => item.text)].join("\n"))
-      if (missing) say(missing, "warning")
-      // The prompt and, when its passage is gone, the comment that was being typed.
-      const joined = typing ? [draft.text, typing.text].filter((part) => part.trim() !== "").join("\n\n") : draft.text
-      if (editor.isEmpty() && state.attachments.length === 0 && !ctx.comments.composing()) {
-        // Text, attachments and their tokens come back as they were, the cursor at the end, with no notice: it is simply the session's prompt.
-        editor.insert(chipped(draft.text))
-        // A comment typed when it was saved opens again on its passage; with the passage gone its words join the prompt.
-        state.attachments = rest
-        if (typing && !ctx.comments.resume(typing)) {
-          editor.insert([draft.text, typing.text].every((part) => part.trim() !== "") ? `\n\n${typing.text}` : typing.text)
-          state.attachments = [...rest, ...own]
-        }
+      const words = wordsOf(draft.text)
+      const missing = notRestored(words)
+      if (nothingHere()) {
+        // As it was, the cursor at the end, with no notice: it is simply the session's prompt.
+        place(draft, "draft")
+        if (missing) say(missing, "warning")
         syncMentions()
         requestFrame()
-      } else if ((joined.trim() !== "" || rest.length + own.length > 0) && (joined !== editor.text || rest.length + own.length > 0 || ctx.comments.composing())) {
-        // Typed before the draft arrived: the prompt stays as it is and the draft waits in the stash, which the next save would otherwise replace.
-        const parked = stash.push(joined, [...rest, ...own])
-        if (parked.ok) say([`Unsent draft kept in the stash (${draftSize(contentSize(draft))}) · ${actionHint(state.bindings, "stash.pop") ?? "/stash"} restore`, missing].filter(Boolean).join(" · "), missing ? "warning" : "info")
+      } else if (draft.images.length || draft.text !== editor.text || ctx.comments.composing()) {
+        // Written before the draft arrived: the screen stays as it is, and the next save would replace the draft.
+        const files = attachmentsOf(draft.images)
+        // With comments, each file keeps its place in the saved text (`place` reads it).
+        if (words !== draft.text) files.forEach((file, index) => { if ("ref" in file) file.ref = draft.images[index]! })
+        const parked = stash.push(draft.text, files)
+        if (parked.ok) say([`Unsent draft kept in the stash (${draftSize(contentSize({ text: words, images: draft.images }))}) · ${actionHint(state.bindings, "stash.pop") ?? "/stash"} restore`, missing].filter(Boolean).join(" · "), missing ? "warning" : "info")
         else fail(parked.error)
       }
     }
@@ -191,24 +202,15 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
       const saved = stash.push(expandedWith({ text: typed, pastes: state.pastes }), liveOnes())
       if (!saved.ok) return fail(saved.error)
     }
-    state.pastes = []
-    // A draft with comments on another session's answer: its chips come along (no longer tied to a message) unless some are pending here.
-    const withComments = parseCommentDraft(draft.text)
-    let attachments = attachmentsOf(Array.isArray(draft.attachments) ? draft.attachments as BlobRef[] : [])
-    if (withComments && !ctx.comments.store.count) {
-      editor.replaceAll(chipped([withComments.draft, withComments.typing?.text ?? ""].filter((part) => part.trim() !== "").join("\n\n")))
-      const claimed = claimAttachments(withComments.comments, attachments, commentPlaces(draft.text, draft.attachments as BlobRef[] ?? []))
-      const { typing } = withComments
-      attachments = typing?.edit === undefined ? claimed.rest : editedAttachments(typing.text, claimed.rest, claimed.texts[typing.edit - 1]?.attachments ?? [])
-      ctx.comments.restore(claimed.texts.map(({ itemId: _other, ...comment }) => comment), withComments.parked, "stash")
-    } else editor.replaceAll(chipped(withComments ? readableMessage(draft.text) : draft.text))
-    state.attachments = attachments
+    // Its comments come along as chips, unless some are pending here.
+    const free = !ctx.comments.store.count && !ctx.comments.composing()
+    place({ text: free ? draft.text : readableMessage(draft.text), images: Array.isArray(draft.attachments) ? draft.attachments as BlobRef[] : [] }, "stash")
     promptReplaced()
     await drafts.settled()
     await input.send({ type: "draft.set", sessionId, text: "" })
     state.unsent = state.unsent.filter((item) => item.sessionId !== sessionId)
     state.notice = ""
-    const missing = notRestored(withComments ? readableMessage(draft.text, { quotes: false }) : draft.text)
+    const missing = notRestored(wordsOf(draft.text))
     if (missing) return say(missing, "warning")
     say(hadPrompt ? "draft restored · the prompt you had is in /stash" : "draft restored", "success", { quiet: !hadPrompt })
   }
@@ -344,15 +346,17 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
   }
 
   /** Brings back the newest stash (or the `number`th of `/stash list`); a prompt being typed is stashed in its place, never lost. */
-  function restoreStash(number?: number) {
+  function restoreStash(number = 1) {
+    const next = stash.list().at(-number)
+    const comments = !!next && !!parseCommentDraft(next.text)
+    if (comments && (ctx.comments.store.count || ctx.comments.composing())) return say("that one has comments · send or drop the ones here first", "warning")
     const typed = editor.text
     const replacement = typed.trim() !== "" || liveOnes().length ? { text: expandedWith({ text: typed, pastes: state.pastes }), at: ctx.now(), attachments: liveOnes() } : undefined
     const { entry, result } = stash.pop(number, replacement)
     if (!result.ok) return fail(result.error)
-    if (!entry) return say(number === undefined ? "the stash is empty" : `no stash ${number}`, "warning")
-    state.attachments = entry.attachments ?? []
-    state.pastes = []
-    editor.replaceAll(chipped(entry.text))
+    if (!entry) return say(stash.size ? `no stash ${number}` : "the stash is empty", "warning")
+    place({ text: entry.text, images: comments ? (entry.attachments ?? []).flatMap((item) => "ref" in item ? [item.ref] : []) : [] }, "stash")
+    if (!comments) state.attachments = entry.attachments ?? []
     promptReplaced()
     say(typed.trim() === "" ? "restored from the stash" : "restored · the prompt you had is stashed", "success", { quiet: typed.trim() === "" })
   }

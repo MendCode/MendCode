@@ -1,7 +1,7 @@
 import type { BlobRef, SessionId } from "@mendcode/protocol"
 import { MAX_DRAFT_CHARS } from "@mendcode/protocol/wire"
 import type { CommandInput, CommandReply } from "@mendcode/client"
-import { commentPlaces, layoutCommentDraft, parseCommentDraft, type ReplyComment, type TypingComment } from "../view/reply-comments"
+import { layoutCommentDraft, type ReplyComment, type TypingComment } from "../view/reply-comments"
 import { MAX_MESSAGE_FILES, placeRefs } from "../view/attachments"
 import { draftSizeLabel } from "../view/session-label"
 
@@ -17,7 +17,6 @@ export type DraftContent = { text: string; images: BlobRef[] }
  * while a comment is typed in its place, else the prompt's.
  */
 export type CommentsView = { comments: readonly ReplyComment[]; parked: boolean; lastItemId?: string | undefined; draft?: string | undefined; typing?: TypingComment | undefined; /** The files of each comment, in the order of `comments`. */ files: BlobRef[][]; /** Those of the prompt a comment being typed replaced. */ aside?: BlobRef[] }
-export type RestoredDraft = DraftContent & { comments?: { list: ReplyComment[]; parked: boolean; typing?: TypingComment; /** Which comment each image goes with (`commentPlaces`; the one being typed counts last). */ places: Array<number | undefined> } }
 
 /**
  * An unsent draft of another session, as `draft.list` reports it (the preview is one line; the text comes from `draft.get`).
@@ -168,7 +167,7 @@ export function createDraftSync(input: {
       here.delete(sessionId)
     },
     /** The saved draft of a session, remembered as saved so opening it does not write it back. Undefined when it has none, or the prompt already had it. */
-    async restore(sessionId: SessionId): Promise<RestoredDraft | undefined> {
+    async restore(sessionId: SessionId): Promise<DraftContent | undefined> {
       const reply = await input.send({ type: "draft.get", sessionId }).finally(() => restoring.delete(sessionId))
       const draft = reply.ok ? (reply.result?.draft as { text?: unknown; attachments?: unknown } | undefined) : undefined
       if (!draft || typeof draft.text !== "string") return undefined
@@ -182,8 +181,7 @@ export function createDraftSync(input: {
       saved.set(sessionId, key)
       if (here.get(sessionId) === key) return undefined
       here.set(sessionId, key)
-      const comments = parseCommentDraft(draft.text)
-      return comments ? { text: comments.draft, images: content.images, comments: { list: comments.comments, parked: comments.parked, ...(comments.typing ? { typing: comments.typing } : {}), places: commentPlaces(draft.text, content.images) } } : content
+      return content
     },
   }
 }

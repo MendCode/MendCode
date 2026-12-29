@@ -2,6 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { createPromptStash, readStash, STASH_LIMIT, stashPath } from "../src/ui/prompt-stash"
+import { layoutCommentDraft } from "../src/view/reply-comments"
+import { renderStashPage } from "../src/view/stash-page"
 import { scratch } from "./extensions-harness"
 
 const made: Array<ReturnType<typeof scratch>> = []
@@ -26,6 +28,13 @@ describe("prompt stash file", () => {
     const files = Array.from({ length: 32 }, (_, n) => ({ kind: "image" as const, name: "a.png", label: `[Image #${n + 1}]`, ref: { sha256: "a".repeat(64), bytes: 9, mime: "image/png" } }))
     expect(createPromptStash({ dataDir }).push("all", files)).toMatchObject({ saved: true })
     expect(createPromptStash({ dataDir }).pop().entry!.attachments).toHaveLength(32)
+  })
+  test("a stashed draft with comments is listed as words, never as tags", () => {
+    const { text } = layoutCommentDraft({ comments: [{ id: 1, quote: "the passage", text: "my words" }], draft: "the prompt", parked: false, lastItemId: undefined, limit: 9_000 })
+    const page = renderStashPage([{ text, at: 0 }], { selected: 0 }, 100, 20).map((line) => line.map((span) => span.text).join("")).join("\n")
+    expect(page).toContain("1 comment")
+    expect(page).toContain("my words")
+    expect(page).not.toContain("mendcode_comments")
   })
   test("lives at <dataDir>/tui/stash.json and reading a missing file creates nothing", () => {
     const dataDir = dir()

@@ -599,14 +599,12 @@ export function createComments(ctx: AppContext, actions: {
     return true
   }
 
-  /** Comments from a restored draft, before the ones written since. False, and nothing is taken, when they do not all fit. */
-  function restore(comments: readonly ReplyComment[], parked: boolean, origin: CommentOrigin): boolean {
-    if (store.count || store.composing) return !comments.length || unsent(comments)
+  /** Comments from a restored draft or a queued message, when none are pending. */
+  function restore(comments: readonly ReplyComment[], parked: boolean, origin: CommentOrigin) {
     logCommentEvent(ctx.input.dataDir, { kind: origin, sessionId: state.sessionId, count: comments.length, parked })
     store.restore(comments, parked)
     store.owner = state.sessionId
     requestFrame()
-    return true
   }
 
   /** A session switch: the open mode ends with the prompt intact, then (after the draft is saved) the store is emptied for the next session. */
