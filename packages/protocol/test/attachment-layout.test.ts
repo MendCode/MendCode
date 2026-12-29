@@ -32,6 +32,14 @@ describe("layoutAttachments", () => {
     expect(layoutAttachments("[Image #1]", [{ label: "[Image #1]" }, { label: "[Image #1]", at: 10 }])).toEqual([{ text: "[Image #1]" }, { ref: 1 }, { ref: 0 }])
   })
 
+  test("a free place that overlaps a taken one's first candidate is found, and a long text of one letter stays quick", () => {
+    expect(layoutAttachments("aaa next", [{ label: "a", at: 1 }, { label: "aa" }])).toEqual([{ text: "a" }, { ref: 0 }, { text: "aa" }, { ref: 1 }, { text: " next" }])
+    const refs = Array.from({ length: 32 }, () => ({ label: "aa" }))
+    const started = performance.now()
+    expect(attachmentOrder("a".repeat(400_000), refs)).toEqual(refs.map((_, index) => index))
+    expect(performance.now() - started).toBeLessThan(500)
+  })
+
   test("two refs with one label take its two places in order", () => {
     expect(layoutAttachments("[Image #1] x [Image #1]", [{ label: "[Image #1]" }, { label: "[Image #1]" }])).toEqual([{ text: "[Image #1]" }, { ref: 0 }, { text: " x [Image #1]" }, { ref: 1 }])
   })
@@ -55,6 +63,10 @@ test("masking a secret before a token leaves each file at its own one of two equ
   expect(followPlaced<PlacedRef>([{ label: "[Image #1]", at: from.length }, { label: "[Image #1]" }, {}], from, to)).toEqual([{ label: "[Image #1]", at: to.length }, { label: "[Image #1]" }, {}])
   // The token itself was masked: its label alone is left.
   expect(followPlaced<PlacedRef>([{ label: "[a]", at: 3 }], "[a] [a]", "* [a]")).toEqual([{ label: "[a]" }])
+})
+
+test("masking a secret leaves a file at a place that overlaps another of the same label", () => {
+  expect(followPlaced([{ label: "aa", at: 3 }], "aaa key", "aaa ***")).toEqual([{ label: "aa", at: 3 }])
 })
 
 test("a text put back into the message does not move the file after it", () => {

@@ -19,10 +19,10 @@ export const MAX_ATTACHMENT_LABEL = 80
 
 type Located = { ref: number; start: number; end: number }
 
-/** Every place `label` stands in `text`, one after the other. */
+/** Every place `label` stands in `text`, also where two of them overlap. */
 function occurrences(text: string, label: string): number[] {
   const starts: number[] = []
-  for (let at = text.indexOf(label); at >= 0; at = text.indexOf(label, at + label.length)) starts.push(at)
+  for (let at = text.indexOf(label); at >= 0; at = text.indexOf(label, at + 1)) starts.push(at)
   return starts
 }
 
@@ -33,13 +33,16 @@ function occurrences(text: string, label: string): number[] {
  */
 function locate(text: string, refs: readonly PlacedRef[]): Located[] {
   const found: Located[] = []
-  const take = (ref: number, start: number, length: number) => {
-    if (found.some((other) => start < other.end && other.start < start + length)) return false
-    found.push({ ref, start, end: start + length })
-    return true
-  }
-  const placed = refs.map(({ at, label }, index) => at !== undefined && !!label && at >= label.length && text.startsWith(label, at - label.length) && take(index, at - label.length, label.length))
-  refs.forEach(({ label }, index) => { if (label && !placed[index]) occurrences(text, label).some((start) => take(index, start, label.length)) })
+  const taken = (start: number, length: number) => found.find((other) => start < other.end && other.start < start + length)
+  const take = (ref: number, start: number, length: number) => found.push({ ref, start, end: start + length })
+  const placed = refs.map(({ at, label }, index) => at !== undefined && !!label && at >= label.length && text.startsWith(label, at - label.length) && !taken(at - label.length, label.length) && take(index, at - label.length, label.length))
+  refs.forEach(({ label }, index) => {
+    if (!label || placed[index]) return
+    let start = text.indexOf(label)
+    // Past the one in the way: every place before its end overlaps it, so a long text is read once.
+    for (let other; start >= 0 && (other = taken(start, label.length));) start = text.indexOf(label, other.end)
+    if (start >= 0) take(index, start, label.length)
+  })
   return found.sort((a, b) => a.start - b.start)
 }
 
