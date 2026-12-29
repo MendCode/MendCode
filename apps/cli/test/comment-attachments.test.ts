@@ -496,6 +496,10 @@ describe("attachments in a comment", () => {
     await typeText(again, "plain")
     await key(again, ENTER)
     expect(lastSent(again).text).toBe("plain")
+    await key(again, ALT_L)
+    await key(again, ESC)
+    await key(again, ENTER)
+    expect(parseCommentMessage(lastSent(again).text)!.comments.map((one) => one.text)).toEqual(["aside"])
   })
 
   /** A draft with a comment as it is saved, for a user who pastes one to ask about it. */
