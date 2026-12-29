@@ -22,7 +22,7 @@ test("a bot's native model reaches the real router instead of the Claude default
   writeFileSync(path.join(dir, "agents", "helper.md"), "---\ndescription: Helps\nmode: primary\nmodel: gpt-6-luna\neffort: high\n---\nHelp.")
   writeFileSync(path.join(dir, "agents", "missing.md"), "---\ndescription: Helps\nmode: primary\nmodel: absent-model\n---\nHelp.")
   writeFileSync(path.join(dir, "agents", "external.md"), "---\ndescription: Helps\nmode: primary\nmodel: claude-opus-5-5\n---\nHelp.")
-  const catalog: ModelCatalog = { selectable: true, defaults: { model: "claude-opus" }, list: () => [{ id: "gpt-6-luna", name: "Luna", efforts: ["high", "low"] }, ...CLAUDE_MODELS] }
+  const catalog: ModelCatalog = { selectable: true, defaults: { model: "claude-opus" }, list: () => [{ id: "gpt-6-luna", name: "Luna", efforts: ["high", "low"] }, { id: "gpt-6-terra", name: "Terra", efforts: ["high", "low"] }, ...CLAUDE_MODELS] }
   const calls: Array<{ engine: string; selection: TurnInput["selection"] }> = []
   const compacted: Array<{ engine: string; selection: TurnInput["selection"] }> = []
   let release!: () => void
@@ -32,13 +32,15 @@ test("a bot's native model reaches the real router instead of the Claude default
   const replies: unknown[] = []
   let checkBridge = false
   let store!: Store
+  let notify!: (sessionId: SessionId, text: string) => void
   const daemon = await startDaemon({
     dir, socketPath: path.join(dir, "mendd.sock"), log: () => {},
     info: { engine: "native", model: "gpt-6-luna" }, models: catalog,
     hostMcpListener: (fetch) => { handler = fetch; return { url: "http://127.0.0.1:23456/mcp", stop() {} } },
-    engine: ({ store: s, harness: h }) => {
+    engine: ({ store: s, harness: h, notify: n }) => {
       store = s
       harness = h
+      notify = n
       const recording = (name: string): EnginePort => ({
         async runTurn(turn) {
           calls.push({ engine: name, selection: turn.selection })
@@ -131,6 +133,33 @@ test("a bot's native model reaches the real router instead of the Claude default
   expect(store.turns.list(externalId).at(-1)?.status).toBe("completed")
   expect(replies[0]).toMatchObject({ result: { instructions: expect.stringContaining("/tier thread_mcp on claude") } })
   expect(replies[1]).toMatchObject({ result: { content: [{ type: "text", text: "found" }], isError: false } })
+
+  const noticeCalls = calls.length
+  notify(sessionId, "A notice")
+  await until(() => store.turns.list(sessionId).filter((turn) => turn.status === "completed").length === 3)
+  expect(calls.slice(noticeCalls)).toEqual([calls[0]!])
+
+  const conflicting = await client.send({ type: "session.create", directory: dir, agent: "helper", choice: { model: "claude-opus" } })
+  if (!conflicting.ok) throw new Error(conflicting.error.message)
+  const conflictingId = conflicting.result!.sessionId as SessionId
+  const originalChoice = store.sessionModel(conflictingId)
+  const choice = { model: "gpt-6-terra", effort: "low" as const }
+  const beforeConflict = calls.length
+  expect(await client.send({ type: "user.submit", sessionId: conflictingId, text: "other model", attachments: [], selection: { model: choice } })).toMatchObject({ ok: true })
+  await until(() => store.turns.list(conflictingId).filter((turn) => turn.status === "completed").length === 1)
+  expect(calls.slice(beforeConflict)).toEqual([{ engine: "native", selection: { model: choice } }])
+  expect(store.sessionModel(conflictingId)).toEqual(originalChoice)
+  expect(await client.send({ type: "user.submit", sessionId: conflictingId, text: "bot model", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => store.turns.list(conflictingId).filter((turn) => turn.status === "completed").length === 2)
+  expect(calls.slice(beforeConflict)).toEqual([{ engine: "native", selection: { model: choice } }, calls[0]!])
+  expect(store.sessionModel(conflictingId)).toEqual(originalChoice)
+
+  const beforeExternalConflict = calls.length
+  const externalCompleted = store.turns.list(externalId).filter((turn) => turn.status === "completed").length
+  expect(await client.send({ type: "user.submit", sessionId: externalId, text: "other model", attachments: [], selection: { model: choice } })).toMatchObject({ ok: true })
+  await until(() => store.turns.list(externalId).filter((turn) => turn.status === "completed").length === externalCompleted + 1)
+  expect(calls.slice(beforeExternalConflict)).toEqual([{ engine: "claude", selection: { model: { model: "claude-opus-5-5" } } }])
+  expect(store.sessionModel(externalId)).toEqual({ model: "gpt-6-luna" })
 }, 12000)
 
 test("a bot keeps its native model when main changes engines", async () => {
