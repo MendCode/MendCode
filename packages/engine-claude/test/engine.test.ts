@@ -240,6 +240,33 @@ test("a notice written into a running turn is no language of the user's, and a m
   h.engine.stop()
 })
 
+test("a message written into a running turn that Claude Code drops leaves nothing to judge the next one by", async () => {
+  const said = (text: string) => ({ text, attachments: [], authority: { sourceId: "u", text } })
+  const queued = [said("thanks"), said("dile thanks y sube el cambio")]
+  let written = 0
+  const fake = fakeClaude({
+    onUser(api, content) {
+      const uuid = fake.written.at(-1).uuid
+      // The second message is dropped: done without a start, and no hook asks about it.
+      if (++written === 2) return void api.push({ type: "command_lifecycle", command_uuid: uuid, state: "completed" })
+      api.push({ type: "control_request", request_id: `hook-${written}`, request: { subtype: "hook_callback", callback_id: "mendcode-reply-language", input: { hook_event_name: "UserPromptSubmit", prompt: content.map((part: any) => part.text ?? "").join("") } } })
+      api.push({ type: "command_lifecycle", command_uuid: uuid, state: "started" })
+      if (written === 1) {
+        api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+        streamTool(api, 0, "toolu_1", "Bash", { command: "ls" })
+        api.push({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "" }] } })
+      } else setTimeout(() => { streamText(api, 0, "listo"); api.push(result()) }, 5)
+    },
+  })
+  const asked: string[] = []
+  const h = engineWith([fake], { replyLanguage: async (_sessionId: string, text: string) => (asked.push(text), "Reply in Spanish.") })
+  const turn = turnInput({ text: "revisa el disco" })
+  turn.input.takeQueued = async () => queued.shift()
+  expect(await h.engine.runTurn(turn.input)).toEqual({ status: "ok" })
+  expect(asked).toEqual(["revisa el disco", "dile thanks y sube el cambio"])
+  h.engine.stop()
+})
+
 test("One tree hears Bash output and file writes through a PostToolUse hook, and its line goes back as that call's context", async () => {
   const fake = fakeClaude({ onUser(api) {
     api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
