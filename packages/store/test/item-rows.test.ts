@@ -49,7 +49,9 @@ test("an item is sought on its index in every branch, never by reading its sessi
   const { store, dir, sessionId } = open()
   const { answer } = turn(store, sessionId)
   for (const rows of [ITEM_ROWS, ITEM_ROWS_ALL]) {
-    const steps = plan(dir, `SELECT seq FROM (${rows}) WHERE type = 'item.completed' ORDER BY seq DESC LIMIT 1`, [sessionId, answer])
+    const steps = plan(dir, `SELECT seq FROM (${rows}) WHERE type = 'item.completed' ORDER BY seq DESC LIMIT 1`, [sessionId, answer, JSON.stringify([sessionId])])
+    // The inherited rows are sought by address: the prefix is never read whole for an item.
+    expect(steps.filter((step) => /^(SEARCH|SCAN) (p|transcript_prefix)\b/.test(step))).toEqual([expect.stringMatching(/USING (COVERING )?INDEX transcript_prefix_parent \(parent_id=\? AND parent_seq=\? AND session_id=\?\)/)])
     const events = steps.filter((step) => /^(SEARCH|SCAN) (o|e|s|temp\.sealed_rows|sealed_rows)\b/.test(step))
     expect(events).toHaveLength(rows === ITEM_ROWS ? 2 : 3)
     for (const step of events) expect(step).toMatch(/USING INDEX (events_message_item|sealed_rows_item) \(session_id=\? AND <expr>=\?/)
@@ -104,5 +106,21 @@ test("a fork, and a fork of it, find the items they share with their parent and 
     // What the parent did after the fork is not the fork's.
     expect(store.recall.item(id, later.answer)).toBeUndefined()
     expect(store.itemStart(id, later.answer)).toBeUndefined()
+  }
+  // Two forks of one parent: once it is deleted, the second reads the shared rows from the first, never its parent before.
+  const siblings = [fork(sessionId, shared.turnId), fork(sessionId, shared.turnId)]
+  for (const id of siblings) expect(store.itemStart(id, shared.answer)?.itemId).toBe(shared.answer)
+  // Deleting the parent hands its rows to a fork; the forks still find every item, also those asked for before.
+  for (const [gone, left] of [[sessionId, [child, grandchild]], [child, [grandchild]]] as const) {
+    store.deleteSession(gone)
+    for (const id of left) {
+      const page = store.recall.page(id, Number.MAX_SAFE_INTEGER, 100)
+      expect(page.map((start) => start.itemId)).toEqual([own.answer, own.tool, shared.answer, shared.tool])
+      for (const start of page) expect(store.itemStart(id, start.itemId)?.itemId).toBe(start.itemId)
+    }
+    for (const id of siblings) {
+      expect(store.itemStart(id, shared.answer)?.itemId).toBe(shared.answer)
+      expect(store.recall.page(id, Number.MAX_SAFE_INTEGER, 100).map((start) => start.itemId)).toEqual([shared.answer, shared.tool])
+    }
   }
 })
