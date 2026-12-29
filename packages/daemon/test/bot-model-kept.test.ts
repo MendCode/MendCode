@@ -10,6 +10,7 @@ import { CLAUDE_MODELS } from "../src/claude-models"
 import { createEngineRouter } from "../src/engine-router"
 import { modelEngine, resolveModel, type ModelCatalog } from "../src/models"
 import { remoteTokens } from "../src/remote"
+import { boot, stop, until } from "./native-harness"
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => { for (const fn of cleanups.splice(0).reverse()) await fn() })
@@ -193,6 +194,25 @@ test("a per-turn native model runs through the router even when the bot model is
   while (!daemon.store.turns.list(sessionId).some((turn) => turn.status !== "running") && Date.now() < deadline) await Bun.sleep(10)
   expect(daemon.store.turns.list(sessionId).at(-1)?.status).toBe("completed")
   expect(calls).toEqual([{ engine: "native", selection }])
+})
+
+test("an unlisted native bot model runs and compacts on native main", async () => {
+  const h = await boot({ steps: [stop("answer"), stop("summary")] })
+  cleanups.push(() => h.cleanup())
+  mkdirSync(path.join(h.dir, "agents"))
+  writeFileSync(path.join(h.dir, "agents", "newer.md"), "---\ndescription: Helps\nmode: primary\nmodel: gpt-6-newer\n---\nHelp.")
+  const created = await h.client.send({ type: "session.create", directory: h.project, agent: "newer" })
+  if (!created.ok) throw new Error(created.error.message)
+  const sessionId = created.result!.sessionId as SessionId
+  expect(await h.client.send({ type: "user.submit", sessionId, text: "go", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => h.store.lastTurnStatus(sessionId) === "completed")
+  expect(h.requests[0]?.model).toBe("gpt-6-newer")
+  expect(h.store.sessionModel(sessionId)).toBeUndefined()
+  expect(h.store.meta.get(`session.followed-default:${sessionId}`)).toBeUndefined()
+  expect(await h.client.send({ type: "session.compact", sessionId })).toMatchObject({ ok: true })
+  await until(() => h.requests.length >= 2)
+  // Native compaction uses its own role model; an unlisted bot model must not be forced into its selection.
+  expect(h.requests[1]?.model).toBeUndefined()
 })
 
 test("a Claude bot enforces its permission ceiling on a native main", async () => {

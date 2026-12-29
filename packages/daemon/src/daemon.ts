@@ -1976,9 +1976,18 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   /** What each session's latest turn runs with: a queued message that names the same model and agent can join it (`runsAs`). */
   const turnRuns = new Map<SessionId, { turnId: string; model: ModelChoice; agent: string; selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined }>()
   const agentNow = (sessionId: SessionId) => livePermission(sessionId) === "plan" ? "plan" : store.sessionAgent(sessionId) ?? "build"
-  const modelOfTurn = (sessionId: SessionId, selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined) => {
+  const agentWins = (agent: ModelChoice | undefined, selected?: ModelChoice) => Boolean(agent && (!selected || modelEngine(agent, catalog) || agent.model.startsWith("acp:")))
+  const routedModelOfTurn = (sessionId: SessionId, selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined) => {
     const agent = agentModelOf(sessionId, catalog, selection?.agent)
-    return (agent && (modelEngine(agent, catalog) || agent.model.startsWith("acp:")) ? agent : selection?.model ?? agent) ?? resolveModel({ role: "main", session: store.sessionModel(sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(sessionId)), catalog })
+    return (agentWins(agent, selection?.model) ? agent : selection?.model) ?? resolveModel({ role: "main", session: store.sessionModel(sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(sessionId)), catalog })
+  }
+  const missingNeedsRefusal = (missing: string | undefined, selected: ModelChoice | undefined, routed: ModelChoice) =>
+    Boolean(missing && !selected && (options.info?.engine !== "native" || modelEngine(routed, catalog) || routed.model.startsWith("acp:")))
+  const modelOfTurn = (sessionId: SessionId, selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined) => {
+    let missing: string | undefined
+    agentModelOf(sessionId, catalog, selection?.agent, (model) => { missing = model })
+    const routed = routedModelOfTurn(sessionId, selection)
+    return missing && !selection?.model && !missingNeedsRefusal(missing, selection?.model, routed) ? { model: missing } : routed
   }
   function runsAs(sessionId: SessionId, turnId: string, selection: { model?: ModelChoice | undefined; agent?: string | undefined }): boolean {
     const turn = turnRuns.get(sessionId)
@@ -2033,7 +2042,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       toolInheritance.apply(turn.sessionId)
       let missing: string | undefined
       const agentModel = agentModelOf(turn.sessionId, catalog, turn.selection?.agent, (model) => { missing = model })
-      if (missing && !turn.selection?.model && !(turn.turnOptions?.noReply && turn.authority?.synthetic)) return { status: "error", code: "engine_unavailable", message: `[DAEMON]: Bot ${turn.selection?.agent ?? store.sessionAgent(turn.sessionId)} names unavailable model ${missing}; use /model to choose an available model for this chat or change the bot model.` }
+      if (missingNeedsRefusal(missing, turn.selection?.model, routedModelOfTurn(turn.sessionId, turn.selection)) && !(turn.turnOptions?.noReply && turn.authority?.synthetic)) return { status: "error", code: "engine_unavailable", message: `[DAEMON]: Bot ${turn.selection?.agent ?? store.sessionAgent(turn.sessionId)} names unavailable model ${missing}; use /model to choose an available model for this chat or change the bot model.` }
       keepSessionEngine(turn.sessionId, true, turn.selection?.agent)
       const model = modelOfTurn(turn.sessionId, turn.selection)
       if (retiredEngineChoice(model)) return retiredEngineError
@@ -2042,7 +2051,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       // An approved plan ends the plan agent inside the turn: a message that still names an agent waits for its own turn.
       turn = { ...turn, setPermissionMode: (mode) => { if (mode !== "plan") turnRuns.delete(turn.sessionId); setPermissionMode(mode) } }
       // Every engine router reads the turn's selection, so a bot names its model even when it uses the native engine.
-      if (agentModel && (!turn.selection?.model || modelEngine(agentModel, catalog) || agentModel.model.startsWith("acp:")) && turn.selection?.model?.model !== agentModel.model) turn = { ...turn, selection: { ...turn.selection, model: agentModel } }
+      if (agentModel && agentWins(agentModel, turn.selection?.model) && turn.selection?.model?.model !== agentModel.model) turn = { ...turn, selection: { ...turn.selection, model: agentModel } }
       // A recorded notice (`actor.record`, the PR reviewer's news): already in the transcript, answered by no model on any engine. Only
       // the native engine keeps it in its own history; another program's engine is not started for it.
       if (turn.turnOptions?.noReply && turn.authority?.synthetic) {
@@ -2152,11 +2161,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     async compact(turn) {
       let missing: string | undefined
       const agentModel = agentModelOf(turn.sessionId, catalog, turn.selection?.agent, (model) => { missing = model })
-      if (missing && !turn.selection?.model) return { status: "error", code: "engine_unavailable", message: `[DAEMON]: Bot ${turn.selection?.agent ?? store.sessionAgent(turn.sessionId)} names unavailable model ${missing}; use /model to choose an available model for this chat or change the bot model.` }
+      if (missingNeedsRefusal(missing, turn.selection?.model, routedModelOfTurn(turn.sessionId, turn.selection))) return { status: "error", code: "engine_unavailable", message: `[DAEMON]: Bot ${turn.selection?.agent ?? store.sessionAgent(turn.sessionId)} names unavailable model ${missing}; use /model to choose an available model for this chat or change the bot model.` }
       const selected = modelOfTurn(turn.sessionId, turn.selection)
       if (retiredEngineChoice(selected)) return retiredEngineError
       // Like a turn, a bot's compaction names the bot's model so the engine router picks the engine its turns ran on, not the session's default.
-      if (agentModel && (!turn.selection?.model || modelEngine(agentModel, catalog) || agentModel.model.startsWith("acp:")) && turn.selection?.model?.model !== agentModel.model) turn = { ...turn, selection: { ...turn.selection, model: agentModel } }
+      if (agentModel && agentWins(agentModel, turn.selection?.model) && turn.selection?.model?.model !== agentModel.model) turn = { ...turn, selection: { ...turn.selection, model: agentModel } }
       if (options.info?.engine !== "native") {
         const model = resolveModel({ role: "compaction", roles: rolesFor(store.settings.get(), store.sessionDirectory(turn.sessionId)), catalog })
         try { await budgets.guard({ model: model.model, signal: turn.signal }) }
