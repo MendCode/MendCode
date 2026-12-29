@@ -62,17 +62,22 @@ const MACHINE_ENVELOPES = /^(?:task-notification|system-reminder|local-command-[
  * The user's own words in a message that comments on an answer, or in several sent together (`<mendcode_comments>`, apps/cli/src/view/reply-comments.ts): the
  * envelope's explanation is English and the quotes are the model's words, so only the comments, the note and what surrounds them count.
  * A quote is verbatim, closing tags included, inside a fence nothing in it closes: the quotes go first, and a tag left is the format's.
- * The user's own fences stay out of the pairing: a quote is known by its tag, which a comment cannot write. A custom entry
- * (`commentEntry`) may have no such tag; there every fenced block goes, the user's code included, which names no language.
+ * A quote is known by its tag, which a comment cannot write, so a fence the user left open never pairs with one. The user's own
+ * fenced code names no language and goes too, within its comment. A custom entry (`commentEntry`) may have no tags: there every fenced block goes.
  */
 export function withoutCommentEnvelope(text: string): string {
   const start = text.search(/^<mendcode_comments(?: [^<>\n]*)?>$/m)
   if (start < 0) return text
   const sent = text.slice(start)
   const tagged = sent.replace(/^<quote\b[^>\n]*>\n(`{3,})\n[\s\S]*?\n\1\n<\/quote>$/gm, " ")
-  const unquoted = tagged !== sent ? tagged : sent.replace(/^(`{3,})[^`\n]*\n[\s\S]*?\n\1$/gm, " ")
-  return text.slice(0, start) + unquoted.replace(/<mendcode_comments\b[^>]*>([\s\S]*?)<\/mendcode_comments>/g, (_whole, body: string) =>
-    body.replace(COMMENTS_PREFACE, " ").replace(/<\/?(?:comment|note|quote)\b[^>]*>/g, " "))
+  const unquoted = tagged !== sent
+    ? tagged.replace(/^(`{3,})[^`\n]*\n(?:(?!^<\/?(?:comment|note)\b)[\s\S])*?\n\1$/gm, " ")
+    : sent.replace(/^(`{3,})[^`\n]*\n[\s\S]*?\n\1$/gm, " ")
+  return text.slice(0, start) + unquoted.replace(/<mendcode_comments\b[^>]*>([\s\S]*?)<\/mendcode_comments>/g, (_whole, body: string) => {
+    // Whatever introduces the comments, in the built-in words or the user's template, is not what they say now.
+    const first = body.search(/^<(?:comment n="|note>$)/m)
+    return (first < 0 ? body.replace(COMMENTS_PREFACE, " ") : body.slice(first)).replace(/<\/?(?:comment|note|quote)\b[^>]*>/g, " ")
+  })
 }
 
 /** The envelope's explanation (`PREFACE`, apps/cli/src/view/reply-comments.ts; Space writes the same line). */

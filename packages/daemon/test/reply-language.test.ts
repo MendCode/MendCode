@@ -69,11 +69,14 @@ test("comments on an answer are judged by the user's words, never by the envelop
 test("code in a comment, or a wording of the user's own, leaves no quote or explanation to judge", () => {
   const preface = "Comments on your answer. Each <comment> has a verbatim <quote> and my comment on it: answer each by number. A <note> is general."
   const block = (n: number, quote: string, text: string) => `<comment n="${n}" of="last answer">\n<quote>\n\`\`\`\n${quote}\n\`\`\`\n</quote>\n${text}\n</comment>`
-  const envelope = (body: string) => `<mendcode_comments count="2">\n${preface}\n\n${body}\n</mendcode_comments>`
+  const envelope = (body: string, intro = preface) => `<mendcode_comments count="2">\n${intro}\n\n${body}\n</mendcode_comments>`
   const quote = "This is what the test does and that is why it is the one that fails."
   const english = "Fix the failing test and tell me what changed in the session"
   for (const [name, message] of [
     ["a closed block with its language", envelope(`${block(1, quote, "gracias\n```js\nrun()\n```")}\n${block(2, quote, "dale")}`)],
+    ["a block of English words", envelope(block(1, quote, "gracias\n\`\`\`\nwhat do you think\n\`\`\`"))],
+    ["an introduction of the user's own", envelope(block(1, quote, "gracias"), "Please review the following comments and explain what you changed and why.")],
+    ["a note before the comments", envelope(`<note>\ngracias\n</note>\n${block(1, quote, "ok")}`, "Please review the following comments and explain what you changed and why.")],
     ["a fence left open", envelope(`${block(1, quote, "gracias\n```")}\n${block(2, quote, "dale")}`)],
     ["an entry with no tags", envelope(`\`\`\`\n${quote}\n\`\`\`\ngracias\n\`\`\`js\nrun()\n\`\`\`\n\`\`\`\n${quote}\n\`\`\`\ndale`)],
   ] as const) {

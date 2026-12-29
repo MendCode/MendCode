@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { createClient } from "@mendcode/client"
 import type { TurnInput } from "@mendcode/kernel"
-import { inlineTexts, pastedText } from "@mendcode/protocol"
+import { inlineTexts, onlyPasted, pastedText } from "@mendcode/protocol"
 import { CLAUDE_MODELS } from "../src/claude-models"
 import { startDaemon } from "../src/daemon"
 import { boot, openSession, stop, until, type NativeHarness } from "./native-harness"
@@ -44,6 +44,12 @@ test("for an engine that reads text, each text attachment goes back after its la
   const out = inlineTexts("see [P1] then", refs, texts)
   expect(out.text).toBe("see [P1]\n<pasted>\nPASTED\n</pasted>\n then\n<pasted>\nLATE\n</pasted>\n")
   expect(out.refs).toEqual([{ mime: "image/png" }])
+})
+
+test("two pastes and nothing else read in the order of their labels, whatever the order of the attachments", () => {
+  const refs = [{ label: "[P1]", at: 9 }, { label: "[P2]", at: 4 }]
+  expect(onlyPasted("[P2] [P1]", refs, new Map([[0, "first"], [1, "second"]]))).toBe("secondfirst")
+  expect(onlyPasted("mira [P1]", [{ label: "[P1]", at: 9 }], new Map([[0, "first"]]))).toBeUndefined()
 })
 
 test("a message that is only a long paste gives another program's engine the paste as the user's words, apart from what it authorizes", async () => {

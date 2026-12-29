@@ -135,5 +135,5 @@ export function inlineTexts<T extends PlacedRef>(text: string, refs: readonly T[
 export function onlyPasted(text: string, refs: readonly PlacedRef[], texts: ReadonlyMap<number, string>): string | undefined {
   if (!texts.size) return undefined
   const typed = refs.reduce((rest, ref) => (ref.label ? rest.replace(ref.label, " ") : rest), text)
-  return /\p{L}/u.test(typed) ? undefined : [...texts.values()].join("")
+  return /\p{L}/u.test(typed) ? undefined : attachmentOrder(text, refs).map((index) => texts.get(index) ?? "").join("")
 }
