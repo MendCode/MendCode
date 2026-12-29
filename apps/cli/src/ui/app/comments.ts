@@ -203,16 +203,14 @@ export function createComments(ctx: AppContext, actions: {
       const { pairs, unknown } = parseDecisions(typed, composing.decide)
       if (unknown.length) return say(`no option ${unknown.join(", ")} in that answer`, "warning")
       if (!pairs.length) return say("write each choice as 1: yes, 2: no", "warning")
-      let added = 0
+      if (store.count + pairs.length > limit()) return say(`${limit()} comments is the most: ${store.count} here already and ${pairs.length} more in that answer`, "warning")
       // Each file goes with the first decision that has its token; another one that names it only names it.
-      for (const pair of claimAttachments(pairs, attachments).texts) if (store.add({ quote: composing.decide.find((option) => option.number === pair.number)!.text, text: pair.text, itemId: composing.itemId, attachments: pair.attachments ?? [] }, limit())) added++
-      if (added < pairs.length) say(`${limit()} comments is the most: ${added} of ${pairs.length} kept`, "warning")
-    } else if (composing.editId !== undefined) {
-      if (!typed) return say("a comment needs words · esc cancels", "warning")
-      store.edit(composing.editId, typed, attachments)
+      for (const pair of claimAttachments(pairs, attachments).texts) store.add({ quote: composing.decide.find((option) => option.number === pair.number)!.text, text: pair.text, itemId: composing.itemId, attachments: pair.attachments ?? [] }, limit())
     } else {
       if (!typed) return say("a comment needs words · esc cancels", "warning")
-      if (!store.add({ quote: composing.quote, text: typed, itemId: composing.itemId, attachments }, limit())) say(`${limit()} comments is the most`, "warning")
+      // An edited comment that went with a message meanwhile is a new one. With no room it stays open: its words are nowhere else.
+      const edited = composing.editId !== undefined && store.edit(composing.editId, typed, attachments)
+      if (!edited && !store.add({ quote: composing.quote, text: typed, itemId: composing.itemId, attachments }, limit())) return void room()
     }
     endCompose()
   }
