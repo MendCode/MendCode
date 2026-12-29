@@ -78,7 +78,7 @@ describe("attachments in a comment", () => {
     await key(s, ENTER)
     await key(s, ENTER)
     const sent = lastSent(s)
-    expect(sent.text.slice(0, sent.attachments[0]!.at).endsWith("compare [Image #1]")).toBe(true)
+    expect(sent.text.slice(0, sent.attachments[0]!.at).endsWith("compare [Image #2]")).toBe(true)
   })
 
   test("the chip and the list show them; editing takes one off", async () => {
@@ -239,6 +239,91 @@ describe("attachments in a comment", () => {
     const rows = sentRows({ parsed, width: 80, style: { layout: "quiet", icon: "", lead: "›", label: "", tint: false }, expanded: false, attachments: [{ mime: "image/png", label: "[Image #1]" }, { mime: "image/png", name: "loose.png" }] }, glyphs({}))
     expect(rows.flat().find((span) => span.text === "[Image #1]")?.bg).toBe("accent")
     expect(rows.map((row) => row.map((span) => span.text).join("")).join("\n")).toContain("■ loose.png")
+  })
+
+  /** Which comment each file of the sent message stands in: its number, or 0 for the note. */
+  const where = (sent: Sent) => sent.attachments.map(({ at }) => {
+    const head = sent.text.lastIndexOf("<comment n=", at)
+    return head >= 0 && sent.text.indexOf("</comment>", head) >= at! ? Number(/\d+/.exec(sent.text.slice(head))![0]) : 0
+  })
+  /** The first comment only names the token; the second one, under it in the list until `K`, has the file. */
+  async function namedAndOwned(s: Scene) {
+    await begin(s, OPUS, "mine ")
+    await attach(s, "/shots/one.png")
+    await key(s, ENTER)
+    await begin(s, CODEX, "like [Image #1]")
+    await key(s, ENTER)
+    await key(s, ALT_L)
+    await key(s, "\x1b[B")
+    await key(s, "K")
+    await key(s, ESC)
+  }
+
+  test("a comment that only names another one's token does not take its file, before or after it", async () => {
+    const s = await open()
+    await namedAndOwned(s)
+    await key(s, ENTER)
+    expect(parseCommentMessage(lastSent(s).text)!.comments.map((one) => one.text)).toEqual(["like [Image #1]", "mine [Image #1]"])
+    expect(where(lastSent(s))).toEqual([2])
+  })
+
+  test("nor does it with a wording of the user's or an entry that puts the words first", async () => {
+    const s = await open({ profile: { commentTemplate: "Read [Image #1]:\\n{note}\\n{comments}", commentEntry: '<comment n="{n}">\\n{text}\\n{quote}\\n</comment>' } })
+    await namedAndOwned(s)
+    await key(s, ENTER)
+    expect(where(lastSent(s))).toEqual([2])
+  })
+
+  test("the prompt's own image stays in the prompt when a comment names it", async () => {
+    const s = await open()
+    await attach(s, "/shots/one.png")
+    await begin(s, OPUS, "compare with [Image #1]")
+    await key(s, ENTER)
+    await key(s, ENTER)
+    expect(where(lastSent(s))).toEqual([0])
+  })
+
+  test("a new file never takes a token that is already written in a quote, a comment or the prompt", async () => {
+    const quote = "Open [notes.txt] and check the list first."
+    const s = await open({ exchanges: [["Look", `${quote}\n\nOther passage stays here.`]] })
+    await typeText(s, "see [Image #1] ")
+    await begin(s, quote, "as in [Image #2]")
+    await key(s, ENTER)
+    await begin(s, "Other passage stays here.", "use ")
+    await attach(s, "/docs/notes.txt")
+    await attach(s, "/shots/one.png")
+    expect(prompt(s)).toBe("use [notes.txt #2] [Image #3] ")
+  })
+
+  test("a queued message pulled back gives the file to the comment that has it, not to one that names it", async () => {
+    const { reply } = files((command) => command.type === "queue.remove" ? { ok: true } : undefined)
+    const s = await open({}, reply)
+    await namedAndOwned(s)
+    await key(s, ENTER)
+    const { text, attachments } = lastSent(s)
+    const ahead = "[while the session was stopped, this happened]\nx\n\n[the user's message]\n"
+    s.talk.emit({ type: "turn.started", turnId: "turn_other", queueId: "queue_other" })
+    s.talk.emit({ type: "queue.added", queueId: "queue_mine", text: ahead + text, displayText: text, authorityText: text, attachments: attachments.map((file) => ({ ...file, at: file.at! + ahead.length })) as never })
+    s.talk.emit({ type: "queue.changed", queue: [{ queueId: "queue_mine", preview: "this", attachments: 1 }] })
+    await key(s, "\x1b[1;3A")
+    await Bun.sleep(5)
+    s.talk.emit({ type: "queue.changed", queue: [] })
+    await key(s, ENTER)
+    expect(s.h.sentOf("user.submit")).toHaveLength(2)
+    expect(where(lastSent(s))).toEqual([2])
+  })
+
+  test("so does a saved draft", async () => {
+    const { reply } = files()
+    const s = await open({}, reply)
+    await namedAndOwned(s)
+    await attach(s, "/shots/two.png")
+    await Bun.sleep(450)
+    const again = await scene(SIZE, { reply, dataDir: s.dataDir, directory: s.directory, sessionId: s.h.sessionId, replay: s.log })
+    await again.h.app.start()
+    await Bun.sleep(10)
+    await key(again, ENTER)
+    expect(where(lastSent(again))).toEqual([2, 0])
   })
 
   /** A paste the service answers late, and what the user does meanwhile. */

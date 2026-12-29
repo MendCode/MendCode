@@ -12,6 +12,9 @@ export type PendingAttachment =
   /** Any other file: the model is told its path and a note (name, size, type), never its bytes. `path` is where the chat can read it. */
   | { kind: "file"; name: string; path: string; size: number; type: string; label?: string }
 
+/** A stretch of a text, as `slice` takes it. */
+export type Span = { from: number; to: number }
+
 /** 512 B / 1.5 KB / 240 KB / 12.4 MB — base 1024, a trailing ".0" dropped. Independent of the lazily-loaded storage page (P5): chips render on every keystroke, before /storage ever opens. */
 export function formatAttachmentBytes(bytes: number): string {
   if (bytes < 1024) return `${Math.round(bytes)} B`
@@ -52,17 +55,19 @@ export function tokenName(name: string): string {
  * The token for an attachment about to join `pending`: `[Image #N]` with N one past the highest image number any pending attachment
  * holds or the session already sent (`sent`, from `sentImageNumber`; a token that was deleted may come back with undo, so its number is
  * not reused), `[PDF name.pdf]`, `[name.txt]` or `[folder/]`. Never the label of another pending attachment: a second `[PDF a.pdf]` is
- * `[PDF a.pdf #2]`.
+ * `[PDF a.pdf #2]`. Nor one already in `written`, the words and quotes that go in the same message.
  */
-export function attachmentToken(pending: readonly PendingAttachment[], item: PendingAttachment, sent = 0): string {
+export function attachmentToken(pending: readonly PendingAttachment[], item: PendingAttachment, sent = 0, written = ""): string {
   if (item.kind === "image") {
     const highest = pending.reduce((max, other) => Math.max(max, Number(IMAGE_TOKEN.exec(other.label ?? "")?.[1]) || 0), sent)
-    return `[Image #${highest + 1}]`
+    let number = highest + 1
+    while (written.includes(`[Image #${number}]`)) number++
+    return `[Image #${number}]`
   }
   const base = item.kind === "file" ? `File: ${tokenName(item.name)} · ${formatAttachmentBytes(item.size)}` : item.kind === "document" ? `PDF ${tokenName(item.name)}` : `${tokenName(item.name)}${item.directory ? "/" : ""}`
   const taken = new Set(pending.flatMap((other) => (other.label ? [other.label] : [])))
   let label = `[${base}]`
-  for (let n = 2; taken.has(label); n++) label = `[${base} #${n}]`
+  for (let n = 2; taken.has(label) || written.includes(label); n++) label = `[${base} #${n}]`
   return label
 }
 
@@ -107,12 +112,14 @@ export function liveAttachments(pending: readonly PendingAttachment[], text: str
 
 /**
  * Hands each attachment to the text that holds its token (a comment brought back from a draft or the queue); the ones no text holds are
- * `rest`, the prompt's own. A token stands for one attachment, so the first text that has it takes it.
+ * `rest`, the prompt's own. `places` says which text each one goes with (`commentPlaces`); one that has no place goes to the first text
+ * that has its token.
  */
-export function claimAttachments<T extends { text: string }>(texts: readonly T[], pending: readonly PendingAttachment[]): { texts: Array<T & { attachments?: PendingAttachment[] }>; rest: PendingAttachment[] } {
+export function claimAttachments<T extends { text: string }>(texts: readonly T[], pending: readonly PendingAttachment[], places: ReadonlyArray<number | undefined> = []): { texts: Array<T & { attachments?: PendingAttachment[] }>; rest: PendingAttachment[] } {
   let rest = [...pending]
-  const claimed = texts.map((item) => {
-    const own = liveAttachments(rest.filter((attachment) => attachment.label), item.text)
+  const placed = new Map(pending.map((attachment, index) => [attachment, places[index]]))
+  const claimed = texts.map((item, index) => {
+    const own = liveAttachments(rest.filter((attachment) => attachment.label && (placed.get(attachment) ?? index) === index), item.text)
     rest = rest.filter((attachment) => !own.includes(attachment))
     return own.length ? { ...item, attachments: own } : item
   })
@@ -148,23 +155,40 @@ export function pendingFromRefs(refs: readonly BlobRef[]): PendingAttachment[] {
   })
 }
 
+/** Where `composeSubmission` looks for tokens: `text` stands character for character over the message, and `span` is the part of it for the attachment at `index` (undefined: none, it goes after the text). */
+export type TokenSearch = { text: string; span(index: number): Span | undefined }
+
+/** `refs` with the place of each one's token among the words in `span`, so the text can be taken apart again later (`commentPlaces`). */
+export function placeRefs(refs: readonly BlobRef[], text: string, span: Span | undefined): BlobRef[] {
+  const next = new Map<string, number>()
+  return refs.map((ref) => {
+    if (!ref.label || !span) return ref
+    const at = text.indexOf(ref.label, next.get(ref.label) ?? span.from)
+    if (at < 0 || at + ref.label.length > span.to) return ref
+    next.set(ref.label, at + ref.label.length)
+    return { ...ref, at: at + ref.label.length }
+  })
+}
+
 /**
  * Splits user.submit: image/PDF refs go to attachments; text files are fenced and put in the text. An attachment whose token is in
  * `text` is placed there: its ref carries the token and the offset right after it (`prefix` is what the caller puts before the text
  * afterwards), and a text file's block follows the line its token is on, so the model reads that sentence whole and the file right
  * after it. An attachment
  * without a token, or whose token the text no longer holds, goes after the text as it always has. `text` is the final text before
- * `prefix`; the offsets are computed on what is returned. `search` is where the tokens are looked for when that is not all of `text`: the
- * same text with the parts that only quote a token blanked out, character for character.
+ * `prefix`; the offsets are computed on what is returned. `within` says where the token of each one is looked for when that is
+ * not all of `text`: a token counts only among the words the attachment goes with, wherever else it is named.
  */
-export function composeSubmission(text: string, pending: readonly PendingAttachment[], prefix = "", search = text): { text: string; attachments: BlobRef[] } {
+export function composeSubmission(text: string, pending: readonly PendingAttachment[], prefix = "", within?: TokenSearch): { text: string; attachments: BlobRef[] } {
   const claimed = new Set<number>()
   const placed: Array<{ item: PendingAttachment; start: number; end: number }> = []
   const loose: PendingAttachment[] = []
-  for (const item of pending) {
+  const search = within?.text ?? text
+  for (const [index, item] of pending.entries()) {
     let start = -1
-    if (item.label) {
-      for (let at = search.indexOf(item.label); at >= 0; at = search.indexOf(item.label, at + item.label.length)) {
+    const span = within ? within.span(index) : { from: 0, to: text.length }
+    if (item.label && span) {
+      for (let at = search.indexOf(item.label, span.from); at >= 0 && at + item.label.length <= span.to; at = search.indexOf(item.label, at + item.label.length)) {
         if (!claimed.has(at)) {
           start = at
           break

@@ -9,7 +9,7 @@ import { loadEditorLauncher, type EditorLauncher } from "../external-editor"
 import { osc52Copy } from "../osc52"
 import { contentSize, draftSize, unsentNotice, type UnsentDraft } from "../drafts"
 import { actionHint } from "../keymap"
-import { parseCommentDraft, readableMessage } from "../../view/reply-comments"
+import { commentPlaces, parseCommentDraft, readableMessage, type ReplyComment, type TypingComment } from "../../view/reply-comments"
 import { customEmojiNames, emojiMentions, endsInShortcode, completedShortcode, findEmojiToken, loadEmojiTable, loadedEmojiTable } from "../../view/emoji-shortcodes"
 import { graphemes } from "../../view/editor"
 import { withoutUnfinished } from "@mendcode/protocol/unfinished"
@@ -123,10 +123,11 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     // Pending comments saved with the draft come back as chips, whatever the prompt holds by now; a parked set stays parked.
     // Each file goes back to the comment that has its token; the rest are the prompt's.
     const typed = draft?.comments?.typing
-    const kept = claimAttachments(draft?.comments?.list ?? [], attachmentsOf(draft?.images ?? []))
-    const { texts: [typing], rest } = claimAttachments(typed ? [typed] : [], kept.rest)
+    const list = draft?.comments?.list ?? []
+    const { texts, rest } = claimAttachments<ReplyComment | TypingComment>([...list, ...(typed ? [typed] : [])], attachmentsOf(draft?.images ?? []), draft?.comments?.places)
+    const typing: TypingComment | undefined = texts[list.length]
     const own = typing?.attachments ?? []
-    if (draft?.comments && target === state.sessionId) ctx.comments.restore(kept.texts, draft.comments.parked, "draft")
+    if (draft?.comments && target === state.sessionId) ctx.comments.restore(texts.slice(0, list.length) as ReplyComment[], draft.comments.parked, "draft")
     if (draft && target === state.sessionId) {
       if (editor.isEmpty() && state.attachments.length === 0) {
         // Text, attachments and their tokens come back as they were, the cursor at the end, with no notice: it is simply the session's prompt.
@@ -185,7 +186,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     let attachments = attachmentsOf(Array.isArray(draft.attachments) ? draft.attachments as BlobRef[] : [])
     if (withComments && !ctx.comments.store.count) {
       editor.replaceAll(chipped([withComments.draft, withComments.typing?.text ?? ""].filter((part) => part.trim() !== "").join("\n\n")))
-      const claimed = claimAttachments(withComments.comments, attachments)
+      const claimed = claimAttachments(withComments.comments, attachments, commentPlaces(draft.text, draft.attachments as BlobRef[] ?? []))
       attachments = claimed.rest
       ctx.comments.restore(claimed.texts.map(({ itemId: _other, ...comment }) => comment), withComments.parked, "stash")
     } else editor.replaceAll(chipped(withComments ? readableMessage(draft.text) : draft.text))

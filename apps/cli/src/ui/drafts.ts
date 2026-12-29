@@ -1,7 +1,8 @@
 import type { BlobRef, SessionId } from "@mendcode/protocol"
 import { MAX_DRAFT_CHARS } from "@mendcode/protocol/wire"
 import type { CommandInput, CommandReply } from "@mendcode/client"
-import { buildCommentDraft, parseCommentDraft, type ReplyComment, type TypingComment } from "../view/reply-comments"
+import { commentPlaces, layoutCommentDraft, parseCommentDraft, type ReplyComment, type TypingComment } from "../view/reply-comments"
+import { placeRefs } from "../view/attachments"
 import { draftSizeLabel } from "../view/session-label"
 
 /** Quiet time after the last keystroke before the draft is saved. */
@@ -15,8 +16,8 @@ export type DraftContent = { text: string; images: BlobRef[] }
  * one gets an envelope it can send as it is. `view` says what the comments of a session are right now; the draft's own text is `draft`
  * while a comment is typed in its place, else the prompt's.
  */
-export type CommentsView = { comments: readonly ReplyComment[]; parked: boolean; lastItemId?: string | undefined; draft?: string | undefined; typing?: TypingComment | undefined; /** The files of the comments, and of the prompt a comment being typed replaced. */ images?: BlobRef[] }
-export type RestoredDraft = DraftContent & { comments?: { list: ReplyComment[]; parked: boolean; typing?: TypingComment } }
+export type CommentsView = { comments: readonly ReplyComment[]; parked: boolean; lastItemId?: string | undefined; draft?: string | undefined; typing?: TypingComment | undefined; /** The files of each comment, in the order of `comments`. */ files: BlobRef[][]; /** Those of the prompt a comment being typed replaced. */ aside?: BlobRef[] }
+export type RestoredDraft = DraftContent & { comments?: { list: ReplyComment[]; parked: boolean; typing?: TypingComment; /** Which comment each image goes with (`commentPlaces`; the one being typed counts last). */ places: Array<number | undefined> } }
 
 /**
  * An unsent draft of another session, as `draft.list` reports it (the preview is one line; the text comes from `draft.get`).
@@ -42,6 +43,14 @@ export function unsentNotice(drafts: readonly UnsentDraft[], key: string): strin
   const first = drafts[0]
   if (!first) return undefined
   return drafts.length === 1 ? `Unsent draft saved (${draftSize(first)}) · ${key} restore` : `${drafts.length} unsent drafts saved · ${key} restores the newest · /drafts lists them`
+}
+
+/** The draft of a prompt with comments: one text, and every file with the place its token has in it. */
+function withComments(view: CommentsView, typed: DraftContent): DraftContent {
+  const { text, words, note } = layoutCommentDraft({ comments: view.comments, draft: view.draft ?? typed.text, parked: view.parked, lastItemId: view.lastItemId, typing: view.typing, limit: MAX_DRAFT_CHARS })
+  const own = view.files.flatMap((refs, index) => placeRefs(refs, text, words[index]))
+  // While a comment is typed the editor's files are the comment's; the prompt's are the ones set aside.
+  return { text, images: [...own, ...placeRefs(view.aside ?? [], text, note), ...placeRefs(typed.images, text, view.typing ? words[view.comments.length] : note)] }
 }
 
 /** A prompt with no text but whitespace and no attachment is no draft. */
@@ -101,7 +110,7 @@ export function createDraftSync(input: {
     changed(sessionId: SessionId, typed: DraftContent): boolean {
       const view = input.comments?.(sessionId)
       // A comment being typed is saved inside the envelope, never as the draft itself: `view.draft` is the prompt it replaced.
-      const composed = view ? { ...typed, text: buildCommentDraft({ comments: view.comments, draft: view.draft ?? typed.text, parked: view.parked, lastItemId: view.lastItemId, typing: view.typing, limit: MAX_DRAFT_CHARS }), images: [...(view.images ?? []), ...typed.images] } : typed
+      const composed = view ? withComments(view, typed) : typed
       // Spaces and line breaks alone are an empty prompt: they save no draft and take a saved one away.
       const content = blank(composed) ? { text: "", images: [] } : composed
       const key = keyOf(content)
@@ -148,7 +157,7 @@ export function createDraftSync(input: {
       }
       saved.set(sessionId, keyOf(content))
       const comments = parseCommentDraft(draft.text)
-      return comments ? { text: comments.draft, images: content.images, comments: { list: comments.comments, parked: comments.parked, ...(comments.typing ? { typing: comments.typing } : {}) } } : content
+      return comments ? { text: comments.draft, images: content.images, comments: { list: comments.comments, parked: comments.parked, ...(comments.typing ? { typing: comments.typing } : {}), places: commentPlaces(draft.text, content.images) } } : content
     },
   }
 }

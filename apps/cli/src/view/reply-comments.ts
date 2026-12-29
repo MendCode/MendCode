@@ -1,4 +1,5 @@
-import type { PendingAttachment } from "./attachments"
+import type { BlobRef } from "@mendcode/protocol"
+import type { PendingAttachment, Span } from "./attachments"
 
 /**
  * Comments on passages of the assistant's answer: the pure model behind the chips. A comment is a quoted passage plus the user's
@@ -122,17 +123,41 @@ export function usableWording(wording: CommentWording | undefined): { envelope: 
   return { envelope, entry }
 }
 
-/** One pass over `template`: each `{name}` is replaced by its value, and a value is never read again, so nothing typed can add a placeholder. */
-const fill = (template: string, values: Readonly<Record<string, string>>) => template.replace(/\{(\w+)\}/g, (all, name: string) => values[name] ?? all)
+/** One pass over `template`: each `{name}` is replaced by its value, and a value is never read again, so nothing typed can add a placeholder. `at` is where each value starts. */
+function fill(template: string, values: Readonly<Record<string, string>>): { text: string; at: Record<string, number> } {
+  const at: Record<string, number> = {}
+  let grown = 0
+  const text = template.replace(/\{(\w+)\}/g, (all, name: string, from: number) => {
+    const value = values[name]
+    if (value === undefined) return all
+    at[name] ??= from + grown
+    grown += value.length - all.length
+    return value
+  })
+  return { text, at }
+}
+
+/** Entries joined by line breaks, and where the words of each one stand in the whole, which starts at `from`. */
+function joined(entries: ReadonlyArray<{ text: string; words: Span }>, from = 0): { text: string; words: Span[] } {
+  let at = from
+  const words = entries.map((entry) => {
+    const span = { from: at + entry.words.from, to: at + entry.words.to }
+    at += entry.text.length + 1
+    return span
+  })
+  return { text: entries.map((entry) => entry.text).join("\n"), words }
+}
 
 /** The entry the saved draft uses: the wire's, plus the message the comment is on. */
 const DRAFT_ENTRY = DEFAULT_ENTRY.replace('of="{of}">', 'of="{of}"{item}>')
 
 type Built = { quote: string; cut: number; text: string; of: string; item?: string | undefined }
 
-function entryText(template: string, tags: readonly string[], n: number, comment: Built): string {
+function entryText(template: string, tags: readonly string[], n: number, comment: Built): { text: string; words: Span } {
   const fence = fenceFor(comment.quote)
-  return fill(template, { n: String(n), of: comment.of, quote: `${fence}\n${comment.quote}\n${fence}`, cut: comment.cut ? ` cut="${comment.cut}"` : "", text: escapeTags(comment.text, tags), item: comment.item ? ` item="${comment.item.replace(/[^\w.:-]/g, "")}"` : "" })
+  const words = escapeTags(comment.text, tags)
+  const { text, at } = fill(template, { n: String(n), of: comment.of, quote: `${fence}\n${comment.quote}\n${fence}`, cut: comment.cut ? ` cut="${comment.cut}"` : "", text: words, item: comment.item ? ` item="${comment.item.replace(/[^\w.:-]/g, "")}"` : "" })
+  return { text, words: { from: at.text!, to: at.text! + words.length } }
 }
 
 export const CONTEXT_OF = "context"
@@ -150,16 +175,23 @@ function prepared(comment: ReplyComment, lastItemId: string | undefined): Built 
  * is shown "your answer" would otherwise look for the passage in the wrong place. `wording` replaces the built-in envelope or entry
  * template (an unusable one is ignored). Empty when there is nothing to send.
  */
-export function buildCommentMessage({ comments, general = "", lastItemId, wording }: { comments: readonly ReplyComment[]; general?: string; lastItemId?: string | undefined; wording?: CommentWording | undefined }): string {
+export const buildCommentMessage = (input: MessageParts): string => layoutCommentMessage(input).message
+
+type MessageParts = { comments: readonly ReplyComment[]; general?: string; lastItemId?: string | undefined; wording?: CommentWording | undefined }
+
+/** The same message, and where the words of each comment and the general text stand in it: the token of a file is looked for only among the words it goes with. */
+export function layoutCommentMessage({ comments, general = "", lastItemId, wording }: MessageParts): { message: string; words: Span[]; note?: Span | undefined } {
   const note = clean(general)
-  if (comments.length === 0) return note
+  if (comments.length === 0) return { message: note, words: [], note: { from: 0, to: note.length } }
   const { envelope, entry } = usableWording(wording)
   const tags = tagsOf(envelope, entry)
-  const body = comments.map((comment, index) => entryText(entry, tags, index + 1, prepared(comment, lastItemId))).join("\n")
+  const entries = comments.map((comment, index) => entryText(entry, tags, index + 1, prepared(comment, lastItemId)))
   const escaped = escapeTags(note, tags)
   // A placeholder line with nothing to say leaves no empty line behind.
   const shown = envelope.split("\n").filter((line) => note || !/^\{(note|note_text)\}$/.test(line.trim())).join("\n")
-  return fill(shown, { count: String(comments.length), comments: body, note: note ? `<note>\n${escaped}\n</note>` : "", note_text: escaped })
+  const { text, at } = fill(shown, { count: String(comments.length), comments: joined(entries).text, note: note ? `<note>\n${escaped}\n</note>` : "", note_text: escaped })
+  const noteAt = at.note !== undefined ? at.note + "<note>\n".length : at.note_text
+  return { message: text, words: joined(entries, at.comments).words, note: noteAt === undefined ? undefined : { from: noteAt, to: noteAt + escaped.length } }
 }
 
 /**
@@ -167,16 +199,22 @@ export function buildCommentMessage({ comments, general = "", lastItemId, wordin
  * (`item`) and, when they were set aside with ctrl+c, `parked="1"`. Fixed wording, whatever the settings say. The note is cut first when
  * the whole would not fit the draft's limit, so the closing tags always survive.
  */
-export function buildCommentDraft({ comments, draft, parked, lastItemId, typing, limit }: { comments: readonly ReplyComment[]; draft: string; parked: boolean; lastItemId?: string | undefined; typing?: TypingComment | undefined; limit: number }): string {
+export const buildCommentDraft = (input: DraftParts): string => layoutCommentDraft(input).text
+
+type DraftParts = { comments: readonly ReplyComment[]; draft: string; parked: boolean; lastItemId?: string | undefined; typing?: TypingComment | undefined; limit: number }
+
+/** The same text, and where the words of each comment (the one being typed is the last) and the draft stand in it. */
+export function layoutCommentDraft({ comments, draft, parked, lastItemId, typing, limit }: DraftParts): { text: string; words: Span[]; note: Span } {
   const words = typing ? commentText(typing.text) : ""
-  if (comments.length === 0 && !words) return draft
+  if (comments.length === 0 && !words) return { text: draft, words: [], note: { from: 0, to: draft.length } }
   const blocks = comments.map((comment, index) => entryText(DRAFT_ENTRY, FORMAT_TAGS, index + 1, prepared(comment, lastItemId)))
   // A comment still being typed is one more entry; its `of` says so, and an older terminal restores it as an ordinary comment.
   if (typing && words) blocks.push(entryText(DRAFT_ENTRY, FORMAT_TAGS, comments.length + 1, { ...prepared({ id: 0, quote: typing.quote, text: words, ...(typing.itemId !== undefined ? { itemId: typing.itemId } : {}) }, lastItemId), of: typing.edit !== undefined ? `${TYPING_OF}:${typing.edit}` : TYPING_OF }))
   const open = `<${TAG} count="${blocks.length}" draft="1"${parked ? ' parked="1"' : ""}>`
   const close = `</${TAG}>`
-  const fixed = [open, ...blocks, close].join("\n").length + "\n<note>\n\n</note>".length
-  const assemble = (room: number) => [open, ...blocks, ...(draft.trim() ? ["<note>", escapeTags(draft.slice(0, room)), "</note>"] : []), close].join("\n")
+  const body = joined(blocks, open.length + 1)
+  const fixed = [open, body.text, close].join("\n").length + "\n<note>\n\n</note>".length
+  const assemble = (room: number) => [open, body.text, ...(draft.trim() ? ["<note>", escapeTags(draft.slice(0, room)), "</note>"] : []), close].join("\n")
   let room = Math.max(0, limit - fixed)
   let out = assemble(room)
   // Escaping adds a backslash per defused tag: cut a little more until the whole fits.
@@ -184,7 +222,17 @@ export function buildCommentDraft({ comments, draft, parked, lastItemId, typing,
     room = Math.max(0, room - (out.length - limit))
     out = assemble(room)
   }
-  return out
+  return { text: out, words: body.words, note: { from: Math.min(out.length, open.length + body.text.length + "\n\n<note>\n".length), to: out.length } }
+}
+
+/**
+ * Which comment of a stored message or draft each of its files goes with: its index, or -1 for one that stands outside every comment.
+ * Undefined when the file does not say where it stands (an older draft): its token is then looked for.
+ */
+export function commentPlaces(message: string, refs: readonly BlobRef[]): Array<number | undefined> {
+  const words: Span[] = []
+  if (!refs.length || !parseCommentMessage(message, words)) return []
+  return refs.map(({ at, label }) => at === undefined || !label || !message.startsWith(label, at - label.length) ? undefined : words.findIndex((span) => at > span.from && at <= span.to))
 }
 
 /** A comment typed and not added yet: its passage, its words so far and, when it edits comment number `edit`, which. */
@@ -203,8 +251,8 @@ export const commentsOf = (text: string, look?: SentLook): { comments?: ParsedCo
   return comments ? { comments: look ? { ...comments, ...look } : comments } : {}
 }
 
-/** The inverse of `buildCommentMessage`; undefined for any text that is not one (the transcript then draws it as an ordinary message). */
-export function parseCommentMessage(message: string): ParsedComments | undefined {
+/** The inverse of `buildCommentMessage`; undefined for any text that is not one (the transcript then draws it as an ordinary message). `words` takes where each comment's own words stand. */
+export function parseCommentMessage(message: string, words?: Span[]): ParsedComments | undefined {
   const all = message.replace(/\r\n?/g, "\n").split("\n")
   const start = all.findIndex((line) => /^<mendcode_comments(?: [^<>\n]*)?>$/.test(line))
   if (start < 0) return undefined
@@ -231,6 +279,10 @@ export function parseCommentMessage(message: string): ParsedComments | undefined
       while (end < lines.length && lines[end] !== "</comment>") end++
       if (end >= lines.length) return undefined
       comments.push({ n: Number(head[1]), of: head[2]!, quote: lines.slice(at + 3, close).join("\n"), cut: Number(open[1] ?? 0), text: unescapeTags(lines.slice(close + 2, end).join("\n")), ...(head[3] ? { item: head[3] } : {}) })
+      if (words) {
+        const from = all.slice(0, start + close + 2).reduce((sum, each) => sum + each.length + 1, 0)
+        words.push({ from, to: from + lines.slice(close + 2, end).join("\n").length })
+      }
       at = end + 1
     } else if (line === "<note>") {
       const end = lines.indexOf("</note>", at)

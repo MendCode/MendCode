@@ -2,7 +2,7 @@ import type { BlobRef } from "@mendcode/protocol"
 import { claimAttachments, liveAttachments } from "../../view/attachments"
 import { PROMPT_MARGIN } from "../../view/prompt-chrome"
 import { PROMPT_SEARCH_MAX_QUERY, PROMPT_SEARCH_PROMPTS, promptSearchBar, searchPrompts, type RecallEntry } from "../../view/prompt-search"
-import { MAX_COMMENTS, parseSentComments, readableMessage, type ReplyComment } from "../../view/reply-comments"
+import { commentPlaces, MAX_COMMENTS, parseSentComments, readableMessage, type ReplyComment } from "../../view/reply-comments"
 import type { QueuedPrompt } from "../../view/turn-state"
 import { MOUSE_SGR } from "./constants"
 import { HANDED_OVER, takeableQueue, userQueue } from "./queue-policy"
@@ -67,7 +67,7 @@ export function createComposerRecovery(ctx: AppContext, actions: {
       const parsed = entry.kind === "message" ? parseSentComments(entry.text, lastItemId) : undefined
       if (!parsed) return (attachments.push(...files), entry.text)
       if (!free || comments.length + parsed.comments.length > MAX_COMMENTS) return (attachments.push(...files), readableMessage(entry.text))
-      const claimed = claimAttachments(parsed.comments, files)
+      const claimed = claimAttachments(parsed.comments, files, commentPlaces(entry.text, entry.attachments))
       attachments.push(...claimed.rest)
       comments.push(...claimed.texts)
       return parsed.text

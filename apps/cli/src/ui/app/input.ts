@@ -436,7 +436,7 @@ export function createInput(ctx: AppContext, actions: {
     const stillHere = state.sessionId === submissionSession
     if (stillHere) state.attachments = state.attachments.filter((attachment) => !attachedNow.includes(attachment))
     const executable = expanded !== undefined && typeof expanded !== "string" ? expanded : undefined
-    const composed = composeSubmission(attached ? attached.message : typeof expanded === "string" ? expanded : executable ? "" : text, files.attachments, executable ? "" : ide.text, attached?.search)
+    const composed = composeSubmission(attached ? attached.message : typeof expanded === "string" ? expanded : executable ? "" : text, files.attachments, executable ? "" : ide.text, attached?.within)
     // A command's arguments keep the label of a long text, so its attachment names it: the model reads it there.
     if (executable) {
       const labels = files.attachments.flatMap((item) => item.kind === "image" || item.kind === "document" ? [item.label] : [])
