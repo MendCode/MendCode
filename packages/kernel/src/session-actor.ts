@@ -799,15 +799,18 @@ export function createSessionActor(options: SessionActorOptions) {
           sent.splice(sent.indexOf(handed), 1)
           sent.unshift(handed)
           emitQueue()
-          if (!paused) cancel(active, "promotion")
+          if (!paused && !handed.entry.notice) cancel(active, "promotion")
           return { ok: true }
         }
         if (index < 0) return { ok: false, code: "target_mismatch", message: "[ACTOR]: queued message not found" }
         const [entry] = queue.splice(index, 1)
-        if (entry) queue.unshift({ ...entry, alone: true })
+        if (entry) {
+          const reserved = entry.notice && (active?.handedOff || active?.cancelBy === "promotion") && queue[0]?.alone && !queue[0]?.notice
+          queue.splice(reserved ? 1 : 0, 0, { ...entry, alone: true })
+        }
         held = false
         emitQueue()
-        if (active && !paused && !active.cancelBy && !active.interruptReason) {
+        if (active && !paused && !active.cancelBy && !active.interruptReason && !entry?.notice) {
           // An engine that takes the message mid-turn keeps what the turn started running; the message's own turn follows this one.
           const plain = entry && !entry.shell && !entry.compact && fits(entry, active) && !entry.notice
           if (active.handedOff) {} else if (plain && active.phase === "turn" && active.sendNow?.({ text: entry.text, attachments: entry.attachments })) active.handedOff = true

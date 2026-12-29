@@ -5,7 +5,7 @@ import { PROMPT_SEARCH_MAX_QUERY, PROMPT_SEARCH_PROMPTS, promptSearchBar, search
 import { commentPlaces, MAX_COMMENTS, parseSentComments, readableMessage, type ReplyComment } from "../../view/reply-comments"
 import type { QueuedPrompt } from "../../view/turn-state"
 import { MOUSE_SGR } from "./constants"
-import { HANDED_OVER, takeableQueue, userQueue } from "./queue-policy"
+import { HANDED_OVER, sendNowQueue, takeableQueue, userQueue } from "./queue-policy"
 import type { AppContext } from "./context"
 
 const PRINTABLE = /^[^\x00-\x1f\x7f\x1b]+$/
@@ -107,7 +107,7 @@ export function createComposerRecovery(ctx: AppContext, actions: {
    * queued still runs once the cancelled turn has stopped. Undefined when nothing is queued; else whether the send was taken.
    */
   async function sendQueueNext() {
-    const first = userQueue(state.transcript.queue)[0]
+    const first = sendNowQueue(state.transcript.queue, false)
     if (!first || input.remote?.readOnly) return undefined
     const reply = await input.send({ type: "queue.promote", sessionId: state.sessionId, queueId: first.queueId })
     if (!reply.ok && reply.error.code !== "target_mismatch") fail(reply.error.message)

@@ -40,7 +40,7 @@ import { createOptionKeys } from "./option-keys"
 import { createBlockCopy } from "./block-copy"
 import { footerShowsModel } from "../../view/tui-profile"
 import { fileInSlot, panelWanted, sideChatWide } from "./file-slot"
-import { HANDED_OVER, queuePolicy, takeableQueue, userQueue } from "./queue-policy"
+import { HANDED_OVER, queuePolicy, sendNowQueue, takeableQueue, userQueue } from "./queue-policy"
 import { fastStep, wheelStep } from "./page-wheel"
 
 /** The arrows of a terminal in application-cursor mode, as the list reads them. */
@@ -1187,10 +1187,10 @@ export function createKeys(ctx: AppContext, actions: {
 
   /** Ctrl+S and the ` ↗ SEND ` chip: the first queued message goes now. */
   async function promoteQueued() {
-    const first = userQueue(state.transcript.queue)[0]
+    const first = sendNowQueue(state.transcript.queue, state.transcript.activeTurn !== undefined)
     // Nothing queued but a turn paused by a usage limit: the key continues it (Resume at reset).
     if (!first) {
-      if (await actions.limitKey()) requestFrame()
+      if (!userQueue(state.transcript.queue).length && await actions.limitKey()) requestFrame()
       return
     }
     const reply = await input.send({ type: "queue.promote", sessionId: state.sessionId, queueId: first.queueId })
