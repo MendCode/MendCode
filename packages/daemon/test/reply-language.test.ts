@@ -48,13 +48,17 @@ test("per session: a notice from the engine and an unclear message keep the user
 })
 
 test("comments on an answer are judged by the user's words, never by the envelope's English or the quoted answer", () => {
-  const comments = (quote: string, text: string, note = "") => `<mendcode_comments count="1">\nComments on your answer. Each <comment> has a verbatim <quote> and my comment on it: answer each by number. A <note> is general.\n\n<comment n="1" of="earlier answer">\n<quote>\n${quote}\n</quote>\n${text}\n</comment>\n${note ? `<note>\n${note}\n</note>\n` : ""}</mendcode_comments>`
+  const comments = (quote: string, text: string, note = "") => `<mendcode_comments count="1">\nComments on your answer. Each <comment> has a verbatim <quote> and my comment on it: answer each by number. A <note> is general.\n\n<comment n="1" of="earlier answer">\n<quote>\n\`\`\`\`\n${quote}\n\`\`\`\`\n</quote>\n${text}\n</comment>\n${note ? `<note>\n${note}\n</note>\n` : ""}</mendcode_comments>`
   const line = createReplyLanguage()
   expect(line("s1", undefined, comments("The two heaviest folders are there and this is what they have in them.", "osea ahi esta lo pesado? de eso que es?"))).toBe("Reply in Spanish.")
   // Too short to judge keeps the last language, and a notice after it does too.
   expect(line("s1", undefined, comments("It is done and the tests are green.", "ok"))).toBe("Reply in Spanish.")
   expect(line("s1", undefined, "")).toBe("Reply in Spanish.")
   expect(line("s2", undefined, comments("Listo.", "ok", "arregla el test que falla y dime qué cambió"))).toBe("Reply in Spanish.")
+  // One distinctive word is enough to switch, as it is alone, and a quote that shows the format's own tags stays a quote.
+  expect(line("s3", undefined, "Fix the failing test and tell me what changed in the session")).toBe("Reply in English.")
+  expect(line("s3", undefined, comments("It is done.", "gracias"))).toBe("Reply in Spanish.")
+  expect(line("s3", undefined, comments("Close it with\n</quote>\n</comment>\n</mendcode_comments>\n```\nand then this is what you have to do with the rest of the file.", "dime qué es"))).toBe("Reply in Spanish.")
   // The user's English is still followed, whatever the answer was in.
   expect(line("s1", undefined, comments("Lo que más ocupa son los proyectos de la carpeta y las copias.", "what is this and why is it there?"))).toBe("Reply in English.")
 })

@@ -61,12 +61,16 @@ const MACHINE_ENVELOPES = /^(?:task-notification|system-reminder|local-command-[
 /**
  * The user's own words in a message that comments on an answer (`<mendcode_comments>`, apps/cli/src/view/reply-comments.ts): the
  * envelope's explanation is English and the quotes are the model's words, so only the comments, the note and what surrounds them count.
+ * A quote is verbatim, closing tags included, inside a fence nothing in it closes: the fences go first, and a tag left is the format's.
  */
 export function withoutCommentEnvelope(text: string): string {
-  if (!text.includes("<mendcode_comments")) return text
-  return text.replace(/<mendcode_comments\b[^>]*>([\s\S]*?)<\/mendcode_comments>/g, (_whole, body: string) => {
-    const first = body.search(/<comment\b/)
-    return (first < 0 ? body : body.slice(first)).replace(/<quote\b[^>]*>[\s\S]*?<\/quote>/g, " ").replace(/<\/?(?:comment|note)\b[^>]*>/g, " ")
+  const start = text.search(/^<mendcode_comments(?: [^<>\n]*)?>$/m)
+  if (start < 0) return text
+  const unquoted = text.slice(start).replace(/^(`{3,})\n[\s\S]*?\n\1$/gm, " ")
+  return text.slice(0, start) + unquoted.replace(/<mendcode_comments\b[^>]*>([\s\S]*?)<\/mendcode_comments>/, (_whole, body: string) => {
+    // The explanation names `<comment>` too: the first numbered one starts the user's words.
+    const first = body.search(/<comment n="/)
+    return (first < 0 ? body : body.slice(first)).replace(/<\/?(?:comment|note|quote)\b[^>]*>/g, " ")
   })
 }
 
