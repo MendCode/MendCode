@@ -184,7 +184,7 @@ export const PROFILE_KEY_HELP: Readonly<Record<string, string>> = {
   sidebarProjectsFrom: "projects the all-projects sidebar lists: you (where you typed, or work is running) or all; the rest sit behind '+ N more projects'",
   sidebarHiddenProjects: "project folders hidden with x in the sidebar (up to 200); never listed, the open folder apart. Enter here brings one back",
   sidebarProjectCount:"projects the all-projects sidebar shows before '+ N more projects' (1..30; 0, the default, fills its height); open and busy ones always show",
-  sidebarRecentDays: "days back a project's sessions reach in the all-projects sidebar (0..365, default 7, 0 no limit); older ones wait behind '+ N older'",
+  sidebarRecentDays: "days back a project's sessions reach in the all-projects sidebar (0..365, default 0, no limit); older ones wait behind '+ N older'",
   sidebarLayout: "experimental bots: sidebar layout: bots-first (default), projects-first, icons-only (narrow icon column) or scratch (no section until you add them)",
   sidebarSections: "sidebar sections in order: projects, bots, sessions, sidebar:<id> (an extension's section); none hides all, empty = the layout's own",
   showTasks: "running sub-agents and background commands listed over the prompt",

@@ -220,3 +220,105 @@ test("fork before a native assistant keeps its prompt and earlier answers withou
   expect(JSON.stringify(h.requests.at(-1)!.messages)).not.toContain("excluded answer")
   expect(JSON.stringify(h.requests.at(-1)!.messages)).toContain("second prompt")
 })
+
+test("the pages of a search hold every match once, past what one read of the store brings, and only what the filters let in", async () => {
+  const h = await native()
+  for (let n = 0; n < 520; n++) h.store.createSession({ id: ids("session"), directory: h.project, title: `Invoice ${n}` })
+  const page = async (offset: number, limit = 200) => {
+    const reply = await h.client.send({ type: "session.list", find: "invoice", limit, offset })
+    return (reply as unknown as { result: { sessions: SessionSummary[] } }).result.sessions
+  }
+  const titles: string[] = []
+  for (let got = await page(0); got.length; got = await page(titles.length)) titles.push(...got.map((session) => session.title))
+  expect(titles).toEqual(Array.from({ length: 520 }, (_, n) => `Invoice ${519 - n}`))
+  // Another search in between changes nothing, and what was archived since is out.
+  const [last] = await page(519)
+  await h.client.send({ type: "session.list", find: "something else" })
+  expect((await h.client.send({ type: "session.archive", sessionId: last!.sessionId })).ok).toBe(true)
+  expect(await page(519)).toEqual([])
+})
+
+test("a search answers with every match in order at once, and its rows are asked for by id", async () => {
+  const h = await native()
+  for (let n = 0; n < 520; n++) h.store.createSession({ id: ids("session"), directory: h.project, title: `Old invoice ${n}` })
+  const best = await create(h, { title: "Invoice" })
+  await create(h, { title: "Something else" })
+  const ask = async (query: object) => {
+    const reply = await h.client.send({ type: "session.list", ...query } as never)
+    return (reply as unknown as { result: { sessions: SessionSummary[]; ranked?: SessionId[] } }).result
+  }
+  const { sessions, ranked } = await ask({ find: "invoice", ranked: true })
+  expect(sessions).toEqual([])
+  expect(ranked).toHaveLength(521)
+  expect(ranked![0]).toBe(best)
+  const wanted = [ranked![520]!, ranked![0]!, ranked![3]!]
+  expect((await ask({ ids: wanted })).sessions.map((session) => session.sessionId)).toEqual(wanted)
+  expect((await h.client.send({ type: "session.archive", sessionId: best })).ok).toBe(true)
+  expect((await ask({ ids: wanted })).sessions.map((session) => session.sessionId)).toEqual([wanted[0]!, wanted[2]!])
+})
+
+test("a page whose drafts do not fit in a frame ends earlier, and the next one goes on from there", async () => {
+  const h = await native()
+  const made = Array.from({ length: 500 }, (_, n) => { const id = ids("session"); h.store.createSession({ id, directory: h.project, title: `${n} ${"long title ".repeat(16)}` }); h.store.drafts.set(id, "an unsent message ".repeat(8)); return id }).reverse()
+  const got: string[] = []
+  let pages = 0
+  while (got.length < made.length && pages < 10) {
+    const reply = (await h.client.send({ type: "session.list", limit: 500, offset: got.length })) as unknown as { ok: boolean; result: { sessions: SessionSummary[] } }
+    expect(reply.ok).toBe(true)
+    // Past half a frame, so a list that asks page after page knows there is more.
+    if (!pages) expect(Buffer.byteLength(JSON.stringify(reply.result.sessions))).toBeGreaterThan(MAX_FRAME_BYTES / 2)
+    got.push(...reply.result.sessions.map((session) => session.sessionId))
+    pages++
+  }
+  expect(pages).toBeGreaterThan(1)
+  expect(got).toEqual(made)
+})
+
+test("a ranked search and rows asked for by id stay in their place", async () => {
+  const h = await native()
+  const [listed, later, tucked] = [await create(h, { title: "Invoice one" }), await create(h, { title: "Invoice two" }), await create(h, { title: "Invoice three" })]
+  const until = Date.now() + 3_600_000
+  expect((await h.client.send({ type: "session.place", items: [{ sessionId: later, place: "later", until }, { sessionId: tucked, place: "tucked" }] } as never)).ok).toBe(true)
+  const ask = async (query: object) => (await h.client.send({ type: "session.list", ...query } as never)) as unknown as { ok: boolean; result: { sessions: SessionSummary[]; ranked: SessionId[] } }
+  for (const [place, id] of [["list", listed], ["later", later], ["tucked", tucked]] as const) {
+    expect((await ask({ find: "invoice", ranked: true, place })).result.ranked).toEqual([id])
+    expect((await ask({ ids: [listed, later, tucked], place })).result.sessions.map((session) => session.sessionId)).toEqual([id])
+  }
+  for (const wrong of [{ ranked: true }, { find: "invoice", ranked: true, active: true }, { find: "invoice", ranked: true, state: "busy" }]) expect((await ask(wrong)).ok).toBe(false)
+})
+
+test("loose letters find a chat in its place whatever holds them in another place", async () => {
+  const h = await native()
+  const [exact, loose] = [await create(h, { title: "fsb notes" }), await create(h, { title: "Fix the sidebar" })]
+  const put = async (sessionId: SessionId, place: "later" | "list") => expect((await h.client.send({ type: "session.place", items: [{ sessionId, place, ...(place === "later" ? { until: Date.now() + 3_600_000 } : {}) }] } as never)).ok).toBe(true)
+  const ranked = async (place: string) => ((await h.client.send({ type: "session.list", find: "fsb", ranked: true, place } as never)) as unknown as { result: { ranked: SessionId[] } }).result.ranked
+  await put(loose, "later")
+  expect(await ranked("later")).toEqual([loose])
+  expect(await ranked("list")).toEqual([exact])
+  await put(loose, "list")
+  await put(exact, "later")
+  expect(await ranked("list")).toEqual([loose])
+})
+
+test("the next page of rows asked for by id starts after the ones that pass the state asked for", async () => {
+  const h = await native({ steps: [stop("one"), stop("two")] })
+  const [idle, first, second] = [await create(h, { title: "Idle" }), await create(h, { title: "First" }), await create(h, { title: "Second" })]
+  for (const id of [first, second]) { await h.client.subscribe(id); await say(h, id, "finish") }
+  const page = async (offset: number) => ((await h.client.send({ type: "session.list", ids: [idle, first, second], state: "completed", limit: 1, offset })) as unknown as { result: { sessions: SessionSummary[] } }).result.sessions.map((session) => session.sessionId)
+  expect([await page(0), await page(1), await page(2)]).toEqual([[first], [second], []])
+})
+
+test("a page far into a list reads the store from there, past the chats set aside, and a blank search is refused", async () => {
+  const h = await native()
+  const made = Array.from({ length: 620 }, (_, n) => { const id = ids("session"); h.store.createSession({ id, directory: h.project, title: `Chat ${n}` }); return id }).reverse()
+  expect((await h.client.send({ type: "session.place", items: [{ sessionId: made[3]!, place: "later", until: Date.now() + 3_600_000 }] } as never)).ok).toBe(true)
+  const listed = made.filter((id) => id !== made[3])
+  const offsets: number[] = []
+  const read = h.store.listSessions
+  h.store.listSessions = ((options: { offset?: number; limit?: number }) => { if (options?.limit === 500 && options.offset !== undefined) offsets.push(options.offset); return read.call(h.store, options as never) }) as typeof read
+  const reply = await h.client.send({ type: "session.list", place: "list", offset: 600, limit: 10 })
+  h.store.listSessions = read
+  expect((reply as unknown as { result: { sessions: SessionSummary[] } }).result.sessions.map((session) => session.sessionId)).toEqual(listed.slice(600, 610))
+  expect(offsets).toEqual([600])
+  expect((await h.client.send({ type: "session.list", find: "   ", ranked: true } as never)).ok).toBe(false)
+})

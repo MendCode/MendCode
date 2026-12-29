@@ -20,7 +20,11 @@ export const FRESH_MS = 24 * 60 * 60 * 1000
 export const OPEN_MS = 3 * FRESH_MS
 
 /** Whether a person wrote in this session within `ms`. */
-export const typedWithin = (session: { lastHumanAt?: number | undefined }, now: number, ms: number) => session.lastHumanAt !== undefined && now - session.lastHumanAt <= ms
+export const typedWithin = (session: { lastHumanAt?: number | undefined; hub?: string | undefined; createdAt?: number | undefined }, now: number, ms: number) => {
+  // A copy of a hub's chat made before copies kept who wrote has no date: it counts from when the chat was made.
+  const at = session.lastHumanAt ?? (session.hub !== undefined ? session.createdAt : undefined)
+  return at !== undefined && now - at <= ms
+}
 
 const trimmed = (directory: string) => directory.length > 1 ? directory.replace(/\/+$/, "") : directory
 const within = (directory: string, root: string) => directory === root || directory.startsWith(`${root}/`)
@@ -40,6 +44,8 @@ export type ProjectProbe = {
   eligible(directory: string): boolean
   /** The folder a linked worktree belongs to (its main repo), else the folder itself. */
   canonical(directory: string): string
+  /** The same once the disk has answered for the folder. */
+  resolved(directory: string): Promise<string>
 }
 
 /**
@@ -48,18 +54,17 @@ export type ProjectProbe = {
  */
 export function createProjectProbe({ home, tmpRoots, inspect, onChange }: { home: string; tmpRoots: readonly string[]; inspect: (directory: string) => Promise<ProjectInspection>; onChange: () => void }): ProjectProbe {
   const answers = new Map<string, ProjectInspection | null>()
-  const asked = new Set<string>()
+  const asked = new Map<string, Promise<void>>()
   let notify = false
   const ask = (directory: string) => {
     if (asked.has(directory)) return
-    asked.add(directory)
-    void inspect(directory).then((found) => found, () => null).then((found) => {
+    asked.set(directory, inspect(directory).then((found) => found, () => null).then((found) => {
       answers.set(directory, found)
       if (!notify) {
         notify = true
         queueMicrotask(() => { notify = false; onChange() })
       }
-    })
+    }))
   }
   const known = (directory: string): ProjectInspection | undefined => {
     const path = trimmed(directory)
@@ -67,7 +72,7 @@ export function createProjectProbe({ home, tmpRoots, inspect, onChange }: { home
     ask(path)
     return answers.get(path) ?? undefined
   }
-  return {
+  const probe: ProjectProbe = {
     eligible: (directory) => eligibleDirectory({ directory: trimmed(directory), home, tmpRoots }),
     isProject(directory) {
       const found = known(directory)
@@ -78,7 +83,13 @@ export function createProjectProbe({ home, tmpRoots, inspect, onChange }: { home
       const found = known(directory)
       return found?.git && found.main !== undefined && eligibleDirectory({ directory: found.main, home, tmpRoots }) ? trimmed(found.main) : directory
     },
+    async resolved(directory) {
+      known(directory)
+      await asked.get(trimmed(directory))
+      return probe.canonical(directory)
+    },
   }
+  return probe
 }
 
 type Ranked = Pick<SessionSummary, "sessionId" | "directory" | "updatedAt"> & Partial<Pick<SessionSummary, "lifecycle" | "lastSeq" | "state" | "queued" | "origin" | "lastHumanAt" | "createdAt">>

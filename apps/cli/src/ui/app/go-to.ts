@@ -1,13 +1,14 @@
 import type { BotListReport, SessionId, SessionSummary } from "@mendcode/protocol"
+import { foldText, spaced } from "@mendcode/protocol/wire"
 import { mkdir, stat } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { completeTab, eraseBack, expandTyped, goUp, isGitRepo, kindOfPath, lastSegment, looksLikePath, nameToCreate, parseBrowse, rankNames, readDirectories, usualRoot } from "../../view/folder-browse"
-import { browseRow, folderChoices, folderLabels, tilde, type FolderChoice } from "../../view/folder-choices"
+import { baseName, browseRow, folderChoices, folderLabels, tilde, type FolderChoice } from "../../view/folder-choices"
 import { folderRow, folderRows, goCardWidth, goSections, GO_TABS, renderGoTo, TAB_ALL, TAB_CHATS, TAB_PROJECTS, type GoDetail, type GoHit, type GoList, type GoPlace, type GoRow } from "../../view/go-to"
 import { CARD_PADDING, modalCard, modalLayout, type CardOverlay } from "../../view/modal-card"
 import { modelWithEffort } from "../../view/model-label"
 import { chatFolder } from "../../view/session-label"
-import { buildSearchIndex, runSearch, type SearchIndex } from "../../view/sidebar-search"
+import { buildSearchIndex, holdsWords, runSearch, type SearchIndex } from "../../view/sidebar-search"
 import { visitOrder, type Visits } from "../../view/visits"
 import { SPINNER_FRAMES } from "../../view/tool-card"
 import type { AppContext } from "./context"
@@ -39,6 +40,10 @@ export type GoChats = {
   /** The bot a chat belongs to: its row id and its look. */
   botOf(session: SessionSummary): { id: string; name: string; shape?: BotShape | undefined; color?: BotColor | undefined } | undefined
   open(sessionId: SessionId): Promise<void>
+  /** Chats that hold every word in the title or the folder, among all there are and not only `sessions`. */
+  find?(words: string, held: (sessionId: string) => boolean): Promise<readonly SessionSummary[] | undefined>
+  /** These chats as they are now. `whole`: the answer is about all of them, so one that is not in it was archived or deleted. No more is asked once `wanted` says no. */
+  check?(sessionIds: readonly string[], wanted: () => boolean): Promise<{ rows: readonly SessionSummary[]; whole: boolean }>
   /** A new chat with the bot, in `directory` or in the open folder. */
   chatWith(botId: string, directory?: string): Promise<void>
 }
@@ -55,6 +60,8 @@ export type GoToRequest = {
   home: string
   remote: boolean
   start(directory: string): Promise<void>
+  /** A folder found on the disk that is not to be offered: a project the user hid. */
+  skip?(directory: string): Promise<boolean>
   /** The listed folders that hold a chat the sync hub owns: only these can be a hub's project mirrored here, so only these are dropped when missing on this machine. */
   hubFolders?: ReadonlySet<string>
   /** The hub this machine already knows from its chats. `list` rejects with the hub's reason. */
@@ -65,6 +72,9 @@ export type GoToRequest = {
 }
 
 const QUERY_MAX = 300
+const FIND_IDLE_MS = 150
+/** Chats found past the ones held here, kept until the window closes. */
+const FOUND_MAX = 200
 const MAX_SHOWN = 60
 const MAX_CACHED = 64
 const PAGE = 10
@@ -96,6 +106,17 @@ export function createGoTo(ctx: AppContext) {
   /** The folder behind each folder row of `list`. */
   let choices = new Map<string, FolderChoice>()
   let loading = false
+  /** What the daemon found for the words typed, past the chats the terminal holds. */
+  let past: SessionSummary[] = []
+  /** The chats of the opening lists the service has answered with since: a title they had is not theirs any more. */
+  const renewed = new Map<string, SessionSummary>()
+  /** Those of the opening lists the service has no longer: archived or deleted. */
+  const gone = new Set<string>()
+  /** The folders beside the projects that hold no chat yet: offered once something is typed. */
+  let nearby: string[] = []
+  let finding: ReturnType<typeof setTimeout> | undefined
+  /** Which text is the last one typed: the same words asked for again are another question, and only the last one's answer counts. */
+  let asking = 0
   /** Changes when the window opens or closes, so an answer for an older one is dropped. */
   let opening = 0
   /** Incremented by every rebuild, so a directory read that finishes after a newer key is dropped. */
@@ -198,15 +219,16 @@ export function createGoTo(ctx: AppContext) {
     const projects: Array<{ id: string; label: string; path: string; at: number }> = []
     const add = (folders: readonly string[], hub: string | undefined) => folderLabels(folders).forEach((label, at) => {
       const directory = folders[at]!
+      const fresh = !hub && at >= localFolders.length
       const id = `${hub ? "hub" : "here"}:${directory}`
       const shown = hub ? directory.replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, "~") : tilde(directory, from.home)
       const open = !hub && at === 0 && directory === from.folders[0]
       const used = folderAt.get(directory)
-      places.set(id, { directory, shown, ...(hub ? { hub } : {}), ...(open ? { open } : {}), ...(used ? { at: used } : {}) })
+      places.set(id, { directory, shown, ...(hub ? { hub } : {}), ...(open ? { open } : {}), ...(fresh ? { fresh } : {}), ...(used ? { at: used } : {}) })
       // The open folder leads its section whatever was used last; the others keep the order they came in.
-      projects.push({ id, label, path: shown, at: open ? Number.MAX_SAFE_INTEGER : used ?? 0 })
+      projects.push({ id, label, path: `${shown} ${spaced(baseName(directory))}`, at: open ? Number.MAX_SAFE_INTEGER : used ?? 0 })
     })
-    add(localFolders, undefined)
+    add([...localFolders, ...nearby], undefined)
     if (hubStart) add(hubStart.folders, hubStart.name)
     const here = from.remote ? "Remote computer" : "This computer"
     places.set(HERE, { directory: localFolders[0] ?? from.base, shown: here, projects: localFolders.length })
@@ -215,7 +237,8 @@ export function createGoTo(ctx: AppContext) {
     for (const bot of bots?.bots ?? []) botChats.set(`bot:${bot.name}`, bot.projects.reduce((sum, project) => sum + project.sessions.length, 0))
     for (const bot of bots?.external ?? []) botChats.set(`xbot:${bot.origin}:${bot.id}`, (bot.projects ?? []).reduce((sum, project) => sum + project.sessions.length, 0))
     index = buildSearchIndex({
-      sessions: [sessions.filter((session) => session.parentId === undefined)], bots, home: from.home, tmpRoots: [], projects,
+      // What the service answered is newer than what the window opened with.
+      sessions: [past.filter((session) => session.parentId === undefined), [...renewed.values()], sessions.filter((session) => session.parentId === undefined)], bots, gone, chatPaths: true, home: from.home, tmpRoots: [], projects,
       devices: [{ id: HERE, label: here }, ...(hubStart ? [{ id: HUB, label: hubStart.name }] : [])],
     })
     const chats = index.session.flatMap((session, at) => session ? [{ id: session.sessionId as string, lastHumanAt: (session as SessionSummary).lastHumanAt, activityAt: index!.recency[at]! }] : [])
@@ -233,12 +256,20 @@ export function createGoTo(ctx: AppContext) {
 
   /** What the rebuild picks: the folder named `focus` (the one `←` came out of), the row it had (`keep`), or the first. */
   type Pick = { focus?: string | undefined; keep?: boolean }
+  /** Whether what arrives late leaves the picked row alone: one moved to by hand, or any while nothing is typed or a folder is walked. Else the best match leads. */
+  const stays = () => chosen || !query.trim() || looksLikePath(query.trim())
   /** Rebuilds the rows for the field; a typed path waits for its directory, and a newer key makes the older answer void. */
   function refresh(pick: Pick = {}) {
-    const run = rebuild(pick)
+    picking = pick
+    const run = rebuild(pick).finally(() => { if (refreshing === run) picking = undefined })
     refreshing = run
-    return run
+    return settled()
   }
+  /** What the rebuild under way picks: something that arrives before it ends takes its place, and picks the same. */
+  let picking: Pick | undefined
+  /** Rebuilds the rows for what arrived late. */
+  const latePick = (): Pick => picking ?? { keep: stays() }
+  const arrived = () => refresh(latePick())
   async function rebuild({ focus, keep }: Pick) {
     const from = request
     if (!from) return
@@ -247,7 +278,7 @@ export function createGoTo(ctx: AppContext) {
     if (!keep) chosen = false
     const before = keep ? list.rows[selected]?.id : undefined
     if (from.attention) {
-      const rows = from.attention.rows.filter((row) => `${row.name} ${row.where}`.toLowerCase().includes(typed.toLowerCase()))
+      const rows = from.attention.rows.filter((row) => foldText(`${row.name} ${row.where}`).includes(foldText(typed)))
       list = { rows, total: rows.length, lines: rows.map((row, at) => ({ row, at })) }
       selected = 0
       requestFrame()
@@ -267,7 +298,7 @@ export function createGoTo(ctx: AppContext) {
       folders = folderChoices({ folders: localFolders, opened: localFolders[0], query: typed, home: from.home, ...read.found })
     } else {
       prefixed = []
-      if (!index) folders = folderChoices({ folders: localFolders, opened: localFolders[0], query: typed, home: from.home, browseRoot })
+      if (!index) folders = folderChoices({ folders: typed ? [...localFolders, ...nearby] : localFolders, opened: localFolders[0], query: typed, home: from.home, browseRoot })
     }
     choices = new Map()
     if (folders) {
@@ -276,7 +307,7 @@ export function createGoTo(ctx: AppContext) {
     } else {
       runSearch(index!, typed)
       // Don't preselect a device or folder while the initial chat list is still on its way.
-      found = goSections({ index: index!, tab: loading && !typed && tab === TAB_ALL ? TAB_CHATS : tab, places, scope: scope === "here" ? {} : undefined, current: from.chats!.current, botOf: from.chats!.botOf, botChats, ascii: ascii() })
+      found = goSections({ index: index!, keep: chosen ? before : undefined, tab: loading && !typed && tab === TAB_ALL ? TAB_CHATS : tab, places, scope: scope === "here" ? {} : undefined, current: from.chats!.current, botOf: from.chats!.botOf, botChats, ascii: ascii() })
       if (tab === TAB_PROJECTS && !typed && browseRoot) {
         // Right under the open folder: the way to a folder no chat was in yet.
         const choice = browseRow(browseRoot)
@@ -302,9 +333,67 @@ export function createGoTo(ctx: AppContext) {
     requestFrame()
   }
 
+  /** One question after the typing stops, for the chats past the ones held here; its answer does not move the row picked by hand. */
+  function scheduleFind() {
+    if (finding !== undefined) clearTimeout(finding)
+    finding = undefined
+    const turn = ++asking
+    const words = query.trim()
+    const ask = request?.chats?.find
+    if (!ask || !words || looksLikePath(words)) return
+    const mine = opening
+    finding = setTimeout(() => {
+      finding = undefined
+      const listed = new Map<string, SessionSummary>(request!.chats!.sessions.filter((session) => session.parentId === undefined && session.archivedAt === undefined).map((session) => [session.sessionId, session]))
+      const asked = words.slice(0, 200)
+      // One an earlier answer brought is asked for again too: it keeps its place among the best, with the title it has now.
+      for (const session of past) listed.delete(session.sessionId)
+      for (const id of renewed.keys()) listed.delete(id)
+      // One held here under a title that does not match has another title by now, and one archived is back if it is found: both are asked for again.
+      const held = (id: string) => { const session = listed.get(id); return session !== undefined && holdsWords(session, asked) }
+      const wanted = () => mine === opening && turn === asking
+      void ask(asked, held).then((rows) => {
+        if (!wanted() || !rows) return
+        // What the service says now is all there is past the chats held here: one it no longer gives was archived, deleted or renamed.
+        // Only the one picked by hand stays until the next key: without it, the pick would fall on another chat.
+        const picked = chosen ? past.find((session) => session.sessionId === list.rows[selected]?.id) : undefined
+        const changed = rows.length > 0 || past.length > 0
+        past = rows.slice(0, FOUND_MAX)
+        const now = new Set<string>(past.map((session) => session.sessionId))
+        const { sessions, bots, check } = request!.chats!
+        const opened = new Map<string, Parameters<typeof holdsWords>[0]>()
+        for (const bot of bots?.bots ?? []) for (const project of bot.projects) for (const session of project.sessions) opened.set(session.sessionId, { title: session.title, directory: project.directory })
+        for (const session of sessions) if (session.parentId === undefined && session.archivedAt === undefined) opened.set(session.sessionId, session)
+        const renew = (session: SessionSummary) => {
+          gone.delete(session.sessionId)
+          if (opened.has(session.sessionId) && session.parentId === undefined) renewed.set(session.sessionId, session)
+        }
+        past.forEach(renew)
+        if (picked && !now.has(picked.sessionId)) past = [...past, picked]
+        // One of the opening lists that matches and has no row in the answer may be gone, renamed, or just left out: only asking for it tells.
+        const loose = !past.some((session) => holdsWords(session, asked))
+        const unsure = [...opened].filter(([id, session]) => !now.has(id) && holdsWords(renewed.get(id) ?? session, asked, loose)).map(([id]) => id)
+        if (check && unsure.length) void check(unsure, wanted).then(({ rows: found, whole }) => {
+          if (!wanted() || !whole && !found.length) return
+          const kept = chosen ? list.rows[selected]?.id : undefined
+          const there = new Set<string>(found.map((session) => session.sessionId))
+          for (const session of found) if (session.sessionId !== kept) renew(session)
+          if (whole) for (const id of unsure) if (id !== kept && !there.has(id)) gone.add(id)
+          reindex()
+          return arrived()
+        })
+        if (!changed) return
+        reindex()
+        return arrived()
+      })
+    }, FIND_IDLE_MS)
+    finding.unref?.()
+  }
+
   function setQuery(next: string, focus?: string) {
     query = Array.from(next).slice(0, QUERY_MAX).join("")
     confirming = undefined
+    scheduleFind()
     return refresh({ focus })
   }
 
@@ -325,19 +414,36 @@ export function createGoTo(ctx: AppContext) {
   }
 
   /** Takes a set of data: what the terminal holds when the window opens, then the daemon's answer. */
-  async function take(next: GoToRequest, mine: number, keep: boolean) {
+  async function take(next: GoToRequest, mine: number, pick: Pick) {
     request = next
     if (next.attention) return refresh()
     hubStart = next.hubStart ?? hubStart
     localFolders = next.folders
     browseRoot = next.remote ? undefined : usualRoot({ folders: next.folders, home: next.home })
+    const root = browseRoot && expandTyped({ typed: browseRoot, base: next.base, home: next.home })
+    // Folders found beside an earlier set of projects: not those this set knows, nor those of another place.
+    const listed = new Set(next.folders)
+    nearby = nearby.filter((folder) => root !== undefined && dirname(folder) === root && !listed.has(folder))
     reindex()
-    void refresh({ keep })
+    const drawn = refresh(pick)
+    // On its own: a slow disk holds back neither the window nor the daemon's answer.
+    if (root) void findNearby(next, mine, root)
     const kept = await existing(next)
-    if (mine !== opening || request !== next || kept.length === next.folders.length) return
+    if (mine !== opening || request !== next || kept.length === next.folders.length) return drawn
     localFolders = kept
     reindex()
-    await refresh({ keep: true })
+    await arrived()
+  }
+  /** The folders beside the projects that no chat was in yet. */
+  async function findNearby(next: GoToRequest, mine: number, root: string) {
+    const known = new Set(next.folders)
+    const others = (await readDirectories(root)).filter((name) => !name.startsWith(".")).map((name) => join(root, name)).filter((folder) => !known.has(folder)).sort()
+    const skipped = await Promise.all(others.map((folder) => next.skip?.(folder)))
+    const beside = others.filter((_folder, at) => !skipped[at])
+    if (mine !== opening || request !== next || beside.join("\n") === nearby.join("\n")) return
+    nearby = beside
+    reindex()
+    await arrived()
   }
 
   /** Opens the window on `next`; `later` is the same request with what the daemon was asked for, taken when it arrives without moving the pick. */
@@ -346,17 +452,17 @@ export function createGoTo(ctx: AppContext) {
     const mine = ++opening
     tab = next.tab === "projects" ? TAB_PROJECTS : TAB_ALL
     loading = later !== undefined
-    await take(next, mine, false)
+    await take(next, mine, {})
     void later?.then((full) => {
       if (mine !== opening) return
       loading = false
-      return full ? take(full, mine, true) : refresh({ keep: true })
-    }, () => { if (mine === opening) { loading = false; void refresh({ keep: true }) } })
+      return full ? take(full, mine, latePick()) : arrived()
+    }, () => { if (mine === opening) { loading = false; void arrived() } })
     if (mine === opening && !hubStart && next.findHub) void next.findHub().then((found) => {
       if (!found || mine !== opening || hubStart) return
       hubStart = found
       reindex()
-      return refresh({ keep: true })
+      return arrived()
     }, () => {})
   }
 
@@ -366,6 +472,12 @@ export function createGoTo(ctx: AppContext) {
     request = undefined
     opening++
     generation++
+    if (finding !== undefined) clearTimeout(finding)
+    finding = undefined
+    past = []
+    renewed.clear()
+    gone.clear()
+    nearby = []
     hubStart = undefined
     query = ""
     scope = undefined

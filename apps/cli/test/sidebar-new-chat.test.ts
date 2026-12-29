@@ -13,7 +13,8 @@ describe("the folders a new chat can start in", () => {
     expect(choices[1]!.detail).toBe("~/code/api")
   })
 
-  test("typing filters by every word, anywhere in the path, whatever the case", () => {
+  test("typing filters by every word, anywhere in the path, whatever the case or the accents", () => {
+    expect(folderChoices({ folders: ["/work/Café", "/work/tea"], opened: "/work/tea", query: "cafe", home: HOME }).map((choice) => choice.directory)).toEqual(["/work/Café"])
     expect(folderChoices({ folders: FOLDERS, opened: "/work/app", query: "API code", home: HOME }).map((choice) => choice.directory)).toEqual([`${HOME}/code/api`])
     expect(folderChoices({ folders: FOLDERS, opened: "/work/app", query: "work", home: HOME }).map((choice) => choice.label)).toEqual(["app", "site"])
     expect(folderChoices({ folders: FOLDERS, opened: "/work/app", query: "nothing", home: HOME })).toEqual([])

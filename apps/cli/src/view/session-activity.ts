@@ -35,9 +35,9 @@ export function createActivityMemory(max = 500, shownOf: (event: ActivityEvent) 
 
 /**
  * One `session.activity` push applied to a session list: a listed session takes the pushed fields in place, an unlisted one joins at
- * the top, and past `cap` the oldest go (`keep`, the open session, stays). The one rule for every list that follows the pushes.
+ * the top, and past `cap` the oldest go (`keep`, the open session or the ones it says, stays). The one rule for every list that follows the pushes.
  */
-export function mergeActivity(list: SessionSummary[], event: ActivityEvent, { cap, keep }: { cap: number; keep: string }): SessionSummary[] {
+export function mergeActivity(list: SessionSummary[], event: ActivityEvent, { cap, keep }: { cap: number; keep: string | ((session: SessionSummary) => boolean) }): SessionSummary[] {
   const { sessionId: id, title, directory, state, updatedAt } = event
   const archived = event.archivedAt === null ? { archivedAt: undefined } : event.archivedAt !== undefined ? { archivedAt: event.archivedAt } : {}
   // The live detail of a running turn is replaced by every push: gone from the push means the turn or the request ended.
@@ -51,5 +51,5 @@ export function mergeActivity(list: SessionSummary[], event: ActivityEvent, { ca
   const merged = known
     ? list.map((session) => (session.sessionId === id ? withPushedDraft({ ...session, ...parent, ...archived, ...(event.lifecycle ? { lifecycle: event.lifecycle } : {}), title, directory, state, updatedAt, queued: event.queued ?? 0, paused: event.paused === true, ...owner, ...live }, event.draft) : session))
     : [withPushedDraft({ sessionId: id, ...parent, ...archived, ...(event.lifecycle ? { lifecycle: event.lifecycle } : {}), title, directory, createdAt: updatedAt, updatedAt, lastSeq: 0, state, queued: event.queued ?? 0, paused: event.paused === true, ...owner, ...live }, event.draft), ...list]
-  return merged.length > cap ? merged.filter((session, at) => at < cap || session.sessionId === keep) : merged
+  return merged.length > cap ? merged.filter((session, at) => at < cap || (typeof keep === "string" ? session.sessionId === keep : keep(session))) : merged
 }
