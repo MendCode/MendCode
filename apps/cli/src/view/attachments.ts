@@ -12,6 +12,9 @@ export type PendingAttachment =
   /** Any other file: the model is told its path and a note (name, size, type), never its bytes. `path` is where the chat can read it. */
   | { kind: "file"; name: string; path: string; size: number; type: string; label?: string }
 
+/** Files one message carries, and the draft of one (the protocol's bound). */
+export const MAX_MESSAGE_FILES = 32
+
 /** A stretch of a text, as `slice` takes it. */
 export type Span = { from: number; to: number }
 
@@ -124,6 +127,12 @@ export function claimAttachments<T extends { text: string }, A extends { label?:
     return own.length ? { ...item, attachments: own } : item
   })
   return { texts: claimed, rest }
+}
+
+/** The files of a comment being edited: its own, and for a token of it that came back with none, that file of the comment as it was (`before`). */
+export function editedAttachments(text: string, own: readonly PendingAttachment[], before: readonly PendingAttachment[]): PendingAttachment[] {
+  const have = new Set(attachmentLabels(own))
+  return [...own, ...liveAttachments(before.filter((item) => item.label && !have.has(item.label)), text).map((item) => ({ ...item }))]
 }
 
 function occurrences(text: string, label: string): number {

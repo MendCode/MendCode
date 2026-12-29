@@ -2,7 +2,7 @@ import type { BlobRef, SessionId } from "@mendcode/protocol"
 import { MAX_DRAFT_CHARS } from "@mendcode/protocol/wire"
 import type { CommandInput, CommandReply } from "@mendcode/client"
 import { commentPlaces, layoutCommentDraft, parseCommentDraft, type ReplyComment, type TypingComment } from "../view/reply-comments"
-import { placeRefs } from "../view/attachments"
+import { MAX_MESSAGE_FILES, placeRefs } from "../view/attachments"
 import { draftSizeLabel } from "../view/session-label"
 
 /** Quiet time after the last keystroke before the draft is saved. */
@@ -45,12 +45,23 @@ export function unsentNotice(drafts: readonly UnsentDraft[], key: string): strin
   return drafts.length === 1 ? `Unsent draft saved (${draftSize(first)}) · ${key} restore` : `${drafts.length} unsent drafts saved · ${key} restores the newest · /drafts lists them`
 }
 
+/** Files a service from before `MAX_MESSAGE_FILES` takes in a draft: it refuses the whole draft when there are more. */
+const OLD_DRAFT_FILES = 16
+/** What is said when a draft was saved without all of it. */
+const TEXT_CUT = "draft over 64 KB: saved truncated"
+export const filesCut = (kept: number) => `a draft keeps ${kept} files: the others are not saved`
+
 /** The draft of a prompt with comments: one text, and every file with the place its token has in it. */
 function withComments(view: CommentsView, typed: DraftContent): DraftContent & { cut: boolean } {
   const { text, words, note, cut } = layoutCommentDraft({ comments: view.comments, draft: view.draft ?? typed.text, parked: view.parked, lastItemId: view.lastItemId, typing: view.typing, limit: MAX_DRAFT_CHARS })
   const own = view.files.flatMap((refs, index) => placeRefs(refs, text, words[index]))
   // While a comment is typed the editor's files are the comment's; the prompt's are the ones set aside.
-  return { text, images: [...own, ...placeRefs(view.aside ?? [], text, note), ...placeRefs(typed.images, text, view.typing ? words[view.comments.length] : note)], cut }
+  const aside = placeRefs(view.aside ?? [], text, note)
+  const last = placeRefs(typed.images, text, view.typing ? words[view.comments.length] : note)
+  if (own.length + aside.length + last.length <= MAX_MESSAGE_FILES) return { text, images: [...own, ...aside, ...last], cut }
+  // Too many with both versions of the comment being edited: the files they share are saved once (`editedAttachments` gives them back).
+  const before = view.typing?.edit === undefined ? [] : view.files[view.typing.edit - 1] ?? []
+  return { text, images: [...own, ...aside, ...last.filter((ref) => !before.some((other) => other.sha256 === ref.sha256 && other.label === ref.label))], cut }
 }
 
 /** A prompt with no text but whitespace and no attachment is no draft. */
@@ -70,6 +81,8 @@ export function createDraftSync(input: {
   clearTimer?: (timer: unknown) => void
   /** The pending comments of a session, or undefined when it has none. */
   comments?: (sessionId: SessionId) => CommentsView | undefined
+  /** An older service took the draft with only its first files. */
+  onFilesCut?: (kept: number) => void
 }) {
   const delayMs = input.delayMs ?? DRAFT_DEBOUNCE_MS
   const setTimer = input.setTimer ?? ((run, ms) => setTimeout(run, ms))
@@ -88,7 +101,12 @@ export function createDraftSync(input: {
 
   function save(sessionId: SessionId, content: DraftContent, key: string) {
     saved.set(sessionId, key)
-    const sent = input.send({ type: "draft.set", sessionId, text: content.text.slice(0, MAX_DRAFT_CHARS), ...(content.images.length ? { attachments: content.images.slice(0, 16) } : {}) }).catch(() => undefined)
+    const put = (files: number) => input.send({ type: "draft.set", sessionId, text: content.text.slice(0, MAX_DRAFT_CHARS), ...(content.images.length ? { attachments: content.images.slice(0, files) } : {}) })
+    const sent = put(MAX_MESSAGE_FILES).then(async (reply) => {
+      // Not when something newer was saved meanwhile.
+      if (reply.ok || content.images.length <= OLD_DRAFT_FILES || saved.get(sessionId) !== key) return
+      if ((await put(OLD_DRAFT_FILES)).ok) input.onFilesCut?.(OLD_DRAFT_FILES)
+    }).catch(() => undefined)
     inFlight.add(sent)
     void sent.finally(() => inFlight.delete(sent))
   }
@@ -106,16 +124,16 @@ export function createDraftSync(input: {
   }
 
   return {
-    /** Called after each input: saves a changed prompt after a pause, or at once when it was emptied. True when the text is over the limit and is kept truncated. */
-    changed(sessionId: SessionId, typed: DraftContent): boolean {
+    /** Called after each input: saves a changed prompt after a pause, or at once when it was emptied. What to say when it is over a limit and not all of it is kept. */
+    changed(sessionId: SessionId, typed: DraftContent): string | undefined {
       const view = input.comments?.(sessionId)
       // A comment being typed is saved inside the envelope, never as the draft itself: `view.draft` is the prompt it replaced.
       const composed = view ? withComments(view, typed) : { ...typed, cut: false }
-      const over = composed.cut || typed.text.length > MAX_DRAFT_CHARS
+      const over = composed.cut || typed.text.length > MAX_DRAFT_CHARS ? TEXT_CUT : composed.images.length > MAX_MESSAGE_FILES ? filesCut(MAX_MESSAGE_FILES) : undefined
       // Spaces and line breaks alone are an empty prompt: they save no draft and take a saved one away.
       const content = blank(composed) ? { text: "", images: [] } : composed
       const key = keyOf(content)
-      if (key === EMPTY_KEY && restoring.has(sessionId)) return false
+      if (key === EMPTY_KEY && restoring.has(sessionId)) return undefined
       restoring.delete(sessionId)
       if (queued && queued.sessionId !== sessionId) flush()
       if ((saved.get(sessionId) ?? EMPTY_KEY) === key) {
@@ -125,7 +143,7 @@ export function createDraftSync(input: {
       if (key === EMPTY_KEY) {
         cancel()
         save(sessionId, content, key)
-        return false
+        return undefined
       }
       queued = { sessionId, content, key }
       // The first save of a prompt does not wait for a pause: the daemon gets a slow external agent ready while the rest is typed.

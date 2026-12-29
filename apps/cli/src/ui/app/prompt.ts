@@ -2,7 +2,7 @@ import { expandPastes, livePastes, pasteLabel, type PendingPaste } from "../../v
 import { createCompositionMemory } from "../../view/composition-memory"
 import type { AttachmentPasteResult, BlobRef, SessionId, SessionSummary } from "@mendcode/protocol"
 import { truncateEnd } from "../../view/wrap"
-import { claimAttachments, draftRefs, liveAttachments, pendingFromRefs, type PendingAttachment } from "../../view/attachments"
+import { claimAttachments, draftRefs, editedAttachments, liveAttachments, pendingFromRefs, type PendingAttachment } from "../../view/attachments"
 import { DIAGNOSTIC_COMMANDS, slashSuggestions, type SlashCommand } from "../../view/commands"
 import { COMMIT_TEMPLATES } from "../../view/slash-aliases"
 import { loadEditorLauncher, type EditorLauncher } from "../external-editor"
@@ -78,7 +78,8 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
   function syncDraft() {
     // A sub-agent's thread has a prompt of its own: the session's saved draft stays the conversation's.
     if (input.remote?.readOnly || state.page !== "chat" || state.editingScratch || state.agentView) return
-    if (drafts.changed(state.sessionId, { text: expandedWith({ text: editor.text, pastes: state.pastes }), images: draftRefs(state.attachments, editor.text) })) state.notice = "draft over 64 KB: saved truncated"
+    const cut = drafts.changed(state.sessionId, { text: expandedWith({ text: editor.text, pastes: state.pastes }), images: draftRefs(state.attachments, editor.text) })
+    if (cut) state.notice = cut
   }
 
   const attachmentsOf = (images: BlobRef[]): PendingAttachment[] => pendingFromRefs(images)
@@ -125,8 +126,9 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     const typed = draft?.comments?.typing
     const list = draft?.comments?.list ?? []
     const { texts, rest } = claimAttachments<ReplyComment | TypingComment>([...list, ...(typed ? [typed] : [])], attachmentsOf(draft?.images ?? []), draft?.comments?.places)
-    const typing: TypingComment | undefined = texts[list.length]
-    const own = typing?.attachments ?? []
+    const found: TypingComment | undefined = texts[list.length]
+    const own = found ? editedAttachments(found.text, found.attachments ?? [], found.edit === undefined ? [] : texts[found.edit - 1]?.attachments ?? []) : []
+    const typing: TypingComment | undefined = found && { ...found, attachments: own }
     if (draft?.comments && target === state.sessionId) ctx.comments.restore(texts.slice(0, list.length) as ReplyComment[], draft.comments.parked, "draft")
     if (draft && target === state.sessionId) {
       if (editor.isEmpty() && state.attachments.length === 0) {
@@ -187,7 +189,8 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     if (withComments && !ctx.comments.store.count) {
       editor.replaceAll(chipped([withComments.draft, withComments.typing?.text ?? ""].filter((part) => part.trim() !== "").join("\n\n")))
       const claimed = claimAttachments(withComments.comments, attachments, commentPlaces(draft.text, draft.attachments as BlobRef[] ?? []))
-      attachments = claimed.rest
+      const { typing } = withComments
+      attachments = typing?.edit === undefined ? claimed.rest : editedAttachments(typing.text, claimed.rest, claimed.texts[typing.edit - 1]?.attachments ?? [])
       ctx.comments.restore(claimed.texts.map(({ itemId: _other, ...comment }) => comment), withComments.parked, "stash")
     } else editor.replaceAll(chipped(withComments ? readableMessage(draft.text) : draft.text))
     state.attachments = attachments

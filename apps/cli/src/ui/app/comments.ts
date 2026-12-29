@@ -1,6 +1,6 @@
 import type { AppContext } from "./context"
 import { createCommentStore, type Offer, type SavedPrompt } from "../comment-store"
-import { attachmentToken, claimAttachments, draftRefs, liveAttachments, sentImageNumber, type PendingAttachment, type Span, type TokenSearch } from "../../view/attachments"
+import { attachmentToken, claimAttachments, draftRefs, liveAttachments, MAX_MESSAGE_FILES, sentImageNumber, type PendingAttachment, type Span, type TokenSearch } from "../../view/attachments"
 import { expandPastes, livePastes } from "../../view/paste-placeholders"
 import { pasteAttachment } from "./paste-upload"
 import { hintKey, inlineKeyNames } from "../keymap"
@@ -35,8 +35,6 @@ const UP = new Set(["\x1b[A", "\x1bOA"])
 const DOWN = new Set(["\x1b[B", "\x1bOB"])
 /** The extra rows composing takes above the transcript are capped so a short terminal keeps its conversation. */
 const LIST_MAX_ROWS = 9
-/** The most files one message carries (the wire's own limit), the prompt's and every comment's together. */
-const MAX_MESSAGE_FILES = 32
 /** What a comment key says when the feature is off, with the way back on. */
 const COMMENTS_OFF = "comments are off · /comments on"
 

@@ -104,7 +104,7 @@ import type { TranscriptHooks } from "../extensions/hooks"
 import { createEditor } from "../view/editor"
 import { attachmentLabels } from "../view/attachments"
 import { createLazyVim } from "../view/vim-lazy"
-import { createDraftSync } from "./drafts"
+import { createDraftSync, filesCut } from "./drafts"
 import { createComments } from "./app/comments"
 import { osc52Copy } from "./osc52"
 import { createPromptStash } from "./prompt-stash"
@@ -548,7 +548,7 @@ export function createApp(input: AppInput) {
   const editor = createEditor({ tokens: () => [...attachmentLabels(appState.attachments), ...appState.pastes.map((paste) => paste.label)] })
   const scratchEditor = createEditor({ wordWrap: true })
   const stash = createPromptStash({ dataDir: input.dataDir, now })
-  const drafts = createDraftSync({ send: input.send, comments: (sessionId) => ctx.comments.draftView(sessionId) })
+  const drafts = createDraftSync({ send: input.send, comments: (sessionId) => ctx.comments.draftView(sessionId), onFilesCut: (kept) => { appState.notice = filesCut(kept); requestFrame() } })
   const env = input.env ?? process.env
   const quotas = new Map<string, Quota>()
   const codegraph = new Map<string, Extract<GlobalEvent, { type: "codegraph.status" }>>()

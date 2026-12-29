@@ -178,6 +178,15 @@ describe("a draft in session lists", () => {
     expect(await client.send({ type: "draft.get", sessionId })).toEqual({ ok: true, result: {} })
   })
 
+  test("a draft holds as many files as a message", async () => {
+    const { daemon } = await boot(tempDir())
+    const client = await connect(daemon.socketPath)
+    const sessionId = await untitled(client)
+    const attachments = Array.from({ length: 32 }, (_, n) => ({ sha256: "a".repeat(64), bytes: 9, mime: "image/png", label: `[Image #${n + 1}]` }))
+    expect(await client.send({ type: "draft.set", sessionId, text: "all", attachments })).toEqual({ ok: true })
+    expect(await client.send({ type: "draft.get", sessionId })).toMatchObject({ result: { draft: { attachments } } })
+  })
+
   test("a draft keeps an untitled session in the people's list, and clearing it lets the empty chat go again", async () => {
     const { daemon } = await boot(tempDir())
     const client = await connect(daemon.socketPath)

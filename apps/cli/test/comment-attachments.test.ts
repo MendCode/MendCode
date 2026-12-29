@@ -261,6 +261,14 @@ describe("attachments in a comment", () => {
     expect(await chips(other)).toEqual([expect.not.stringContaining("compare")])
   })
 
+  /** The same session in a new terminal, with the draft the last one saved. */
+  async function restart(s: Scene, reply: SceneOptions["reply"]) {
+    const again = await scene(SIZE, { ...(reply ? { reply } : {}), dataDir: s.dataDir, directory: s.directory, sessionId: s.h.sessionId, replay: s.log })
+    await again.h.app.start()
+    await Bun.sleep(10)
+    again.h.app.render()
+    return again
+  }
   /** Which comment each file of the sent message stands in: its number, or 0 for the note. */
   const where = (sent: Sent) => sent.attachments.map(({ at }) => {
     const head = sent.text.lastIndexOf("<comment n=", at)
@@ -360,6 +368,24 @@ describe("attachments in a comment", () => {
     await Bun.sleep(10)
     expect(prompt(again).trim()).toBe(`log ${long} and [Image #1]`)
     expect(again.h.app.editor.text).toContain("[Image #1]")
+  })
+
+  test("a comment with more than sixteen images brings them all back, also while it is edited", async () => {
+    const { reply } = files()
+    const s = await open({}, reply)
+    await begin(s, OPUS, "all ")
+    for (let n = 0; n < 20; n++) await attach(s, "/shots/one.png")
+    await key(s, ENTER)
+    await key(s, ALT_L)
+    await key(s, "e")
+    await typeText(s, "now ")
+    await Bun.sleep(450)
+    const again = await restart(s, reply)
+    expect(prompt(again)).toEndWith("now")
+    await key(again, ENTER)
+    await key(again, ENTER)
+    expect(new Set(lastSent(again).attachments.map((file) => file.at)).size).toBe(20)
+    expect(where(lastSent(again))).toEqual(Array(20).fill(1))
   })
 
   test("in numbered decisions a file stays with the first one that has its token; naming it in another sends one file", async () => {
