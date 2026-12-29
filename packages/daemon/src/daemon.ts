@@ -1372,14 +1372,15 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
    * The model a session's agent names (a bot's `model:`) when the catalog lists it. At turn time the agent's model wins over the session's
    * (the engine's `choiceFor`), so the daemon routes, checks and reports that one, not the session's. Undefined for a session on no agent.
    */
-  function agentModelOf(sessionId: SessionId, models: { list(): ModelInfo[] }, override?: string): ModelChoice | undefined {
+  function agentModelOf(sessionId: SessionId, models: { list(): ModelInfo[] }, override?: string, missing?: (model: string) => void): ModelChoice | undefined {
     if (!override && !store.sessionAgent(sessionId)) return undefined
     // The user picked a model in this chat: it runs, not the one the bot names (the bot's model is the chat's starting point).
     if (!override && store.meta.get(pickedModelKey(sessionId))) return undefined
     // Only the model is read: the prompt a bot's turn builds (memory, digest, overview) is not, so asking never costs a chat opening that.
     const profile = agents.port().primary(sessionId, override, { prompt: false })
     // Looked up as `foreignEngine` does: a full Claude Code id (`claude-opus-5-6`) counts through its alias. An exact match here sent the turn to the native engine, which then refused it.
-    if (!profile?.model || !findModel(models.list(), profile.model)) return undefined
+    if (!profile?.model) return undefined
+    if (!findModel(models.list(), profile.model)) { missing?.(profile.model); return undefined }
     return { model: profile.model, ...(profile.effort ? { effort: profile.effort } : {}), ...(profile.variant ? { variant: profile.variant } : {}) }
   }
   /** Pre-change copies of the files a turn's write/edit/apply_patch calls touch, so `session.undo` can put them back. */
@@ -1607,7 +1608,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     tools: async (input) => (await rawEngine.hostTools?.(input)) ?? [],
     call: async (input) => (await rawEngine.hostCall?.(input)) ?? { output: "Native tools are unavailable", isError: true },
     unbridged: (sessionId) => {
-      const model = resolveModel({ role: "main", session: store.sessionModel(sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(sessionId)), catalog })
+      const model = turnRuns.get(sessionId)?.model ?? modelOfTurn(sessionId, undefined)
       const key = model.model.startsWith("acp:") ? acpAgentKey(model.model) : modelEngine(model, catalog)
       return (key === "claude" || key === "codex" || key?.startsWith("acp:")) && !threadMcpEnabled(store.settings.get(), key as BridgeEngine, options.safeMode) ? key : undefined
     },
@@ -1941,8 +1942,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
    * daemon's own) does not move it: it gets the default it followed as its own model, as `/model` would set it. `ran` records the default
    * a turn starts on; a record of a model the catalog does not list (yet) is left for later.
    */
-  function keepSessionEngine(sessionId: SessionId, ran = false) {
+  function keepSessionEngine(sessionId: SessionId, ran = false, override?: string) {
     if (!catalog.selectable || !store.hasSession(sessionId) || store.sessionModel(sessionId)) return
+    let missing = false
+    if (agentModelOf(sessionId, catalog, override, () => { missing = true }) || missing) return
+    if (override && (agentModelOf(sessionId, catalog, undefined, () => { missing = true }) || missing)) return
     const saved = store.meta.get(followedKey(sessionId))
     let before: ModelChoice | undefined
     try { before = saved ? JSON.parse(saved) as ModelChoice : undefined } catch { before = undefined }
@@ -2025,17 +2029,18 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       // Sub-agents of this turn read these; a stamped session (a workflow agent, a loop run) holds the limits it was made under.
       toolInheritance.recordTurn(turn.sessionId, turn.turnOptions?.excludeTools ?? [])
       toolInheritance.apply(turn.sessionId)
-      keepSessionEngine(turn.sessionId, true)
-      const agentModel = agentModelOf(turn.sessionId, catalog, turn.selection?.agent)
+      let missing: string | undefined
+      const agentModel = agentModelOf(turn.sessionId, catalog, turn.selection?.agent, (model) => { missing = model })
+      if (missing && !(turn.turnOptions?.noReply && turn.authority?.synthetic)) return { status: "error", code: "engine_unavailable", message: `[DAEMON]: Bot ${turn.selection?.agent ?? store.sessionAgent(turn.sessionId)} names unavailable model ${missing}; use /model to choose an available model for this chat or change the bot model.` }
+      keepSessionEngine(turn.sessionId, true, turn.selection?.agent)
       const model = modelOfTurn(turn.sessionId, turn.selection)
       if (retiredEngineChoice(model)) return retiredEngineError
       turnRuns.set(turn.sessionId, { turnId: turn.turnId, model, agent: turn.selection?.agent ?? agentNow(turn.sessionId), selection: turn.selection })
       const setPermissionMode = turn.setPermissionMode
       // An approved plan ends the plan agent inside the turn: a message that still names an agent waits for its own turn.
       turn = { ...turn, setPermissionMode: (mode) => { if (mode !== "plan") turnRuns.delete(turn.sessionId); setPermissionMode(mode) } }
-      // The engine router reads the turn's selection, else the session's model: a bot whose model runs on another engine (Claude Code,
-      // Codex, pi, an ACP agent) names it in the selection, so the turn goes to that engine and not to the session's.
-      if (agentModel && (modelEngine(agentModel, catalog) || agentModel.model.startsWith("acp:")) && turn.selection?.model?.model !== agentModel.model) turn = { ...turn, selection: { ...turn.selection, model: agentModel } }
+      // Every engine router reads the turn's selection, so a bot names its model even when it uses the native engine.
+      if (agentModel && turn.selection?.model?.model !== agentModel.model) turn = { ...turn, selection: { ...turn.selection, model: agentModel } }
       // A recorded notice (`actor.record`, the PR reviewer's news): already in the transcript, answered by no model on any engine. Only
       // the native engine keeps it in its own history; another program's engine is not started for it.
       if (turn.turnOptions?.noReply && turn.authority?.synthetic) {
@@ -2143,7 +2148,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       } finally { lease?.release() }
     },
     async compact(turn) {
-      const agentModel = agentModelOf(turn.sessionId, catalog, turn.selection?.agent)
+      let missing: string | undefined
+      const agentModel = agentModelOf(turn.sessionId, catalog, turn.selection?.agent, (model) => { missing = model })
+      if (missing) return { status: "error", code: "engine_unavailable", message: `[DAEMON]: Bot ${turn.selection?.agent ?? store.sessionAgent(turn.sessionId)} names unavailable model ${missing}; use /model to choose an available model for this chat or change the bot model.` }
       const selected = agentModel ?? turn.selection?.model ?? resolveModel({ role: "main", session: store.sessionModel(turn.sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(turn.sessionId)), catalog })
       if (retiredEngineChoice(selected)) return retiredEngineError
       // Like a turn, a bot's compaction names the bot's model so the engine router picks the engine its turns ran on, not the session's default.
