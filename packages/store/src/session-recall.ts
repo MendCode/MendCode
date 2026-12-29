@@ -31,8 +31,8 @@ function conversationThaw(): ThawFilter {
   }
 }
 
-/** `thaw` makes a session's sealed turns visible to `events_all` (sealed-turns.ts) before its statements run; no filter thaws every row. */
-export function createSessionRecallRecords(db: Database, load: ObjectLoader, thaw: (sessionId: string, filter?: ThawFilter) => void = () => {}) {
+/** `parentsOf`: the sessions a fork's rows live in (transcript-prefix.ts). `thaw` makes a session's sealed turns visible to `events_all` (sealed-turns.ts) before its statements run; no filter thaws every row. */
+export function createSessionRecallRecords(db: Database, load: ObjectLoader, parentsOf: (sessionId: string) => string, thaw: (sessionId: string, filter?: ThawFilter) => void = () => {}) {
   db.run(`CREATE TABLE IF NOT EXISTS session_note_revisions (
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     version INTEGER NOT NULL, text TEXT NOT NULL,
@@ -41,15 +41,15 @@ export function createSessionRecallRecords(db: Database, load: ObjectLoader, tha
   // `events_message_item` (message-revisions.ts) indexes exactly the same expression and rows; a second copy of it cost
   // about 14% of the events table for nothing. A database that has both loses this one (an index is rebuilt from the rows).
   db.run("DROP INDEX IF EXISTS recall_event_items")
-  const item = db.query<OwnEventRow, [string, string]>(`SELECT seq, type, at, payload FROM (${ITEM_ROWS_ALL}) WHERE type = 'item.started' ORDER BY seq LIMIT 1`)
+  const item = db.query<OwnEventRow, [string, string, string]>(`SELECT seq, type, at, payload FROM (${ITEM_ROWS_ALL}) WHERE type = 'item.started' ORDER BY seq LIMIT 1`)
   const starts = db.query<OwnEventRow, [string, number, number]>(STARTS_BEFORE)
   const turnFlags = db.query<{ reverted: number; notice: number }, [string, string]>("SELECT reverted, notice FROM turns_read WHERE session_id = ? AND turn_id = ? LIMIT 1")
-  const completion = db.query<{ status: string | null }, [string, string]>(`SELECT json_extract(payload, '$.status') AS status FROM (${ITEM_ROWS_ALL})
+  const completion = db.query<{ status: string | null }, [string, string, string]>(`SELECT json_extract(payload, '$.status') AS status FROM (${ITEM_ROWS_ALL})
     WHERE type = 'item.completed' ORDER BY seq DESC LIMIT 1`)
-  const completed = db.query<{ text: string | null; z: number | null; zref: string | null }, [string, string]>(`SELECT json_extract(payload, '$.text') AS text, json_extract(payload, '$.z') AS z, json_extract(payload, '$.zref') AS zref FROM (${ITEM_ROWS_ALL})
+  const completed = db.query<{ text: string | null; z: number | null; zref: string | null }, [string, string, string]>(`SELECT json_extract(payload, '$.text') AS text, json_extract(payload, '$.z') AS z, json_extract(payload, '$.zref') AS zref FROM (${ITEM_ROWS_ALL})
     WHERE type = 'item.completed' ORDER BY seq DESC LIMIT 1`)
-  const deltas = db.query<{ seq: number; text: string; z: number | null; zref: string | null }, [string, string, number]>(`SELECT seq, json_extract(payload, '$.text') AS text, json_extract(payload, '$.z') AS z, json_extract(payload, '$.zref') AS zref FROM (${ITEM_ROWS_ALL})
-    WHERE type = 'item.delta' AND seq > ?3 ORDER BY seq LIMIT 1`)
+  const deltas = db.query<{ seq: number; text: string; z: number | null; zref: string | null }, [string, string, string, number]>(`SELECT seq, json_extract(payload, '$.text') AS text, json_extract(payload, '$.z') AS z, json_extract(payload, '$.zref') AS zref FROM (${ITEM_ROWS_ALL})
+    WHERE type = 'item.delta' AND seq > ?4 ORDER BY seq LIMIT 1`)
   const conversation = db.query<OwnEventRow, [string, number]>(`SELECT seq, type, at, payload FROM events_all WHERE session_id = ? AND type = 'item.started' AND seq < ?
     AND json_extract(payload, '$.kind') IN ('user_message', 'agent_message') ORDER BY seq`)
   const sessionTurns = db.query<{ turn_id: string; reverted: number; notice: number }, [string]>("SELECT turn_id, reverted, notice FROM turns_read WHERE session_id = ?")
@@ -81,13 +81,13 @@ export function createSessionRecallRecords(db: Database, load: ObjectLoader, tha
     if (!RECALL_KINDS.has(start.kind)) return false
     const turn = typeof start.turnId === "string" ? turnFlags.get(sessionId, start.turnId) : null
     if (!turn || turn.reverted !== 0 || turn.notice !== 0) return false
-    const done = completion.get(sessionId, start.itemId)
+    const done = completion.get(sessionId, start.itemId, parentsOf(sessionId))
     return done !== null && (start.kind !== "tool_call" || done.status === "ok")
   }
   return {
     item(sessionId: SessionId, messageId: ItemId): Start | undefined {
       thaw(sessionId)
-      const row = item.get(sessionId, messageId)
+      const row = item.get(sessionId, messageId, parentsOf(sessionId))
       const start = row ? startOf(sessionId, row) : undefined
       return start && shown(sessionId, start) ? start : undefined
     },
@@ -113,11 +113,11 @@ export function createSessionRecallRecords(db: Database, load: ObjectLoader, tha
     *chunks(start: Start): IterableIterator<string> {
       if (start.kind === "tool_call") yield `${typeof start.meta?.tool === "string" ? start.meta.tool : "tool"}: `
       thaw(start.sessionId, start.kind === "user_message" || start.kind === "agent_message" ? conversationThaw() : undefined)
-      const final = completed.get(start.sessionId, start.itemId)
+      const final = completed.get(start.sessionId, start.itemId, parentsOf(start.sessionId))
       if (typeof final?.text === "string") { yield unpackText(final.text, final.z, final.zref, load) ?? final.text; return }
       let after = start.seq
       for (;;) {
-        const delta = deltas.get(start.sessionId, start.itemId, after)
+        const delta = deltas.get(start.sessionId, start.itemId, parentsOf(start.sessionId), after)
         if (!delta) return
         after = delta.seq
         yield unpackText(delta.text, delta.z, delta.zref, load) ?? delta.text
