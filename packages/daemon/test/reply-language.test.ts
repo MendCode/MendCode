@@ -77,6 +77,8 @@ test("code in a comment, or a wording of the user's own, leaves no quote or expl
     ["a block of English words", envelope(block(1, quote, "gracias\n\`\`\`\nwhat do you think\n\`\`\`"))],
     ["an introduction of the user's own", envelope(block(1, quote, "gracias"), "Please review the following comments and explain what you changed and why.")],
     ["a note before the comments", envelope(`<note>\ngracias\n</note>\n${block(1, quote, "ok")}`, "Please review the following comments and explain what you changed and why.")],
+    ["an untagged note before the comments", envelope(block(1, quote, "ok"), "gracias")],
+    ["an entry with no tags and a tagged note", envelope(`\`\`\`\n${quote}\n\`\`\`\ngracias\n<note>\nok\n</note>`)],
     ["a fence left open", envelope(`${block(1, quote, "gracias\n```")}\n${block(2, quote, "dale")}`)],
     ["an entry with no tags", envelope(`\`\`\`\n${quote}\n\`\`\`\ngracias\n\`\`\`js\nrun()\n\`\`\`\n\`\`\`\n${quote}\n\`\`\`\ndale`)],
   ] as const) {
