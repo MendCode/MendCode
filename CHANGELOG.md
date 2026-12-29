@@ -34,6 +34,8 @@ Ideas can be thought through in a chat before anything is built.
 
 ### Fixed
 
+- Commenting on an answer no longer turns the replies to English: only your own words decide the language, not MendCode's notices or the quoted text.
+- A question from a chat that another chat started says its text once, explains each option, names the chat that asks and takes an answer of your own.
 - MendCode keeps answering while a very long chat is opened or read by another agent. Before, every chat could stay blank with "no reply to session.events" until that read ended.
 - Claude Code's own sub-agents can list, read and search your other chats when you send them to review one. Writing to a chat, opening one or stopping it stays with the main agent ([sub-agents](docs/agents.md#sub-agents)).
 - Your chats stay in the sidebar however many others arrive or change while the list loads, and a list with many unsent drafts no longer fails to load.

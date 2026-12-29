@@ -47,6 +47,18 @@ test("per session: a notice from the engine and an unclear message keep the user
   expect(line("s1", undefined, "<request>Arregla el test que falla y dime qué cambió en la sesión</request>")).toBe("Reply in Spanish.")
 })
 
+test("comments on an answer are judged by the user's words, never by the envelope's English or the quoted answer", () => {
+  const comments = (quote: string, text: string, note = "") => `<mendcode_comments count="1">\nComments on your answer. Each <comment> has a verbatim <quote> and my comment on it: answer each by number. A <note> is general.\n\n<comment n="1" of="earlier answer">\n<quote>\n${quote}\n</quote>\n${text}\n</comment>\n${note ? `<note>\n${note}\n</note>\n` : ""}</mendcode_comments>`
+  const line = createReplyLanguage()
+  expect(line("s1", undefined, comments("The two heaviest folders are there and this is what they have in them.", "osea ahi esta lo pesado? de eso que es?"))).toBe("Reply in Spanish.")
+  // Too short to judge keeps the last language, and a notice after it does too.
+  expect(line("s1", undefined, comments("It is done and the tests are green.", "ok"))).toBe("Reply in Spanish.")
+  expect(line("s1", undefined, "")).toBe("Reply in Spanish.")
+  expect(line("s2", undefined, comments("Listo.", "ok", "arregla el test que falla y dime qué cambió"))).toBe("Reply in Spanish.")
+  // The user's English is still followed, whatever the answer was in.
+  expect(line("s1", undefined, comments("Lo que más ocupa son los proyectos de la carpeta y las copias.", "what is this and why is it there?"))).toBe("Reply in English.")
+})
+
 test("a Spanish message mixed with English words is never named French for its \"tu\"", () => {
   // The full lists tie Spanish and Portuguese here; the short words may only choose among those, so the line names none.
   expect(replyLanguageLine(undefined, "rename tu title chat para que otro agente te de instrucciones de como hacerlo")).toBe(UNSURE_LINE)

@@ -127,6 +127,8 @@ type ActiveTurn = {
   steered: Set<string>
   /** Of those, the ones taken while tools ran: told when Claude Code takes each in, so it shows as queued until then. */
   reads: Map<string, (started: boolean) => void>
+  /** What each of those says in the user's own words ("" for a notice of MendCode's), until its `UserPromptSubmit` hook asks. */
+  steeredWords: Array<{ text: string; words: string }>
   /** A `taken` loop is running, so a second tool result does not start another. */
   steering?: boolean
   /** Asked again while that loop ran (a message queued meanwhile): it reads the queue once more before it stops. */
@@ -776,7 +778,10 @@ export function createClaudeEngine(options: {
       const input = connection.turn?.input
       // The turn's own message is judged by the user's words alone: an agent's instructions travel in front of it, in English.
       const own = input !== undefined && input.text.length > 0 && prompt.includes(input.text.slice(0, 200))
-      const words = !own ? prompt : input.authority?.synthetic === true ? "" : input.authority?.text ?? prompt
+      // One written while the turn runs is not the turn's own: a notice among them is no more the user's words than one that starts a turn.
+      const steered = connection.turn?.steeredWords ?? []
+      const at = steered.findIndex((each) => prompt.includes(each.text))
+      const words = at >= 0 ? steered.splice(at, 1)[0]!.words : !own ? prompt : input.authority?.synthetic === true ? "" : input.authority?.text ?? prompt
       const line = await Promise.resolve(options.replyLanguage?.(connection.sessionId, words)).catch(() => undefined)
       if (line) await keepLanguage(connection.sessionId, line)
       if (!connection.closed) write(connection, controlResponse(String(message.request_id), line ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: line } } : {}))
@@ -1024,6 +1029,8 @@ export function createClaudeEngine(options: {
         const uuid = randomUUID()
         turn.steered.add(uuid)
         if (queued.read) turn.reads.set(uuid, queued.read)
+        // No `authority`: a notice about the session's own background work.
+        if (options.replyLanguage && queued.text) turn.steeredWords.push({ text: queued.text.slice(0, 200), words: !queued.authority || queued.authority.synthetic ? "" : queued.authority.text })
         write(connection, userMessage(body, uuid))
       }
     } catch {
@@ -1445,6 +1452,7 @@ export function createClaudeEngine(options: {
           waitingUser: false,
           interrupted: false,
           steered: new Set(),
+          steeredWords: [],
           reads: new Map(),
           toolsOpen: new Set(),
           touch() {
