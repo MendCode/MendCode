@@ -17,6 +17,7 @@ export function createEngineRouter(input: { primary: EnginePort; claude: () => P
   }))
   /** The last turn's engine and whether it requested compaction, independent of later model changes. */
   const selected = new Map<SessionId, { claude: boolean; packing: boolean }>()
+  const compactionRoutes = new WeakMap<Parameters<EnginePort["compact"]>[0], boolean>()
   const usesClaude = (sessionId: SessionId) => selected.get(sessionId)?.claude ?? input.usesClaude(sessionId)
   return {
     async runTurn(turn) {
@@ -49,7 +50,8 @@ export function createEngineRouter(input: { primary: EnginePort; claude: () => P
       : {}),
     compact: async (compaction) => {
       const state = selected.get(compaction.sessionId)
-      const useClaude = state?.packing ? state.claude : input.usesClaude(compaction.sessionId, compaction.selection?.model)
+      const useClaude = compactionRoutes.get(compaction) ?? (state?.packing ? state.claude : input.usesClaude(compaction.sessionId, compaction.selection?.model))
+      compactionRoutes.set(compaction, useClaude)
       if (state) state.packing = false
       if (!useClaude) return primary.compact(compaction)
       const engine = await claudeEngine().catch((error: unknown) => error as Error)
