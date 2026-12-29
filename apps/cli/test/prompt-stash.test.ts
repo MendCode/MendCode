@@ -21,6 +21,12 @@ describe("prompt stash file", () => {
     expect(createPromptStash({ dataDir }).push("review", [attachment])).toMatchObject({ saved: true })
     expect(createPromptStash({ dataDir }).pop().entry).toMatchObject({ text: "review", attachments: [attachment] })
   })
+  test("as many files as a message carries come back with a stashed prompt", () => {
+    const dataDir = dir()
+    const files = Array.from({ length: 32 }, (_, n) => ({ kind: "image" as const, name: "a.png", label: `[Image #${n + 1}]`, ref: { sha256: "a".repeat(64), bytes: 9, mime: "image/png" } }))
+    expect(createPromptStash({ dataDir }).push("all", files)).toMatchObject({ saved: true })
+    expect(createPromptStash({ dataDir }).pop().entry!.attachments).toHaveLength(32)
+  })
   test("lives at <dataDir>/tui/stash.json and reading a missing file creates nothing", () => {
     const dataDir = dir()
     expect(stashPath(dataDir)).toBe(path.join(dataDir, "tui", "stash.json"))

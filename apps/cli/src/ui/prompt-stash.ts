@@ -1,6 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
-import type { PendingAttachment } from "../view/attachments"
+import { MAX_MESSAGE_FILES, type PendingAttachment } from "../view/attachments"
 
 /**
  * v1's prompt stash: park the text being typed, get it back later. A short list kept on this machine in
@@ -26,7 +26,7 @@ function normalize(raw: unknown): StashEntry[] {
       if (!entry || typeof entry !== "object" || typeof entry.name !== "string") return false
       if (entry.kind === "text") return typeof entry.content === "string" && entry.content.length <= STASH_TEXT_LIMIT
       return (entry.kind === "image" || entry.kind === "document") && entry.ref && /^[a-f0-9]{64}$/.test(entry.ref.sha256) && typeof entry.ref.mime === "string" && Number.isFinite(entry.ref.bytes)
-    }).slice(0, 20) : []
+    }).slice(0, MAX_MESSAGE_FILES) : []
     if (typeof text !== "string" || text.trim() === "" && !attachments.length) continue
     entries.push({ text: text.slice(0, STASH_TEXT_LIMIT), at: typeof at === "number" && Number.isFinite(at) ? at : 0, ...(attachments.length ? { attachments } : {}) })
   }
