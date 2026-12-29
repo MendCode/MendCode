@@ -1976,8 +1976,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   /** What each session's latest turn runs with: a queued message that names the same model and agent can join it (`runsAs`). */
   const turnRuns = new Map<SessionId, { turnId: string; model: ModelChoice; agent: string; selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined }>()
   const agentNow = (sessionId: SessionId) => livePermission(sessionId) === "plan" ? "plan" : store.sessionAgent(sessionId) ?? "build"
-  const modelOfTurn = (sessionId: SessionId, selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined) =>
-    agentModelOf(sessionId, catalog, selection?.agent) ?? selection?.model ?? resolveModel({ role: "main", session: store.sessionModel(sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(sessionId)), catalog })
+  const modelOfTurn = (sessionId: SessionId, selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined) => {
+    const agent = agentModelOf(sessionId, catalog, selection?.agent)
+    return (agent && (modelEngine(agent, catalog) || agent.model.startsWith("acp:")) ? agent : selection?.model ?? agent) ?? resolveModel({ role: "main", session: store.sessionModel(sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(sessionId)), catalog })
+  }
   function runsAs(sessionId: SessionId, turnId: string, selection: { model?: ModelChoice | undefined; agent?: string | undefined }): boolean {
     const turn = turnRuns.get(sessionId)
     if (turn?.turnId !== turnId) return false
@@ -2031,7 +2033,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       toolInheritance.apply(turn.sessionId)
       let missing: string | undefined
       const agentModel = agentModelOf(turn.sessionId, catalog, turn.selection?.agent, (model) => { missing = model })
-      if (missing && !(turn.turnOptions?.noReply && turn.authority?.synthetic)) return { status: "error", code: "engine_unavailable", message: `[DAEMON]: Bot ${turn.selection?.agent ?? store.sessionAgent(turn.sessionId)} names unavailable model ${missing}; use /model to choose an available model for this chat or change the bot model.` }
+      if (missing && !turn.selection?.model && !(turn.turnOptions?.noReply && turn.authority?.synthetic)) return { status: "error", code: "engine_unavailable", message: `[DAEMON]: Bot ${turn.selection?.agent ?? store.sessionAgent(turn.sessionId)} names unavailable model ${missing}; use /model to choose an available model for this chat or change the bot model.` }
       keepSessionEngine(turn.sessionId, true, turn.selection?.agent)
       const model = modelOfTurn(turn.sessionId, turn.selection)
       if (retiredEngineChoice(model)) return retiredEngineError
@@ -2040,7 +2042,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       // An approved plan ends the plan agent inside the turn: a message that still names an agent waits for its own turn.
       turn = { ...turn, setPermissionMode: (mode) => { if (mode !== "plan") turnRuns.delete(turn.sessionId); setPermissionMode(mode) } }
       // Every engine router reads the turn's selection, so a bot names its model even when it uses the native engine.
-      if (agentModel && turn.selection?.model?.model !== agentModel.model) turn = { ...turn, selection: { ...turn.selection, model: agentModel } }
+      if (agentModel && (!turn.selection?.model || modelEngine(agentModel, catalog) || agentModel.model.startsWith("acp:")) && turn.selection?.model?.model !== agentModel.model) turn = { ...turn, selection: { ...turn.selection, model: agentModel } }
       // A recorded notice (`actor.record`, the PR reviewer's news): already in the transcript, answered by no model on any engine. Only
       // the native engine keeps it in its own history; another program's engine is not started for it.
       if (turn.turnOptions?.noReply && turn.authority?.synthetic) {
@@ -2150,11 +2152,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     async compact(turn) {
       let missing: string | undefined
       const agentModel = agentModelOf(turn.sessionId, catalog, turn.selection?.agent, (model) => { missing = model })
-      if (missing) return { status: "error", code: "engine_unavailable", message: `[DAEMON]: Bot ${turn.selection?.agent ?? store.sessionAgent(turn.sessionId)} names unavailable model ${missing}; use /model to choose an available model for this chat or change the bot model.` }
-      const selected = agentModel ?? turn.selection?.model ?? resolveModel({ role: "main", session: store.sessionModel(turn.sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(turn.sessionId)), catalog })
+      if (missing && !turn.selection?.model) return { status: "error", code: "engine_unavailable", message: `[DAEMON]: Bot ${turn.selection?.agent ?? store.sessionAgent(turn.sessionId)} names unavailable model ${missing}; use /model to choose an available model for this chat or change the bot model.` }
+      const selected = modelOfTurn(turn.sessionId, turn.selection)
       if (retiredEngineChoice(selected)) return retiredEngineError
       // Like a turn, a bot's compaction names the bot's model so the engine router picks the engine its turns ran on, not the session's default.
-      if (agentModel && turn.selection?.model?.model !== agentModel.model) turn = { ...turn, selection: { ...turn.selection, model: agentModel } }
+      if (agentModel && (!turn.selection?.model || modelEngine(agentModel, catalog) || agentModel.model.startsWith("acp:")) && turn.selection?.model?.model !== agentModel.model) turn = { ...turn, selection: { ...turn.selection, model: agentModel } }
       if (options.info?.engine !== "native") {
         const model = resolveModel({ role: "compaction", roles: rolesFor(store.settings.get(), store.sessionDirectory(turn.sessionId)), catalog })
         try { await budgets.guard({ model: model.model, signal: turn.signal }) }
@@ -6055,13 +6057,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             if (agents.report({ directory }).agents.some((agent) => agent.name === selected && agent.trusted && agent.disable)) return reply(connection, command.id, { ok: false, code: "invalid_command", message: `[DAEMON]: agent ${selected} is disabled` })
             if (command.attachments?.some((attachment) => attachment.mime.startsWith("image/")) && options.models?.selectable) {
               const catalog = options.models
-              const refusal = imageRefusal(agentModelOf(command.sessionId, catalog, command.selection?.agent) ?? command.selection?.model ?? resolveModel({ role: "main", session: store.sessionModel(command.sessionId), roles: rolesFor(store.settings.get(), directory), catalog }), catalog)
+              const refusal = imageRefusal(modelOfTurn(command.sessionId, command.selection), catalog)
               if (refusal) return reply(connection, command.id, { ok: false, code: "invalid_command", message: `[DAEMON]: ${refusal}` })
             }
             if (command.turnOptions && Object.keys(command.turnOptions).length) {
               // No model call, tool removal and a required answer shape are only honoured by the native engine: Claude Code, ACP and Codex turns would silently ignore them.
               const catalog = options.models ?? { selectable: false, list: () => [], defaults: { model: "engine default" } }
-              const model = agentModelOf(command.sessionId, catalog, command.selection?.agent) ?? command.selection?.model ?? resolveModel({ role: "main", session: store.sessionModel(command.sessionId), roles: rolesFor(store.settings.get(), directory), catalog })
+              const model = modelOfTurn(command.sessionId, command.selection)
               if (options.info?.engine !== "native" || modelEngine(model, catalog) || model.model.startsWith("acp:")) return reply(connection, command.id, { ok: false, code: "unsupported", message: "[DAEMON]: per-prompt noReply, tool exclusions and output format need the native engine; this session's model runs on another engine" })
               if (command.turnOptions.format && !structuredValidator(command.turnOptions.format.schema).ok) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: output format is not a supported JSON Schema" })
             }
@@ -6103,7 +6105,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           }
         }
         if (peer && safe.type === "user.submit") {
-          const model = agentModelOf(safe.sessionId, catalog, safe.selection?.agent) ?? safe.selection?.model ?? resolveModel({ role: "main", session: store.sessionModel(safe.sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(safe.sessionId)), catalog })
+          const model = modelOfTurn(safe.sessionId, safe.selection)
           const key = modelEngine(model, catalog) ?? options.info?.engine
           // The agent's own model counts, not only the submitted one: an agent set to pi or an ACP agent must not start them for a peer.
           const engineRefusal = remoteEngineRefusal({ engine: key, model: model.model, allowed: store.settings.get().remoteEngines, directLocal: directLocalPeer(connection) })

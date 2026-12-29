@@ -166,6 +166,35 @@ test("a bot keeps its native model when main changes engines", async () => {
   expect(calls).toEqual([{ engine: "native", model: "gpt-6-luna" }, { engine: "native", model: "gpt-6-luna" }])
 })
 
+test("a per-turn native model runs through the router even when the bot model is missing", async () => {
+  const dir = realpathSync(mkdtempSync(path.join(process.cwd(), "bot-override-test-")))
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  mkdirSync(path.join(dir, "agents"))
+  writeFileSync(path.join(dir, "agents", "missing.md"), "---\ndescription: Helps\nmode: primary\nmodel: absent-model\n---\nHelp.")
+  const catalog: ModelCatalog = { selectable: true, defaults: { model: "claude-opus" }, list: () => [{ id: "gpt-6-luna", name: "Luna", efforts: [] }, ...CLAUDE_MODELS] }
+  const calls: Array<{ engine: string; selection: TurnInput["selection"] }> = []
+  const daemon = await startDaemon({
+    dir, socketPath: path.join(dir, "d.sock"), log: () => {}, info: { engine: "native" }, models: catalog,
+    engine: () => {
+      const recording = (engine: string): EnginePort => ({ runTurn: async (turn) => { calls.push({ engine, selection: turn.selection }); return { status: "ok" } }, needsCompaction: () => false, compact: async () => ({ status: "ok" }) })
+      return createEngineRouter({ primary: recording("native"), claude: async () => recording("claude"), usesClaude: (_id, override) => modelEngine(override ?? catalog.defaults, catalog) === "claude" })
+    },
+  })
+  cleanups.push(() => daemon.stop())
+  const client = createClient({ socketPath: daemon.socketPath, name: "local", reconnect: false })
+  await client.connect()
+  cleanups.push(() => client.close())
+  const created = await client.send({ type: "session.create", directory: dir })
+  if (!created.ok) throw new Error(created.error.message)
+  const sessionId = created.result!.sessionId as SessionId
+  const selection = { agent: "missing", model: { model: "gpt-6-luna" } }
+  expect(await client.send({ type: "user.submit", sessionId, text: "go", attachments: [], selection })).toMatchObject({ ok: true })
+  const deadline = Date.now() + 8000
+  while (!daemon.store.turns.list(sessionId).some((turn) => turn.status !== "running") && Date.now() < deadline) await Bun.sleep(10)
+  expect(daemon.store.turns.list(sessionId).at(-1)?.status).toBe("completed")
+  expect(calls).toEqual([{ engine: "native", selection }])
+})
+
 test("a Claude bot enforces its permission ceiling on a native main", async () => {
   const dir = realpathSync(mkdtempSync(path.join(process.cwd(), "bot-permission-test-")))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
