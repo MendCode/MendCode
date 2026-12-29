@@ -35,6 +35,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Fixed
 
+- With the queue on **After tools**, an answer from another chat is read after the next tool, together with the others that wait, instead of when the whole task ends. It gives the agent no more permissions, and another chat's request still waits for its own turn ([messages between chats](docs/peers.md)).
 - Commenting on an answer no longer turns the replies to English: only your own words decide the language, not MendCode's notices or the quoted text.
 - A question from a chat that another chat started says its text once, explains each option, names the chat that asks and takes an answer of your own.
 - MendCode keeps answering while a very long chat is opened or read by another agent. Before, every chat could stay blank with "no reply to session.events" until that read ended.

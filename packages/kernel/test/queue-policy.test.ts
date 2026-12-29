@@ -31,14 +31,43 @@ for (const mode of [undefined, "after-response"] as const) test(`queue ${mode ??
   expect(h.manual.last().input.text).toBe("next")
 })
 
-test("human prompts pass waiting replies, which stay synthetic and keep both queue ids", async () => {
+test("answers of other sessions are read after the next tool, together, without changing what the turn may do", async () => {
   const h = setup("after-tools")
+  await h.submit("start")
+  await h.actor.peerReply("one")
+  await h.actor.peerReply("two")
+  // After an answer without tools only the person's message joins.
+  expect(await h.manual.last().input.takeQueued?.({ userOnly: true })).toBeUndefined()
+  await h.actor.handle({ type: "user.submit", id: h.h.ids("command"), clientId: h.h.ids("client"), sessionId: h.actor.sessionId, text: "person", attachments: [] }, undefined, "tui")
+  expect((await h.manual.last().input.takeQueued?.())?.text).toBe("person")
+  // Also while tools run, as Claude Code takes them.
+  expect(await h.manual.last().input.takeQueued?.({ whileTools: true })).toEqual({ text: "one\n\ntwo", attachments: [] })
+  expect(h.actor.snapshot().queue).toEqual([])
+  h.manual.last().finish()
+  await flush()
+  expect(h.manual.turns).toHaveLength(1)
+})
+
+test("another session's request still waits for a turn of its own, and holds back no answer behind it", async () => {
+  const h = setup("after-tools")
+  await h.submit("start")
+  const request = await h.actor.notify("[message from session a]", undefined, false, "queue")
+  await h.actor.peerReply("one")
+  expect(await h.manual.last().input.takeQueued?.()).toEqual({ text: "one", attachments: [] })
+  expect(await h.manual.last().input.takeQueued?.()).toBeUndefined()
+  expect(h.actor.snapshot().queue).toEqual([request!])
+})
+
+test("human prompts pass waiting replies, which stay synthetic and keep both queue ids", async () => {
+  const h = setup("after-response")
   await h.submit("start")
   const first = await h.actor.peerReply("one")
   const second = await h.actor.peerReply("two")
   expect(await h.manual.last().input.takeQueued?.()).toBeUndefined()
   await h.actor.handle({ type: "user.submit", id: h.h.ids("command"), clientId: h.h.ids("client"), sessionId: h.actor.sessionId, text: "person", attachments: [] }, undefined, "tui")
-  expect((await h.manual.last().input.takeQueued?.())?.text).toBe("person")
+  h.manual.last().finish()
+  await flush()
+  expect(h.manual.last().input.text).toBe("person")
   h.manual.last().finish()
   await flush()
   expect(h.manual.last().input.authority?.synthetic).toBe(true)
