@@ -11,7 +11,7 @@ function harness(input: { humans?: SessionId[]; timeoutMinutes?: number } = {}) 
   const events: SessionEventDraft[] = []
   const notices: Array<{ launcher: string; text: string }> = []
   const answered: Array<{ child: string; requestId: string; approve: boolean }> = []
-  const mirrored: Array<{ child: string; requestId: string; text: string }> = []
+  const mirrored: Array<{ child: string; requestId: string; text: string; answers: string[][] }> = []
   const announcements: Array<{ launcher: string; launcherTitle: string; total: number; children: Array<{ sessionId: string; title: string }> }> = []
   let n = 0
   const links = new Map<string, string>([[kids.a, launcher], [kids.b, launcher], [kids.c, "ses_elsewhere"]])
@@ -26,9 +26,10 @@ function harness(input: { humans?: SessionId[]; timeoutMinutes?: number } = {}) 
     emit: (event) => void events.push(event),
     announce: (waiting) => void announcements.push(waiting),
     mask: (_id, text) => text.replaceAll("sk-secret", "[secret]"),
+    safeAnswer: (child, answer) => answer.text.includes("no-store") ? { ok: false, code: "internal", message: "no store" } : { text: answer.text.replaceAll("sk-secret", `[${child}:1]`), answers: answer.answers.map((each) => each.map((text) => text.replaceAll("sk-secret", "[hidden]"))) },
     notify: async (target, text) => void notices.push({ launcher: target, text }),
     timeoutMinutes: () => input.timeoutMinutes ?? 0,
-    resolveChild: async ({ child, requestId, decision }) => void (decision.kind === "deny" && reasons.push({ requestId, reason: decision.reason }), decision.kind === "answer" ? mirrored.push({ child, requestId, text: decision.text }) : answered.push({ child, requestId, approve: decision.kind === "approve" })),
+    resolveChild: async ({ child, requestId, decision }) => void (decision.kind === "deny" && reasons.push({ requestId, reason: decision.reason }), decision.kind === "answer" ? mirrored.push({ child, requestId, text: decision.text, answers: decision.answers }) : answered.push({ child, requestId, approve: decision.kind === "approve" })),
     delayMs: 5,
   })
   const ask = (child: SessionId, requestId: string, detail = "bun scripts/gen.ts", kind: "approval" | "question" = "approval") =>
@@ -198,9 +199,11 @@ describe("approvals that sessions started from another session wait for", () => 
     expect(card.questions![0]!.options!.map((option) => option.label)).toEqual(["Apply", "Don't apply"])
     expect(card.questions![0]!.context).toContain("permissionAllow")
     expect(h.answer(card, "Apply", false)).toMatchObject({ ok: false, code: "forbidden" })
-    expect(h.answer(card, "Something else")).toEqual({ ok: true })
+    // Not one of its options: refused, and the card stays to be answered.
+    expect(h.answer(card, "Something else")).toMatchObject({ ok: false, code: "invalid_command" })
     await h.settle()
     expect(h.mirrored).toEqual([])
+    expect(h.answer(card, "Apply")).toEqual({ ok: true })
   })
 
   test("a mirrored answer reaches the child only when it is one of the offered options", async () => {
@@ -209,7 +212,7 @@ describe("approvals that sessions started from another session wait for", () => 
     await h.settle()
     h.answer(h.cards().at(-1)!, "Apply")
     await h.settle()
-    expect(h.mirrored).toEqual([{ child: kids.a, requestId: "req_set", text: "Apply" }])
+    expect(h.mirrored).toEqual([{ child: kids.a, requestId: "req_set", text: "Apply", answers: [["Apply"]] }])
   })
 
   test("a child's question reads as in its own chat: said once, each choice explained, and an answer of one's own reaches it", async () => {
@@ -219,9 +222,18 @@ describe("approvals that sessions started from another session wait for", () => 
     await h.settle()
     const card = h.cards().at(-1)!
     expect(card.questions).toEqual([{ header: "Return", question: "What should bring people back?", options: [{ label: "The lesson", description: "Short challenges [secret]" }, options[1]!], context: `Asked in: owner ${kids.a}` }])
-    expect(h.answer(card, "Both, but no streaks")).toEqual({ ok: true })
+    // What is typed is made safe for the child's session, as an answer given there; what cannot be is not sent and the card stays.
+    expect(h.answer(card, "no-store")).toMatchObject({ ok: false, code: "internal" })
+    expect(h.answer(card, "Both, with sk-secret")).toEqual({ ok: true })
+    expect(h.mirrored).toEqual([{ child: kids.a, requestId: "req_q", text: `Both, with [${kids.a}:1]`, answers: [["Both, with [hidden]"]] }])
+    // The child still waits (it refused the answer): its question comes back.
     await h.settle()
-    expect(h.mirrored).toEqual([{ child: kids.a, requestId: "req_q", text: "Both, but no streaks" }])
+    expect(h.cards()).toHaveLength(2)
+    expect(h.cards().at(-1)!.requestId).not.toBe(card.requestId)
+    h.answer(h.cards().at(-1)!, "Prizes")
+    h.approvals.observe({ type: "server.request.resolved", sessionId: kids.a, requestId: "req_q", resolution: "answered" } as unknown as SessionEvent)
+    await h.settle()
+    expect(h.cards()).toHaveLength(2)
   })
 
   test("a child's question too long for the card's question line is shown whole below it", async () => {
@@ -232,15 +244,22 @@ describe("approvals that sessions started from another session wait for", () => 
     expect(h.cards().at(-1)!.questions![0]).toMatchObject({ question: "Return", context: `Asked in: owner ${kids.a}\n${detail}` })
   })
 
-  test("a child's question with several choices takes several, and all of them reach it", async () => {
-    const h = harness()
-    h.approvals.observe({ type: "server.request", sessionId: kids.a, requestId: "req_q", turnId: "turn_c", kind: "question", title: "Return", detail: "Which ones?", options: [{ label: "A" }, { label: "B" }, { label: "C" }], multiple: true, seq: 1, at: 1 } as unknown as SessionEvent)
-    await h.settle()
-    const card = h.cards().at(-1)!
-    expect(card.questions![0]).toMatchObject({ question: "Which ones?", multiple: true })
-    h.approvals.resolve({ v: 1, id: "cmd", clientId: "cli_user", type: "request.resolve", sessionId: card.sessionId, requestId: card.requestId, decision: { kind: "answer", text: "A, C", answers: [["A", "C"]] } } as unknown as Extract<Command, { type: "request.resolve" }>, true)
-    await h.settle()
-    expect(h.mirrored).toEqual([{ child: kids.a, requestId: "req_q", text: "A, C" }])
+  test("a child's question with several choices takes several, and all of them reach it as a list", async () => {
+    const options = [{ label: "A" }, { label: "B" }, { label: "C" }]
+    const plain = { title: "Return", detail: "Which ones?", options, multiple: true }
+    const listed = { title: "Asked 1 question", detail: "", questions: [{ header: "Return", question: "Which ones?", options, multiple: true, custom: false }] }
+    for (const asked of [plain, listed]) {
+      const h = harness()
+      h.approvals.observe({ type: "server.request", sessionId: kids.a, requestId: "req_q", turnId: "turn_c", kind: "question", ...asked, seq: 1, at: 1 } as unknown as SessionEvent)
+      await h.settle()
+      const card = h.cards().at(-1)!
+      expect(card.questions![0]).toMatchObject({ question: "Which ones?", multiple: true })
+      const send = (picked: string[]) => h.approvals.resolve({ v: 1, id: "cmd", clientId: "cli_user", type: "request.resolve", sessionId: card.sessionId, requestId: card.requestId, decision: { kind: "answer", text: picked.join(", "), answers: [picked] } } as unknown as Extract<Command, { type: "request.resolve" }>, true)
+      if (asked === listed) expect(send(["A", "Z"])).toMatchObject({ ok: false, code: "invalid_command" })
+      // A label sent twice is one choice: the child refuses a list that repeats.
+      expect(send(["A", "C", "A"])).toEqual({ ok: true })
+      expect(h.mirrored).toEqual([{ child: kids.a, requestId: "req_q", text: "A, C", answers: [["A", "C"]] }])
+    }
   })
 
   test("a question is announced to the launcher but never offered for approval", async () => {
@@ -318,6 +337,7 @@ function busyLauncher() {
     emit: (event) => void events.push(event),
     announce: () => {},
     mask: (_id, text) => text,
+    safeAnswer: (_child, answer) => answer,
     notify: async (_target, text, queueId) => { told.push(queueId); queue.set(queueId, text); return queueId },
     queued: (_target, queueId) => queue.has(queueId),
     unqueue: (_target, queueId) => { removed.push(queueId); queue.delete(queueId) },
