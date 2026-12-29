@@ -1977,18 +1977,16 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const turnRuns = new Map<SessionId, { turnId: string; model: ModelChoice; agent: string; selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined }>()
   const agentNow = (sessionId: SessionId) => livePermission(sessionId) === "plan" ? "plan" : store.sessionAgent(sessionId) ?? "build"
   const agentWins = (agent: ModelChoice | undefined, selected?: ModelChoice) => Boolean(agent && (!selected || modelEngine(agent, catalog) || agent.model.startsWith("acp:")))
-  const routedModelOfTurn = (sessionId: SessionId, selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined) => {
-    const agent = agentModelOf(sessionId, catalog, selection?.agent)
-    return (agentWins(agent, selection?.model) ? agent : selection?.model) ?? resolveModel({ role: "main", session: store.sessionModel(sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(sessionId)), catalog })
-  }
-  const missingNeedsRefusal = (missing: string | undefined, selected: ModelChoice | undefined, routed: ModelChoice) =>
-    Boolean(missing && !selected && (options.info?.engine !== "native" || modelEngine(routed, catalog) || routed.model.startsWith("acp:")))
-  const modelOfTurn = (sessionId: SessionId, selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined) => {
+  const resolveTurn = (sessionId: SessionId, selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined) => {
     let missing: string | undefined
-    agentModelOf(sessionId, catalog, selection?.agent, (model) => { missing = model })
-    const routed = routedModelOfTurn(sessionId, selection)
-    return missing && !selection?.model && !missingNeedsRefusal(missing, selection?.model, routed) ? { model: missing } : routed
+    const agent = agentModelOf(sessionId, catalog, selection?.agent, (model) => { missing = model })
+    const wins = agentWins(agent, selection?.model)
+    const routed = (wins ? agent : selection?.model) ?? resolveModel({ role: "main", session: store.sessionModel(sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(sessionId)), catalog })
+    const refusal = missing && !selection?.model && (options.info?.engine !== "native" || modelEngine(routed, catalog) || routed.model.startsWith("acp:"))
+      ? { status: "error" as const, code: "engine_unavailable", message: `[DAEMON]: Bot ${selection?.agent ?? store.sessionAgent(sessionId)} names unavailable model ${missing}; use /model to choose an available model for this chat or change the bot model.` } : undefined
+    return { model: missing && !selection?.model && !refusal ? { model: missing } : routed, selection: agent && wins && selection?.model?.model !== agent.model ? { ...selection, model: agent } : selection, refusal }
   }
+  const modelOfTurn = (sessionId: SessionId, selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined) => resolveTurn(sessionId, selection).model
   function runsAs(sessionId: SessionId, turnId: string, selection: { model?: ModelChoice | undefined; agent?: string | undefined }): boolean {
     const turn = turnRuns.get(sessionId)
     if (turn?.turnId !== turnId) return false
@@ -2040,9 +2038,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       // Sub-agents of this turn read these; a stamped session (a workflow agent, a loop run) holds the limits it was made under.
       toolInheritance.recordTurn(turn.sessionId, turn.turnOptions?.excludeTools ?? [])
       toolInheritance.apply(turn.sessionId)
-      let missing: string | undefined
-      const agentModel = agentModelOf(turn.sessionId, catalog, turn.selection?.agent, (model) => { missing = model })
-      if (missingNeedsRefusal(missing, turn.selection?.model, routedModelOfTurn(turn.sessionId, turn.selection)) && !(turn.turnOptions?.noReply && turn.authority?.synthetic)) return { status: "error", code: "engine_unavailable", message: `[DAEMON]: Bot ${turn.selection?.agent ?? store.sessionAgent(turn.sessionId)} names unavailable model ${missing}; use /model to choose an available model for this chat or change the bot model.` }
+      const resolved = resolveTurn(turn.sessionId, turn.selection)
+      if (resolved.refusal && !(turn.turnOptions?.noReply && turn.authority?.synthetic)) return resolved.refusal
       keepSessionEngine(turn.sessionId, true, turn.selection?.agent)
       const model = modelOfTurn(turn.sessionId, turn.selection)
       if (retiredEngineChoice(model)) return retiredEngineError
@@ -2051,7 +2048,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       // An approved plan ends the plan agent inside the turn: a message that still names an agent waits for its own turn.
       turn = { ...turn, setPermissionMode: (mode) => { if (mode !== "plan") turnRuns.delete(turn.sessionId); setPermissionMode(mode) } }
       // Every engine router reads the turn's selection, so a bot names its model even when it uses the native engine.
-      if (agentModel && agentWins(agentModel, turn.selection?.model) && turn.selection?.model?.model !== agentModel.model) turn = { ...turn, selection: { ...turn.selection, model: agentModel } }
+      if (resolved.selection !== turn.selection) turn = { ...turn, selection: resolved.selection }
       // A recorded notice (`actor.record`, the PR reviewer's news): already in the transcript, answered by no model on any engine. Only
       // the native engine keeps it in its own history; another program's engine is not started for it.
       if (turn.turnOptions?.noReply && turn.authority?.synthetic) {
@@ -2159,13 +2156,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       } finally { lease?.release() }
     },
     async compact(turn) {
-      let missing: string | undefined
-      const agentModel = agentModelOf(turn.sessionId, catalog, turn.selection?.agent, (model) => { missing = model })
-      if (missingNeedsRefusal(missing, turn.selection?.model, routedModelOfTurn(turn.sessionId, turn.selection))) return { status: "error", code: "engine_unavailable", message: `[DAEMON]: Bot ${turn.selection?.agent ?? store.sessionAgent(turn.sessionId)} names unavailable model ${missing}; use /model to choose an available model for this chat or change the bot model.` }
-      const selected = modelOfTurn(turn.sessionId, turn.selection)
+      const resolved = resolveTurn(turn.sessionId, turn.selection)
+      if (resolved.refusal) return resolved.refusal
+      const selected = resolved.model
       if (retiredEngineChoice(selected)) return retiredEngineError
       // Like a turn, a bot's compaction names the bot's model so the engine router picks the engine its turns ran on, not the session's default.
-      if (agentModel && agentWins(agentModel, turn.selection?.model) && turn.selection?.model?.model !== agentModel.model) turn = { ...turn, selection: { ...turn.selection, model: agentModel } }
+      if (resolved.selection !== turn.selection) turn = { ...turn, selection: resolved.selection }
       if (options.info?.engine !== "native") {
         const model = resolveModel({ role: "compaction", roles: rolesFor(store.settings.get(), store.sessionDirectory(turn.sessionId)), catalog })
         try { await budgets.guard({ model: model.model, signal: turn.signal }) }
