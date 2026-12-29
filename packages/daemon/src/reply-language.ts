@@ -59,13 +59,26 @@ export function isMachineNotice(text: string): boolean {
 const MACHINE_ENVELOPES = /^(?:task-notification|system-reminder|local-command-[a-z-]+|command-[a-z-]+|bash-[a-z-]+|monitor-[a-z-]+|user-prompt-submit-hook|cross-session-message)$/
 
 /**
+ * The user's own words in a message that comments on an answer (`<mendcode_comments>`, apps/cli/src/view/reply-comments.ts): the
+ * envelope's explanation is English and the quotes are the model's words, so only the comments, the note and what surrounds them count.
+ */
+export function withoutCommentEnvelope(text: string): string {
+  if (!text.includes("<mendcode_comments")) return text
+  return text.replace(/<mendcode_comments\b[^>]*>([\s\S]*?)<\/mendcode_comments>/g, (_whole, body: string) => {
+    const first = body.search(/<comment\b/)
+    return (first < 0 ? body : body.slice(first)).replace(/<quote\b[^>]*>[\s\S]*?<\/quote>/g, " ").replace(/<\/?(?:comment|note)\b[^>]*>/g, " ")
+  })
+}
+
+/**
  * `replyLanguageLine` per session: the language last found in the user's own words is kept, so a notice or a message too short or
  * mixed to judge keeps the replies where the user left them instead of following the notice's English or a guess.
  */
 export function createReplyLanguage() {
   const last = new Map<string, string>()
-  return (sessionId: string, setting: string | undefined, text: string): string => {
-    if (isMachineNotice(text)) return replyLanguageLine(setting, "", last.get(sessionId))
+  return (sessionId: string, setting: string | undefined, message: string): string => {
+    if (isMachineNotice(message)) return replyLanguageLine(setting, "", last.get(sessionId))
+    const text = withoutCommentEnvelope(message)
     const detected = messageLanguage(text)
     if (detected) {
       last.delete(sessionId)

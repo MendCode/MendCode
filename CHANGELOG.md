@@ -35,6 +35,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Fixed
 
+- Commenting on an answer no longer turns the replies to English: only your own words decide the language, not MendCode's notices or the quoted text.
 - A question from a chat that another chat started says its text once, explains each option, names the chat that asks and takes an answer of your own.
 - MendCode keeps answering while a very long chat is opened or read by another agent. Before, every chat could stay blank with "no reply to session.events" until that read ended.
 - **All** no longer loses your chats: the ones you wrote in stay listed however old they are and however many chats your agents opened since. The limit of seven days is off by default (`/customize` › Top & side › Recent days sets one) ([sidebar](docs/sidebar.md)).

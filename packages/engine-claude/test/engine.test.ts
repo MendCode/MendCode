@@ -205,6 +205,38 @@ test("the reply language holds beyond the user's own messages: a standing rule i
   expect(compactText).toContain("/compact Write the summary in the user's language. Reply in Spanish.")
   // The user's words are judged; the notice and the /compact line are not taken for the user's language.
   expect(asked).toEqual(["arregla el test que falla", "", "", ""])
+  // An agent's English instructions in front of the message are not the user's words either.
+  const agent = turnInput({ sessionId: first.input.sessionId, text: "You review the code and report what is wrong with it.\n\nrevisa el pago" })
+  await h.engine.runTurn({ ...agent.input, authority: { sourceId: "item-agent", text: "revisa el pago" } })
+  expect(asked.at(-1)).toBe("revisa el pago")
+  h.engine.stop()
+})
+
+test("a notice written into a running turn is no language of the user's, and a message of theirs written there is", async () => {
+  const notice = "Internal notification. A session you started is blocked waiting for the user's approval."
+  const queued = [{ text: notice, attachments: [], authority: { sourceId: "n", text: notice, synthetic: true } }, { text: "Background command ended and the output is there", attachments: [] }, { text: "You review the code.\n\nahora el pago", attachments: [], authority: { sourceId: "u", text: "ahora el pago" } }]
+  let hooks = 0
+  let written = 0
+  const fake = fakeClaude({
+    onUser(api, content) {
+      const text = content.map((part: any) => part.text ?? "").join("")
+      const uuid = fake.written.at(-1).uuid
+      api.push({ type: "control_request", request_id: `hook-${++hooks}`, request: { subtype: "hook_callback", callback_id: "mendcode-reply-language", input: { hook_event_name: "UserPromptSubmit", prompt: text } } })
+      api.push({ type: "command_lifecycle", command_uuid: uuid, state: "started" })
+      if (++written === 1) {
+        api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+        streamTool(api, 0, "toolu_1", "Bash", { command: "ls" })
+        api.push({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "" }] } })
+      }
+      if (written === 4) setTimeout(() => { streamText(api, 0, "listo"); api.push(result()) }, 5)
+    },
+  })
+  const asked: string[] = []
+  const h = engineWith([fake], { replyLanguage: async (_sessionId: string, text: string) => (asked.push(text), "Reply in Spanish.") })
+  const turn = turnInput({ text: "revisa el disco" })
+  turn.input.takeQueued = async () => queued.shift()
+  expect(await h.engine.runTurn(turn.input)).toEqual({ status: "ok" })
+  expect(asked).toEqual(["revisa el disco", "", "", "ahora el pago"])
   h.engine.stop()
 })
 
