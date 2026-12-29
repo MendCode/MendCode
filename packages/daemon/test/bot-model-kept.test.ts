@@ -121,6 +121,12 @@ test("a bot's native model reaches the real router instead of the Claude default
   expect(await client.send({ type: "user.submit", sessionId: pickedId, text: "override", attachments: [], selection: { agent: "helper", model: { model: "gpt-6-luna", effort: "low" } } })).toMatchObject({ ok: true })
   while (store.turns.list(pickedId).filter((turn) => turn.status === "completed").length < 2 && Date.now() < deadline) await Bun.sleep(10)
   expect(calls.at(-1)).toEqual({ engine: "native", selection: { agent: "helper", model: { model: "gpt-6-luna", effort: "low" } } })
+  expect(store.sessionModel(pickedId)).toEqual({ model: "claude-opus" })
+  const beforeAgentOverride = calls.length
+  expect(await client.send({ type: "user.submit", sessionId: pickedId, text: "agent only", attachments: [], selection: { agent: "helper" } })).toMatchObject({ ok: true })
+  await until(() => store.turns.list(pickedId).filter((turn) => turn.status === "completed").length === 3)
+  expect(calls.slice(beforeAgentOverride)).toEqual([{ engine: "native", selection: { agent: "helper", model: { model: "gpt-6-luna", effort: "high" } } }])
+  expect(store.sessionModel(pickedId)).toEqual({ model: "claude-opus" })
   const beforeMissing = calls.length
   expect(await client.send({ type: "user.submit", sessionId: pickedId, text: "missing override", attachments: [], selection: { agent: "missing" } })).toMatchObject({ ok: true })
   while (!store.readAfter(pickedId, 0, 100).some((event) => event.type === "turn.failed") && Date.now() < deadline) await Bun.sleep(10)
