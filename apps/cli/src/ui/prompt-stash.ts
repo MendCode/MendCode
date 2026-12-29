@@ -8,7 +8,7 @@ import { MAX_MESSAGE_FILES, type PendingAttachment } from "../view/attachments"
  * missing or broken file is an empty stash.
  */
 
-export type StashEntry = { text: string; at: number; attachments?: PendingAttachment[] }
+export type StashEntry = { text: string; at: number; attachments?: PendingAttachment[]; /** `text` is a saved draft with comments, to be taken apart again; any other text comes back as it is. */ draft?: true }
 
 export const STASH_LIMIT = 20
 export const STASH_TEXT_LIMIT = 100_000
@@ -21,14 +21,14 @@ function normalize(raw: unknown): StashEntry[] {
   const entries: StashEntry[] = []
   for (const item of list) {
     if (typeof item !== "object" || item === null) continue
-    const { text, at, attachments: rawAttachments } = item as { text?: unknown; at?: unknown; attachments?: unknown }
+    const { text, at, attachments: rawAttachments, draft } = item as { text?: unknown; at?: unknown; attachments?: unknown; draft?: unknown }
     const attachments: PendingAttachment[] = Array.isArray(rawAttachments) ? rawAttachments.filter((entry) => {
       if (!entry || typeof entry !== "object" || typeof entry.name !== "string") return false
       if (entry.kind === "text") return typeof entry.content === "string" && entry.content.length <= STASH_TEXT_LIMIT
       return (entry.kind === "image" || entry.kind === "document") && entry.ref && /^[a-f0-9]{64}$/.test(entry.ref.sha256) && typeof entry.ref.mime === "string" && Number.isFinite(entry.ref.bytes)
     }).slice(0, MAX_MESSAGE_FILES) : []
     if (typeof text !== "string" || text.trim() === "" && !attachments.length) continue
-    entries.push({ text: text.slice(0, STASH_TEXT_LIMIT), at: typeof at === "number" && Number.isFinite(at) ? at : 0, ...(attachments.length ? { attachments } : {}) })
+    entries.push({ text: text.slice(0, STASH_TEXT_LIMIT), at: typeof at === "number" && Number.isFinite(at) ? at : 0, ...(attachments.length ? { attachments } : {}), ...(draft === true ? { draft } : {}) })
   }
   return entries.slice(-STASH_LIMIT)
 }
@@ -81,12 +81,12 @@ export function createPromptStash(input: { dataDir?: string | undefined; now?: (
     get size() {
       return load().length
     },
-    /** Parks `text` (ignored when blank). The oldest entry goes when the list is full. */
-    push(text: string, attachments: readonly PendingAttachment[] = []) {
+    /** Parks `text` (ignored when blank); `draft` says it is a saved draft with comments. The oldest entry goes when the list is full. */
+    push(text: string, attachments: readonly PendingAttachment[] = [], draft = false) {
       if (text.trim() === "" && !attachments.length) return { ok: true as const, saved: false }
       const list = load()
       const before = structuredClone(list)
-      list.push({ text: text.slice(0, STASH_TEXT_LIMIT), at: now(), ...(attachments.length ? { attachments: structuredClone([...attachments]) } : {}) })
+      list.push({ text: text.slice(0, STASH_TEXT_LIMIT), at: now(), ...(attachments.length ? { attachments: structuredClone([...attachments]) } : {}), ...(draft ? { draft } : {}) })
       if (list.length > STASH_LIMIT) list.splice(0, list.length - STASH_LIMIT)
       const result = save()
       if (!result.ok) entries = before

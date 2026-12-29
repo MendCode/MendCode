@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { CommandInput, CommandReply } from "@mendcode/client"
 import { layoutAttachments } from "@mendcode/protocol"
-import { buildCommentMessage, parseCommentMessage } from "../src/view/reply-comments"
+import { buildCommentDraft, buildCommentMessage, parseCommentMessage } from "../src/view/reply-comments"
 import { sentRows } from "../src/view/reply-comments-sent"
 import { commentList } from "../src/view/reply-comments-view"
 import { glyphs } from "../src/ui/theme"
@@ -496,6 +496,52 @@ describe("attachments in a comment", () => {
     await typeText(again, "plain")
     await key(again, ENTER)
     expect(lastSent(again).text).toBe("plain")
+  })
+
+  /** A draft with a comment as it is saved, for a user who pastes one to ask about it. */
+  const COPIED = buildCommentDraft({ comments: [{ id: 1, quote: "a passage", text: "not mine" }], draft: "", parked: false, limit: 4_000 })
+
+  test("a stashed prompt with a copied draft in it comes back word for word with its file, and makes no comment", async () => {
+    const s = await open()
+    const words = `why does this fail?\n${COPIED}\nit is in `
+    s.h.app.editor.insert(words)
+    await attach(s, "/shots/one.png")
+    const before = prompt(s)
+    await typeText(s, "\x18p")
+    expect(prompt(s)).toBe("")
+    await typeText(s, "\x18o")
+    expect(prompt(s)).toBe(before)
+    expect(has(screen(s.h), "■1")).toBe(false)
+    await key(s, ENTER)
+    expect(lastSent(s).text).toContain("why does this fail?")
+    expect(lastSent(s).attachments).toHaveLength(1)
+  })
+
+  test("so does a saved draft that only has one pasted in it", async () => {
+    const { reply } = files()
+    const s = await open({}, reply)
+    const words = `why does this fail?\n${COPIED}\nthanks`
+    s.h.app.editor.insert(words)
+    await typeText(s, "!")
+    await Bun.sleep(450)
+    expect(prompt(await restart(s, reply))).toBe(`${words}!`)
+  })
+
+  test("another session's draft that quotes a copied one leaves the comments pending here alone", async () => {
+    const other = "ses_other"
+    const saved = buildCommentDraft({ comments: [{ id: 1, quote: "its passage", text: "its comment" }], draft: `look at this:\n${COPIED}`, parked: false, limit: 8_000 })
+    const { reply } = files((command) => command.type === "draft.list" ? { ok: true, result: { drafts: [{ sessionId: other, title: "", chars: 9, attachments: 0, preview: "x", updatedAt: 1 }] } } as unknown as CommandReply
+      : command.type === "draft.get" && command.sessionId === other ? { ok: true, result: { draft: { text: saved } } } as unknown as CommandReply : undefined)
+    const s = await open({}, reply)
+    await begin(s, OPUS, "mine")
+    await key(s, ENTER)
+    await s.h.app.start()
+    await Bun.sleep(10)
+    await key(s, "\x12")
+    await Bun.sleep(10)
+    expect(prompt(s)).toContain("its comment")
+    await key(s, ENTER)
+    expect(parseCommentMessage(lastSent(s).text)!.comments.map((one) => one.text)).toEqual(["mine"])
   })
 
   test("typed words over the limit stay typed words after a restart: not cut, not turned into a file", async () => {

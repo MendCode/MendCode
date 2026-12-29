@@ -333,10 +333,12 @@ export function parseCommentMessage(message: string, words?: Span[]): ParsedComm
 
 const replyComment = (comment: ParsedComment, index: number, itemId: string | undefined): ReplyComment => ({ id: index + 1, quote: comment.quote, text: comment.text, ...(itemId ? { itemId } : {}), ...(comment.of === CONTEXT_OF ? { other: true as const } : {}) })
 
-/** A saved draft's comments, when its text is the draft envelope; undefined for ordinary text (the text is then the whole draft). */
-export function parseCommentDraft(text: string): { comments: ReplyComment[]; draft: string; parked: boolean; typing?: TypingComment } | undefined {
+export type CommentDraft = { comments: ReplyComment[]; draft: string; parked: boolean; typing?: TypingComment }
+
+/** A saved draft's comments, when all its text is the draft envelope; undefined for ordinary text, one pasted among other words included (the text is then the whole draft). */
+export function parseCommentDraft(text: string): CommentDraft | undefined {
   const parsed = parseCommentMessage(text)
-  if (!parsed?.draft || !parsed.comments.length) return undefined
+  if (!parsed?.draft || parsed.head || parsed.tail || !parsed.comments.length) return undefined
   const isTyping = (comment: ParsedComment) => comment.of === TYPING_OF || comment.of.startsWith(`${TYPING_OF}:`)
   const typed = parsed.comments.find(isTyping)
   const edit = typed && typed.of.length > TYPING_OF.length ? Number(typed.of.slice(TYPING_OF.length + 1)) : undefined

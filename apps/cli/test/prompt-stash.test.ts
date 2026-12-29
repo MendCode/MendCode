@@ -31,10 +31,17 @@ describe("prompt stash file", () => {
   })
   test("a stashed draft with comments is listed as words, never as tags", () => {
     const { text } = layoutCommentDraft({ comments: [{ id: 1, quote: "the passage", text: "my words" }], draft: "the prompt", parked: false, lastItemId: undefined, limit: 9_000 })
-    const page = renderStashPage([{ text, at: 0 }], { selected: 0 }, 100, 20).map((line) => line.map((span) => span.text).join("")).join("\n")
+    const page = renderStashPage([{ text, at: 0, draft: true }], { selected: 0 }, 100, 20).map((line) => line.map((span) => span.text).join("")).join("\n")
     expect(page).toContain("1 comment")
     expect(page).toContain("my words")
     expect(page).not.toContain("mendcode_comments")
+  })
+  test("a saved draft with comments is still marked after a restart, and nothing else is", () => {
+    const dataDir = dir()
+    const stash = createPromptStash({ dataDir })
+    stash.push("a prompt")
+    stash.push("a draft", [], true)
+    expect(readStash(dataDir).map((entry) => entry.draft)).toEqual([undefined, true])
   })
   test("lives at <dataDir>/tui/stash.json and reading a missing file creates nothing", () => {
     const dataDir = dir()
