@@ -212,6 +212,37 @@ describe("approvals that sessions started from another session wait for", () => 
     expect(h.mirrored).toEqual([{ child: kids.a, requestId: "req_set", text: "Apply" }])
   })
 
+  test("a child's question reads as in its own chat: said once, each choice explained, and an answer of one's own reaches it", async () => {
+    const h = harness()
+    const options = [{ label: "The lesson", description: "Short challenges sk-secret" }, { label: "Prizes", description: "Points and levels" }]
+    h.approvals.observe({ type: "server.request", sessionId: kids.a, requestId: "req_q", turnId: "turn_c", kind: "question", title: "Return", detail: "What should bring people back?", options, seq: 1, at: 1 } as unknown as SessionEvent)
+    await h.settle()
+    const card = h.cards().at(-1)!
+    expect(card.questions).toEqual([{ header: "Return", question: "What should bring people back?", options: [{ label: "The lesson", description: "Short challenges [secret]" }, options[1]!], context: `Asked in: owner ${kids.a}` }])
+    expect(h.answer(card, "Both, but no streaks")).toEqual({ ok: true })
+    await h.settle()
+    expect(h.mirrored).toEqual([{ child: kids.a, requestId: "req_q", text: "Both, but no streaks" }])
+  })
+
+  test("a child's question too long for the card's question line is shown whole below it", async () => {
+    const h = harness()
+    const detail = `Which one? ${"x".repeat(600)}`
+    h.approvals.observe({ type: "server.request", sessionId: kids.a, requestId: "req_q", turnId: "turn_c", kind: "question", title: "Return", detail, options: [{ label: "A" }], seq: 1, at: 1 } as unknown as SessionEvent)
+    await h.settle()
+    expect(h.cards().at(-1)!.questions![0]).toMatchObject({ question: "Return", context: `Asked in: owner ${kids.a}\n${detail}` })
+  })
+
+  test("a child's question with several choices takes several, and all of them reach it", async () => {
+    const h = harness()
+    h.approvals.observe({ type: "server.request", sessionId: kids.a, requestId: "req_q", turnId: "turn_c", kind: "question", title: "Return", detail: "Which ones?", options: [{ label: "A" }, { label: "B" }, { label: "C" }], multiple: true, seq: 1, at: 1 } as unknown as SessionEvent)
+    await h.settle()
+    const card = h.cards().at(-1)!
+    expect(card.questions![0]).toMatchObject({ question: "Which ones?", multiple: true })
+    h.approvals.resolve({ v: 1, id: "cmd", clientId: "cli_user", type: "request.resolve", sessionId: card.sessionId, requestId: card.requestId, decision: { kind: "answer", text: "A, C", answers: [["A", "C"]] } } as unknown as Extract<Command, { type: "request.resolve" }>, true)
+    await h.settle()
+    expect(h.mirrored).toEqual([{ child: kids.a, requestId: "req_q", text: "A, C" }])
+  })
+
   test("a question is announced to the launcher but never offered for approval", async () => {
     const h = harness()
     h.ask(kids.a, "req_q", "Which database?", "question")
