@@ -1,6 +1,6 @@
 import type { AppContext } from "./context"
 import { createCommentStore, type Offer, type SavedPrompt } from "../comment-store"
-import { attachmentToken, draftRefs, liveAttachments, sentImageNumber, type PendingAttachment, type Span, type TokenSearch } from "../../view/attachments"
+import { attachmentToken, claimAttachments, draftRefs, liveAttachments, sentImageNumber, type PendingAttachment, type Span, type TokenSearch } from "../../view/attachments"
 import { expandPastes, livePastes } from "../../view/paste-placeholders"
 import { pasteAttachment } from "./paste-upload"
 import { hintKey, inlineKeyNames } from "../keymap"
@@ -206,7 +206,8 @@ export function createComments(ctx: AppContext, actions: {
       if (unknown.length) return say(`no option ${unknown.join(", ")} in that answer`, "warning")
       if (!pairs.length) return say("write each choice as 1: yes, 2: no", "warning")
       let added = 0
-      for (const pair of pairs) if (store.add({ quote: composing.decide.find((option) => option.number === pair.number)!.text, text: pair.text, itemId: composing.itemId, attachments: attachments.filter((item) => item.label !== undefined && pair.text.includes(item.label)) }, limit())) added++
+      // Each file goes with the first decision that has its token; another one that names it only names it.
+      for (const pair of claimAttachments(pairs, attachments).texts) if (store.add({ quote: composing.decide.find((option) => option.number === pair.number)!.text, text: pair.text, itemId: composing.itemId, attachments: pair.attachments ?? [] }, limit())) added++
       if (added < pairs.length) say(`${limit()} comments is the most: ${added} of ${pairs.length} kept`, "warning")
     } else if (composing.editId !== undefined) {
       if (!typed) return say("a comment needs words · esc cancels", "warning")

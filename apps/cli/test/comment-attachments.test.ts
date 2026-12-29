@@ -362,6 +362,19 @@ describe("attachments in a comment", () => {
     expect(again.h.app.editor.text).toContain("[Image #1]")
   })
 
+  test("in numbered decisions a file stays with the first one that has its token; naming it in another sends one file", async () => {
+    const s = await open()
+    await key(s, ALT_Q)
+    await key(s, "d")
+    await typeText(s, "1: like ")
+    await attach(s, "/shots/one.png")
+    await typeText(s, ", 2: compare with [Image #1]")
+    await key(s, ENTER)
+    await key(s, ENTER)
+    expect(parseCommentMessage(lastSent(s).text)!.comments).toHaveLength(2)
+    expect(where(lastSent(s))).toEqual([1])
+  })
+
   /** A paste the service answers late, and what the user does meanwhile. */
   const slow = () => {
     const { reply } = files()
