@@ -321,6 +321,30 @@ test("a file part that names its words in the prompt keeps them, and one without
   expect(labels).toEqual(["[Image #1]", undefined, undefined, undefined])
 }, 15_000)
 
+test("a file part goes where its range says: not to a quote with the same words, nor in a long prompt or one with instructions", async () => {
+  const h = await boot(), session = await h.create()
+  const value = "[Image #1]"
+  const image = (start: number, end = start + value.length) => ({ type: "file", mime: "image/png", filename: "a.png", url: `data:image/png;base64,${PNG}`, source: { type: "file", path: "a.png", text: { value, start, end } } })
+  /** What stands before each file in what the model reads; its label alone when it has no place. */
+  const before = async (parts: unknown[], system?: string) => {
+    const seq = h.daemon.store.lastSeq(session.id) ?? 0
+    expect((await h.request(`/session/${session.id}/message`, { value: { parts, ...(system ? { system } : {}) } })).status).toBe(200)
+    const added = h.daemon.store.readAfter(session.id, seq, 50).find((event) => event.type === "queue.added")!
+    return added.attachments.filter((file) => file.mime === "image/png").map((file) => file.at === undefined ? file.label ?? "no label" : added.text.slice(0, file.at))
+  }
+  const quoted = `> old ${value}\nmine ${value} ok`
+  const second = quoted.lastIndexOf(value)
+  expect(await before([{ type: "text", text: quoted }, image(second)])).toEqual([`> old ${value}\nmine ${value}`])
+  expect(await before([{ type: "text", text: quoted }, image(second)], "Be brief")).toEqual([`[Instructions for this turn]\nBe brief\n> old ${value}\nmine ${value}`])
+  // A long text that arrives in pieces: the range counts over all of it.
+  expect(await before([{ type: "text", text: `> old ${value}` }, { type: "text", text: "hidden", synthetic: true }, { type: "text", text: `mine ${value} ok` }, image(second)])).toEqual([`> old ${value}\nhidden\nmine ${value}`])
+  // A range that is not that of the words, or one already taken, is no place: the label alone says where.
+  expect(await before([{ type: "text", text: quoted }, image(second + 1), image(second, second + 3), image(-1), image(second), image(second)])).toEqual([value, value, value, `> old ${value}\nmine ${value}`, value])
+  // The words went with the rest of a very long text: the file goes last, not to the quote that stayed.
+  const long = `> old ${value}\n${"word ".repeat(16_000)}\nmine ${value} ok`
+  expect(await before([{ type: "text", text: long }, image(long.lastIndexOf(value))])).toEqual(["no label"])
+}, 15_000)
+
 test("R7 a deferred v2 prompt returns the id its message keeps, and v2 files and agents are composed", async () => {
   const h = await boot(), session = await h.create()
   const deferred = await (await h.request(`/api/session/${session.id}/prompt`, { value: { prompt: { text: "later", files: [{ uri: dataText("spec"), mime: "text/plain", name: "spec.txt" }], agents: [{ name: "explore" }] }, delivery: "deferred" } })).json()
