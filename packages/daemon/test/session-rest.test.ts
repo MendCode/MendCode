@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { createClient } from "@mendcode/client"
 import { createFauxEngine } from "@mendcode/engine-faux"
-import { RestMessageDto, RestSessionDto, createIdFactory, type ItemId, type SessionId } from "@mendcode/protocol"
+import { RestMessageDto, RestSessionDto, createIdFactory, layoutAttachments, type ItemId, type SessionId } from "@mendcode/protocol"
 import { startDaemon } from "../src/daemon"
 import { remoteTokens } from "../src/remote"
 import { summarizeSnapshots } from "../src/snapshot-diff"
@@ -340,6 +340,11 @@ test("a file part goes where its range says: not to a quote with the same words,
   expect(await before([{ type: "text", text: `> old ${value}` }, { type: "text", text: "hidden", synthetic: true }, { type: "text", text: `mine ${value} ok` }, image(second)])).toEqual([`> old ${value}\nhidden\nmine ${value}`])
   // A range that is not that of the words, or one already taken, is no place: the label alone says where.
   expect(await before([{ type: "text", text: quoted }, image(second + 1), image(second, second + 3), image(-1), image(second), image(second)])).toEqual([value, value, value, `> old ${value}\nmine ${value}`, value])
+  // One that only names the words, sent first, does not take the place of one that says where: what the model reads, in order.
+  const seq = h.daemon.store.lastSeq(session.id) ?? 0
+  expect((await h.request(`/session/${session.id}/message`, { value: { parts: [{ type: "text", text: quoted }, { ...image(0), source: { text: { value } } }, image(quoted.indexOf(value))] } })).status).toBe(200)
+  const added = h.daemon.store.readAfter(session.id, seq, 50).find((event) => event.type === "queue.added")!
+  expect(layoutAttachments(added.text, added.attachments)!.map((part) => "ref" in part ? ["named", "ranged"][part.ref] : part.text)).toEqual([`> old ${value}`, "ranged", `\nmine ${value}`, "named", " ok"])
   // The words went with the rest of a very long text: the file goes last, not to the quote that stayed.
   const long = `> old ${value}\n${"word ".repeat(16_000)}\nmine ${value} ok`
   expect(await before([{ type: "text", text: long }, image(long.lastIndexOf(value))])).toEqual(["no label"])

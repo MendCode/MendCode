@@ -26,6 +26,12 @@ describe("layoutAttachments", () => {
     expect(layoutAttachments(text, [{ label: "[Image #1]", at: text.length }])).toEqual([{ text }, { ref: 0 }])
   })
 
+  test("a ref that says where it is keeps its place, though one that only names the label comes first", () => {
+    const text = "[Image #1] x [Image #1]"
+    expect(layoutAttachments(text, [{ label: "[Image #1]" }, { label: "[Image #1]", at: 10 }])).toEqual([{ text: "[Image #1]" }, { ref: 1 }, { text: " x [Image #1]" }, { ref: 0 }])
+    expect(layoutAttachments("[Image #1]", [{ label: "[Image #1]" }, { label: "[Image #1]", at: 10 }])).toEqual([{ text: "[Image #1]" }, { ref: 1 }, { ref: 0 }])
+  })
+
   test("two refs with one label take its two places in order", () => {
     expect(layoutAttachments("[Image #1] x [Image #1]", [{ label: "[Image #1]" }, { label: "[Image #1]" }])).toEqual([{ text: "[Image #1]" }, { ref: 0 }, { text: " x [Image #1]" }, { ref: 1 }])
   })

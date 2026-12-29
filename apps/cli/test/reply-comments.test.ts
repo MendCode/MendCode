@@ -1,3 +1,4 @@
+import { claimAttachments } from "../src/view/attachments"
 import { chipPastes, layoutPastes, pasteLabel, type PendingPaste } from "../src/view/paste-placeholders"
 import { describe, expect, test } from "bun:test"
 import { buildCommentDraft, buildCommentMessage, cutQuote, escapeTags, fenceFor, locateQuote, MAX_QUOTE_CHARS, parseCommentDraft, parseCommentMessage, replyUnits, type ReplyComment } from "../src/view/reply-comments"
@@ -146,4 +147,11 @@ test("typed words are never taken for a paste: changed or cut words, or one wron
 test("the draft's first line still reads as an envelope to a version that knows nothing of pastes", () => {
   const draft = buildCommentDraft({ comments: [], draft: "", parked: false, typing: { quote: "q", text: "abc", pastes: [{ from: 0, to: 3 }] }, limit: 4000 })
   expect(draft.split("\n")[0]).toMatch(/^<mendcode_comments count="1" draft="1" pastes="\w+:0-3">$/)
+})
+
+test("a file that says which comment it goes with has the token there before one that only looks for it", () => {
+  const files = [{ label: "[Image #1]", id: "loose" }, { label: "[Image #1]", id: "placed" }]
+  const { texts, rest } = claimAttachments([{ text: "one [Image #1]" }], files, [undefined, 0])
+  expect(texts[0]!.attachments).toEqual([files[1]!])
+  expect(rest).toEqual([files[0]!])
 })

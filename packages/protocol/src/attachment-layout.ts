@@ -19,30 +19,28 @@ export const MAX_ATTACHMENT_LABEL = 80
 
 type Located = { ref: number; start: number; end: number }
 
-/** Where each placed ref stands in `text`: its own hint when the label is still there, else the first free occurrence of the label. Refs without a label, or whose label is gone, are not located. */
+/** Every place `label` stands in `text`, one after the other. */
+function occurrences(text: string, label: string): number[] {
+  const starts: number[] = []
+  for (let at = text.indexOf(label); at >= 0; at = text.indexOf(label, at + label.length)) starts.push(at)
+  return starts
+}
+
+/**
+ * Where each placed ref stands in `text`: its own hint when the label is still there, else the first free occurrence of the label. The
+ * hints go first, whatever the order of the refs: one that only names its label never takes the place of one that says where it is.
+ * Refs without a label, or whose label is gone, are not located.
+ */
 function locate(text: string, refs: readonly PlacedRef[]): Located[] {
-  const taken = new Set<number>()
   const found: Located[] = []
-  refs.forEach((ref, index) => {
-    const label = ref.label
-    if (!label) return
-    let start = -1
-    if (ref.at !== undefined && ref.at >= label.length && !taken.has(ref.at - label.length) && text.startsWith(label, ref.at - label.length)) start = ref.at - label.length
-    if (start < 0) {
-      let from = 0
-      for (let at = text.indexOf(label, from); at >= 0; at = text.indexOf(label, from)) {
-        if (!taken.has(at)) {
-          start = at
-          break
-        }
-        from = at + 1
-      }
-    }
-    if (start < 0) return
-    taken.add(start)
-    found.push({ ref: index, start, end: start + label.length })
-  })
-  return found.sort((a, b) => a.start - b.start || a.ref - b.ref)
+  const take = (ref: number, start: number, length: number) => {
+    if (found.some((other) => start < other.end && other.start < start + length)) return false
+    found.push({ ref, start, end: start + length })
+    return true
+  }
+  const placed = refs.map(({ at, label }, index) => at !== undefined && !!label && at >= label.length && text.startsWith(label, at - label.length) && take(index, at - label.length, label.length))
+  refs.forEach(({ label }, index) => { if (label && !placed[index]) occurrences(text, label).some((start) => take(index, start, label.length)) })
+  return found.sort((a, b) => a.start - b.start)
 }
 
 /** The refs of a text that `by` characters were put in front of (negative: taken off): each place moves with its token. One that no longer fits is left to its label. */

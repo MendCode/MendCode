@@ -122,7 +122,10 @@ export function claimAttachments<T extends { text: string }, A extends { label?:
   let rest = [...pending]
   const placed = new Map(pending.map((attachment, index) => [attachment, places[index]]))
   const claimed = texts.map((item, index) => {
-    const own = liveAttachments(rest.filter((attachment) => attachment.label && (placed.get(attachment) ?? index) === index), item.text)
+    const here = rest.filter((attachment) => attachment.label && (placed.get(attachment) ?? index) === index)
+    // One that says it stands here has its token before one that only looks for it.
+    const live = liveAttachments([...here].sort((a, b) => Number(placed.get(a) === undefined) - Number(placed.get(b) === undefined)), item.text)
+    const own = here.filter((attachment) => live.includes(attachment))
     rest = rest.filter((attachment) => !own.includes(attachment))
     return own.length ? { ...item, attachments: own } : item
   })
