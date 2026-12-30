@@ -2,14 +2,15 @@ import { modelParameters } from "./model-parameters"
 import { cacheHash } from "./cache-policy"
 import { chunkBuffers } from "./chunk-buffers"
 import { fingerprint, NativeCompactionError } from "./compaction-checkpoint"
-import { redactSecrets, type ReasoningEffort } from "@mendcode/protocol"
+import { OPENAI_SHORT_PAUSE, redactSecrets, type ReasoningEffort } from "@mendcode/protocol"
 import { orderedParts, withoutUnsupportedImages } from "./history"
 import { classifyConnectionError } from "./connection-error"
-import { isNetworkError, isQuotaBody, probeUrl } from "./network-wait"
+import { backoffMs, isNetworkError, isQuotaBody, probeUrl } from "./network-wait"
+import { createNoticeGuard, providerPause, type createProviderPause, type PauseTicket } from "./provider-pause"
 import { RetryableProviderError, type RequestDocument, type RequestImage, type HostedTool, type HostedToolEvent, type ModelEvent, type ModelMessage, type ModelProvider, type ModelRequest, type ToolSpec } from "./provider"
 import { TOOL_SEARCH_NAME, TOOL_SEARCH_WIRE_NAME } from "./tool-discovery"
 import { splitSystem } from "./system-split"
-import { prepareRequest } from "./request-memory"
+import { prepareRequest, serializationGate } from "./request-memory"
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>
 
@@ -289,6 +290,13 @@ export function retryAfter(response: Response) {
   return Number.isFinite(date) && date > Date.now() ? Math.min(date - Date.now(), 600_000) : undefined
 }
 
+function shortLimit(body: string) {
+  try {
+    const value = JSON.parse(body) as { code?: unknown; error?: { code?: unknown } }
+    return ["route_rate_limit_exceeded", "rate_limit_exceeded"].some((code) => value?.code === code || value?.error?.code === code)
+  } catch { return false }
+}
+
 /**
  * OpenAI Responses API adapter (streaming). Auth is injected by `headers()` so the same adapter
  * serves an API key or a subscription token source; the adapter never reads credentials itself.
@@ -349,10 +357,13 @@ export function createResponsesProvider(options: {
    * sends it. The memory block stays in `instructions` so a new memory does not end the cached conversation (docs/prompt-cache.md).
    */
   systemAsDeveloper?: boolean
+  pace?: { pacer?: ReturnType<typeof createProviderPause>; account?(): string | undefined; log?(message: string): void }
 }): ModelProvider {
   const doFetch: Fetch = options.fetch ?? ((url, init) => fetch(url, init))
   const responsesUrl = `${options.baseUrl.replace(/\/$/, "")}/responses`
   const connectionError = (error: unknown) => classifyConnectionError(error, `[PROVIDER]: ${options.id} ${error instanceof Error ? error.message : String(error)}`)
+  const guard = createNoticeGuard()
+  const notifyHeaders = (headers: Headers) => guard("headers", () => options.onResponseHeaders?.(headers), options.pace?.log ?? ((message) => console.warn(message)))
   const idleMs = options.idleTimeoutMs ?? DEFAULT_STREAM_IDLE_MS
   const maxSilentBytes = options.maxSilentStreamBytes ?? MAX_SILENT_STREAM_BYTES
   const nativeOrigin = options.baseUrl.replace(/\/+$/, "")
@@ -414,12 +425,12 @@ export function createResponsesProvider(options: {
       // loaded connection) would run out of the same deadline on every retry and never end, so each time it does the conversation gets twice as long, up to the idle limit.
       const firstMs = options.headerTimeoutMs !== undefined ? options.headerTimeoutMs * 2 ** Math.min(slowHeaders.get(searchSession) ?? 0, 8) : idleMs
       const firstEventMs = options.firstEventTimeoutMs ?? idleMs
-      let watchdog = idleWatchdog(request.signal, idleMs, firstMs, firstEventMs)
-      const stalled = () => watchdog.stalled() && !request.signal.aborted
+      let watchdog: ReturnType<typeof idleWatchdog> | undefined
+      const stalled = () => watchdog?.stalled() && !request.signal.aborted
       const ownDeadline = (ms: number) => ms > 0 && (idleMs <= 0 || ms < idleMs)
       const seconds = (ms: number) => `${Math.round(ms / 1_000)}s`
       const stalledError = () => {
-        const phase = watchdog.stalledIn()
+        const phase = watchdog?.stalledIn()
         // A deadline of its own names itself and is retried at once: the wait already happened, and the next request is usually answered in a second or two.
         const deadline = phase === "request" && ownDeadline(firstMs)
           ? `did not answer the request in ${seconds(firstMs)}`
@@ -433,19 +444,20 @@ export function createResponsesProvider(options: {
         return new RetryableProviderError(`[PROVIDER]: ${options.id} ${deadline ?? `no data for ${seconds(idleMs)}`}, stream stalled`, undefined, "network", deadline !== undefined)
       }
       const progress = { silentBytes: 0 }
-      // Only the final bytes and their route cross the login wait. Hooks run outside the permit.
+      // Unpaced calls freeze the route before login. Paced calls wait before building anything.
       const prepare = async (client: boolean, signal: AbortSignal) => {
         if (!request.transformBody) return prepareRequest(signal, () => finishBody(build(client)))
         const configured = await prepareRequest(signal, () => build(client))
         const body = await interruptible(signal, () => request.transformBody!(configured)) ?? configured
         return prepareRequest(signal, () => finishBody(body))
       }
-      const dispatch = async (client: boolean) => {
-        const { signal } = watchdog
-        const { key, sentModel, json } = await prepare(client, signal)
+      const login = async (signal: AbortSignal) => request.headers?.authorization ? request.headers : { ...await interruptible(signal, () => options.headers()), ...request.headers }
+      const dispatch = async (client: boolean, signal: AbortSignal, authenticated?: Record<string, string>) => {
+        const ready = authenticated && request.transformBody === undefined ? serializationGate.tryPrepare(signal, () => finishBody(build(client))) : undefined
+        const { key, sentModel, json } = ready?.value ?? await prepare(client, signal)
         const routeKey = key ?? request.cacheKey
         const routing = request.cacheMode !== "off" && routeKey && options.routingHeader !== false ? { session_id: routeKey } : {}
-        const auth = request.headers?.authorization ? request.headers : { ...await interruptible(signal, () => options.headers()), ...request.headers }
+        const auth = authenticated ?? await login(signal)
         if (signal.aborted) return undefined
         try {
           const pending = (request.fetch ?? doFetch)(responsesUrl, {
@@ -459,12 +471,27 @@ export function createResponsesProvider(options: {
           throw connectionError(error)
         }
       }
+      let acquiring = false
       const send = async function* (client: boolean): AsyncIterable<ModelEvent> {
-        const dispatched = await dispatch(client)
-        if (!dispatched) return
-        for await (const event of streamEvents(dispatched.pending, dispatched.model, watchdog, progress, discovery, client)) {
-          progress.silentBytes = 0
-          yield event
+        const auth = options.pace ? request.headers?.authorization ? request.headers : { ...await options.headers(), ...request.headers } : undefined
+        const account = options.pace && (new Headers(auth).get("chatgpt-account-id") || options.pace.account?.())
+        const pacer = options.pace?.pacer ?? providerPause
+        acquiring = Boolean(account)
+        const ticket = account ? await pacer.acquire(fingerprint({ account }), request.pacePriority ?? "normal", request.signal, request.onProviderWait, options.pace?.log) : undefined
+        acquiring = false
+        let sent = false
+        try {
+          if (request.signal.aborted) return
+          watchdog = idleWatchdog(request.signal, idleMs, firstMs, firstEventMs)
+          const dispatched = await dispatch(client, watchdog.signal, auth)
+          if (dispatched === undefined) return
+          sent = true
+          for await (const event of streamEvents(dispatched.pending, dispatched.model, watchdog, progress, discovery, client, ticket, request.retryAttempt ?? 0)) {
+            progress.silentBytes = 0
+            yield event
+          }
+        } finally {
+          if (ticket && sent === false) pacer.cancelled(ticket)
         }
       }
       try {
@@ -474,8 +501,8 @@ export function createResponsesProvider(options: {
           if (!(error instanceof SearchShapeRejected)) throw error
           // Refused before any event: the same call again with the plain function, once. The session is only remembered when that one is
           // answered, so a request refused for another reason (it fails again here, with its own error) does not switch the shape.
-          watchdog.dispose()
-          watchdog = idleWatchdog(request.signal, idleMs, firstMs, firstEventMs)
+          watchdog?.dispose()
+          watchdog = undefined
           let answered = false
           for await (const event of send(false)) {
             if (!answered) {
@@ -487,10 +514,10 @@ export function createResponsesProvider(options: {
           }
         }
       } catch (error) {
-        if (request.signal.aborted) return
+        if (request.signal.aborted && acquiring === false) return
         throw stalled() ? stalledError() : error
       } finally {
-        watchdog.dispose()
+        watchdog?.dispose()
       }
       if (stalled()) throw stalledError()
     },
@@ -504,8 +531,13 @@ export function createResponsesProvider(options: {
     async compact(request) {
       if (!supportsNative) throw new NativeCompactionError("unsupported", "No native adapter for this origin")
       const auth = await options.headers()
+      const account = options.pace && (new Headers(auth).get("chatgpt-account-id") || options.pace.account?.())
+      const pacer = options.pace?.pacer ?? providerPause
+      let ticket: PauseTicket | undefined
+      let sent = false
       let response: Response
       try {
+        ticket = account ? await pacer.acquire(fingerprint({ account }), "normal", request.signal, request.onProviderWait, options.pace?.log) : undefined
         const { pending } = await prepareRequest(request.signal, () => ({
           pending: doFetch(`${responsesUrl}/compact`, {
             method: "POST", redirect: "error",
@@ -514,13 +546,18 @@ export function createResponsesProvider(options: {
             signal: request.signal,
           }),
         }))
+        sent = true
         response = await pending
       } catch {
+        if (ticket && sent === false) pacer.cancelled(ticket)
         throw new NativeCompactionError(request.signal.aborted ? "cancelled" : "http", "Native compaction transport failed")
       }
-      options.onResponseHeaders?.(response.headers)
+      notifyHeaders(response.headers)
       if (!response.ok) {
-        await response.body?.cancel()
+        if (ticket && response.status === 429) {
+          const text = await response.text().catch(() => "")
+          if (!isQuotaBody(text) && shortLimit(text)) pacer.limited(ticket, retryAfter(response) ?? backoffMs(request.retryAttempt ?? 0))
+        } else await response.body?.cancel()
         throw new NativeCompactionError("http", `Native compaction failed (${response.status})`, response.status)
       }
       if (!response.body) throw new NativeCompactionError("malformed", "Native compaction returned no body")
@@ -543,6 +580,7 @@ export function createResponsesProvider(options: {
         try { result = JSON.parse(text) } catch { throw new NativeCompactionError("malformed", "Native compaction returned invalid JSON") }
         if (!result || !Array.isArray(result.output) || !result.output.length || result.output.some((item) => !item || typeof item !== "object" || Array.isArray(item)) || !result.output.some((item) => item.type === "compaction" && typeof item.encrypted_content === "string" && item.encrypted_content.length > 0)) throw new NativeCompactionError("malformed", "Native compaction returned no canonical checkpoint")
         if (Buffer.byteLength(JSON.stringify(result.output)) > 4 * 1024 * 1024) throw new NativeCompactionError("oversized", "Native checkpoint exceeds 4 MiB")
+        if (ticket) pacer.succeeded(ticket)
         const requestId = response.headers.get("x-request-id") ?? (typeof result.id === "string" ? result.id : undefined)
         const tokens = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0
         // Mapped as a streamed call's usage is: the cached part of the input is cache read, reasoning is the part of output it names.
@@ -557,7 +595,7 @@ export function createResponsesProvider(options: {
   }
 
   /** One request and its SSE stream, cancelled by the watchdog's signal (the caller tells a stall from a user cancel). */
-  async function* streamEvents(pending: Promise<Response>, model: string, watchdog: ReturnType<typeof idleWatchdog>, progress: { silentBytes: number }, discovery: boolean, clientSearch: boolean): AsyncIterable<ModelEvent> {
+  async function* streamEvents(pending: Promise<Response>, model: string, watchdog: ReturnType<typeof idleWatchdog>, progress: { silentBytes: number }, discovery: boolean, clientSearch: boolean, ticket?: PauseTicket, attempt = 0): AsyncIterable<ModelEvent> {
     const { signal } = watchdog
     let response: Response
     try {
@@ -567,14 +605,19 @@ export function createResponsesProvider(options: {
       throw classifyConnectionError(error, `[PROVIDER]: ${options.id} ${error instanceof Error ? error.message : String(error)}`)
     }
     watchdog.touch()
-    options.onResponseHeaders?.(response.headers)
+    notifyHeaders(response.headers)
     if (!response.ok || !response.body) {
       // A provider may echo part of a credential in its error body; it is redacted before it reaches logs or the UI.
-      const detail = redactSecrets((await response.text().catch(() => "")).slice(0, 500)).text
+      const raw = await response.text().catch(() => "")
+      const detail = redactSecrets(raw.slice(0, 500)).text
       if (options.authHint && (response.status === 401 || response.status === 403)) throw new Error(`[AUTH]: ${options.id} ${response.status} ${options.authHint} ${detail}`.trim())
       const message = `[PROVIDER]: ${options.id} ${response.status} ${detail}`.trim()
       if (clientSearch && (response.status === 400 || response.status === 422)) throw new SearchShapeRejected(message)
-      const quota = response.status === 429 && isQuotaBody(detail)
+      const quota = response.status === 429 && isQuotaBody(ticket ? raw : detail)
+      if (ticket && response.status === 429 && !quota && shortLimit(raw)) {
+        const delay = (options.pace?.pacer ?? providerPause).limited(ticket, retryAfter(response) ?? backoffMs(attempt))
+        throw new RetryableProviderError(OPENAI_SHORT_PAUSE, delay, "transient", false, true)
+      }
       if (!quota && (response.status === 408 || response.status === 429 || response.status >= 500)) throw new RetryableProviderError(message, retryAfter(response))
       throw new Error(message)
     }
@@ -647,6 +690,7 @@ export function createResponsesProvider(options: {
         }
         case "response.completed":
         case "response.incomplete": {
+          if (event.type === "response.completed" && ticket) (options.pace?.pacer ?? providerPause).succeeded(ticket)
           const usage = event.response?.usage as
             | { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number }; output_tokens_details?: { reasoning_tokens?: number } }
             | undefined

@@ -429,11 +429,11 @@ const CHATGPT_HEADER_TIMEOUT_MS = 10_000
 /** After the headers the backend sends `response.created` in the same second; a body with no byte for this long is retried at once. Later silence keeps the stream's own 120 s limit. */
 const CHATGPT_FIRST_EVENT_TIMEOUT_MS = 20_000
 /** The ChatGPT login's provider: a Sign in with ChatGPT login is spent on api.openai.com, a Codex-style one on the subscription backend; chosen per call. */
-function chatgptProvider(input: { onResponseHeaders?: (headers: Headers) => void }): import("@mendcode/engine-native").ModelProvider {
-  const common = { id: NATIVE_DEFAULTS.providerId, model: NATIVE_DEFAULTS.model, effort: NATIVE_DEFAULTS.effort, headers: subscriptionHeaders, headerTimeoutMs: CHATGPT_HEADER_TIMEOUT_MS, firstEventTimeoutMs: CHATGPT_FIRST_EVENT_TIMEOUT_MS, ...(input.onResponseHeaders ? { onResponseHeaders: input.onResponseHeaders } : {}) }
+function chatgptProvider(input: { onResponseHeaders?: (headers: Headers) => void; pace?: false }): import("@mendcode/engine-native").ModelProvider {
+  const common = { id: NATIVE_DEFAULTS.providerId, model: NATIVE_DEFAULTS.model, effort: NATIVE_DEFAULTS.effort, headers: subscriptionHeaders, headerTimeoutMs: CHATGPT_HEADER_TIMEOUT_MS, firstEventTimeoutMs: CHATGPT_FIRST_EVENT_TIMEOUT_MS, ...(input.pace === false ? {} : { pace: { log: logLine } }), ...(input.onResponseHeaders ? { onResponseHeaders: input.onResponseHeaders } : {}) }
   const codex = createResponsesProvider({ ...common, baseUrl: CHATGPT_CODEX_BASE_URL, systemAsDeveloper: true, serviceTier: () => extractionSettings().serviceTier === "fast" ? "priority" : undefined })
   // The route's own limits and its cache routing header: CHATGPT_PLAN_ROUTE (chatgpt-auth.ts).
-  const plan = createResponsesProvider({ ...common, ...CHATGPT_PLAN_ROUTE })
+  const plan = createResponsesProvider({ ...common, ...CHATGPT_PLAN_ROUTE, ...(input.pace === false ? {} : { pace: { log: logLine, account: () => providerAuth.chatgpt.planAccount() } }) })
   const pick = () => providerAuth.chatgpt.route() === "plan" ? plan : codex
   return {
     id: common.id,
@@ -445,7 +445,7 @@ function chatgptProvider(input: { onResponseHeaders?: (headers: Headers) => void
     compact: (request) => { const chosen = pick(); if (!chosen.compact) throw new Error("[PROVIDER]: no native compaction on this route"); return chosen.compact(request) },
   }
 }
-function routedProvider(input: { onResponseHeaders?: (headers: Headers) => void } = {}) {
+function routedProvider(input: { onResponseHeaders?: (headers: Headers) => void; pace?: false } = {}) {
   const router = createProviderRouter({
     fallback: chatgptProvider(input),
     providers: () => providerService.runtime(),
@@ -592,7 +592,7 @@ export const daemon = await startDaemon({
             read: async (signal) => (await import("@mendcode/engine-native/chatgpt-usage")).readChatgptUsage({ headers: subscriptionHeaders, signal }),
             // The usage page belongs to the subscription backend: a Sign in with ChatGPT login has none.
             everyMinutes: () => quotaReadsOn() && subscriptionLogin() && !planRoute() ? FREE_CODEX_READ_MINUTES : undefined,
-            paid: nativeCodexProbe({ provider: (onHeaders) => routedProvider({ onResponseHeaders: onHeaders }), models: () => codexModels(), now: Date.now }),
+            paid: nativeCodexProbe({ provider: (onHeaders) => routedProvider({ onResponseHeaders: onHeaders, pace: false }), models: () => codexModels(), now: Date.now }),
           }),
           claude: freeProbe({
             read: async (signal) => {

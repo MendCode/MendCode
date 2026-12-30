@@ -1,5 +1,6 @@
 import type { SessionStats } from "@mendcode/extension-api"
 import type { ForegroundState } from "@mendcode/protocol"
+import { OPENAI_LIMIT_NEAR, OPENAI_SHORT_PAUSE } from "@mendcode/protocol"
 import { compact } from "./format"
 import { isStatPart, partSpans } from "./stat-parts"
 import { ACTIVITY_PARTS_DEFAULT, type ActivityPart } from "@mendcode/protocol/wire"
@@ -284,6 +285,13 @@ export function renderWorkingRow(input: {
     gap = separator
     for (const part of parts) draw(part, false)
     flushGroup()
+  } else if (input.retry?.message === OPENAI_LIMIT_NEAR || input.retry?.message === OPENAI_SHORT_PAUSE) {
+    const time = input.retry.localTime ?? ""
+    const full = input.retry.message === OPENAI_LIMIT_NEAR
+      ? `${input.spinner} OpenAI short limit is near · slowing down`
+      : `${input.spinner} OpenAI short pause · back at ${time} · not your weekly quota`
+    const compact = `${input.spinner} OpenAI pause · ${time} · not your weekly quota`
+    spans.push({ text: textWidth(full) <= input.width - input.margin ? full : input.retry.message === OPENAI_SHORT_PAUSE ? compact : full, fg: "warning" })
   } else if (input.retry) {
     const seconds = Math.max(0, Math.ceil((input.retry.nextAt - input.now) / 1000))
     const tail = `[retrying in ${seconds}s attempt #${input.retry.attempt}]`

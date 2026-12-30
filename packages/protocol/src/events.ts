@@ -134,6 +134,9 @@ export const TurnInterrupted = lazySchema(() => z.strictObject({
   cause: z.literal("daemon_shutdown").optional(),
 }))
 
+export const OPENAI_SHORT_PAUSE = "OpenAI requested a short pause; not the weekly quota"
+export const OPENAI_LIMIT_NEAR = "OpenAI short request limit is near"
+
 /** The engine is waiting to retry a failed model call (rate limit, 5xx, stalled stream); the turn is still running. */
 export const TurnRetrying = lazySchema(() => z.strictObject({
   ...sessionBase,

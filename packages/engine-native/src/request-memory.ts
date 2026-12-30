@@ -23,6 +23,13 @@ export function createSerializationGate(budget = 16 * 1024 * 1024) {
     }
   }
   return {
+    tryPrepare<T>(signal: AbortSignal, prepare: () => T) {
+      if (used || queue.length) return undefined
+      signal.throwIfAborted()
+      used = budget
+      try { return { value: prepare() } }
+      finally { used = 0; grant() }
+    },
     acquire(signal: AbortSignal, bytes = budget): Promise<() => void> {
       if (signal.aborted) return Promise.reject(aborted())
       if (!Number.isSafeInteger(bytes) || bytes <= 0) return Promise.reject(new RangeError("Invalid reservation"))
