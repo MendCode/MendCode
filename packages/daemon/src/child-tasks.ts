@@ -244,10 +244,13 @@ export function createChildTasks(options: {
       options.inherit?.(taskId, parentId, task.bare === true, limits)
       const run = options.describe?.(parentId, model ?? store.sessionModel(taskId))
       if (run) task.run = run
-      store.tasks.put(task)
+      // Together: a receipt that fails to save would leave a queued child that holds a place and is never sent.
+      store.tasks.transaction(() => {
+        store.tasks.put(task)
+        if (requestKey) store.meta.set(requestKey, JSON.stringify({ digest, taskId, generation: task.generation }))
+      })
       register(task, true)
       transferred = true
-      if (requestKey) store.meta.set(requestKey, JSON.stringify({ digest, taskId, generation: task.generation }))
       options.changed(task)
       if (task.background) options.background(task)
       // The parent's turn stopped: its child stops too, unless it was detached meanwhile or the user stopped only the turn

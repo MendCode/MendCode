@@ -1,4 +1,6 @@
+import { Database } from "bun:sqlite"
 import { afterEach, expect, test } from "bun:test"
+import { join } from "node:path"
 import { createClient } from "@mendcode/client"
 import { createIdFactory, type SessionId, type TaskRecord, type TurnId } from "@mendcode/protocol"
 import { openStore } from "@mendcode/store"
@@ -98,6 +100,21 @@ test("task request retries return the original child and reject changed prompts"
   expect(list(h, parent)).toHaveLength(1)
   expect(h.requests).toHaveLength(1)
   expect((await h.client.send({ type: "task.run", sessionId: parent, input: { ...input, prompt: "changed" } })).ok).toBe(false)
+})
+
+test("a receipt that fails to save leaves no queued child and keeps no place", async () => {
+  const h = await start({ steps: [stop("done")] })
+  const parent = await openSession(h)
+  h.store.settings.set({ ...h.store.settings.get(), subagentMaxChildren: 1 })
+  const db = new Database(join(h.dir, "mendd.db"))
+  db.run("CREATE TRIGGER block_receipt BEFORE INSERT ON meta WHEN NEW.key LIKE 'orchestration.task-request:%' BEGIN SELECT RAISE(ABORT, 'blocked receipt'); END")
+  const input = { description: "One", prompt: "go", clientRequestId: "blocked" }
+  expect((await h.client.send({ type: "task.run", sessionId: parent, input })).ok).toBe(false)
+  expect(list(h, parent)).toHaveLength(0)
+  db.run("DROP TRIGGER block_receipt")
+  db.close()
+  taskOf(await h.client.send({ type: "task.run", sessionId: parent, input }))
+  expect(list(h, parent)).toHaveLength(1)
 })
 
 test("native task tool forwards an explicit configured engine/model to the child registry in full tier", async () => {
