@@ -1,7 +1,8 @@
 import type { BlobRef, ItemId, ItemKind, QueueId, RequestId, SessionEvent } from "@mendcode/protocol"
 import { placedInShown } from "@mendcode/protocol/wire"
+import { providerWait } from "@mendcode/engine-native/network-wait"
 
-export type RetryState = { attempt: number; nextAt: number; message: string; offlineSince?: number }
+export type RetryState = { attempt: number; nextAt: number; message: string; offlineSince?: number; unresponsive?: { provider: string; since: number } }
 
 /** What a pending request carries beyond title and detail (the transcript keeps only those two). */
 export type RequestExtras = {
@@ -121,9 +122,12 @@ export function createTurnState() {
             cached += event.cacheRead
           }
           break
-        case "turn.retrying":
-          retry = { attempt: event.attempt, nextAt: event.nextAt, message: event.message, ...(event.offlineSince !== undefined ? { offlineSince: event.offlineSince } : {}) }
+        case "turn.retrying": {
+          const provider = providerWait.provider(event.message)
+          const unresponsive = provider && event.offlineSince === undefined ? { provider, since: retry?.unresponsive?.provider === provider ? retry.unresponsive.since : event.at } : undefined
+          retry = { attempt: event.attempt, nextAt: event.nextAt, message: event.message, ...(event.offlineSince !== undefined ? { offlineSince: event.offlineSince } : {}), ...(unresponsive ? { unresponsive } : {}) }
           break
+        }
         case "item.started": {
           retry = undefined
           // A sub-agent's step shows in its own thread and row: the working row names what the main agent does, steady while agents work.

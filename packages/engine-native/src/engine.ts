@@ -41,7 +41,7 @@ import { instructionRootRead, type InstructionRoots } from "./instruction-reads"
 import type { EngineHooks } from "./hooks"
 import { resolveMentions } from "./mentions"
 import { orientationBlock } from "./orientation"
-import { backoffMs, systemClocks, waitToRetry, watchForWake, type Clocks } from "./network-wait"
+import { backoffMs, providerWait, systemClocks, waitToRetry, watchForWake, type Clocks } from "./network-wait"
 import { RetryableProviderError, type HostedTool, type ModelMessage, type ModelProvider, type ModelRequest, type ModelUsage, type ReasoningState, type RequestImage, type ToolCall, type ToolSpec } from "./provider"
 import { createPrefixPool } from "./request-memory"
 import { maskResult, resolveToolArgs, SECRETS_TOOL, secretsNote, secretsResult, type SecretsPort, type SecretStream } from "./secrets"
@@ -1679,7 +1679,7 @@ export function createNativeEngine(options: {
             step.reasoning = event.state
           }
         }
-        if (woke && !input.signal.aborted) throw new RetryableProviderError("[PROVIDER]: connection lost while the computer slept", undefined, "network")
+        if (woke && !input.signal.aborted) throw Object.assign(new RetryableProviderError("[PROVIDER]: connection lost while the computer slept", undefined, "network"), { hostUnreachable: true })
         if (continuation && !input.signal.aborted) showText(continuation.flush())
         if (step.textItem && !input.signal.aborted && hooks?.has("text.complete", cwd)) step.text = (await hooks.textComplete?.({ sessionId: input.sessionId, cwd, itemId: step.textItem, text: step.text })) ?? step.text
         if (recorded && usageReported && !input.signal.aborted && !input.workflow) considerAhead(input.sessionId, recorded, messages)
@@ -1688,7 +1688,7 @@ export function createNativeEngine(options: {
       } catch (error) {
         traceStatus = "error"
         for (const emitUsage of recordedUsage.splice(0)) emitUsage()
-        const failure = woke && !input.signal.aborted && !(error instanceof RetryableProviderError) ? new RetryableProviderError("[PROVIDER]: connection lost while the computer slept", undefined, "network") : error
+        const failure = woke && !input.signal.aborted && !(error instanceof RetryableProviderError) ? Object.assign(new RetryableProviderError("[PROVIDER]: connection lost while the computer slept", undefined, "network"), { hostUnreachable: true }) : error
         if (!(failure instanceof RetryableProviderError) || input.signal.aborted || (options.retries !== undefined && attempt >= options.retries)) throw failure
         // DeepSeek sends the state needed to return tool results only at the end of the stream.
         if (step.toolCalls.length) {
@@ -1724,7 +1724,11 @@ export function createNativeEngine(options: {
         retriedAtOnce ||= failure.immediate
         const delayMs = dropped.length || atOnce ? 0 : Math.max(failure.retryAfterMs ?? 0, backoffMs(attempt))
         // Said out loud so the UI shows the wait instead of looking stuck.
-        input.emit({ type: "retrying", attempt: attempt + 1, delayMs, message: dropped.length ? `${dropped.map(hostedLabel).join(", ")} failed at the provider ${HOSTED_FAILURE_LIMIT} times; continuing without it` : failure.message.replace(/^\[PROVIDER\]:\s*/, ""), ...(failure.kind === "network" && !failure.immediate ? { offline: true } : {}) })
+        const providerId = options.provider.idFor?.(choice?.model) ?? options.provider.id
+        const provider = providerId === "openai" || providerId === "chatgpt" ? "OpenAI" : providerId === "anthropic" ? "Anthropic" : providerId === "amazon-bedrock" ? "Bedrock" : providerId === "google" || providerId === "gemini" ? "Gemini" : "Provider"
+        const offline = delayMs > 0 && (woke || failure.hostUnreachable)
+        const unresponsive = offline ? false : delayMs > 0 && (failure.kind === "network" || failure.incompleteStream)
+        input.emit({ type: "retrying", attempt: attempt + 1, delayMs, message: unresponsive ? providerWait.message(provider) : dropped.length ? `${dropped.map(hostedLabel).join(", ")} failed at the provider ${HOSTED_FAILURE_LIMIT} times; continuing without it` : failure.message.replace(/^\[PROVIDER\]:\s*/, ""), ...(offline ? { offline: true } : {}) })
         const outcome = await waitToRetry({ delayMs, kind: failure.kind, signal: input.signal, sleep, clocks, ...(options.provider.probe ? { probe: () => options.provider.probe!(choice?.model) } : {}) })
         if (outcome === "cancelled") {
           keepText = false

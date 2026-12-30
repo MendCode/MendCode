@@ -52,6 +52,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Fixed
 
+- While a call is retried, the working row says whether your computer is offline or the provider is not answering, instead of calling both the same.
 - Bot chats run on the model configured for the bot.
 - Send now prioritizes your message, and background notices no longer interrupt its answer.
 - The right panel no longer jumps: a card that is empty for a moment keeps its rows, so the galaxy's Focus card does not come in under it and leave again. Extensions also stop starting again when Claude Code updates its own marketplace copies.

@@ -1,5 +1,6 @@
 import { redactSecrets } from "@mendcode/protocol"
-import { isNetworkError, isQuotaBody, isTlsError } from "./network-wait"
+import { classifyConnectionError } from "./connection-error"
+import { isQuotaBody } from "./network-wait"
 import { DEFAULT_STREAM_IDLE_MS, idleWatchdog, retryAfter } from "./openai-responses"
 import { RetryableProviderError, type ModelEvent } from "./provider"
 import { prepareRequest } from "./request-memory"
@@ -19,9 +20,7 @@ export function scrub(text: string, secrets: readonly string[] = []): string {
 /** A connection failure is a network wait; a certificate problem never heals; anything else is worth another try. */
 export function connectionError(providerId: string, error: unknown, secrets: readonly string[] = []) {
   const message = scrub(`[PROVIDER]: ${providerId} ${error instanceof Error ? error.message : String(error)}`, secrets)
-  if (error instanceof RetryableProviderError) return new RetryableProviderError(message, error.retryAfterMs, error.kind)
-  if (isTlsError(error)) return new Error(message)
-  return new RetryableProviderError(message, undefined, isNetworkError(error) ? "network" : "transient")
+  return classifyConnectionError(error, message)
 }
 
 /**

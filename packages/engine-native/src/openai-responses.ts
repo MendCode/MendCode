@@ -4,7 +4,8 @@ import { chunkBuffers } from "./chunk-buffers"
 import { fingerprint, NativeCompactionError } from "./compaction-checkpoint"
 import { redactSecrets, type ReasoningEffort } from "@mendcode/protocol"
 import { orderedParts, withoutUnsupportedImages } from "./history"
-import { isNetworkError, isQuotaBody, isTlsError, probeUrl } from "./network-wait"
+import { classifyConnectionError } from "./connection-error"
+import { isNetworkError, isQuotaBody, probeUrl } from "./network-wait"
 import { RetryableProviderError, type RequestDocument, type RequestImage, type HostedTool, type HostedToolEvent, type ModelEvent, type ModelMessage, type ModelProvider, type ModelRequest, type ToolSpec } from "./provider"
 import { TOOL_SEARCH_NAME, TOOL_SEARCH_WIRE_NAME } from "./tool-discovery"
 import { splitSystem } from "./system-split"
@@ -351,6 +352,7 @@ export function createResponsesProvider(options: {
 }): ModelProvider {
   const doFetch: Fetch = options.fetch ?? ((url, init) => fetch(url, init))
   const responsesUrl = `${options.baseUrl.replace(/\/$/, "")}/responses`
+  const connectionError = (error: unknown) => classifyConnectionError(error, `[PROVIDER]: ${options.id} ${error instanceof Error ? error.message : String(error)}`)
   const idleMs = options.idleTimeoutMs ?? DEFAULT_STREAM_IDLE_MS
   const maxSilentBytes = options.maxSilentStreamBytes ?? MAX_SILENT_STREAM_BYTES
   const nativeOrigin = options.baseUrl.replace(/\/+$/, "")
@@ -554,13 +556,6 @@ export function createResponsesProvider(options: {
     },
   }
 
-  /** A connection failure is a network wait; a certificate problem never heals; anything else is worth another try. */
-  function connectionError(error: unknown) {
-    const message = `[PROVIDER]: ${options.id} ${error instanceof Error ? error.message : String(error)}`
-    if (isTlsError(error)) return new Error(message)
-    return new RetryableProviderError(message, undefined, isNetworkError(error) ? "network" : "transient")
-  }
-
   /** One request and its SSE stream, cancelled by the watchdog's signal (the caller tells a stall from a user cancel). */
   async function* streamEvents(pending: Promise<Response>, model: string, watchdog: ReturnType<typeof idleWatchdog>, progress: { silentBytes: number }, discovery: boolean, clientSearch: boolean): AsyncIterable<ModelEvent> {
     const { signal } = watchdog
@@ -569,7 +564,7 @@ export function createResponsesProvider(options: {
       response = await pending
     } catch (error) {
       if (signal.aborted) return
-      throw connectionError(error)
+      throw classifyConnectionError(error, `[PROVIDER]: ${options.id} ${error instanceof Error ? error.message : String(error)}`)
     }
     watchdog.touch()
     options.onResponseHeaders?.(response.headers)
@@ -587,6 +582,8 @@ export function createResponsesProvider(options: {
     const reasoning: Record<string, unknown>[] = []
     const runaway = (why: string) => new RetryableProviderError(`[PROVIDER]: ${options.id} ${why}, stream abandoned`)
     const argumentsRanAway = argumentGuard()
+    let clean = true
+    const pendingHosted = new Set<string>()
     /** The function calls being written, by output item id: their arguments stream under the item's id, the call is named by its call id. */
     const writing = new Map<string, { callId: string; name: string }>()
     const onChunk = (bytes: number) => {
@@ -600,10 +597,12 @@ export function createResponsesProvider(options: {
       try {
         event = JSON.parse(data)
       } catch {
+        clean = false
         continue
       }
       switch (event.type) {
         case "response.function_call_arguments.delta": {
+          clean = false
           const why = event.delta ? argumentsRanAway(event.item_id ?? "", event.delta) : undefined
           if (why) throw runaway(why)
           progress.silentBytes = 0
@@ -619,15 +618,22 @@ export function createResponsesProvider(options: {
           if (event.delta) yield { type: "reasoning", delta: event.delta }
           break
         case "response.output_item.added": {
+          if (event.item?.type === "function_call" || event.item?.type === "tool_search_call") clean = false
           if (event.item?.type === "function_call" && typeof event.item.id === "string" && typeof event.item.call_id === "string" && typeof event.item.name === "string") writing.set(event.item.id, { callId: event.item.call_id, name: event.item.name })
           const hosted = hostedToolEvent(event.item, false)
-          if (hosted) yield hosted
+          if (hosted) {
+            pendingHosted.add(hosted.id)
+            yield hosted
+          }
           break
         }
         case "response.output_item.done": {
           if (options.reasoningState && event.item?.type === "reasoning" && typeof event.item.encrypted_content === "string") reasoning.push(event.item)
           const hosted = hostedToolEvent(event.item, true)
-          if (hosted) yield hosted
+          if (hosted) {
+            pendingHosted.delete(hosted.id)
+            yield hosted
+          }
           if (event.item?.type === "function_call") {
             sawToolCall = true
             const name = String(event.item.name)
@@ -666,6 +672,7 @@ export function createResponsesProvider(options: {
         }
       }
     }
-    if (!signal.aborted) throw new RetryableProviderError(`[PROVIDER]: ${options.id} stream ended without completion`)
+    if (signal.aborted) return
+    throw RetryableProviderError.incomplete(options.id, clean && sawToolCall === false && pendingHosted.size === 0)
   }
 }
