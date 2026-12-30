@@ -34,6 +34,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Changed
 
+- Many sub-agents at once hold less memory: each request to the model is released as soon as it is sent.
 - Bot show and session inspect show the last model used and warn when it differs from the chat's configured model.
 - The session count in `/usage` and `mendcode stats` says that it includes sub-agents.
 - When a background sub-agent of a Claude chat ends, the chat shows one row at that moment among the tool calls, as it already did for MendCode's own: how it ended, its title, the model, a line of its answer and how long it ran. A click opens it, and older chats show it too.

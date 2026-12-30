@@ -81,10 +81,33 @@ export function createChildTasks(options: {
     if (spawns.spent) throw new Error(`subagent accumulated-spawn limit reached: ${RUN_BUDGET} sub-agents started since the user last wrote in this conversation; continue a finished one with its task_id, or go on when the user writes again`)
     spawns.spend()
   }
+  const live = new Map<string, TaskRecord>()
+  const waiters = new Map<string, Set<(task: TaskRecord) => void>>()
+  const settling = new Map<string, number>()
+  const parents = new Map<string, number>()
+  const roots = new Map<string, number>()
+  const count = (map: Map<string, number>, id: string, delta: number) => {
+    const next = (map.get(id) ?? 0) + delta
+    if (next) map.set(id, next)
+    else map.delete(id)
+  }
+  const reserve = (parent: string, root: string, delta: number) => { count(parents, parent, delta); count(roots, root, delta) }
+  const register = (next: TaskRecord, reserved = false) => {
+    const prior = live.get(next.taskId)
+    if (ACTIVE.has(next.state)) {
+      if (!prior && !reserved) reserve(next.parentId, next.rootId, 1)
+      live.set(next.taskId, next)
+    } else if (prior) {
+      live.delete(next.taskId)
+      reserve(prior.parentId, prior.rootId, -1)
+      for (const finish of waiters.get(next.taskId) ?? []) finish(next)
+    }
+  }
   const change = (task: TaskRecord, patch: Partial<TaskRecord>, announce = true) => {
     const next = { ...task, ...patch, updatedAt: now() }
     if (ACTIVE.has(task.state) && !ACTIVE.has(next.state) && next.background) store.sessionBackground.wakes.finish(next, options.queueId())
     else store.tasks.put(next)
+    register(next)
     if (announce) {
       options.changed(next)
       if (next.background) options.background(next)
@@ -101,16 +124,26 @@ export function createChildTasks(options: {
 
   async function wait(parentId: SessionId, taskId: string, timeoutMs: number, signal: AbortSignal) {
     const end = Date.now() + timeoutMs
-    while (true) {
-      const task = get(taskId)
+    const lookup = () => {
+      const task = live.get(taskId) ?? get(taskId)
       if (!task || task.parentId !== parentId) throw new Error("unknown child task for this session")
-      if (!ACTIVE.has(task.state) || signal.aborted || Date.now() >= end) return task
-      await new Promise<void>((resolve) => {
-        const done = () => { clearTimeout(timer); signal.removeEventListener("abort", done); resolve() }
-        const timer = setTimeout(done, Math.min(20, Math.max(1, end - Date.now())))
-        signal.addEventListener("abort", done, { once: true })
-      })
+      return task
     }
+    const initial = lookup()
+    if (!ACTIVE.has(initial.state) || signal.aborted || Date.now() >= end) return initial
+    return new Promise<TaskRecord>((resolve, reject) => {
+      const set = waiters.get(taskId) ?? new Set<(task: TaskRecord) => void>()
+      waiters.set(taskId, set)
+      let done = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const cleanup = () => { set.delete(finish); if (!set.size) waiters.delete(taskId); if (timer) clearTimeout(timer); signal.removeEventListener("abort", stopped) }
+      const finish = (task: TaskRecord) => { if (done) return; done = true; cleanup(); resolve(task) }
+      const stopped = () => { if (done) return; try { finish(lookup()) } catch (error) { done = true; cleanup(); reject(error) } }
+      set.add(finish)
+      signal.addEventListener("abort", stopped, { once: true })
+      if (!done && timeoutMs !== Number.MAX_SAFE_INTEGER) timer = setTimeout(stopped, Math.max(1, end - Date.now()))
+      if (!done) try { const current = lookup(); if (!ACTIVE.has(current.state) || signal.aborted || Date.now() >= end) finish(current) } catch (error) { done = true; cleanup(); reject(error) }
+    })
   }
   /** `byModel`: the owner's model reads the answer itself, so a finished background child's completion notice would only repeat it. */
   async function status(parentId: SessionId, input: Parameters<TaskPort["status"]>[1], signal: AbortSignal, byModel: boolean) {
@@ -151,12 +184,11 @@ export function createChildTasks(options: {
       const rootId = parent.rootId
       const settings = store.settings.get()
       if (depth > (settings.subagentDepth ?? 1)) throw new Error("subagent depth limit reached; resume the current task")
-      const active = store.tasks.unsettled(["queued", "running", "needs_input"])
       // The limits name their number and where the user raises them: an agent told only "limit reached" guesses.
       const children = settings.subagentMaxChildren ?? 4
-      if (active.filter((task) => task.parentId === parentId).length >= children) throw new Error(`subagent direct-child limit reached: ${children} children of this agent run at once; launch the next when one ends (the user raises it in /settings, Subagents · at once)`)
+      if ((parents.get(parentId) ?? 0) >= children) throw new Error(`subagent direct-child limit reached: ${children} children of this agent run at once; launch the next when one ends (the user raises it in /settings, Subagents · at once)`)
       const tree = settings.subagentMaxDescendants ?? 16
-      if (active.filter((task) => task.rootId === rootId).length >= tree) throw new Error(`subagent descendant limit reached: ${tree} sub-agents run at once in this conversation; launch the next when one ends (the user raises it in /settings, Subagents · whole tree)`)
+      if ((roots.get(rootId) ?? 0) >= tree) throw new Error(`subagent descendant limit reached: ${tree} sub-agents run at once in this conversation; launch the next when one ends (the user raises it in /settings, Subagents · whole tree)`)
       if (input.fork && !featureOn(settings, "task_fork")) throw new Error("fork needs the task_fork feature (/tier task_fork on)")
       if (input.bare && !featureOn(settings, "task_bare")) throw new Error("bare needs the task_bare feature (/tier task_bare on)")
       if (input.fork && input.bare) throw new Error("fork and bare exclude each other: a fork starts from the parent's conversation, a bare child from nothing but its prompt")
@@ -179,6 +211,9 @@ export function createChildTasks(options: {
       // worktree behind. A worktree that then fails to be made still counts.
       if (!previous) admit(rootId)
       receipts?.spend()
+      reserve(parentId, rootId, 1)
+      let transferred = false
+      try {
       // A resumed child stays where it is; only a new one gets a worktree.
       let isolated: Awaited<ReturnType<TaskWorktrees["create"]>> | undefined
       if (isolate) isolated = await options.isolation!.worktrees.create(store.sessionDirectory(parentId)!, taskId)
@@ -205,6 +240,8 @@ export function createChildTasks(options: {
       const run = options.describe?.(parentId, model ?? store.sessionModel(taskId))
       if (run) task.run = run
       store.tasks.put(task)
+      register(task, true)
+      transferred = true
       if (requestKey) store.meta.set(requestKey, JSON.stringify({ digest, taskId, generation: task.generation }))
       options.changed(task)
       if (task.background) options.background(task)
@@ -232,6 +269,9 @@ export function createChildTasks(options: {
       } finally {
         signal.removeEventListener("abort", abort)
       }
+      } finally {
+        if (!transferred) reserve(parentId, rootId, -1)
+      }
     },
     status: (parentId, input, signal) => status(parentId, input, signal, false),
   } satisfies TaskPort
@@ -258,7 +298,10 @@ export function createChildTasks(options: {
       return change(task, { background: true })
     },
     observe(event: SessionEvent) {
-      const found = get(event.sessionId)
+      if (event.type !== "turn.started" && event.type !== "server.request" && event.type !== "server.request.resolved" &&
+        !(event.type === "item.started" && (event.kind === "agent_message" || event.kind === "tool_call")) && event.type !== "item.completed" &&
+        event.type !== "usage.recorded" && event.type !== "turn.completed" && event.type !== "turn.failed" && event.type !== "turn.cancelled" && event.type !== "turn.interrupted") return
+      const found = live.get(event.sessionId) ?? (event.type === "turn.started" ? get(event.sessionId) : undefined)
       if (!found) return
       // A turn on a settled child (the user wrote in its own view, or resumed it) is its next generation, in the background:
       // it works again for its parent's list and waits, and its new answer wakes the parent under its own id.
@@ -271,6 +314,8 @@ export function createChildTasks(options: {
       // The child's answers are known from their start: a streamed answer is hundreds of events long, so its start is not looked up among the latest ones.
       if (event.type === "item.started" && event.kind === "agent_message") answers.add(event.itemId)
       if (event.type === "item.completed" && answers.delete(event.itemId) && event.status === "ok") change(task, { result: (event.text ?? "").slice(0, 20_000) })
+      const ends = { "turn.completed": "completed", "turn.failed": "failed", "turn.cancelled": "cancelled", "turn.interrupted": "interrupted" } as const
+      if (event.type in ends && settling.get(task.taskId) === task.generation) return
       const tally = tallies.get(task.taskId) ?? tallies.set(task.taskId, tallyOf(task)).get(task.taskId)!
       if (event.type === "usage.recorded") {
         tally.input += event.input + event.cacheRead + event.cacheWrite
@@ -284,16 +329,17 @@ export function createChildTasks(options: {
         if (event.status === "ok" && EDIT_TOOLS.has(tally.tools.get(event.itemId)!)) for (const file of editedFiles(event.toolInput)) if (!tally.files.includes(file) && tally.files.length < MAX_FILES) tally.files.push(file)
         tally.tools.delete(event.itemId)
       }
-      const ends = { "turn.completed": "completed", "turn.failed": "failed", "turn.cancelled": "cancelled", "turn.interrupted": "interrupted" } as const
       if (!(event.type in ends)) return
       tallies.delete(task.taskId)
       const patch = { state: ends[event.type as keyof typeof ends], stats: statsOf(tally), ...(event.type === "turn.failed" ? { result: event.error.message } : {}) }
       const worktrees = options.isolation?.worktrees
-      if (!task.worktree || !worktrees) return void change(get(task.taskId)!, patch)
+      if (!task.worktree || !worktrees) return void change(live.get(task.taskId)!, patch)
       // An isolated child ends once its changes are on its branch, so whoever waits on it (a foreground parent, the owner wake) reads where they are.
-      void worktrees.settle(get(task.taskId)!).catch(() => undefined).then((worktree) => {
-        const current = get(task.taskId)
-        if (!current || !ACTIVE.has(current.state)) return
+      settling.set(task.taskId, task.generation)
+      void worktrees.settle(live.get(task.taskId)!).catch((error) => { console.error("Failed to settle child worktree:", error); return undefined }).then((worktree) => {
+        if (settling.get(task.taskId) === task.generation) settling.delete(task.taskId)
+        const current = live.get(task.taskId)
+        if (!current || current.generation !== task.generation) return
         const result = "result" in patch ? patch.result : current.result
         const footer = worktree ? worktreeFooter(worktree) : ""
         change(current, { ...patch, ...(worktree ? { worktree } : {}), result: `${result.slice(0, 20_000 - footer.length)}${footer}` })
