@@ -35,7 +35,7 @@ export function fastReach(id: string | undefined, catalog: Catalog | undefined):
   if (!model) return { applies: false, why: id ? "a model it does not know" : "no model yet" }
   // Codex starts with its fast service tier; Claude Code with its fast mode, which only some Opus models have.
   if ((model.engine || model.provider || catalog?.engine === "native") && fastFor({}, model, true)) return { applies: true }
-  if (model.noPriority) return { applies: false, why: "this ChatGPT sign-in does not support priority" }
+  if (model.noPriority) return { applies: false, why: "prioridad no disponible para este modelo" }
   if (model.engine === "claude") return { applies: false, why: "Claude Code's fast mode is for Opus 5.5, 5 and 4.8" }
   if (model.engine) return { applies: false, why: `${ENGINE_NAMES[model.engine] ?? model.engine.replace(/^acp:/, "")} runs it` }
   return { applies: false, why: `${model.provider ?? "its engine"} has no priority tier` }

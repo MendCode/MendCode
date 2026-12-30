@@ -636,9 +636,15 @@ export function createChrome(ctx: AppContext, actions: {
   const packGlyphs = (): PackGlyphs => (state.tuiProfile.accessible || state.accessible || state.tuiProfile.footerPackSymbols === "text" ? "text" : asciiMarks() ? "ascii" : state.glyphMode)
 
   /** What the pack can say this frame. With the status line in the prompt's border, what it already says (folder, branch, model, effort, context) is left out. */
+  function fastPending(id: string | undefined) {
+    const engine = externalEngine(id, state.modelReport)
+    if (engine && engine !== "native") return false
+    const last = state.transcript.recentCalls.at(-1)
+    return !last || last.model !== id || last.tiers?.[0] !== "priority" || last.tiers[1] !== "priority"
+  }
   function fastFlags(id: string | undefined) {
     const on = fastState(id, state.modelReport, state.settingsNow)
-    return on === undefined ? {} : on ? { fast: true as const } : { fastIgnored: true as const }
+    return on === undefined ? {} : on ? { fast: true as const, fastPending: fastPending(id) } : { fastIgnored: true as const }
   }
 
   function packFacts(pack: FooterPackFile): PackFacts {
@@ -666,7 +672,7 @@ export function createChrome(ctx: AppContext, actions: {
       ...(!border && packPlaces(pack, "git") ? (() => { const git = packGitState(); return git ? { git } : {} })() : {}),
       ...(state.diffTotals ? { diff: state.diffTotals } : {}),
       ...(!border && profile.showModel && id ? { model: modelLabel(id, state.modelReport) } : {}),
-      ...(!border && profile.showModel && id && fastOn !== undefined ? { fast: { mark: fastMark(profile.footerIcons === "none" ? {} : { icons: { mode: profile.footerIcons, ...(packGlyphs() === "ascii" || packGlyphs() === "text" ? { ascii: true } : {}) } }), applies: fastOn } } : {}),
+      ...(!border && profile.showModel && id && fastOn !== undefined ? { fast: { mark: fastMark({ fastPending: fastOn && fastPending(id), ...(profile.footerIcons === "none" ? {} : { icons: { mode: profile.footerIcons, ...(packGlyphs() === "ascii" || packGlyphs() === "text" ? { ascii: true } : {}) } }) }), applies: fastOn } } : {}),
       ...(!border && profile.showEffort && state.effectiveModel?.effort ? { effort: state.effectiveModel.effort } : {}),
       ...(featureOn(state.settingsNow, "jev") && !externalEngine(state.effectiveModel?.model ?? id, state.modelReport) ? { adaptive: true } : {}),
       ...(!border && usage?.contextTokens !== undefined && threshold > 0 ? { context: { tokens: usage.contextTokens, limit: threshold, ...(usage.contextApprox ? { approx: true } : {}), ...aheadOf() } } : {}),
