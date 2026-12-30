@@ -494,6 +494,7 @@ function migrate(db: Database) {
   if (!columns("goals").has("plan")) db.run("ALTER TABLE goals ADD COLUMN plan TEXT")
   clearRecipeCompactionRole(db)
   restoreSessionAges(db)
+  return sessions.has("huddle_member")
 }
 
 /**
@@ -578,7 +579,14 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   for (const pragma of PRAGMAS) db.run(pragma)
   db.run(DDL)
   const settingsHistory = createSettingsHistory(db, now)
-  migrate(db)
+  let hasHuddleColumn = migrate(db)
+  const huddleMembers = new Map<string, boolean>()
+  function dropHuddleMemberships(id: string) {
+    if (hasHuddleColumn) {
+      db.query("DELETE FROM huddle_reservations WHERE holder = ? AND huddle_id IN (SELECT huddle_id FROM huddle_members WHERE session_id = ?)").run(id, id)
+      db.query("DELETE FROM huddle_members WHERE session_id = ?").run(id)
+    }
+  }
   const transcript = createTranscriptPrefix(db)
   const eventObjects = createEventObjects(db)
   const sealedTurns = createSealedTurns(db)
@@ -714,6 +722,9 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   const usageAuxiliary = createUsageAuxiliary({ db, dayOf })
   const codec = createCodec({ enabled: options.compress ?? true, objects: eventObjects })
   const engineHistory = createEngineHistory(db)
+  function appendNativeRows(sessionId: SessionId, from: number, messages: unknown[]) {
+    for (let i = 0; i < messages.length; i++) engineHistory.insert(sessionId, "native", from + i, codec.packText(JSON.stringify(messages[i])))
+  }
   const turns = createTurns({ db, codec, history: engineHistory, load: eventObjects.load, writeTurn: transcript.writeTurn })
   const upkeep = createStorageUpkeep({ db, codec, turns, now, objects: eventObjects })
   // The per-turn projection is built once from the log written before it existed; afterwards every append keeps it current.
@@ -1074,6 +1085,30 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   let closed = false
   if (fileCheck === "done") convertFiles(true)
   return {
+    openHuddleStore(factory: typeof import("./huddles").createHuddleStore) {
+      return factory(db, { hasColumn: () => hasHuddleColumn, addedColumn: () => { hasHuddleColumn = true }, changed: (id, member) => { huddleMembers.set(id, member) } })
+    },
+    huddleMember(sessionId: SessionId) { return huddleMembers.get(sessionId) ?? false },
+    commitHuddleTail(sessionId: SessionId, expectedLength: number, view: Pick<ReturnType<typeof import("./huddles").createHuddleStore>, "ensureSchema" | "list" | "pending" | "confirm">, format: (pages: { room: string; text: string }[]) => unknown[]) {
+      view.ensureSchema()
+      return db.transaction(() => {
+        if (engineHistory.count(sessionId, "native") !== expectedLength) throw new Error("Huddle history length changed")
+        const rooms = view.list(sessionId)
+        if (!rooms.ok) throw new Error(rooms.message)
+        const pages = rooms.rooms.map((room) => {
+          let page = view.pending(sessionId, room)
+          if (!page.ok) throw new Error(page.message)
+          if (page.requiredBytes) page = view.pending(sessionId, room, page.requiredBytes)
+          if (!page.ok || page.requiredBytes) throw new Error(page.ok ? "Huddle page too large" : page.message)
+          return { room, ...page }
+        })
+        const visible = pages.filter((page) => page.text).map(({ room, text }) => ({ room, text }))
+        const tail = visible.length ? format(visible) : []
+        appendNativeRows(sessionId, expectedLength, tail)
+        for (const page of pages) { const result = view.confirm(sessionId, page.room, page.receipt); if (!result.ok) throw new Error(result.message) }
+        return tail
+      }).immediate()
+    },
     sessionSink: {
       append: (draft: SessionEventDraft) => {
         // A streamed delta shares its commit with the rest of this turn of the event loop (private-database.ts, `group`).
@@ -1835,6 +1870,11 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     sessionDirectory(sessionId: SessionId) {
       return db.query<{ directory: string }, [string]>("SELECT directory FROM sessions WHERE id = ?").get(sessionId)?.directory
     },
+    sessionDirectoryHuddle(sessionId: SessionId) {
+      const row = db.query<{ directory: string; huddleMember: number | null }, [string]>(`SELECT directory, ${hasHuddleColumn ? "huddle_member" : "NULL"} AS huddleMember FROM sessions WHERE id = ?`).get(sessionId)
+      if (row) huddleMembers.set(sessionId, row.huddleMember !== null)
+      return row ?? undefined
+    },
     sessionChildren(sessionId: SessionId): SessionId[] {
       return db.query<{ id: SessionId }, [string]>("SELECT id FROM sessions WHERE parent_id = ? ORDER BY updated_at DESC").all(sessionId).map((row) => row.id)
     },
@@ -2031,7 +2071,9 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       },
       save(sessionId: SessionId, engine: string, messages: unknown[]) {
         db.transaction(() => {
-          for (let i = engineHistory.count(sessionId, engine); i < messages.length; i++) engineHistory.insert(sessionId, engine, i, codec.packText(JSON.stringify(messages[i])))
+          const from = engineHistory.count(sessionId, engine)
+          if (engine === "native") appendNativeRows(sessionId, from, messages.slice(from))
+          else for (let i = from; i < messages.length; i++) engineHistory.insert(sessionId, engine, i, codec.packText(JSON.stringify(messages[i])))
         })()
       },
       /** The first stored message alone (after a compaction, the summary), without loading the whole history. */
@@ -2294,7 +2336,8 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       openItems.delete(sessionId)
       transientEvents.forget(sessionId)
       sealedTurns.forget(sessionId)
-      return db.transaction(() => {
+      const deleted = db.transaction(() => {
+        dropHuddleMemberships(sessionId)
         dropSessionMemories(sessionId)
         db.query("DELETE FROM evolution_evidence WHERE session_id = ?").run(sessionId)
         engineHistory.release(sessionId)
@@ -2305,6 +2348,8 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         eventObjects.drop(shared)
         return removed
       })()
+      huddleMembers.delete(sessionId)
+      return deleted
     },
     /** Removes blobs no session references any more and returns the bytes freed. */
     collectBlobs() {
@@ -2449,6 +2494,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       const remove = db.transaction((batch: string[]) => {
         const stmt = db.query("DELETE FROM sessions WHERE id = ?")
         for (const id of batch) {
+          dropHuddleMemberships(id)
           dropSessionMemories(id)
           db.query("DELETE FROM evolution_evidence WHERE session_id = ?").run(id)
           engineHistory.release(id)
@@ -2457,7 +2503,11 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
           openItems.delete(id)
         }
       })
-      for (let i = 0; i < ids.length; i += CLEAN_BATCH) remove(ids.slice(i, i + CLEAN_BATCH))
+      for (let i = 0; i < ids.length; i += CLEAN_BATCH) {
+        const batch = ids.slice(i, i + CLEAN_BATCH)
+        remove(batch)
+        for (const id of batch) huddleMembers.delete(id)
+      }
       // Global events are read back only as the newest gseq and the settings history: older quota snapshots, job states and the like
       // go with the same cutoff. The newest row stays, so the next gseq keeps counting up.
       if (options.olderThanDays > 0) db.query("DELETE FROM global_events WHERE at < ? AND type != 'settings.changed' AND gseq < (SELECT MAX(gseq) FROM global_events)").run(cutoff)

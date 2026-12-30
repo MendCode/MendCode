@@ -23,6 +23,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### New
 
+- Agents can meet in a Huddle, a shared room where they leave notes and reserve files before changing them. What is said there wakes nobody and gives no permissions.
 - `/usage` (Sessions tab) and `mendcode stats` say how many chats were opened and who opened them (you, other agents or MendCode itself), how many sub-agents MendCode and Claude Code ran, and how many sessions were deleted since. The Models tab and `mendcode stats` also add up usage by provider ([Usage](docs/usage.md#chats-and-sub-agents)).
 - Bots are grouped by team in the sidebar. Each team folds, says how many work or whether one waits for you, and opens by itself while one works. Choose the team when you create or edit a bot; bots without one stay at the top.
 - Dream shows its current stage, pauses and retries. Agents can check the progress with `memory status` without starting another run.

@@ -5,6 +5,7 @@ export { DEFAULT_WORKFLOW_SIZE, estimateTokens, sameFolder, WORKFLOW_SESSION_PRE
 export type { AcpRegistryEntry, AcpRegistryReport } from "./acp-registry-data"
 export * from "./app-server"
 export * from "./ids"
+export * from "./huddle"
 export * from "./states"
 export * from "./commands"
 export * from "./events"

@@ -218,6 +218,12 @@ const mainAgentOnly = (name: string) => MAIN_AGENT_ONLY.has(name) || name.starts
 type PermitResult = (EngineResolution | { kind: "deny"; reason: string; by: "reviewer" | "rule" }) & { /** The user answered a card for this call, instead of a rule or a mode. */ asked?: boolean; permissionSource?: PermissionReview["source"] }
 
 type ProjectTool = Tool & { jsonSchema?: Record<string, unknown>; override?: boolean }
+export type HuddlePort = (id: SessionId) => Promise<{
+  tool(): Tool
+  deliver(messages: ModelMessage[], mask: (text: string) => string): void
+  checkWrite(cwd: string, files: string[]): string | undefined
+  warn(message: string): void
+}> | undefined
 
 /**
  * `main`: the user-facing agent (may submit plans); `allowTask`: may delegate to sub-agents. `agent` is the custom agent
@@ -574,6 +580,7 @@ export function createNativeEngine(options: {
   workflows?(sessionId: SessionId): WorkflowPort
   /** The project's other sessions (the peer tools); without it they report they are unavailable. */
   peers?(sessionId: SessionId): PeerPort
+  huddle?: HuddlePort
   /** The `threads` tool's port (read, search, message, wait on, interrupt the project's other sessions); offered to the main agent while `experimental.thread_tools` is on. */
   threads?(sessionId: SessionId): ThreadPort
   packages?(sessionId: SessionId): import("@mendcode/tools").PackagePort
@@ -843,6 +850,13 @@ export function createNativeEngine(options: {
     return { ...base, tools: new Map([...base.tools].filter(([name]) => shown(name))), specs: base.specs.filter((spec) => shown(spec.name)) }
   }
 
+  function canReadHuddle(input: TurnInput, agent?: AgentProfile, limits = options.runLimits?.(input.sessionId)) {
+    const matches = (pattern: string) => permissionMatch("huddle", pattern)
+    if (agent && agentAllows(agent, "huddle") === false) return false
+    if (limits?.tools?.some(matches) === false || limits?.activeTools?.some(matches) === false) return false
+    return Boolean(input.turnOptions?.excludeTools?.some(matches) || limits?.excludeTools?.some(matches)) === false
+  }
+
   function withRunLimits(base: Toolset, limits: RunLimits | undefined): Toolset {
     const scripted = limits !== undefined && (limits.tools !== undefined || !!limits.excludeTools?.length || !!limits.offline)
     if (!limits || !scripted && limits.activeTools === undefined) return base
@@ -945,7 +959,7 @@ export function createNativeEngine(options: {
     const behindSearch = (name: string) => name === "profiles" || name === ADMIN_SHELL_TOOL || discovery && !primary(name) || planDeferred && PLAN_TOOLS.has(name) && !primary(name)
     // A listed tool's companions are listed with it from the first call, so the list never grows when their situation arises.
     const companions = new Set(eligible.specs.flatMap((spec) => behindSearch(spec.name) ? [] : COMPANION_TOOLS[spec.name] ?? []))
-    const deferred = (name: string) => !companions.has(name) && behindSearch(name)
+    const deferred = (name: string) => name !== "huddle" && !companions.has(name) && behindSearch(name)
     const allListed = (specs: ToolSpec[]): Toolset => ({ ...eligible, specs, catalog: { listed: specs.map((spec) => spec.name), deferred: [], ...(eligible.taskLimited ? { noTask: true as const } : {}) } })
     // `shell_admin` alone never brings `tool_search` in: a catalogue without discovery leaves it out instead.
     if (!eligible.specs.some((spec) => spec.name !== ADMIN_SHELL_TOOL && deferred(spec.name))) return allListed(eligible.specs.filter((spec) => spec.name !== ADMIN_SHELL_TOOL))
@@ -1403,7 +1417,7 @@ export function createNativeEngine(options: {
     const share = compact?.share
     const fork = compact?.fork
     // The final, text-only step of a fork sends no tools, like any other.
-    if (fork && callTools.length) callTools = fork.tools
+    if (fork && callTools.length) callTools = [...fork.tools.filter((tool) => tool.name !== "huddle"), ...callTools.filter((tool) => tool.name === "huddle")]
     const override = textKind === "agent_message" ? role === "subagent" && options.tasks ? modelFor(input.sessionId, role) : input.selection?.model : textKind === "compaction" ? input.selection?.model : undefined
     const compound = options.compound?.(input.sessionId)
     const selected = override ?? modelFor(input.sessionId, role)
@@ -2280,6 +2294,27 @@ export function createNativeEngine(options: {
     // Overlap notes (docs/overlap.md): every other shell or edit call in this repository knows of this one while it runs.
     const overlap = await options.overlap?.begin({ sessionId: input.sessionId, cwd, tool: call.name, ...(typeof (shownArgs as { command?: unknown } | undefined)?.command === "string" ? { command: (shownArgs as { command: string }).command } : {}), files: overlapFiles(call.name, shownArgs), reads: true, ...(userInitiated ? { user: true } : {}) }).catch(() => undefined)
     if (overlap?.refuse) return finish({ output: overlap.refuse, truncated: false, title: call.name, isError: true })
+    if (options.huddle && FILE_WRITE_TOOLS.has(call.name)) {
+      let refusal: string | undefined
+      let warn = console.warn as (message: string) => void
+      try {
+        // A member's writes are guarded even when this turn cannot read the room.
+        const room = options.huddle(input.sessionId)
+        if (room) {
+          const view = await room
+          warn = view.warn
+          refusal = view.checkWrite(cwd, overlapFiles(call.name, runArgs))
+          if (refusal?.startsWith("Unread correction #") && canReadHuddle(input, toolset.agent) === false) {
+            refusal += "; read it in a local turn with Huddle enabled before retrying"
+          }
+        }
+      } catch { refusal = "Huddle write check unavailable" }
+      if (refusal) {
+        try { await overlap?.end("", false) }
+        catch { warn(`[HUDDLE]: overlap cleanup failed after refusing ${call.name}`) }
+        return finish({ output: refusal, truncated: false, title: call.name, isError: true }, false)
+      }
+    }
     let result: ToolResult
     try {
       result = await tool.execute(runArgs, { ...storedFiles, cwd, callId: itemId, sessionId: input.sessionId, shell: executionShell, ...(userInitiated ? { userInitiated: true } : {}), ...(answer.asked ? { userApproved: true } : {}), ...(call.name === ADMIN_SHELL_TOOL ? { attended: attendedTurn(input, toolset) } : {}),...(shellPolicy ? { shellPolicy } : {}), ...(webPolicy ? { web: webPolicy } : {}), ...(sandbox ? { sandbox } : {}), environment: frozen.environment, signal: input.signal, outputLimits: { maxBytes: options.toolOutput?.()?.max_bytes ?? 51200, maxLines: options.toolOutput?.()?.max_lines ?? 2000 }, onOutput, ask, ...(loadedInstructions ? { loadedInstructions } : {}), ...instructionContext(input.sessionId),...(options.tasks ? { taskStatus: (args) => options.tasks!.status(input.sessionId, args, input.signal) } : {}), ...(options.background ? { background: options.background(input.sessionId), shellYieldMs: options.shellYieldMs?.(), ...(call.callId.startsWith(INLINE_SHELL_CALL_PREFIX) ? {} : { onYield:(taskId: string) => { const key = turnKey(input); yieldedTasks.set(key, (yieldedTasks.get(key) ?? new Set()).add(taskId)) } }) } : {}), ...(options.interactive ? { interactive: options.interactive(input.sessionId) } : {}),...(options.workflows ? { workflows: options.workflows(input.sessionId) } : {}), ...(options.peers ? { peers: options.peers(input.sessionId) } : {}), ...(options.sessionMeta ? { sessionMeta: options.sessionMeta(input.sessionId) } : {}), ...(options.threads ? { threads: options.threads(input.sessionId) } : {}), ...(options.packages ? { packages: options.packages(input.sessionId) } : {}), ...(options.review ? { review: options.review(input.sessionId) } : {}), ...(options.loops ? { loops: options.loops(input.sessionId) } : {}), ...botFor(input.sessionId, call.name), ...todayFor(input.sessionId, call.name),...(options.worktrees ? { worktrees: options.worktrees(input.sessionId) } : {}), ...(options.prWatch ? { prWatch: options.prWatch(input.sessionId) } : {}), ...(options.prReview ? { prReview: options.prReview(input.sessionId) } : {}), ...(options.recall ? { recall: options.recall(input.sessionId) } : {}), ...(options.computer ? { computer: bindComputerAuthority(options.computer(input.sessionId), input, toolset.main, itemId, () => modeOf(input, toolset)) } : {}), ...(options.aiConfig ? { aiConfig: options.aiConfig(input.sessionId) } : {}), ...(options.browser && call.name === "browser" ? { browser: options.browser(input.sessionId) } : {}), ...(call.name === "image_gen" ? { recentImages: (count: number) => recentImageReferences(messages, count, options.readBlob) } : {}) })
@@ -2548,6 +2583,7 @@ export function createNativeEngine(options: {
     let retryAt = Infinity
     let tries = 0
     let lastEstimate = 0
+    let deliveredStep = -1
     for (let step = 0; step < maxSteps; step++) {
       let stepCeiling: number | undefined
       if (boundary > 0 && loop.trackContext && !options.compound?.(input.sessionId)) {
@@ -2575,6 +2611,17 @@ export function createNativeEngine(options: {
         }
         preparedOver = false
         if (!attempted) stepCeiling = ceiling
+      }
+      // A size retry is still the same step. Inline helpers have no history of their own.
+      if (loop.persist && deliveredStep !== step && options.huddle) {
+        deliveredStep = step
+        try {
+          const { sessionId, signal } = input
+          const pending = canReadHuddle(input, toolset.agent) ? options.huddle(sessionId) : undefined
+          const room = pending && await pending
+          if (signal.aborted) return { outcome: { status: "ok" } as TurnOutcome, answer }
+          room?.deliver(messages, (text) => secrets ? secrets.mask(sessionId, text) : text)
+        } catch { return { outcome: { status: "error", code: "huddle_history", message: "Could not save Huddle messages. Retry the turn." } as TurnOutcome, answer } }
       }
       // The last step of the engine's own limit (or the agent's) is a text-only summary of the work and what remains, so the turn never
       // ends on a bare error; a cap the caller set (`--max-turns`) stops the turn as it is.
@@ -3011,7 +3058,10 @@ export function createNativeEngine(options: {
       // A prompt's own tool exclusions stack on the session's limits: they only remove tools, and the sub-agents it launches inherit them.
       const turnExcluded = input.turnOptions?.excludeTools ?? []
       const turnLimits: RunLimits | undefined = turnExcluded.length ? { ...limits, excludeTools: [...(limits?.excludeTools ?? []), ...turnExcluded] } : limits
-      let toolset = withoutHidden(withRunLimits(withPolicy(withAgent(withSubagents({ ...withProjectTools(base, extra), extras: extra }, subagents), agent)), turnLimits), cwd)
+      const room = compound || canReadHuddle(input, agent, limits) === false ? undefined : options.huddle?.(input.sessionId)
+      const project = extra.filter((tool) => tool.name !== "huddle")
+      const offered = room ? [...project, (await room).tool()] : project
+      let toolset = withoutHidden(withRunLimits(withPolicy(withAgent(withSubagents({ ...withProjectTools(base, offered), extras: project }, subagents), agent)), turnLimits), cwd)
       // A required answer format adds the finishing tool after every narrowing, so it can neither be removed nor reach sub-agents.
       const structured = !child && input.turnOptions?.format ? structuredTool(input.turnOptions.format.schema) : undefined
       if (input.turnOptions?.format && !structured) return { status: "error", code: "structured_output", message: "[ENGINE]: the required output format is not a usable JSON Schema" }

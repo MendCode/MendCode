@@ -1,4 +1,5 @@
 import { ConsoleUrl } from "./console"
+import { HuddleId, HuddleMessage } from "./huddle"
 import { AgentConfig, ModelMetadata, ModelParameters, ModelVariants, ProviderConfig } from "./model-config"
 export { AgentConfig, ModelParameters, ModelVariant, ModelVariants } from "./model-config"
 import { MemoryDetails } from "./memory-model"
@@ -32,6 +33,10 @@ import { SessionLater } from "./session-place"
 const intIn = (min: number, max: number) => z.int().check(z.gte(min), z.lte(max))
 
 /** Read-only queries answered in the command ack. They read projections; they never scan history. */
+export const HuddleRoomResult = lazySchema(() => z.strictObject({ room: HuddleId }))
+export const HuddleListResult = lazySchema(() => z.strictObject({ rooms: z.array(HuddleId) }))
+export const HuddleReadResult = lazySchema(() => z.strictObject({ messages: z.array(HuddleMessage), before: z.number().int().positive().optional() }))
+export const HuddlePostResult = lazySchema(() => z.strictObject({ message: HuddleMessage }))
 
 export const SessionSummary = lazySchema(() => z.strictObject({
   pr: z.strictObject({ number: z.number().int().positive(), state: z.enum(["open", "draft", "merged", "closed"]), url: z.string().max(2048), checkedAt: z.number().int().nonnegative() }).optional(),

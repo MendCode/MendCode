@@ -1,4 +1,5 @@
 import { ConsoleUrl } from "./console"
+import { HuddleId, HuddlePost, MAX_HUDDLE_MEMBERS } from "./huddle"
 import { ProjectRestInput } from "./project-rest"
 import { SyncControlInput, SyncPeerInput } from "./sync-peer"
 import { ConfigParityInput } from "./config-parity"
@@ -2183,7 +2184,18 @@ export const PrCheckout = lazySchema(() => z.strictObject({ ...base, type: z.lit
  * command a session never sends never costs memory for its schema (docs/performance.md). `Command` is the full
  * discriminated union, built only when something needs all of it (documentation, an unknown `type`'s error message).
  */
+export const HuddleCreate = lazySchema(() => z.strictObject({ ...base, type: z.literal("huddle.create"), sessionId: SessionId, members: z.array(SessionId).max(MAX_HUDDLE_MEMBERS) }))
+export const HuddleAdd = lazySchema(() => z.strictObject({ ...base, type: z.literal("huddle.add"), sessionId: SessionId, room: HuddleId, member: SessionId }))
+export const HuddleList = lazySchema(() => z.strictObject({ ...base, type: z.literal("huddle.list"), sessionId: SessionId }))
+export const HuddleRead = lazySchema(() => z.strictObject({ ...base, type: z.literal("huddle.read"), sessionId: SessionId, room: HuddleId, before: z.number().int().positive().safe().optional(), limit: z.number().int().min(1).max(100).optional() }))
+export const HuddlePostCommand = lazySchema(() => z.strictObject({ ...base, type: z.literal("huddle.post"), sessionId: SessionId, room: HuddleId, post: HuddlePost }))
+
 export const COMMAND_SCHEMAS = {
+  "huddle.create": HuddleCreate,
+  "huddle.add": HuddleAdd,
+  "huddle.list": HuddleList,
+  "huddle.read": HuddleRead,
+  "huddle.post": HuddlePostCommand,
   "tui.query": TuiQuery,
   "tui.change": TuiChange,
   "dream.run": DreamStart,

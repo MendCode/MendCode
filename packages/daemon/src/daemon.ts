@@ -286,7 +286,7 @@ import { connectionOrigin, createAgentGate, createPeerOrigin, isHumanTerminal, i
 import { createSessionStarter } from "./session-start"
 import { threadAssignments } from "./thread-assignment"
 import { markDeviceChat } from "./chat-place"
-import { continuationTurnOptions, crossEngineRemoteRefusal, REMOTE_HOST_SETTINGS, remoteExecutionCommand, remoteEngineAllowed, remoteEngineRefusal, remoteExecutionSettings, remoteRefusal, remoteTurnOptions, runCapablePeer } from "./remote-policy"
+import { continuationTurnOptions, crossEngineRemoteRefusal, needsHuddleExclusion, REMOTE_HOST_SETTINGS, remoteExecutionCommand, remoteEngineAllowed, remoteEngineRefusal, remoteExecutionSettings, remoteRefusal, remoteTurnOptions, runCapablePeer } from "./remote-policy"
 import { SETTINGS_PROPOSAL_LOCAL } from "./settings-tool"
 import { createToolInheritance, mergeToolLimits, noToolLimits, type ToolLimits } from "./tool-inheritance"
 import { createAgentCommands } from "./agent-commands"
@@ -557,7 +557,7 @@ export type DaemonOptions = RemoteListenerOptions & {
   /** `tcp` listens on 127.0.0.1 behind a per-start secret published in `<dir>/mendd.endpoint` (Windows default); `unix` uses `socketPath`. Defaults from the platform and `MENDCODE_V2_LOCAL_TRANSPORT`. */
   localTransport?: LocalTransport
   defaultDirectory?: string
-  engine(input: { /** Queue a notice in a session from the engine (Claude Code answered a background task's end on its own). */ notify(sessionId: SessionId, text: string): void; /** A session's summary written ahead started, is ready or is gone (docs/compaction.md, "Compaction ahead"). */ compactionAhead(sessionId: SessionId, state: "writing" | "ready" | "none", reason?: import("@mendcode/protocol").AheadDiscardReason): void; /** Background tasks an engine runs by itself (Claude Code's), listed with the daemon's own shells. */ engineBackground(sessionId: SessionId, tasks: ReadonlyArray<{ id: string; description: string; kind: string; command?: string }>, stop?: (taskId: string) => Promise<void>): void; /** What an engine's background sub-agent does after its turn ended, recorded under that turn. */ engineAgentEvent(sessionId: SessionId, turnId: import("@mendcode/protocol").TurnId, event: import("@mendcode/kernel").EngineEvent): void; trace: import("@mendcode/protocol").TracePort; budget: BudgetPort; /** Records an engine's own calls outside a turn (the permission reviewer) for `/usage`. */ auxiliary: AuxiliaryUsagePort; reasoning: import("@mendcode/engine-native").ReasoningPort; continuity: import("@mendcode/kernel").ContinuityForSession; tasks: import("@mendcode/kernel").TaskPort; clock: Clock; store: Store; grants: GrantStore; runLimits: RunLimitsStore; sessionRules(sessionId: SessionId): readonly import("@mendcode/protocol").PermissionRule[]; emitGlobal(event: GlobalEventDraft): void; secrets: SecretsPort; memory: MemoryAccess; background(sessionId: SessionId): BackgroundPort; interactive(sessionId: SessionId): InteractivePort; workflows(sessionId: SessionId): WorkflowPort; peers(sessionId: SessionId): PeerPort; sessionMeta(sessionId: SessionId): NonNullable<import("@mendcode/tools").ToolContext["sessionMeta"]>; threads(sessionId: SessionId): import("@mendcode/tools").ThreadPort; packages(sessionId: SessionId): import("@mendcode/tools").PackagePort; loops(sessionId: SessionId): LoopPort; bot(sessionId: SessionId): import("@mendcode/tools").BotPort | undefined; today(sessionId: SessionId): import("@mendcode/tools").TodayPort | undefined; blueprint(sessionId: SessionId): import("@mendcode/tools").BlueprintPort | undefined; loopRun: import("@mendcode/engine-native").LoopRunPort; worktrees(sessionId: SessionId): import("@mendcode/tools").WorktreePort; prWatch(sessionId: SessionId): import("@mendcode/tools").PrWatchPort; prReview(sessionId: SessionId): import("@mendcode/tools").PrReviewPort; review(sessionId: SessionId): ReviewPort; goals(sessionId: SessionId): GoalPort; customTools: CustomToolRegistry; skills: SkillLoader; extensionLayers(directory: string): ExtensionLayer[]; agents: AgentPort; plans: { latest(sessionId: SessionId): import("@mendcode/protocol").PlanReview | undefined; pointer?(sessionId: SessionId): string | undefined; roots?(sessionId: SessionId): string[]; anchored?(sessionId: SessionId): void }; extensions: EngineExtensions; recall(sessionId: SessionId): SessionRecallPort; compound(sessionId: SessionId): CompoundCall | undefined; aiConfig(sessionId: SessionId): import("@mendcode/tools").AIConfigPort; inlineShell(text: string): InlineShell[]; computer(sessionId: SessionId): import("@mendcode/tools").ComputerPort; browser(sessionId: SessionId): import("@mendcode/tools").BrowserPort; harness: { args(sessionId: SessionId): string[]; servers(sessionId: SessionId): ReturnType<ReturnType<typeof createHostMcp>["servers"]>; waiting(): boolean; instructions(sessionId: SessionId, harness?: import("./host-mcp").HostHarness): Promise<string | undefined> }; /** The local owner's settings write (`mendcode_settings` after the user approved): saved, announced, followed. */ settingsWrite(patch: Record<string, unknown>): Promise<Settings>; /** Overlap notes (docs/overlap.md): shell and edit calls of every engine that runs its tools here, per repository. */ overlap: import("./repo-overlap").OverlapPort }): EnginePort & { stop?(): void }
+  engine(input: { /** Queue a notice in a session from the engine (Claude Code answered a background task's end on its own). */ notify(sessionId: SessionId, text: string): void; /** A session's summary written ahead started, is ready or is gone (docs/compaction.md, "Compaction ahead"). */ compactionAhead(sessionId: SessionId, state: "writing" | "ready" | "none", reason?: import("@mendcode/protocol").AheadDiscardReason): void; /** Background tasks an engine runs by itself (Claude Code's), listed with the daemon's own shells. */ engineBackground(sessionId: SessionId, tasks: ReadonlyArray<{ id: string; description: string; kind: string; command?: string }>, stop?: (taskId: string) => Promise<void>): void; /** What an engine's background sub-agent does after its turn ended, recorded under that turn. */ engineAgentEvent(sessionId: SessionId, turnId: import("@mendcode/protocol").TurnId, event: import("@mendcode/kernel").EngineEvent): void; trace: import("@mendcode/protocol").TracePort; budget: BudgetPort; /** Records an engine's own calls outside a turn (the permission reviewer) for `/usage`. */ auxiliary: AuxiliaryUsagePort; reasoning: import("@mendcode/engine-native").ReasoningPort; continuity: import("@mendcode/kernel").ContinuityForSession; tasks: import("@mendcode/kernel").TaskPort; clock: Clock; store: Store; grants: GrantStore; runLimits: RunLimitsStore; sessionRules(sessionId: SessionId): readonly import("@mendcode/protocol").PermissionRule[]; emitGlobal(event: GlobalEventDraft): void; secrets: SecretsPort; memory: MemoryAccess; background(sessionId: SessionId): BackgroundPort; interactive(sessionId: SessionId): InteractivePort; workflows(sessionId: SessionId): WorkflowPort; peers(sessionId: SessionId): PeerPort; huddle: import("@mendcode/engine-native").HuddlePort; sessionMeta(sessionId: SessionId): NonNullable<import("@mendcode/tools").ToolContext["sessionMeta"]>; threads(sessionId: SessionId): import("@mendcode/tools").ThreadPort; packages(sessionId: SessionId): import("@mendcode/tools").PackagePort; loops(sessionId: SessionId): LoopPort; bot(sessionId: SessionId): import("@mendcode/tools").BotPort | undefined; today(sessionId: SessionId): import("@mendcode/tools").TodayPort | undefined; blueprint(sessionId: SessionId): import("@mendcode/tools").BlueprintPort | undefined; loopRun: import("@mendcode/engine-native").LoopRunPort; worktrees(sessionId: SessionId): import("@mendcode/tools").WorktreePort; prWatch(sessionId: SessionId): import("@mendcode/tools").PrWatchPort; prReview(sessionId: SessionId): import("@mendcode/tools").PrReviewPort; review(sessionId: SessionId): ReviewPort; goals(sessionId: SessionId): GoalPort; customTools: CustomToolRegistry; skills: SkillLoader; extensionLayers(directory: string): ExtensionLayer[]; agents: AgentPort; plans: { latest(sessionId: SessionId): import("@mendcode/protocol").PlanReview | undefined; pointer?(sessionId: SessionId): string | undefined; roots?(sessionId: SessionId): string[]; anchored?(sessionId: SessionId): void }; extensions: EngineExtensions; recall(sessionId: SessionId): SessionRecallPort; compound(sessionId: SessionId): CompoundCall | undefined; aiConfig(sessionId: SessionId): import("@mendcode/tools").AIConfigPort; inlineShell(text: string): InlineShell[]; computer(sessionId: SessionId): import("@mendcode/tools").ComputerPort; browser(sessionId: SessionId): import("@mendcode/tools").BrowserPort; harness: { args(sessionId: SessionId): string[]; servers(sessionId: SessionId): ReturnType<ReturnType<typeof createHostMcp>["servers"]>; waiting(): boolean; instructions(sessionId: SessionId, harness?: import("./host-mcp").HostHarness): Promise<string | undefined> }; /** The local owner's settings write (`mendcode_settings` after the user approved): saved, announced, followed. */ settingsWrite(patch: Record<string, unknown>): Promise<Settings>; /** Overlap notes (docs/overlap.md): shell and edit calls of every engine that runs its tools here, per repository. */ overlap: import("./repo-overlap").OverlapPort }): EnginePort & { stop?(): void }
   reasoningEvaluator?: import("@mendcode/engine-native").ReasoningEvaluator
   /** Extension diagnostics (load failures, the first error of each extension); defaults to stderr. */
   log?(level: "debug" | "info" | "warn" | "error", message: string): void
@@ -772,6 +772,24 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   /** Opt-in dictation (`voice.enabled`): the daemon alone records and uploads; never reachable from remote clients. */
   const voice = createVoice({ dir: options.dir, clock, settings: () => effectiveSettings(store.settings.get(), { safeMode: options.safeMode }), recorder: options.voice?.recorder ?? createVoiceRecorder(), ...(options.voice?.local ? { local: options.voice.local } : {}), allowed: () => featureOn(store.settings.get(), "voice", { safeMode: options.safeMode === true }), live: (owner, update) => { const connection = owner as Connection; if (connections.has(connection)) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: { type: "voice.live", gseq: 0, at: clock.now(), ...update } }) }, ...(options.providers?.imageTransport ? { credentials: (provider: string) => options.providers!.imageTransport!(provider) } : {}), ...(options.voice?.fetch ? { fetch: options.voice.fetch } : {}) })
   const connections = new Set<Connection>()
+  let huddleHost: Promise<ReturnType<typeof import("./huddle-host").createHuddleHost>> | undefined
+  const huddles = () => huddleHost ??= import("./huddle-host").then(({ createHuddleHost }) => {
+    const host = createHuddleHost(store, (message) => {
+      const members = host.members(message.room)
+      for (const connection of connections) {
+        if (connection.rejected || connection.agent || connection.client?.callerAgent || connection.peer && (connection.peer.scope !== undefined || connection.peer.readOnly || !activePeer(connection))) continue
+        for (const session of members) {
+          if (!connection.subscriptions.has(session)) continue
+          const directory = store.sessionDirectory(session)
+          const base = connection.directory ?? (connection.remoteAddress ? options.defaultDirectory ?? process.cwd() : undefined)
+          if (!directory || connection.remoteAddress && !knownProjectDirectory(directory) || base && usageProject(canonicalDir(directory)).id !== usageProject(canonicalDir(base)).id) continue
+          send(connection, { v: PROTOCOL_VERSION, kind: "global", body: { type: "huddle.message", gseq: 0, at: clock.now(), message } })
+          break
+        }
+      }
+    }, (message) => logLine("warn", message))
+    return host
+  })
   /** `attachment.put` pieces of a file still being sent, by connection and upload id (a long paste as text). */
   const partialUploads = new Map<string, { pieces: Uint8Array[]; bytes: number; at: number }>()
   /** Whose unfinished upload it is: each HTTP request is a connection of its own, so there the token owns it. */
@@ -1873,6 +1891,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     // The host is built below; tools only call this during turns, after startup.
     workflows: (sessionId) => workflows.port(sessionId, store.sessionInfo(sessionId)?.directory ?? process.cwd()),
     peers: (sessionId) => peers.port(sessionId),
+    huddle: (id) => store.huddleMember(id) ? huddles().then((host) => host.engine(id)) : undefined,
     threads: (sessionId) => assignments.port(sessionId, threads.port(sessionId)),
     packages: selfPackages,
     sessionMeta: (sessionId) => async (request) => {
@@ -2106,10 +2125,14 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       const firedLimits = firedLoop ? toolInheritance.runLimits(firedLoop.loopId, firedLoop.runs)?.excludeTools : undefined
       if (firedLimits?.length) turn = { ...turn, turnOptions: { ...turn.turnOptions, excludeTools: [...new Set([...(turn.turnOptions?.excludeTools ?? []), ...firedLimits])] } }
       // Sub-agents of this turn read these; a stamped session (a workflow agent, a loop run) holds the limits it was made under.
-      toolInheritance.recordTurn(turn.sessionId, turn.turnOptions?.excludeTools ?? [])
       toolInheritance.apply(turn.sessionId)
+      const exclusions = turn.turnOptions?.excludeTools ?? []
+      if (needsHuddleExclusion(exclusions) || needsHuddleExclusion(runLimits.get(turn.sessionId)?.excludeTools)) {
+        turn = { ...turn, turnOptions: { ...turn.turnOptions, excludeTools: [...new Set([...exclusions, "huddle"])] } }
+      }
+      toolInheritance.recordTurn(turn.sessionId, turn.turnOptions?.excludeTools ?? [])
       const resolved = resolveTurn(turn.sessionId, turn.selection)
-      if (resolved.refusal && !(turn.turnOptions?.noReply && turn.authority?.synthetic)) return resolved.refusal
+      if (resolved.refusal && (turn.turnOptions?.noReply && turn.authority?.synthetic) !== true) return resolved.refusal
       keepSessionEngine(turn.sessionId, true, turn.selection?.agent)
       const model = modelOfTurn(turn.sessionId, turn.selection)
       if (retiredEngineChoice(model)) return retiredEngineError
@@ -5203,6 +5226,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     if (asks && request) requestOf.set(asks, request)
     try { return await actor.handle(command, authorityText, connectionOrigin(connection), attended, programWrote(connection)) } finally { if (key) authored.delete(key); if (asks) requestOf.delete(asks) }
   }
+  function sessionTargetAllowed(workspace: string | undefined, directory: string, siblingRead: boolean) {
+    if (workspace === undefined) return true
+    const target = canonicalDir(directory)
+    return target === workspace || siblingRead && usageProject(target).id === usageProject(workspace).id
+  }
+
   /** Whether `directory` is, or lies inside, the folder of a session or the daemon's default folder (symlinks resolved, either spelling). */
   function knownProjectDirectory(directory: string): boolean {
     const known = (candidate: string) => store.listSessions({ directory: candidate, limit: 1, roots: false, archived: true }).length > 0
@@ -5229,6 +5258,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   async function admitted(connection: Connection, command: Command) {
     if (connection.rejected) return
     if (connection.remoteAddress && !activePeer(connection)) return rejectRemote(connection, "unauthorized", command.id)
+    if (command.type.startsWith("huddle.") && (connection.peer && (connection.peer.scope !== undefined || connection.peer.readOnly) || command.type === "huddle.post" && (connection.agent || connection.client?.callerAgent))) return reply(connection, command.id, { ok: false, code: "forbidden", message: "Huddle access is not permitted" })
     // A device daemon's sync token syncs sessions and nothing else (docs/sync.md).
     // A run token also starts chats and runs turns, only in the folders this daemon already works in and only for the hub's own sessions.
     if ((connection.peer?.scope === "sync" || connection.peer?.scope === "sync-run") && command.type !== "hello" && command.type !== "sync.peer") {
@@ -5291,8 +5321,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       const workflowDirectory = workflowId ? store.workflows.all().find((run) => run.workflowId === workflowId)?.directory : undefined
       if (workflowDirectory && canonicalDir(workflowDirectory) !== connection.directory) return send(connection, { v: PROTOCOL_VERSION, kind: "error", id: command.id, error: { code: "target_mismatch", message: "workflow outside selected workspace" } })
       // A read of a session of the same project (its checkout or a worktree of it) passes; the error of any other says where the session is.
-      const siblingRead = isReadOnlyCommand(command.type) && !directory && !parentDirectory && sessionDirectory !== undefined && usageProject(canonicalDir(sessionDirectory)).id === usageProject(connection.directory).id
-      if (directory && command.type !== "workspace.create" && canonicalDir(directory) !== connection.directory || sessionDirectory && canonicalDir(sessionDirectory) !== connection.directory && !siblingRead || parentDirectory && canonicalDir(parentDirectory) !== connection.directory) {
+      const siblingRead = isReadOnlyCommand(command.type) && Boolean(directory || parentDirectory) === false
+      const outsideSession = sessionDirectory && sessionTargetAllowed(connection.directory, sessionDirectory, siblingRead) === false
+      const outsideDirectory = directory && (command.type === "workspace.create" || canonicalDir(directory) === connection.directory) === false
+      if (outsideDirectory || outsideSession || parentDirectory && (canonicalDir(parentDirectory) === connection.directory) === false) {
         return send(connection, { v: PROTOCOL_VERSION, kind: "error", id: command.id, error: { code: "target_mismatch", message: `session or directory outside selected workspace${sessionDirectory && canonicalDir(sessionDirectory) !== connection.directory ? `; the session is in ${sessionDirectory}` : ""}` } })
       }
       if (directory && command.type !== "workspace.create") command = { ...command, directory: connection.directory } as Command
@@ -5573,6 +5605,37 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
 
   async function commands1(connection: AdmittedConnection, command: Command): Promise<void | typeof UNHANDLED> {
     switch (command.type) {
+      case "huddle.create": case "huddle.add": case "huddle.list": case "huddle.read": case "huddle.post": {
+        const ids = [command.sessionId, ...(command.type === "huddle.create" ? command.members : command.type === "huddle.add" ? [command.member] : [])]
+        const base = connection.directory ?? (connection.remoteAddress ? options.defaultDirectory ?? process.cwd() : store.sessionDirectory(command.sessionId))
+        for (const id of ids) {
+          const directory = store.sessionDirectory(id)
+          if (!directory) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "Unknown session" })
+          if (sessionTargetAllowed(connection.directory, directory, isReadOnlyCommand(command.type)) === false) return reply(connection, command.id, { ok: false, code: "target_mismatch", message: "Session outside selected workspace" })
+          if (connection.remoteAddress && !knownProjectDirectory(directory) || !base || usageProject(canonicalDir(directory)).id !== usageProject(canonicalDir(base)).id) return reply(connection, command.id, { ok: false, code: "target_mismatch", message: "Session outside selected workspace" })
+        }
+        try {
+        const host = await huddles(), view = host.forSession(command.sessionId)
+        const result = command.type === "huddle.create" ? host.create(command.sessionId, command.members)
+          : command.type === "huddle.add" ? host.add(command.sessionId, command.room, command.member)
+          : command.type === "huddle.list" ? view.list()
+          : command.type === "huddle.read" ? view.read(command.room, command.before, command.limit)
+          : view.post(command.room, command.post, command)
+        if (!result.ok) return reply(connection, command.id, { ok: false, code: result.reason === "not_found" ? "unknown_session" : result.reason === "invalid" || result.reason === "limit" ? "invalid_command" : "forbidden", message: result.message })
+        if (command.type === "huddle.add") return reply(connection, command.id, { ok: true, result: { room: command.room } })
+        const { ok: _ok, ...value } = result
+        if (command.type === "huddle.read" && "messages" in result && Array.isArray(result.messages)) {
+          const messages = result.messages.slice()
+          let before = "before" in result ? result.before : undefined
+          while (messages.length > 1 && Buffer.byteLength(JSON.stringify(messages)) > MAX_FRAME_BYTES - 8192) { messages.shift(); before = messages[0]!.number }
+          return reply(connection, command.id, { ok: true, result: { messages, ...(before ? { before } : {}) } })
+        }
+        return reply(connection, command.id, { ok: true, result: value })
+        } catch (error) {
+          const busy = error instanceof Error && /SQLITE_BUSY|database is locked/i.test(error.message)
+          return reply(connection, command.id, { ok: false, code: busy ? "busy" : "internal", message: busy ? "Huddle is busy" : "Huddle persistence failed" })
+        }
+      }
       case "tui.control.register":
       case "tui.control.send":
       case "tui.control.next":
