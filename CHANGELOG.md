@@ -55,6 +55,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Fixed
 
+- A chat can stop the chats it opened, and their children, from the command line. For any other chat it says to ask you.
 - Switching chats or opening the diff keeps an unfinished comment or edit on its passage, along with the prompt you had typed.
 - Stopping a chat reaches its background grandchildren and cancels sub-agents still waiting to start, without stopping other chats.
 - While a call is retried, the working row says whether your computer is offline or the provider is not answering, instead of calling both the same.

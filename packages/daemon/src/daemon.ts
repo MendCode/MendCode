@@ -5245,7 +5245,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const peerOrigin = createPeerOrigin({ descendants: options.agentOrigin?.descendants === true })
   /** The user at their own terminal now: what `hello` declared, and what the process on the socket shows. Only admin commands ask for both. */
   const atOwnTerminal = (connection: Connection) => isHumanTerminal(connection) && (options.agentOrigin?.atTerminal?.() ?? peerOrigin.atTerminal((connection.socket as { fd?: number }).fd))
-  const agentGate = createAgentGate({ modeOf: (sessionId) => (store.hasSession(sessionId) ? livePermission(sessionId) : undefined), launchers: store.launchers })
+  const agentGate = createAgentGate({
+    modeOf: (sessionId) => (store.hasSession(sessionId) ? livePermission(sessionId) : undefined),
+    launchers: store.launchers,
+    startedBy: (id) => store.sessionLauncher(id),
+  })
   // A sub-agent running in the background is "launched" by its parent: nobody watches it, so its approvals reach the parent and the user like a shell-started child's.
   launcherOf = (child) => agentGate.launcherOf(child) ?? (tasks.get(child)?.background ? tasks.get(child)!.parentId : undefined)
 

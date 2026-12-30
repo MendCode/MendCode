@@ -69,6 +69,24 @@ describe("what an agent-origin client may ask", () => {
     expect(g.check(ask, command({ type: "memory.add", text: "x" }))).toContain("refused")
   })
 
+  test("stop reaches only verified descendants within the caller's authority, even after restart", () => {
+    const launchers = new Map<string, string>()
+    const options = { modeOf: (id: string) => modes.get(id), launchers }
+    createAgentGate(options).started(ask, "ses_other_ask")
+    launchers.set("grandchild", "ses_other_ask")
+    modes.set("grandchild", "ask")
+    const g = createAgentGate(options)
+    const stop = (sessionId: string, action = "stop") => command({ type: "session.control", sessionId, action })
+    expect(g.check(ask, stop("ses_other_ask"))).toBeUndefined()
+    expect(g.check(ask, stop("grandchild"))).toBeUndefined()
+    expect(g.check(ask, stop("grandchild", "resume"))).toBeDefined()
+    expect(g.check(full, stop("grandchild"))).toContain("Ask the user")
+    expect(g.check(unknown, stop("grandchild"))).toBeDefined()
+    expect(g.check(ask, stop("ses_ask"))).toBeDefined()
+    launchers.set("ses_other_full", "ses_ask")
+    expect(g.check(ask, stop("ses_other_full"))).toContain("more authority")
+  })
+
   test("a session cannot drive, configure or raise a session above its own mode", () => {
     const g = gate()
     expect(g.check(ask, command({ type: "user.submit", sessionId: "ses_other_full", text: "go" }))).toContain("more authority")
@@ -277,6 +295,7 @@ describe.skipIf(process.platform === "win32")("end to end: a real daemon, a real
       return (reply.result!.events as Array<{ type: string; mode?: string }>).filter((event) => event.type === "session.permission").at(-1)?.mode ?? "ask"
     }
     expect(await modeOf(child)).toBe("ask")
+    expect((await run(`./honest session stop ${child}`)).output).toContain(`Stopped ${child}`)
 
     // Approvals off is refused by every layer.
     expect((await run(`./honest session send ${child} hello --approve`)).output).toContain("approvals off")
