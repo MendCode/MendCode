@@ -333,7 +333,7 @@ const backendHeaders = async () => {
 }
 /** The models the ChatGPT account can use, asked of the subscription backend with that same login and kept in `<dir>/chatgpt-models.json` (docs/connect.md#where-each-list-comes-from). */
 const chatgptModels = createChatgptModelCatalog({ dir, headers: subscriptionHeaders, signedIn: subscriptionLogin, planAccount: () => providerAuth.chatgpt.planAccount(), latestClientVersion: () => latestCodexRelease(), log: (message) => logLine(`[MODELS]: ${message}`) })
-const codexModels = () => planRoute() ? chatgptModels.list().map(model => ({ ...model, noPriority: true as const })) : chatgptModels.list()
+const codexModels = () => chatgptModels.list(planRoute())
 /** External agents that speak the Agent Client Protocol, from `<dir>/acp-agents.json`; each is a model `acp:<name>`. */
 const acpAgents = createAcpAgents({
   dir,
@@ -433,7 +433,12 @@ function chatgptProvider(input: { onResponseHeaders?: (headers: Headers) => void
   const common = { id: NATIVE_DEFAULTS.providerId, model: NATIVE_DEFAULTS.model, effort: NATIVE_DEFAULTS.effort, headers: subscriptionHeaders, headerTimeoutMs: CHATGPT_HEADER_TIMEOUT_MS, firstEventTimeoutMs: CHATGPT_FIRST_EVENT_TIMEOUT_MS, ...(input.pace === false ? {} : { pace: { log: logLine } }), ...(input.onResponseHeaders ? { onResponseHeaders: input.onResponseHeaders } : {}) }
   const codex = createResponsesProvider({ ...common, baseUrl: CHATGPT_CODEX_BASE_URL, systemAsDeveloper: true, fastSettings: () => extractionSettings() })
   // The route's own limits and its cache routing header: CHATGPT_PLAN_ROUTE (chatgpt-auth.ts).
-  const plan = createResponsesProvider({ ...common, ...CHATGPT_PLAN_ROUTE, ...(input.pace === false ? {} : { pace: { log: logLine, account: () => providerAuth.chatgpt.planAccount() } }) })
+  const plan = createResponsesProvider({ ...common, ...CHATGPT_PLAN_ROUTE, fastSettings: () => extractionSettings(),
+    allowsPriority: chatgptModels.allowsPriority,
+    tierRejected(model) {
+      if (chatgptModels.refusePriority(model)) announceModels(`OpenAI rechazó service_tier para ${model}. Se reintenta sin prioridad y se desactiva para este modelo hasta reiniciar.`)
+    },
+    ...(input.pace === false ? {} : { pace: { log: logLine, account: () => providerAuth.chatgpt.planAccount() } }) })
   const pick = () => providerAuth.chatgpt.route() === "plan" ? plan : codex
   return {
     id: common.id,
@@ -477,7 +482,7 @@ async function completeWithUsage(input: { system: string; prompt: string; images
     const provider = routedProvider()
     // An ACP agent runs whole sessions, not single completions: a session on one falls back to the default model here.
     const model = input.model && acpAgents.agentOf(input.model.model) === undefined ? usableEffort(input.model, modelCatalog) : undefined
-    const request = { badRequestRetry: { used: false }, system: input.system, messages: [{ role: "user" as const, content: input.prompt, ...(input.images?.length ? { images: input.images } : {}) }], tools: [], ...(model ? { model: model.model, effort: model.effort, parameters: model.parameters } : {}), signal: input.signal }
+    const request = { badRequestRetry: { used: false }, system: input.system, messages: [{ role: "user" as const, content: input.prompt, ...(input.images?.length ? { images: input.images } : {}) }], tools: [], ...(model ? { model: model.model, effort: model.effort, parameters: model.parameters, fast: model.fast } : {}), signal: input.signal }
     for await (const event of retryingCompletion({ attempt: () => provider.stream(request), signal: input.signal })) {
       if (event.type === "text") {
         text += event.delta

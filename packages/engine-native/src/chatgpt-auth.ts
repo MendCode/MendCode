@@ -17,9 +17,9 @@ export const CHATGPT_HOST_FILE = "chatgpt-host.json"
 export const CHATGPT_PLAN_BASE_URL = "https://api.openai.com/v1"
 /**
  * Fields Sign in with ChatGPT refuses on `api.openai.com/v1` (developers.openai.com/siwc/token-sharing-open-source/preview-limitations);
- * `service_tier` too, an override the route names as unsupported.
+ * `service_tier` is a request, not a guarantee; availability depends on the model and account.
  */
-export const CHATGPT_PLAN_UNSUPPORTED = ["background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation", "multi_agent", "prompt", "prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation", "user", "previous_response_id", "service_tier"] as const
+export const CHATGPT_PLAN_UNSUPPORTED = ["background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation", "multi_agent", "prompt", "prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation", "user", "previous_response_id"] as const
 /**
  * How the Responses adapter talks to a Sign in with ChatGPT login: no hosted image generation, no native compaction, no client tool search.
  * The `session_id` routing header stays on, as on the subscription backend: without it this route reads nothing from the prompt cache,

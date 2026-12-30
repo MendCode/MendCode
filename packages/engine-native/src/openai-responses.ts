@@ -106,6 +106,7 @@ function toResponsesTools(tools: ToolSpec[], hosted: HostedTool[] = [], clientSe
 /** The backend refused a request that used client-executed tool search; the same call is sent again with the search as a plain function. */
 class SearchShapeRejected extends Error {}
 class EmptyBadRequest extends Error {}
+class TierRejected extends Error {}
 
 function badRequestKind(raw: string) {
   try {
@@ -341,6 +342,8 @@ export function createResponsesProvider(options: {
   /** Read per request: `priority` adds `service_tier: "priority"` (the `/fast` toggle); an explicit `service_tier` parameter still wins. */
   serviceTier?(): "priority" | undefined
   fastSettings?(): import("@mendcode/protocol").Settings
+  allowsPriority?(model: string): boolean
+  tierRejected?(model: string): void
   /** Hosted tools the host supports; the others a request asks for are left out. All by default. */
   hostedTools?: readonly HostedTool[]
   /** Set for API-key hosts: a 401/403 becomes a clear `[AUTH]` error that names the key instead of a bare status, and an empty tool list sends no tool policy. */
@@ -433,6 +436,7 @@ export function createResponsesProvider(options: {
       }
       const finishBody = (body: Record<string, unknown>) => {
         for (const field of options.unsupportedFields ?? []) delete body[field]
+        if (body.service_tier === "priority" && options.allowsPriority?.(String(body.model)) === false) delete body.service_tier
         const key = request.cacheKeyForBody?.(body)
         if (request.cacheKeyForBody) { if (key) body.prompt_cache_key = key; else delete body.prompt_cache_key }
         if (request.cacheMode === "off") delete body.prompt_cache_key
@@ -526,7 +530,13 @@ export function createResponsesProvider(options: {
       // Replay the exact serialized bytes; never run a stateful transform a second time.
       const send = async function* (client: boolean): AsyncIterable<ModelEvent> {
         try { yield* attempt(client) } catch (error) {
-          if (!(error instanceof EmptyBadRequest) || !replay || retry.used || request.signal.aborted) throw error
+          if (!replay || retry.used || request.signal.aborted) throw error
+          if (error instanceof TierRejected) {
+            options.tierRejected?.(replay.sentModel)
+            const body = JSON.parse(replay.json)
+            delete body.service_tier
+            replay = { ...replay, json: JSON.stringify(body), tier: null }
+          } else if (!(error instanceof EmptyBadRequest)) throw error
           retry.used = true
           watchdog?.dispose()
           watchdog = undefined
@@ -654,6 +664,7 @@ export function createResponsesProvider(options: {
       if (options.authHint && (response.status === 401 || response.status === 403)) throw new Error(`[AUTH]: ${options.id} ${response.status} ${options.authHint} ${detail}`.trim())
       const message = `[PROVIDER]: ${options.id} ${response.status} ${detail}`.trim()
       const badRequest = response.status === 400 ? badRequestKind(raw) : undefined
+      if (options.tierRejected && sent === "priority" && response.status === 400 && /\bservice_tier\b/i.test(raw)) throw new TierRejected(message)
       if (badRequest === "empty" && (options.id === "chatgpt" || options.id === "openai")) throw new EmptyBadRequest(message)
       if (clientSearch && ((!badRequest && response.status === 400) || response.status === 422)) throw new SearchShapeRejected(message)
       const quota = response.status === 429 && isQuotaBody(raw)

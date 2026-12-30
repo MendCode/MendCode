@@ -15,8 +15,8 @@ export function fastFor(settings: { fastGpt?: boolean | undefined; serviceTier?:
   return !!settings.fastGpt || (tier === undefined ? local : tier === "priority" || tier === "fast")
 }
 
-export function taskMode(run?: { model: string; fast?: boolean | undefined }): string {
-  return run ? ` · model: ${run.model} · fast: ${run.fast ? "on" : "off"}` : ""
+export function taskMode(run?: { model: string; engine?: string; fast?: boolean | undefined }): string {
+  return run ? ` · model: ${run.model} · ${run.fast && run.engine === "native" ? "rápido pedido, sin confirmar" : `fast: ${run.fast ? "on" : "off"}`}` : ""
 }
 
 /**
