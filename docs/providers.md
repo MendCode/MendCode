@@ -308,6 +308,10 @@ Use `/fast [on|off|status]` for this terminal's session only; no argument toggle
 
 ### Scope and defaults
 
+`/fast all on` sets `fastGpt` (off by default). It overrides even a session's off or an explicit tier on supported ChatGPT, OpenAI and Codex calls, including sub-agents and workflows. It never changes Claude. `/fast all off` removes only this override; prior choices and defaults still apply. Priority can cost more. Turn off any extension forcing priority independently.
+
+The lightning and `task`, `delegate_task` and `task_status` describe the request (at launch for a child). `/fast status` shows the last call's **pedido** (sent) and **aplicado** (reported) from its usage event. [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) can report a different `service_tier`. ChatGPT may omit it (`no informado`); Sign in with ChatGPT's plan route rejects the override entirely.
+
 The choice is saved with the session's model choice (`fast` in `session.model.set`). A session without a model of its own takes the current one.
 
 The choice stays when `/model` changes the model. Other terminals and sessions are unaffected.

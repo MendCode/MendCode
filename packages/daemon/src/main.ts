@@ -131,7 +131,7 @@ import { createResumeSource } from "./memory-resume"
 import type { ModelChoice, ModelInfo } from "@mendcode/protocol"
 import { effectiveSettings, featureOn, findModel, modelContextOf, setBuildChannel } from "@mendcode/protocol"
 import { buildChannelOf } from "../../upgrade/src/releases"
-import { claudeFastModel } from "@mendcode/protocol/wire"
+import { fastFor } from "@mendcode/protocol/wire"
 import { globalTrigger } from "./context-limits"
 import { breathe, hosting } from "./hosting"
 import { createLocalDictation } from "./voice-local"
@@ -333,7 +333,7 @@ const backendHeaders = async () => {
 }
 /** The models the ChatGPT account can use, asked of the subscription backend with that same login and kept in `<dir>/chatgpt-models.json` (docs/connect.md#where-each-list-comes-from). */
 const chatgptModels = createChatgptModelCatalog({ dir, headers: subscriptionHeaders, signedIn: subscriptionLogin, planAccount: () => providerAuth.chatgpt.planAccount(), latestClientVersion: () => latestCodexRelease(), log: (message) => logLine(`[MODELS]: ${message}`) })
-const codexModels = () => chatgptModels.list()
+const codexModels = () => planRoute() ? chatgptModels.list().map(model => ({ ...model, noPriority: true as const })) : chatgptModels.list()
 /** External agents that speak the Agent Client Protocol, from `<dir>/acp-agents.json`; each is a model `acp:<name>`. */
 const acpAgents = createAcpAgents({
   dir,
@@ -431,7 +431,7 @@ const CHATGPT_FIRST_EVENT_TIMEOUT_MS = 20_000
 /** The ChatGPT login's provider: a Sign in with ChatGPT login is spent on api.openai.com, a Codex-style one on the subscription backend; chosen per call. */
 function chatgptProvider(input: { onResponseHeaders?: (headers: Headers) => void; pace?: false }): import("@mendcode/engine-native").ModelProvider {
   const common = { id: NATIVE_DEFAULTS.providerId, model: NATIVE_DEFAULTS.model, effort: NATIVE_DEFAULTS.effort, headers: subscriptionHeaders, headerTimeoutMs: CHATGPT_HEADER_TIMEOUT_MS, firstEventTimeoutMs: CHATGPT_FIRST_EVENT_TIMEOUT_MS, ...(input.pace === false ? {} : { pace: { log: logLine } }), ...(input.onResponseHeaders ? { onResponseHeaders: input.onResponseHeaders } : {}) }
-  const codex = createResponsesProvider({ ...common, baseUrl: CHATGPT_CODEX_BASE_URL, systemAsDeveloper: true, serviceTier: () => extractionSettings().serviceTier === "fast" ? "priority" : undefined })
+  const codex = createResponsesProvider({ ...common, baseUrl: CHATGPT_CODEX_BASE_URL, systemAsDeveloper: true, fastSettings: () => extractionSettings() })
   // The route's own limits and its cache routing header: CHATGPT_PLAN_ROUTE (chatgpt-auth.ts).
   const plan = createResponsesProvider({ ...common, ...CHATGPT_PLAN_ROUTE, ...(input.pace === false ? {} : { pace: { log: logLine, account: () => providerAuth.chatgpt.planAccount() } }) })
   const pick = () => providerAuth.chatgpt.route() === "plan" ? plan : codex
@@ -855,7 +855,7 @@ export const daemon = await startDaemon({
                 const turn = turnModel(sessionId, override)
                 const choice = claudeAlias(turn)
                 const advisor = claudeAdvisorAlias(advisorFor(sessionId))
-                return { ...((turn.fast ?? store.settings.get().serviceTier === "fast") && claudeFastModel(choice.model) ? { ...choice, fast: true } : choice), ...(advisor ? { advisor } : {}) }
+                return { ...(fastFor(store.settings.get(), { engine: "claude", id: choice.model }, turn.fast) ? { ...choice, fast: true } : choice), ...(advisor ? { advisor } : {}) }
               },
               bindings: {
                 get: (sessionId) => store.engineBindings.get(sessionId, "claude"),
@@ -1133,7 +1133,7 @@ export const daemon = await startDaemon({
         const hostServers = harness.servers(turn.sessionId)
         const hostInstructions = hostServers.length ? await harness.instructions(turn.sessionId, "codex") : undefined
         return createCodexEngine({
-          cwd: store.sessionDirectory(turn.sessionId) || cwd, clock, model: model.model.slice("codex:".length), ...(model.effort ? { effort: model.effort } : {}), ...((model.fast ?? store.settings.get().serviceTier === "fast") ? { fast: true } : {}),
+          cwd: store.sessionDirectory(turn.sessionId) || cwd, clock, model: model.model.slice("codex:".length), ...(model.effort ? { effort: model.effort } : {}), ...(fastFor(store.settings.get(), { engine: "codex", id: model.model }, model.fast) ? { fast: true } : {}),
           bindings: { get: (id) => store.engineBindings.get(id, "codex"), set: (id, thread) => store.engineBindings.set(id, "codex", thread) },
           onQuota: emitGlobal,
           environment: credentialsFor(turn.sessionId),

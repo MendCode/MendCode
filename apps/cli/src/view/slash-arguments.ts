@@ -135,7 +135,7 @@ const ARGUMENTS: Readonly<Record<string, (known?: SlashKnown) => readonly SlashA
   "output-style": () => each({ default: "As the model writes", explanatory: "With brief notes on why", learning: "Explains the steps and may leave you a piece to write", terse: "Only what you can act on", caveman: "Short compressed prose; code and figures stay exact" } satisfies Record<(typeof OUTPUT_STYLES)[number], string>),
   language: () => [{ word: "auto", summary: "Reply in the language of your latest message" }, ...["English", "Español", "Português", "Français"].map((word) => ({ word, summary: `Always reply in ${word}` })), { word: "next", summary: "Step to the next language" }],
   whatsnew: () => [{ word: "all", summary: "Every change in the changelog, no model call" }],
-  fast: () => [...onOff("the priority service tier"), { word: "status", summary: "Show whether it is on" }],
+  fast: () => [...onOff("the priority service tier"), { word: "status", summary: "Show requested and applied tier" }, { word: "all on", summary: "Force fast GPT everywhere (higher cost)" }, { word: "all off", summary: "Restore each chat's choice" }],
   graph: () => [{ word: "setup", summary: "Enable and build the project graph with one confirmation" }, ...onOff("code graph indexing"), { word: "auto", summary: "Index when the project is large enough" }, { word: "default", summary: "Set the default for new projects", more: true }],
   "graph default": () => [...onOff("indexing"), { word: "auto", summary: "Index large projects" }],
   daemon: () => [{ word: "status", summary: "Show the daemon's state" }, { word: "restart", summary: "Restart it when no work runs" }],

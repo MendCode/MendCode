@@ -120,12 +120,16 @@ test("a receipt that fails to save leaves no queued child and keeps no place", a
 test("native task tool forwards an explicit configured engine/model to the child registry in full tier", async () => {
   const h = await start({ steps: [callTool("task", { description: "Check", prompt: "check", engine: "native", model: "gpt-6-sol" }), stop("child done"), stop("parent done")] })
   const parent = await openSession(h)
-  await h.client.send({ type: "settings.set", patch: { tier: "full" } })
+  await h.client.send({ type: "settings.set", patch: { tier: "full", fastGpt: true } })
   await say(h, parent, "delegate")
   const child = list(h, parent)[0]!
   expect(child.state).toBe("completed")
   expect(h.store.sessionModel(child.taskId)?.model).toBe("gpt-6-sol")
   expect(h.requests[1]!.model).toBe("gpt-6-sol")
+  const mode = "model: gpt-6-sol · fast: on"
+  expect(JSON.stringify(h.requests[2]!.messages)).toContain(mode)
+  const status = await h.client.send({ type: "task.status", sessionId: parent, taskId: child.taskId })
+  expect(status.ok && status.result?.text).toContain(mode)
 })
 
 test("the task tool's effort starts the child with that effort; a differing variant or an unknown effort is refused naming the valid ones", async () => {

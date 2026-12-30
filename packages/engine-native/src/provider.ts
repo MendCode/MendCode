@@ -27,7 +27,7 @@ export type ReasoningState = { provider: string; model: string; blocks: unknown[
 
 export type ToolSpec ={ name: string; description: string; parameters: Record<string, unknown> }
 
-export type ModelUsage = { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number; costMicros?: number; thinkingDropped?: true; /** The answered request carried `ttl: "1h"` on its cache breakpoints. */ cacheTtl?: "1h" }
+export type ModelUsage = { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number; costMicros?: number; tiers?: [string | null, string | null]; thinkingDropped?: true; /** The answered request carried `ttl: "1h"` on its cache breakpoints. */ cacheTtl?: "1h" }
 
 /** Tools the provider runs on its side (no local execution, no approval); their results reach the model directly. */
 export type HostedTool = "web_search" | "image_generation"

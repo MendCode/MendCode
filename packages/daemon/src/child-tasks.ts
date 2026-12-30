@@ -2,7 +2,7 @@ import { sparesAgents, type TaskPort } from "@mendcode/kernel"
 import { createHash } from "node:crypto"
 import type { Store } from "@mendcode/store"
 import { startedQueueIds, type BlobRef, type ModelChoice, type PermissionMode, type QueueId, type SessionEvent, type SessionId, type TaskInput, type TaskRecord } from "@mendcode/protocol"
-import { featureOn } from "@mendcode/protocol/wire"
+import { featureOn, taskMode } from "@mendcode/protocol/wire"
 import { markRunBudgets, RUN_BUDGET, runBudget } from "./run-budget"
 import { worktreeFooter, type TaskWorktrees } from "./task-worktree"
 import type { ToolLimits } from "./tool-inheritance"
@@ -152,14 +152,14 @@ export function createChildTasks(options: {
   }
   /** `byModel`: the owner's model reads the answer itself, so a finished background child's completion notice would only repeat it. */
   async function status(parentId: SessionId, input: Parameters<TaskPort["status"]>[1], signal: AbortSignal, byModel: boolean) {
-    if (!input.task_id) return visibleTasks(store.tasks.list(parentId)).map((task) => `${task.taskId} · ${task.state} · ${task.description}`).join("\n") || "No child tasks"
+    if (!input.task_id) return visibleTasks(store.tasks.list(parentId)).map((task) => `${task.taskId} · ${task.state}${taskMode(task.run)} · ${task.description}`).join("\n") || "No child tasks"
     let task = get(input.task_id)
     if (!task || task.parentId !== parentId) throw new Error("unknown child task for this session")
     if (input.action === "cancel" && ACTIVE.has(task.state)) await options.cancel(task.taskId)
     if (input.action === "wait") task = await wait(parentId, task.taskId, Math.max(1, Math.min(input.timeout_ms ?? 30_000, 300_000)), signal)
     else task = get(task.taskId)!
     if (byModel && task.background && !ACTIVE.has(task.state) && !signal.aborted) store.sessionBackground.wakes.delivered({ task, queueId: options.queueId() })
-    return `task_id: ${task.taskId}\nstate: ${task.state}\nagent: ${task.agent}\ndepth: ${task.depth}\ngeneration: ${task.generation}${input.action === "wait" ? `\nwait_timed_out: ${ACTIVE.has(task.state)}` : ""}\n${task.result}`
+    return `task_id: ${task.taskId}\nstate: ${task.state}${taskMode(task.run)}\nagent: ${task.agent}\ndepth: ${task.depth}\ngeneration: ${task.generation}${input.action === "wait" ? `\nwait_timed_out: ${ACTIVE.has(task.state)}` : ""}\n${task.result}`
   }
   const port = {
     isChild: (sessionId) => get(sessionId) !== undefined,

@@ -19,6 +19,20 @@ function responses(tier: () => "priority" | undefined) {
 }
 
 describe("fast service tier (/fast)", () => {
+  test("global GPT wins over a variant and local off; a receipt is not a promise", async () => {
+    let fastGpt = true
+    const tiers: unknown[] = []
+    const provider = createResponsesProvider({ id: "chatgpt", model: "gpt-test", baseUrl: "https://api.example/v1", headers: async () => ({}), fastSettings: () => ({ fastGpt }),
+      fetch: async (_, init) => {
+        expect(JSON.parse(String(init.body)).service_tier).toBe(fastGpt ? "priority" : "flex")
+        return new Response(sse([{ type: "response.completed", response: { usage: { input_tokens: 1 }, ...(fastGpt ? { service_tier: "default" } : {}) } }]))
+      } })
+    const invoke = async () => { for await (const e of provider.stream({ ...request({ service_tier: "flex" }), fast: false })) if (e.type === "usage") tiers.push(e.usage.tiers) }
+    await invoke()
+    fastGpt = false
+    await invoke()
+    expect(tiers).toEqual([["priority", "default"], ["flex", null]])
+  })
   test("priority adds service_tier to the Responses body, read on every request", async () => {
     let tier: "priority" | undefined
     const { provider, bodies } = responses(() => tier)

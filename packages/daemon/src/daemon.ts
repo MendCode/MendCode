@@ -1,4 +1,4 @@
-import { CACHE_SAMPLES_MAX, CACHE_SAMPLE_MIN_PROMPT_TOKENS, CACHE_SAMPLE_WINDOW_MS, DEFAULT_COMPACT_AT_TOKENS, cacheLifetime, claudeFastModel, estimateTokens, usageContext, usageTokens } from "@mendcode/protocol/wire"
+import { CACHE_SAMPLES_MAX, CACHE_SAMPLE_MIN_PROMPT_TOKENS, CACHE_SAMPLE_WINDOW_MS, DEFAULT_COMPACT_AT_TOKENS, cacheLifetime, fastFor, taskMode, estimateTokens, usageContext, usageTokens } from "@mendcode/protocol/wire"
 import { AGENT_CALLER_CAPABILITY } from "@mendcode/protocol"
 import { claudeAlias, claudeCompactPolicy } from "./claude-models"
 import { recoverUsage } from "./usage-recovery"
@@ -1743,8 +1743,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       const choice = usableEffort(model ?? resolveModel({ role: "subagent", session: store.sessionModel(parent), roles: rolesFor(settings, store.sessionDirectory(parent)), catalog, cheapSubagent: featureOn(settings, "cheap_subagents", { safeMode: options.safeMode }) }), catalog)
       const info = catalogModel(catalog, choice.model)
       const engine = info?.engine ?? (choice.model.startsWith("acp:") ? acpAgentKey(choice.model) : "native")
-      // The same conditions the engines apply: the built-in OpenAI host (providers.ts), Codex's fast tier, Claude Code's fast mode on Opus (main.ts).
-      const fast = (store.sessionModel(parent)?.fast ?? settings.serviceTier === "fast") && ((engine === "native" && info?.provider === "openai") || engine === "codex" || (engine === "claude" && claudeFastModel(claudeAlias(choice).model)))
+      const fast = info && fastFor(settings, engine === "claude" ? { engine, id: claudeAlias(choice).model } : info, choice.fast, choice.parameters?.service_tier)
       return { model: choice.model, ...(info?.name ? { name: info.name.slice(0, 160) } : {}), ...(info?.provider ? { provider: info.provider } : {}), engine, ...(choice.effort ? { effort: choice.effort } : {}), ...(choice.variant ? { variant: choice.variant } : {}), ...(fast ? { fast: true } : {}) }
     },
     submit: async (sessionId, text, mode, command, generation) => {
@@ -2230,7 +2229,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
               const description = captured(turn.sessionId, args.description)
               if ("ok" in description) return { ok: false, message: description.message }
               const task = await tasks.port.run(turn.sessionId, { ...args, description: description.text, prompt: safe.text }, signal)
-              return { ok: true, output: `task_id: ${task.taskId}\nstate: ${task.state}\n${secrets.mask(task.taskId, task.result)}` }
+              return { ok: true, output: `task_id: ${task.taskId}\nstate: ${task.state}${taskMode(task.run)}\n${secrets.mask(task.taskId, task.result)}` }
             },
           })
           // `args` stays a getter: each start of the process reads it, and it writes Claude Code's config again when it is gone.

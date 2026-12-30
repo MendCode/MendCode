@@ -6,6 +6,19 @@ import { modelRef, PINNED_CLAUDE } from "./model-context"
 
 type Row = { id: string; name: string; provider?: string | undefined; engine?: string | undefined; resolved?: string | undefined }
 
+/** Request intent, not a receipt. Provider-less native catalog rows are ChatGPT. */
+export function fastFor(settings: { fastGpt?: boolean | undefined; serviceTier?: string | undefined }, model: { id: string; engine?: string | undefined; provider?: string | undefined; noPriority?: boolean | undefined }, session?: boolean, tier?: unknown): boolean {
+  const local = session ?? settings.serviceTier === "fast"
+  if (model.engine === "claude") return local && claudeFastModel(model.id)
+  if (model.engine === "codex") return !!settings.fastGpt || local
+  if (model.noPriority || (model.engine && model.engine !== "native") || (model.provider && model.provider !== "openai" && model.provider !== "chatgpt")) return false
+  return !!settings.fastGpt || (tier === undefined ? local : tier === "priority" || tier === "fast")
+}
+
+export function taskMode(run?: { model: string; fast?: boolean | undefined }): string {
+  return run ? ` · model: ${run.model} · fast: ${run.fast ? "on" : "off"}` : ""
+}
+
 /**
  * The catalog entry for `id`: the entry with that id, else a pinned version of a Claude Code family alias. The catalog
  * lists `claude-haiku` (Claude Code's own alias, always its newest of the family); `claude-haiku-5-5` or

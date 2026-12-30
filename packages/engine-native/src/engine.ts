@@ -1,4 +1,4 @@
-import { estimateTokens, IMAGE_TOKENS, redactSecretsSliced, usageContext } from "@mendcode/protocol/wire"
+import { estimateTokens, IMAGE_TOKENS, redactSecretsSliced, usageContext, taskMode } from "@mendcode/protocol/wire"
 import { explicitMemoryConsent, memoryWrite, restatesRequest } from "./memory-consent"
 import { condenseCommandOutput, limitToolOutput, redactedToolStream } from "./tool-output"
 import { recentImageReferences } from "./image-references"
@@ -1579,7 +1579,7 @@ export function createNativeEngine(options: {
             // (except where the adapter loads found tools through the conversation and the list never grows: docs/tool-discovery.md).
             cacheKey = `mc:${cacheHash({ ...partition, system, tools: withoutDiscovered(requestTools), parameters: parameters ?? choice?.parameters, effort: choice?.effort })}`
             cacheKeyForBody = (body) => {
-              const { input: _input, messages: _messages, prompt_cache_key: _key, tools: bodyTools, ...sent } = body
+              const { input: _input, messages: _messages, prompt_cache_key: _key, service_tier: _tier, tools: bodyTools, ...sent } = body
               // A side answer forbids the tools it names (`noTools`): the prefix it reads is the main call's all the same.
               const rest = sent.tool_choice === "none" ? { ...sent, tool_choice: "auto" } : sent
               const prefix = Array.isArray(bodyTools) ? { ...rest, tools: withoutDiscovered(bodyTools) } : rest
@@ -2950,7 +2950,7 @@ export function createNativeEngine(options: {
         // The child's own session runs on the parent's model, which the fork's calls use whatever the sub-agent role says.
         const forkInput = fork ? { fork: true, ...(!rest.model && fork.prefix.choice ? { model: fork.prefix.choice.model } : {}) } : {}
         const task = await options.tasks.run(input.sessionId, { ...rest, ...forkInput, ...(args.task_id ? { task_id: args.task_id as SessionId } : {}), ...(named ? { agent: named } : {}) }, input.signal)
-        return { output: `task_id: ${task.taskId}\nstate: ${task.state}\n${forkLine}${task.result}`, title, truncated: false, isError: ["failed", "cancelled", "interrupted"].includes(task.state), meta: { taskId: task.taskId, state: task.state } }
+        return { output: `task_id: ${task.taskId}\nstate: ${task.state}${taskMode(task.run)}\n${forkLine}${task.result}`, title, truncated: false, isError: ["failed", "cancelled", "interrupted"].includes(task.state), meta: { taskId: task.taskId, state: task.state } }
       } catch (error) { return { output: String(error), title, truncated: false, isError: true } }
     }
     if (args.engine && args.engine !== "native") return { output: "cross-engine delegation needs the daemon task registry", title, truncated: false, isError: true }

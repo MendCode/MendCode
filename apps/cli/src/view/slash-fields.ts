@@ -104,7 +104,7 @@ export const FIELDS: Readonly<Record<string, SlashField>> = {
   model: { label: "model", hint: "a model id and effort, or reset", now: ({ model }) => model },
   connect: { label: "provider", hint: "a provider's name; blank lists them" },
   permissions: { label: "mode", hint: "ask, smart, edits, full or plan", now: ({ permission }) => permission },
-  fast: { label: "fast", hint: "on, off or status", now: ({ settings }) => onOff(settings.serviceTier === "fast") },
+  fast: { label: "fast", hint: "on, off, status or all on|off", now: ({ settings }) => settings.fastGpt ? "GPT all on" : onOff(settings.serviceTier === "fast") },
   advisor: { label: "advisor", hint: "a model, off or status", now: ({ settings }) => settings.models?.advisor ? undefined : "off" },
   experimental: { label: "flag", hint: "a flag, then on or off" },
   "experimental *": { label: "flag", hint: "on, off or toggle", now: ({ settings }, [flag = ""]) => onOff((settings.experimental as Record<string, boolean | undefined> | undefined)?.[flag]) },

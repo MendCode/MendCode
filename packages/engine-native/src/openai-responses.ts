@@ -1,4 +1,5 @@
 import { modelParameters } from "./model-parameters"
+import { fastFor } from "@mendcode/protocol/wire"
 import { cacheHash } from "./cache-policy"
 import { chunkBuffers } from "./chunk-buffers"
 import { fingerprint, NativeCompactionError } from "./compaction-checkpoint"
@@ -11,6 +12,8 @@ import { RetryableProviderError, type RequestDocument, type RequestImage, type H
 import { TOOL_SEARCH_NAME, TOOL_SEARCH_WIRE_NAME } from "./tool-discovery"
 import { splitSystem } from "./system-split"
 import { prepareRequest } from "./request-memory"
+
+const tierName = (value: unknown) => typeof value === "string" && /^[a-z0-9_-]{1,32}$/.test(value) ? value : null
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>
 
@@ -337,6 +340,7 @@ export function createResponsesProvider(options: {
   routingHeader?: boolean
   /** Read per request: `priority` adds `service_tier: "priority"` (the `/fast` toggle); an explicit `service_tier` parameter still wins. */
   serviceTier?(): "priority" | undefined
+  fastSettings?(): import("@mendcode/protocol").Settings
   /** Hosted tools the host supports; the others a request asks for are left out. All by default. */
   hostedTools?: readonly HostedTool[]
   /** Set for API-key hosts: a 401/403 becomes a clear `[AUTH]` error that names the key instead of a bare status, and an empty tool list sends no tool policy. */
@@ -421,9 +425,11 @@ export function createResponsesProvider(options: {
           store: false,
           ...(request.cacheMode !== "off" && request.cacheKey ? { prompt_cache_key: request.cacheKey } : {}),
           ...(effort ? { reasoning: { effort, summary: "auto" } } : {}),
-          ...((request.fast ?? options.serviceTier?.() === "priority") ? { service_tier: "priority" } : {}),
         }
-        return modelParameters(built, request)
+        const body = modelParameters(built, request)
+        const settings = options.fastSettings?.() ?? { fastGpt: false, serviceTier: options.serviceTier?.() === "priority" ? "fast" : undefined }
+        if (fastFor(settings, { id: model, provider: options.id }, request.fast, body.service_tier) && (settings.fastGpt || body.service_tier === undefined)) body.service_tier = "priority"
+        return body
       }
       const finishBody = (body: Record<string, unknown>) => {
         for (const field of options.unsupportedFields ?? []) delete body[field]
@@ -431,7 +437,7 @@ export function createResponsesProvider(options: {
         if (request.cacheKeyForBody) { if (key) body.prompt_cache_key = key; else delete body.prompt_cache_key }
         if (request.cacheMode === "off") delete body.prompt_cache_key
         const sentModel = String(body.model)
-        try { return { key, sentModel, json: JSON.stringify(body) } }
+        try { return { key, sentModel, tier: tierName(body.service_tier), json: JSON.stringify(body) } }
         catch (error) { throw connectionError(error) }
       }
       // The header deadline fits a request the host answers at once. One it cannot answer that fast (a body of several megabytes of images, a
@@ -492,7 +498,7 @@ export function createResponsesProvider(options: {
             if (response.status !== 400) replay = undefined
             if (client && response.status !== 400 && response.status !== 422) request.releaseAttachments?.()
             return response
-          }), model: sentModel }
+          }), model: sentModel, tier: wire.tier }
         } catch (error) {
           if (signal.aborted) return undefined
           throw connectionError(error)
@@ -511,7 +517,7 @@ export function createResponsesProvider(options: {
         watchdog = idleWatchdog(request.signal, idleMs, firstMs, firstEventMs)
         const dispatched = await dispatch(client, watchdog.signal, auth)
         if (dispatched === undefined) return
-        for await (const event of streamEvents(dispatched.pending, dispatched.model, watchdog, progress, discovery, client, key, request.retryAttempt ?? 0)) {
+        for await (const event of streamEvents(dispatched.pending, dispatched.model, dispatched.tier, watchdog, progress, discovery, client, key, request.retryAttempt ?? 0)) {
           progress.silentBytes = 0
           yield event
         }
@@ -630,7 +636,7 @@ export function createResponsesProvider(options: {
   }
 
   /** One request and its SSE stream, cancelled by the watchdog's signal (the caller tells a stall from a user cancel). */
-  async function* streamEvents(pending: Promise<Response>, model: string, watchdog: ReturnType<typeof idleWatchdog>, progress: { silentBytes: number }, discovery: boolean, clientSearch: boolean, key?: string, attempt = 0): AsyncIterable<ModelEvent> {
+  async function* streamEvents(pending: Promise<Response>, model: string, sent: string | null, watchdog: ReturnType<typeof idleWatchdog>, progress: { silentBytes: number }, discovery: boolean, clientSearch: boolean, key?: string, attempt = 0): AsyncIterable<ModelEvent> {
     const { signal } = watchdog
     let response: Response
     try {
@@ -731,11 +737,12 @@ export function createResponsesProvider(options: {
           const usage = event.response?.usage as
             | { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number }; output_tokens_details?: { reasoning_tokens?: number } }
             | undefined
+          const applied = tierName(event.response?.service_tier)
           if (usage) {
             const cached = usage.input_tokens_details?.cached_tokens ?? 0
             yield {
               type: "usage",
-              usage: { input: options.usageInputIncludesCache === "auto" && cached > (usage.input_tokens ?? 0) ? usage.input_tokens ?? 0 : Math.max(0, (usage.input_tokens ?? 0) - cached), output: usage.output_tokens ?? 0, reasoning: usage.output_tokens_details?.reasoning_tokens ?? 0, cacheRead: cached, cacheWrite: 0 },
+              usage: { ...(sent || applied ? { tiers: [sent, applied] as [string | null, string | null] } : {}), input: options.usageInputIncludesCache === "auto" && cached > (usage.input_tokens ?? 0) ? usage.input_tokens ?? 0 : Math.max(0, (usage.input_tokens ?? 0) - cached), output: usage.output_tokens ?? 0, reasoning: usage.output_tokens_details?.reasoning_tokens ?? 0, cacheRead: cached, cacheWrite: 0 },
             }
           }
           if (options.reasoningState) {

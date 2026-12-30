@@ -79,6 +79,6 @@ export function configLayers(input: { dir: string; directory: string; settings: 
 
   const experimental = Object.entries(input.settings.experimental ?? {}).filter(([, value]) => value === true).map(([name]) => name)
   if (experimental.length) warnings.push(`experimental flags on: ${experimental.join(", ")}`)
-  if (input.settings.serviceTier === "fast") warnings.push("service tier fast: priority processing is billed at a higher rate")
+  if (input.settings.fastGpt || input.settings.serviceTier === "fast") warnings.push("service tier fast: priority processing is billed at a higher rate")
   return { layers, warnings, problems }
 }

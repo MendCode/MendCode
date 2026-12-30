@@ -313,6 +313,8 @@ export const UsageRecorded = lazySchema(() => z.strictObject({
   thinkingDropped: z.literal(true).optional(),
   /** The call asked the provider to keep what it cached for an hour (Anthropic `ttl: "1h"`) and was answered; absent for the provider's default lifetime. */
   cacheTtl: z.literal("1h").optional(),
+  /** Responses service tier: [sent, reported]. Null means absent, never inferred. */
+  tiers: z.tuple([z.string().max(32).nullable(), z.string().max(32).nullable()]).optional(),
   /**
    * Tokens the conversation occupies after this call (its prompt plus its answer). External engines report counts
    * that sum a whole turn, so they say it themselves; without it the view derives it from one call's counts.

@@ -729,6 +729,7 @@ const SharedSettings = lazySchema(() => z.strictObject({
   promptCache: z.enum(PROMPT_CACHE_MODES).optional(),
   /** `/fast`: `fast` sends `service_tier: priority` to OpenAI Responses hosts (API key and ChatGPT sign-in); standard when unset. */
   serviceTier: z.enum(SERVICE_TIERS).optional(),
+  fastGpt: z.boolean().optional(),
   /** `/output-style`: tone preset appended to the native system prompt; `default` when unset. */
   outputStyle: z.enum(OUTPUT_STYLES).optional(),
   /**
@@ -950,6 +951,7 @@ export type DaemonInfoReport = z.infer<typeof DaemonInfoReport>
 
 /** One model the engine can use. `efforts` is empty when the model takes no reasoning effort. */
 export const ModelInfo = lazySchema(() => z.strictObject({
+  noPriority: z.literal(true).optional(),
   ...ModelMetadata.omit({ provider: true }).shape,
   id: z.string(),
   name: z.string(),
