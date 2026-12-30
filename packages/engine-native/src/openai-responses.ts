@@ -473,7 +473,7 @@ export function createResponsesProvider(options: {
       }
       let acquiring = false
       const send = async function* (client: boolean): AsyncIterable<ModelEvent> {
-        const auth = options.pace ? request.headers?.authorization ? request.headers : { ...await options.headers(), ...request.headers } : undefined
+        const auth = options.pace ? await login(request.signal) : undefined
         const account = options.pace && (new Headers(auth).get("chatgpt-account-id") || options.pace.account?.())
         const pacer = options.pace?.pacer ?? providerPause
         acquiring = Boolean(account)
@@ -530,7 +530,7 @@ export function createResponsesProvider(options: {
     },
     async compact(request) {
       if (!supportsNative) throw new NativeCompactionError("unsupported", "No native adapter for this origin")
-      const auth = await options.headers()
+      const auth = await interruptible(request.signal, () => options.headers())
       const account = options.pace && (new Headers(auth).get("chatgpt-account-id") || options.pace.account?.())
       const pacer = options.pace?.pacer ?? providerPause
       let ticket: PauseTicket | undefined

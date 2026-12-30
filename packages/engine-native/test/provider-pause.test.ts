@@ -9,7 +9,7 @@ import { defineTool } from "@mendcode/tools"
 import { z } from "zod"
 import { readFileSync } from "node:fs"
 
-const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve() }
+const flush = async () => { for (let i = 0; i < 60; i++) await Promise.resolve() }
 const requestFor = (signal = new AbortController().signal): ModelRequest => ({ system: "", messages: [{ role: "user", content: "hello" }], tools: [], signal })
 const collectEvents = async (stream: AsyncIterable<unknown>) => { const events: unknown[] = []; for await (const event of stream) events.push(event); return events }
 const complete = () => new Response('data: {"type":"response.completed","response":{}}\n\n')
@@ -728,6 +728,23 @@ describe("Responses admission", () => {
     expect(notices).toEqual([["pause", 20_000], ["pause", 30_000]])
     t.advance(30_000)
     await waiting
+    expect(t.pending()).toBe(0)
+  })
+
+  test("a cancel ends a call whose login never answers, streaming or compacting", async () => {
+    const t = fakeClock(), pacer = createProviderPause(t.clock)
+    let calls = 0
+    const provider = createResponsesProvider({ id: "chatgpt", model: "m", baseUrl: "https://chatgpt.com/backend-api/codex", headers: () => new Promise(() => {}), pace: { pacer }, fetch: async () => { calls++; return complete() } })
+    const streaming = new AbortController(), compacting = new AbortController()
+    const ended = Promise.all([
+      collectEvents(provider.stream(requestFor(streaming.signal))),
+      provider.compact!({ ...requestFor(compacting.signal), nativeContext: [] } as unknown as Parameters<NonNullable<typeof provider.compact>>[0]).then(() => "sent", () => "stopped"),
+    ])
+    await flush()
+    streaming.abort(new Error("stop"))
+    compacting.abort(new Error("stop"))
+    expect(await Promise.race([ended, Bun.sleep(1_000).then(() => "hung")])).toEqual([[], "stopped"])
+    expect(calls).toBe(0)
     expect(t.pending()).toBe(0)
   })
 
