@@ -127,6 +127,7 @@ import { closestLinks } from "./memory-links"
 import { closestMemories, coveredBy, findDuplicate, findNearDuplicate, projectNamedIn, similarFirst } from "./memory-duplicates"
 import type { createMemoryExtraction, ExtractedMemory } from "./memory-extraction"
 import { createChildTasks, visibleTasks } from "./child-tasks"
+import { activeDescendants } from "./agent-tree"
 import { createTaskOwnerWake } from "./task-owner-wake"
 import { createRestartResume } from "./restart-resume"
 import { createSessionBackground } from "./session-background"
@@ -229,7 +230,7 @@ import {
   type MemoryLink,
   type MemoryLinkKind,
   type ModelInfo,
-  type QueueId,
+  QueueId,
   type SessionEvent,
   type Settings,
   type SessionId,
@@ -1615,7 +1616,44 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     },
     ...(options.hostMcpListener ? { listen: options.hostMcpListener } : {}),
   })
+  type Delivery = { generation: number; queueId: QueueId; submitting?: boolean }
+  const removalPrefix = "task.cancelled-delivery:"
+  const removalKey = (sessionId: SessionId, queueId: string) => `${removalPrefix}${sessionId}:${queueId}`
+  function cancelledDeliveries(sessionId: SessionId) {
+    const key = removalPrefix + sessionId
+    // Older stores kept a single delivery under the session key itself.
+    return store.meta.list(key).filter((row) => row.key === key || row.key.startsWith(`${key}:`)).map((row) => row.value)
+  }
+  const waitingTasks = new Map<SessionId, Delivery>()
+  const submittingTasks = new Map<SessionId, { generation: number; messageId: string }>()
+  function forgetDelivery(sessionId: SessionId, queueId: string) {
+    if (waitingTasks.get(sessionId)?.queueId === queueId) waitingTasks.delete(sessionId)
+    store.meta.delete(removalKey(sessionId, queueId))
+    if (store.meta.get(removalPrefix + sessionId) === queueId) store.meta.delete(removalPrefix + sessionId)
+  }
+  function discardStoredDelivery(sessionId: SessionId, queueId: string) {
+    store.tasks.discardDelivery(sessionId, queueId)
+    forgetDelivery(sessionId, queueId)
+  }
+  async function removeDelivery(actor: SessionActor | undefined, sessionId: SessionId, queueId: QueueId) {
+    if (actor === undefined) return discardStoredDelivery(sessionId, queueId)
+    const result = await actor.handle({ id: ids("command"), clientId: taskClientId, type: "queue.remove", sessionId, queueId })
+    if (!result.ok && result.code !== "target_mismatch") throw new Error(result.message)
+    if (result.ok === false && actor.hasDelivery(queueId)) return
+    if (result.ok === false && store.queueOf(sessionId).some((entry) => entry.queueId === queueId)) discardStoredDelivery(sessionId, queueId)
+    else forgetDelivery(sessionId, queueId)
+  }
   const tasks = createChildTasks({
+    awaitingDelivery(task, started) {
+      const sessionId = task.taskId
+      const pending = waitingTasks.get(sessionId)
+      if (pending?.generation === task.generation) {
+        if (started?.includes(pending.queueId)) waitingTasks.delete(sessionId)
+        else return true
+        return false
+      }
+      return submittingTasks.get(sessionId)?.generation === task.generation
+    },
     store, now: () => clock.now(), id: () => ids("session"),
     queueId: () => ids("queue"), wake: () => ownerWake.schedule(),
     changed: (task) => { globalSink.append({ type: "task.changed", sessionId: task.taskId, parentId: task.parentId }); mentionRouting.settled(task) },
@@ -1691,15 +1729,32 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       const fast = (store.sessionModel(parent)?.fast ?? settings.serviceTier === "fast") && ((engine === "native" && info?.provider === "openai") || engine === "codex" || (engine === "claude" && claudeFastModel(claudeAlias(choice).model)))
       return { model: choice.model, ...(info?.name ? { name: info.name.slice(0, 160) } : {}), ...(info?.provider ? { provider: info.provider } : {}), engine, ...(choice.effort ? { effort: choice.effort } : {}), ...(choice.variant ? { variant: choice.variant } : {}), ...(fast ? { fast: true } : {}) }
     },
-    submit: async (sessionId, text, mode, command) => {
-      const actor = actorFor(sessionId)!
-      const safe = captured(sessionId, text)
-      if ("ok" in safe) throw new Error(safe.message)
-      await actor.handle({ id: ids("command"), clientId: taskClientId, type: "session.permission.set", sessionId, mode })
-      const display = command ? captured(sessionId, command.displayText) : undefined
-      if (display && "ok" in display) throw new Error(display.message)
-      const result = await actor.handle({ id: ids("command"), clientId: taskClientId, type: "user.submit", sessionId, text: safe.text, attachments: command?.attachments ?? [], ...(display ? { displayText: display.text } : {}) }, display?.text)
-      if (!result.ok) throw new Error(result.message)
+    submit: async (sessionId, text, mode, command, generation) => {
+      const messageId = ids("item")
+      submittingTasks.set(sessionId, { generation, messageId })
+      try {
+        if (generation > 1) for (const saved of cancelledDeliveries(sessionId)) await removeDelivery(actors.get(sessionId), sessionId, QueueId.parse(saved))
+        const actor = actorFor(sessionId)
+        if (actor === undefined) throw new Error("unknown child session")
+        const safe = captured(sessionId, text)
+        if ("ok" in safe) throw new Error(safe.message)
+        await actor.handle({ id: ids("command"), clientId: taskClientId, type: "session.permission.set", sessionId, mode })
+        const display = command ? captured(sessionId, command.displayText) : undefined
+        if (display && "ok" in display) throw new Error(display.message)
+        const current = store.tasks.get(sessionId)
+        if (current?.generation === generation && current.state === "cancelled") return
+        if ((current?.generation === generation && current.state === "queued") === false) throw new Error("child generation changed before submission")
+        const result = await actor.handle({ id: ids("command"), clientId: taskClientId, type: "user.submit", sessionId, messageId, delivery: "queue", text: safe.text, attachments: command?.attachments ?? [], ...(display ? { displayText: display.text } : {}) }, display?.text)
+        if (!result.ok) throw new Error(result.message)
+        const delivery = waitingTasks.get(sessionId)
+        if (!delivery || delivery.queueId !== result.result?.queueId) return
+        delete delivery.submitting
+        const latest = store.tasks.get(sessionId)
+        if (latest?.generation === generation && latest.state === "queued") return
+        await removeDelivery(actor, sessionId, delivery.queueId)
+      } finally {
+        if (submittingTasks.get(sessionId)?.messageId === messageId) submittingTasks.delete(sessionId)
+      }
     },
     cancel: async (sessionId) => {
       const turnId = actors.get(sessionId)?.snapshot().turnId
@@ -2360,7 +2415,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const planFiles = createPlanFiles({ dir: options.dir, enabled: () => featureOn(store.settings.get(), "plan_files", { safeMode: options.safeMode === true }), location: () => store.settings.get().plan_files_location ?? "data", directoryOf: (sessionId) => store.sessionDirectory(sessionId), now: () => clock.now() })
   /** What a chat the hub runs shows this machine's sessions that wrote to it: its turns reach these through sync, not through an actor (`syncPorts().publish`). */
   const mirrorObservers: Array<(event: SessionEvent) => void> = []
-  const sessionObservers: Array<(event: SessionEvent) => void> = [planFiles.observe,asideSessions.observe, tasks.observe, sessionBackground.observe, ownerWake.observe, (event) => observeChildApprovals(event), (event) => observeUnattended(event), extraction.observe, metadata.observe, (event) => { if (event.type === "turn.completed") maintainMemory(store.sessionDirectory(event.sessionId)) }]
+  const sessionObservers: Array<(event: SessionEvent) => void> = [planFiles.observe,asideSessions.observe, (event) => {
+    if (tasks.observe(event) === false) return
+    sessionBackground.observe(event)
+  }, ownerWake.observe, (event) => observeChildApprovals(event), (event) => observeUnattended(event), extraction.observe, metadata.observe, (event) => { if (event.type === "turn.completed") maintainMemory(store.sessionDirectory(event.sessionId)) }]
   // An engine alias (`claude-opus`) resolves to a concrete id in the first answer's usage; remember it so the next launch names it at once.
   sessionObservers.push((event) => {
     if (event.type !== "usage.recorded") return
@@ -2707,7 +2765,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   function observeQuickReplies(event: SessionEvent) {
     asked.observe(event)
     if (event.type === "queue.added" && event.messageId) {
-      const request = requestOf.get(authoredKey(event.sessionId, event.messageId))
+      const key = authoredKey(event.sessionId, event.messageId)
+      const submission = submittingTasks.get(event.sessionId)
+      if (submission?.messageId === event.messageId) waitingTasks.set(event.sessionId, { generation: submission.generation, queueId: event.queueId, submitting: true })
+      const request = requestOf.get(key)
       if (request) asked.add(event.sessionId, event.messageId, { queueId: event.queueId, request })
     }
     // An undone message takes with it what was said about it.
@@ -3531,6 +3592,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     const existing = actors.get(sessionId)
     if (existing) return existing
     if (!store.hasSession(sessionId)) return undefined
+    const restoredQueue = store.queueOf(sessionId)
     const scope = root.child(`session:${sessionId}`)
     sessionScopes.set(sessionId, scope)
     const actor = createSessionActor({
@@ -3539,9 +3601,15 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       scope,
       engine,
       sink: sessionSink,
+      cancelledQueueIds: () => cancelledDeliveries(sessionId),
+      onQueueRemoved(queueId) {
+        const pending = waitingTasks.get(sessionId)
+        if (pending?.queueId === queueId) tasks.cancelQueued(sessionId, pending.generation)
+        forgetDelivery(sessionId, queueId)
+      },
       ids,
       ...(options.cancelGraceMs ? { cancelGraceMs: options.cancelGraceMs } : {}),
-      restoredQueue: store.queueOf(sessionId).map((entry) => (entry.notice && isBackgroundNotice(entry.text) ? { ...entry, rides: true as const } : entry.notice && !entry.turnOptions && entry.text.startsWith("[reply from session ") ? { ...entry, reply: true as const } : entry)),
+      restoredQueue: restoredQueue.map((entry) => (entry.notice && isBackgroundNotice(entry.text) ? { ...entry, rides: true as const } : entry.notice && !entry.turnOptions && entry.text.startsWith("[reply from session ") ? { ...entry, reply: true as const } : entry)),
       permissionMode: store.permissionModeOf(sessionId),
       queueMode: () => queueModeOf(sessionId),
       runsAs: (turnId, selection) => runsAs(sessionId, turnId, selection),
@@ -4070,19 +4138,6 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     },
   })))
 
-  /** Child tasks of a session and, recursively, theirs that still run (bounded: a stop never walks an unbounded tree). */
-  function activeDescendants(sessionId: SessionId): SessionId[] {
-    const found: SessionId[] = []
-    const queue: SessionId[] = [sessionId]
-    for (let parent = queue.shift(); parent && found.length < 64; parent = queue.shift()) {
-      for (const task of tasks.list(parent)) {
-        if (!["queued", "running", "needs_input"].includes(task.state) || found.includes(task.taskId)) continue
-        found.push(task.taskId)
-        queue.push(task.taskId)
-      }
-    }
-    return found
-  }
   /**
    * Agent control. pause/resume flip the actor's pause flag (the running turn is never cut); stop cancels the running
    * turn and every running child task, which also holds the queue like a user cancel. Authority is the caller's: this runs
@@ -4098,15 +4153,60 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       if (!paused) goals.resumed(sessionId)
       return { paused, cancelledTurn: false, cancelledChildren: 0 }
     }
-    let cancelledChildren = 0
-    for (const childId of activeDescendants(sessionId)) {
-      const turnId = actors.get(childId)?.snapshot().turnId
-      if (turnId) await actorFor(childId)!.handle({ id: ids("command"), clientId: taskClientId, type: "turn.cancel", sessionId: childId, turnId })
-      cancelledChildren++
-    }
+    const branch = store.tasks.get(sessionId)
+    const descendants = activeDescendants(sessionId, () => {
+      const rows = store.tasks.unsettled(["queued", "running", "needs_input"])
+      rows.push(...store.tasks.stopCandidates(removalPrefix, [...waitingTasks.keys()]))
+      return rows
+    }, undefined, branch ? { rootId: branch.rootId, read: (ids) => store.tasks.ancestors(ids, sessionId, branch.rootId) } : undefined)
+      .map((task) => ({ task, actor: actors.get(task.taskId), turnId: actors.get(task.taskId)?.snapshot().turnId })).reverse()
     const turnId = actor.snapshot().turnId
-    if (turnId) await actor.handle({ id: ids("command"), clientId: taskClientId, type: "turn.cancel", sessionId, turnId })
-    return { paused: actor.snapshot().paused, cancelledTurn: turnId !== undefined, cancelledChildren }
+    if (branch && (branch.state === "queued" || branch.state === "cancelled")) descendants.push({ task: branch, actor, turnId: undefined })
+    let cancelledChildren = 0
+    let cancelledTurn = false
+    let failure: unknown
+    const removals: Promise<void>[] = []
+    const cancellations = descendants.map(async (child) => {
+      try {
+        const current = store.tasks.get(child.task.taskId)
+        if (!current || current.generation !== child.task.generation) return
+        const delivery = waitingTasks.get(current.taskId)
+        const pending = delivery?.generation === current.generation ? delivery : undefined
+        const mark = pending ? () => store.meta.set(removalKey(current.taskId, pending.queueId), pending.queueId) : undefined
+        const cancelled = current.state === "queued" && tasks.cancelQueued(current.taskId, current.generation, mark)
+        if (cancelled) cancelledChildren += current.taskId === sessionId ? 0 : 1
+        const saved = ["queued", "running", "needs_input"].includes(current.state) ? [] : cancelledDeliveries(current.taskId).map((id) => QueueId.parse(id))
+        if (pending && saved.includes(pending.queueId) === false) {
+          if (cancelled === false) mark?.()
+          saved.push(pending.queueId)
+        }
+        for (const queueId of saved) {
+          if (child.actor && pending?.submitting && queueId === pending.queueId) continue
+          removals.push(removeDelivery(child.actor, current.taskId, queueId).catch((error) => { failure ??= error }))
+        }
+        if (child.turnId && child.actor) {
+          const result = await child.actor.handle({ id: ids("command"), clientId: taskClientId, type: "turn.cancel", sessionId: child.task.taskId, turnId: child.turnId })
+          if (result.ok) {
+            if (cancelled || result.result?.alreadyStopping) return
+            cancelledChildren++
+          } else if (result.code === "target_mismatch") return
+          else {
+            const latest = result.code === "unknown_session" ? store.tasks.get(child.task.taskId) : undefined
+            if (!latest || latest.generation !== child.task.generation || ["queued", "running", "needs_input"].includes(latest.state)) throw new Error(result.message)
+          }
+        }
+      } catch (error) { failure ??= error }
+    })
+    await Promise.all([...cancellations, ...removals])
+    try {
+      if (turnId) {
+        const result = await actor.handle({ id: ids("command"), clientId: taskClientId, type: "turn.cancel", sessionId, turnId })
+        if (result.ok) cancelledTurn = !result.result?.alreadyStopping
+        else if (result.code !== "target_mismatch") throw new Error(result.message)
+      }
+    } catch (error) { failure ??= error }
+    if (failure) throw failure
+    return { paused: actor.snapshot().paused, cancelledTurn, cancelledChildren }
   }
 
   const agentCommands = createAgentCommands({
@@ -5094,6 +5194,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const programWrote = (connection: Connection) => isProgram(connection) && !(directLocalPeer(connection) && connection.peer?.author)
   /** Hands a client's message or command to its chat, saying where it came from. */
   async function deliver(connection: Connection, actor: SessionActor, command: Parameters<SessionActor["handle"]>[0], authorityText: string | undefined, attended: boolean, request: string | undefined) {
+    // Stop can empty the restored queue and evict the idle actor while input hooks run.
+    if (command.type === "user.submit") actor = actorFor(command.sessionId) ?? actor
     const author = command.type === "user.submit" && command.messageId && !programWrote(connection) ? connection.peer?.author : undefined
     const key = author && command.type === "user.submit" && command.messageId ? authoredKey(command.sessionId, command.messageId) : undefined
     if (author && key) authored.set(key, author)

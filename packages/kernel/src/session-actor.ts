@@ -123,6 +123,9 @@ export type SessionActorOptions = {
   permissionMode?: PermissionMode
   /** Read live: a settings change affects the next submission/tool boundary without recreating the actor. */
   queueMode?(): NonNullable<Settings["queue"]>["mode"]
+  /** Delivery cancelled by the host before the actor takes or joins queued messages. */
+  cancelledQueueIds?(): readonly string[]
+  onQueueRemoved?(queueId: QueueId): void
   /**
    * Whether the running turn already has the model and agent a message names (the app names both in every message): it then joins the turn
    * like one that names none. Without it, a message that names any waits for a turn of its own.
@@ -288,10 +291,13 @@ export function createSessionActor(options: SessionActorOptions) {
   }
 
   function dropShown() {
-    const shown = queue.filter((entry) => entry.unless?.())
+    if (!queue.length) return
+    const cancelled = options.cancelledQueueIds?.()
+    const shown = queue.filter((entry) => cancelled?.includes(entry.queueId) || entry.unless?.())
     if (!shown.length) return
     for (const entry of shown) queue.splice(queue.indexOf(entry), 1)
     emitQueue()
+    for (const entry of shown) if (cancelled?.includes(entry.queueId)) options.onQueueRemoved?.(entry.queueId)
   }
 
   function settleIdle() {
@@ -796,6 +802,7 @@ export function createSessionActor(options: SessionActorOptions) {
         return { ok: true, result: { queueId } }
       }
       case "queue.promote": {
+        if (options.cancelledQueueIds) dropShown()
         const index = queue.findIndex((entry) => entry.queueId === command.queueId)
         const handed = index < 0 ? sent.find((each) => each.entry.queueId === command.queueId) : undefined
         if (handed && active && active.turnId === handed.turnId && !active.cancelBy && !active.interruptReason) {
@@ -829,6 +836,7 @@ export function createSessionActor(options: SessionActorOptions) {
         if (index < 0) return { ok: false, code: "target_mismatch", message: "[ACTOR]: queued message not found" }
         queue.splice(index, 1)
         emitQueue()
+        options.onQueueRemoved?.(command.queueId)
         settleIdle()
         return { ok: true }
       }
@@ -1240,6 +1248,10 @@ export function createSessionActor(options: SessionActorOptions) {
     },
     compactIdle() {
       return new Promise<boolean>((reply) => post({ kind: "compact.idle", reply }))
+    },
+    /** A handed message is still pending until the engine confirms reading it. */
+    hasDelivery(queueId: QueueId) {
+      return sent.some(({ entry }) => entry.queueId === queueId) || queue.some((entry) => entry.queueId === queueId)
     },
     snapshot() {
       return {

@@ -52,6 +52,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Fixed
 
+- Stopping a chat reaches its background grandchildren and cancels sub-agents still waiting to start, without stopping other chats.
 - While a call is retried, the working row says whether your computer is offline or the provider is not answering, instead of calling both the same.
 - Bot chats run on the model configured for the bot.
 - Send now prioritizes your message, and background notices no longer interrupt its answer.
