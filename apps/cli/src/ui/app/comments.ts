@@ -177,12 +177,12 @@ export function createComments(ctx: AppContext, actions: {
     state.suggestion = 0
   }
 
-  function endCompose() {
+  function endCompose(sync = true) {
     const composing = store.composing
     if (!composing) return
     store.composing = undefined
     restorePrompt(composing.saved)
-    actions.syncDraft()
+    if (sync) actions.syncDraft()
     requestFrame()
   }
 
@@ -500,8 +500,8 @@ export function createComments(ctx: AppContext, actions: {
   }
 
   /** `/comments on|off|auto` etc. keep the data; turning the feature off while a mode is open closes it. */
-  function leave() {
-    store.composing && endCompose()
+  function leave(sync = true) {
+    endCompose(sync)
     store.reply = undefined
     store.listing = undefined
     store.focused = undefined
@@ -605,9 +605,9 @@ export function createComments(ctx: AppContext, actions: {
     requestFrame()
   }
 
-  /** A session switch: the open mode ends with the prompt intact, then (after the draft is saved) the store is emptied for the next session. */
+  /** The draft already includes the open comment. Do not replace it with just the restored prompt. */
   function switching() {
-    leave()
+    leave(false)
   }
   function reset(owner: string) {
     store.reset(owner)

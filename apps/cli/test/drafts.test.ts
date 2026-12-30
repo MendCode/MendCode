@@ -32,6 +32,25 @@ function sync(reply: Record<string, unknown> = {}) {
 }
 
 describe("draft sync", () => {
+  test("returning to a chat waits for its pending save, not another chat's", async () => {
+    const a = ids("session"), b = ids("session")
+    const gate = Promise.withResolvers<void>()
+    let text = "old"
+    const drafts = createDraftSync({ send: async command => {
+      if (command.type === "draft.set") {
+        await gate.promise
+        text = command.text
+      }
+      return { ok: true, result: { draft: { text: command.type === "draft.get" && command.sessionId === a ? text : "other" } } }
+    } })
+    drafts.changed(a, { text: "latest", images: [] })
+    drafts.flush()
+    expect((await drafts.restore(b))?.text).toBe("other")
+    const back = drafts.restore(a)
+    gate.resolve()
+    expect((await back)?.text).toBe("latest")
+  })
+
   test("typing saves once after a pause, with the latest text", () => {
     const { drafts, sent, fire } = sync()
     const sessionId = ids("session")

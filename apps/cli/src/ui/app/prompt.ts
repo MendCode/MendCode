@@ -205,10 +205,11 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
       const saved = stash.push(expandedWith({ text: typed, pastes: state.pastes }), liveOnes())
       if (!saved.ok) return fail(saved.error)
     }
-    // Its comments come along as chips, unless some are pending here.
+    // Its comments come along as chips, unless some are pending here. They are on another session's answer: no longer tied to a message.
     const free = !ctx.comments.store.count && !ctx.comments.composing()
     const saved = parseCommentDraft(draft.text)
-    place({ text: saved && !free ? readableMessage(draft.text) : draft.text, images: Array.isArray(draft.attachments) ? draft.attachments as BlobRef[] : [] }, free ? saved : undefined, "stash")
+    const untied = saved && { ...saved, comments: saved.comments.map(({ itemId: _other, ...comment }) => comment), ...(saved.typing ? { typing: { ...saved.typing, itemId: undefined } } : {}) }
+    place({ text: saved && !free ? readableMessage(draft.text) : draft.text, images: Array.isArray(draft.attachments) ? draft.attachments as BlobRef[] : [] }, free ? untied : undefined, "stash")
     promptReplaced()
     await drafts.settled()
     await input.send({ type: "draft.set", sessionId, text: "" })

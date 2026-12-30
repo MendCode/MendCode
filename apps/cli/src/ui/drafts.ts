@@ -55,12 +55,10 @@ function withComments(view: CommentsView, typed: DraftContent): DraftContent & {
   const { text, words, note, cut } = layoutCommentDraft({ comments: view.comments, draft: view.draft ?? typed.text, parked: view.parked, lastItemId: view.lastItemId, typing: view.typing, limit: MAX_DRAFT_CHARS })
   const own = view.files.flatMap((refs, index) => placeRefs(refs, text, words[index]))
   // While a comment is typed the editor's files are the comment's; the prompt's are the ones set aside.
-  const aside = placeRefs(view.aside ?? [], text, note)
-  const last = placeRefs(typed.images, text, view.typing ? words[view.comments.length] : note)
-  if (own.length + aside.length + last.length <= MAX_MESSAGE_FILES) return { text, images: [...own, ...aside, ...last], cut }
-  // Too many with both versions of the comment being edited: the files they share are saved once (`editedAttachments` gives them back).
-  const before = view.typing?.edit === undefined ? [] : view.files[view.typing.edit - 1] ?? []
-  return { text, images: [...own, ...aside, ...last.filter((ref) => !before.some((other) => other.sha256 === ref.sha256 && other.label === ref.label))], cut }
+  // An edit shares the original's tokens. Keep the original ref for cancel; `editedAttachments` gives it back to the edit on restore.
+  const original = view.typing?.edit ? view.files[view.typing.edit - 1] : undefined
+  const files = original ? typed.images.filter(ref => !ref.label || !original.some(old => old.label === ref.label && old.sha256 === ref.sha256)) : typed.images
+  return { text, images: [...own, ...placeRefs(view.aside ?? [], text, note), ...placeRefs(files, text, view.typing ? words[view.comments.length] : note)], cut }
 }
 
 /** A prompt with no text but whitespace and no attachment is no draft. */
@@ -88,12 +86,12 @@ export function createDraftSync(input: {
   const clearTimer = input.clearTimer ?? ((timer) => clearTimeout(timer as ReturnType<typeof setTimeout>))
   /** What the daemon holds per session, as a comparison key. */
   const saved = new Map<SessionId, string>()
-  /** The draft this prompt already had since its session was opened, brought back or saved from it: asked for again (the start asks twice), there is nothing to bring back. */
-  const here = new Map<SessionId, string>()
+  /** The draft the one prompt already has, brought back or saved from it since its session was opened: asked for again (the start asks twice), there is nothing to bring back. */
+  let here: { sessionId: SessionId; key: string } | undefined
   let timer: unknown
   let queued: { sessionId: SessionId; content: DraftContent; key: string } | undefined
   /** Saves sent and not yet answered, so quitting or a closing terminal can wait for them. */
-  const inFlight = new Set<Promise<unknown>>()
+  const inFlight = new Map<Promise<unknown>, SessionId>()
   /**
    * Sessions just opened whose saved draft has not come back yet: their prompt is empty only because it is still loading, so an
    * empty prompt there (leaving again before a long chat finished opening) must not take the draft away. Typing ends the wait.
@@ -102,14 +100,14 @@ export function createDraftSync(input: {
 
   function save(sessionId: SessionId, content: DraftContent, key: string) {
     saved.set(sessionId, key)
-    here.set(sessionId, key)
+    here = { sessionId, key }
     const put = (files: number) => input.send({ type: "draft.set", sessionId, text: content.text.slice(0, MAX_DRAFT_CHARS), ...(content.images.length ? { attachments: content.images.slice(0, files) } : {}) })
     const sent = put(MAX_MESSAGE_FILES).then(async (reply) => {
       // Not when something newer was saved meanwhile.
       if (reply.ok || content.images.length <= OLD_DRAFT_FILES || saved.get(sessionId) !== key) return
       if ((await put(OLD_DRAFT_FILES)).ok) input.onFilesCut?.(OLD_DRAFT_FILES)
     }).catch(() => undefined)
-    inFlight.add(sent)
+    inFlight.set(sent, sessionId)
     void sent.finally(() => inFlight.delete(sent))
   }
 
@@ -159,15 +157,17 @@ export function createDraftSync(input: {
     /** Saves a pending change now and resolves once the daemon has every save (a closing terminal or a quit waits for it). */
     async settled(): Promise<void> {
       flush()
-      await Promise.all([...inFlight])
+      await Promise.all(inFlight.keys())
     },
     /** A session is being opened: until `restore` answers for it, an empty prompt there keeps its saved draft. */
     opening(sessionId: SessionId) {
       restoring.add(sessionId)
-      here.delete(sessionId)
+      here = undefined
     },
     /** The saved draft of a session, remembered as saved so opening it does not write it back. Undefined when it has none, or the prompt already had it. */
     async restore(sessionId: SessionId): Promise<DraftContent | undefined> {
+      // A quick return may overtake the save sent when leaving this chat.
+      for (const [sent, owner] of inFlight) if (owner === sessionId) await sent
       const reply = await input.send({ type: "draft.get", sessionId }).finally(() => restoring.delete(sessionId))
       const draft = reply.ok ? (reply.result?.draft as { text?: unknown; attachments?: unknown } | undefined) : undefined
       if (!draft || typeof draft.text !== "string") return undefined
@@ -179,8 +179,8 @@ export function createDraftSync(input: {
       }
       const key = keyOf(content)
       saved.set(sessionId, key)
-      if (here.get(sessionId) === key) return undefined
-      here.set(sessionId, key)
+      if (here?.sessionId === sessionId && here.key === key) return undefined
+      here = { sessionId, key }
       return content
     },
   }

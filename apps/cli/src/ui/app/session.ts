@@ -282,8 +282,6 @@ export function createSession(ctx: AppContext, actions: {
 
   async function switchSession(next: SessionId) {
     if (next === state.sessionId) return
-    // A comment being typed ends with the prompt back as it was, so the draft saved below holds the pending comments and the prompt.
-    ctx.comments.switching()
     // The prompt is the leaving session's draft: saved now (a pending save goes out too), and emptied below so the next one starts with its own.
     const promptOwned = !input.remote?.readOnly && !state.editingScratch && !state.editingGoal && state.editingMemory === undefined && !state.planDraft
     // With a sub-agent's thread open, the prompt on screen is the thread's: the conversation's, set aside, is the draft.
@@ -291,6 +289,8 @@ export function createSession(ctx: AppContext, actions: {
     // The draft holds the pastes' text, as every draft does; coming back, the chips are rebuilt from the terminal's memory of them.
     if (promptOwned) drafts.changed(state.sessionId, { text: actions.expandedWith(leaving), images: draftRefs(leaving.attachments, leaving.text) })
     drafts.flush()
+    // Save the unfinished comment with its passage before returning the editor to the prompt for history.
+    ctx.comments.switching()
     // The history is the project's, shared by its sessions: what is in the prompt is kept as a draft entry, and the next ↑ reads the list again.
     void actions.keepDiscarded({ track: false })
     if (!input.remote) state.recall.prompts = undefined
