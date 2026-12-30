@@ -128,7 +128,9 @@ export function botShowText(bot: BotView, now: number): string {
   for (const project of bot.projects) {
     lines.push("", `${clean(project.directory)}  ${STATE_WORDS[project.state]} · ${plural(project.sessions.length, "chat")}`)
     for (const session of [...project.sessions].sort((a, b) => b.updatedAt - a.updatedAt)) {
-      lines.push(`  ${clean(session.status).padEnd(18)} ${ago(session.updatedAt, now).padStart(8)}  ${session.sessionId}  ${clean(session.title) || "(untitled)"}`)
+      const used = session.usedModel
+      const suffix = used ? ` · ${used.different ? "ran on" : "last used"} ${clean(used.provider)}/${clean(used.model)}${used.different && session.configuredModel ? ` instead of ${clean(session.configuredModel.model)}` : ""}` : ""
+      lines.push(`  ${clean(session.status).padEnd(18)} ${ago(session.updatedAt, now).padStart(8)}  ${session.sessionId}  ${clean(session.title) || "(untitled)"}${suffix}`)
     }
   }
   if (bot.chats.length) {

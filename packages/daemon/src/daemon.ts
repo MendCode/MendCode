@@ -1372,7 +1372,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
    * The model a session's agent names (a bot's `model:`) when the catalog lists it. At turn time the agent's model wins over the session's
    * (the engine's `choiceFor`), so the daemon routes, checks and reports that one, not the session's. Undefined for a session on no agent.
    */
-  function agentModelOf(sessionId: SessionId, models: { list(): ModelInfo[] }, override?: string, missing?: (model: string) => void): ModelChoice | undefined {
+  function agentModelOf(sessionId: SessionId, models: { list(): ModelInfo[] }, override?: string, missing?: (choice: ModelChoice) => void): ModelChoice | undefined {
     if (!override && !store.sessionAgent(sessionId)) return undefined
     // The user picked a model in this chat: it runs, not the one the bot names (the bot's model is the chat's starting point).
     if (!override && store.meta.get(pickedModelKey(sessionId))) return undefined
@@ -1380,8 +1380,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     const profile = agents.port().primary(sessionId, override, { prompt: false })
     // Looked up as `foreignEngine` does: a full Claude Code id (`claude-opus-5-6`) counts through its alias. An exact match here sent the turn to the native engine, which then refused it.
     if (!profile?.model) return undefined
-    if (!findModel(models.list(), profile.model)) { missing?.(profile.model); return undefined }
-    return { model: profile.model, ...(profile.effort ? { effort: profile.effort } : {}), ...(profile.variant ? { variant: profile.variant } : {}) }
+    const choice = { model: profile.model, ...(profile.effort ? { effort: profile.effort } : {}), ...(profile.variant ? { variant: profile.variant } : {}) }
+    if (findModel(models.list(), profile.model)) return choice
+    missing?.(choice)
   }
   /** Pre-change copies of the files a turn's write/edit/apply_patch calls touch, so `session.undo` can put them back. */
   const snapshots = createTurnSnapshots({ store })
@@ -1936,6 +1937,20 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     const model = store.recentUsage(sessionId, 1)[0]?.model
     return model ? { model: catalogModel(catalog, model)?.id ?? model } : undefined
   }
+  function modelDetails(sessionId: SessionId) {
+    let missing: ModelChoice | undefined
+    const agent = agentModelOf(sessionId, catalog, undefined, (choice) => { missing = choice })
+    const configuredModel = agent ?? missing ?? store.sessionModel(sessionId) ?? followedDefault(sessionId)
+    const last = store.usageCalls.lastModel(sessionId)
+    const canonical = (name: string) => catalogModel(catalog, name)?.id ?? claudeFamilyId(catalog, name) ?? name
+    const sameFamilyVersion = (short: string, full: string) => {
+      const entry = catalogModel(catalog, short)
+      return entry?.engine === "claude" && /^claude-[a-z]+$/.test(short) && full.startsWith(`${short}-`) && /^\d+(?:-\d+)*$/.test(full.slice(short.length + 1))
+    }
+    const configured = canonical(configuredModel.model)
+    const used = last?.model ? canonical(last.model) : ""
+    return { configuredModel, ...(last?.model ? { usedModel: { ...last, different: configured !== used && !sameFamilyVersion(configured, used) && !sameFamilyVersion(used, configured) } } : {}) }
+  }
   /**
    * The default is for new sessions (docs/sessions.md, "The default model and running sessions"). A session that follows it and already
    * ran keeps following it on the same engine, but a default moved to another engine (Claude Code, pi, an ACP agent, or back to the
@@ -1979,7 +1994,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const agentWins = (agent: ModelChoice | undefined, selected?: ModelChoice) => Boolean(agent && (!selected || modelEngine(agent, catalog) || agent.model.startsWith("acp:")))
   const resolveTurn = (sessionId: SessionId, selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined) => {
     let missing: string | undefined
-    const agent = agentModelOf(sessionId, catalog, selection?.agent, (model) => { missing = model })
+    const agent = agentModelOf(sessionId, catalog, selection?.agent, (choice) => { missing = choice.model })
     const wins = agentWins(agent, selection?.model)
     const routed = (wins ? agent : selection?.model) ?? resolveModel({ role: "main", session: store.sessionModel(sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(sessionId)), catalog })
     const refusal = missing && !selection?.model && (options.info?.engine !== "native" || modelEngine(routed, catalog) || routed.model.startsWith("acp:"))
@@ -7820,8 +7835,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       case "session.inspect": {
         // The summary is written only when a local reader asks for it, never by a read a terminal or a script repeats.
         if (command.type === "session.inspect" && command.summary && !connection.remoteAddress && !connection.peer && featureOn(store.settings.get(), "session_meta", { safeMode: options.safeMode })) await metadata.summary(command.sessionId)
-        const result = command.type === "session.get" ? sessionAutomation.detail(command.sessionId) : sessionAutomation.inspect(command.sessionId, command.limit)
-        return reply(connection, command.id, result ? { ok: true, result: command.type === "session.get" ? { session: result } : result } : { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
+        if (command.type === "session.get") {
+          const session = sessionAutomation.detail(command.sessionId)
+          return reply(connection, command.id, session ? { ok: true, result: { session: { ...session, ...modelDetails(command.sessionId) } } } : { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
+        }
+        const result = sessionAutomation.inspect(command.sessionId, command.limit)
+        return reply(connection, command.id, result ? { ok: true, result: { ...result, session: { ...result.session, ...modelDetails(command.sessionId) } } } : { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
       }
       case "session.stats": {
         const stats = store.sessionStats.get(command.sessionId, clock.now())
@@ -8197,7 +8216,22 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         }
         try {
           switch (command.type) {
-            case "bot.list": return reply(connection, command.id, { ok: true, result: await service.listBots(context, command) })
+            case "bot.list": {
+              const report = await service.listBots(context, { fresh: command.fresh, bot: command.bot })
+              if (!command.showModelFor) return reply(connection, command.id, { ok: true, result: report })
+              const seen = new Map<SessionId, ReturnType<typeof modelDetails>>()
+              const projects = (items: typeof report.bots[number]["projects"]) => items.map((project) => ({ ...project, sessions: project.sessions.map((session) => {
+                const detail = sessionAutomation.detail(session.sessionId)
+                if (!detail || detail.parentId || detail.later) return session
+                let models = seen.get(session.sessionId)
+                if (!models) { models = modelDetails(session.sessionId); seen.set(session.sessionId, models) }
+                return { ...session, ...models }
+              }) }))
+              const own = report.bots.find((bot) => bot.name === command.showModelFor)
+              if (own) report.bots = report.bots.map((bot) => bot === own ? { ...bot, projects: projects(bot.projects) } : bot)
+              else report.external = report.external.map((bot) => bot.id === command.showModelFor && bot.projects ? { ...bot, projects: projects(bot.projects) } : bot)
+              return reply(connection, command.id, { ok: true, result: report })
+            }
             case "bot.create": {
               const outcome = command.generate ? await generateAgentOutcome(command, connection.signal) : undefined
               const created = await service.createBot({ dir: options.dir, command, ...(outcome ? { outcome } : {}), exists: (name) => context.agents().agents.some((agent) => agent.name === name), write: createAgentFile })
@@ -8215,7 +8249,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             case "bot.memory": return reply(connection, command.id, { ok: true, result: service.botMemory(context, command) })
             case "bot.activity": return reply(connection, command.id, { ok: true, result: await service.botActivity(context, command) })
           }
-        } catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: error instanceof Error ? error.message : String(error) }) }
+        } catch (error) {
+          const code = command.type === "bot.list" && command.showModelFor ? "internal" : "invalid_command"
+          return reply(connection, command.id, { ok: false, code, message: error instanceof Error ? error.message : String(error) })
+        }
       }
       case "agents.list":
       case "session.agent.set": {

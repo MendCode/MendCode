@@ -4,6 +4,8 @@ Use custom agents to give a session its own instructions, model, tools and permi
 
 Run `/agent` to select a trusted primary agent; use `/tasks` to inspect child tasks.
 
+`mendcode bot show NAME` and `mendcode session inspect ID` show the model of the last recorded call and its provider. They say when it differs from the chat's current configured model; a model picked in the chat is its configuration. A new chat has no last-used model yet. Add `--json` to read these details in the result.
+
 ## How the parts relate
 
 Everything that does work runs in a **session**: one conversation with its own transcript, model, permission mode and queue.

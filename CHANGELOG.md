@@ -34,6 +34,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Changed
 
+- Bot show and session inspect show the last model used and warn when it differs from the chat's configured model.
 - The session count in `/usage` and `mendcode stats` says that it includes sub-agents.
 - When a background sub-agent of a Claude chat ends, the chat shows one row at that moment among the tool calls, as it already did for MendCode's own: how it ended, its title, the model, a line of its answer and how long it ran. A click opens it, and older chats show it too.
 - The performance runs of the pull request reviewer use only the processor time your other work leaves free, run one at a time, and never run on battery.
@@ -50,6 +51,8 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Fixed
 
+- Bot chats run on the model configured for the bot.
+- Send now prioritizes your message, and background notices no longer interrupt its answer.
 - The right panel no longer jumps: a card that is empty for a moment keeps its rows, so the galaxy's Focus card does not come in under it and leave again. Extensions also stop starting again when Claude Code updates its own marketplace copies.
 - A chat that asks another one is warned of an answer it has not read also when a long earlier answer ends with almost the same text.
 - Claude's background sub-agents are no longer cut between two messages of a chat with a bot when its notices and yours name the model or effort differently.

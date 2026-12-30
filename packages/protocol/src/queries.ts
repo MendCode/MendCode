@@ -74,6 +74,8 @@ export const SessionSummary = lazySchema(() => z.strictObject({
   backAt: z.number().int().nonnegative().optional(),
   agent: z.string().max(100).optional(),
   model: z.lazy(() => ModelChoice).optional(),
+  configuredModel: z.lazy(() => ModelChoice).optional(),
+  usedModel: z.strictObject({ model: z.string(), provider: z.string(), different: z.boolean() }).optional(),
   permission: z.enum(["plan", "ask", "smart", "edits", "full"]).optional(),
   status: z.string().optional(),
   archivedAt: z.number().int().nonnegative().optional(),
@@ -1592,6 +1594,8 @@ const botParts = lazyValue(() => {
     updatedAt: z.number().int().nonnegative(),
     /** Where the chat stands in a list: when a person last wrote in it, else when it was made. A reply never changes it. */
     orderAt: z.number().int().nonnegative().optional(),
+    configuredModel: z.lazy(() => ModelChoice).optional(),
+    usedModel: z.strictObject({ model: z.string(), provider: z.string(), different: z.boolean() }).optional(),
     /** An external bot's chat through an agent the user set up by hand: it reaches a bot of that name, maybe on another machine. */
     byHand: z.literal(true).optional(),
   })
@@ -1694,7 +1698,7 @@ const botBase = { id: CommandId, clientId: ClientId }
  * Read-only. Answers at once with what is known; `fresh` waits for the apps the bots live in (seconds when one is in the cloud), and
  * `bot` (an external bot's id) also reads that bot's own chats again. Ack: `BotListReport`.
  */
-export const BotList = lazySchema(() => z.strictObject({ ...botBase, type: z.literal("bot.list"), fresh: z.boolean().optional(), bot: z.string().min(1).max(200).optional() }))
+export const BotList = lazySchema(() => z.strictObject({ ...botBase, type: z.literal("bot.list"), fresh: z.boolean().optional(), bot: z.string().min(1).max(200).optional(), showModelFor: z.string().min(1).max(200).optional() }))
 
 /**
  * Writes `~/.mendcode/agents/<name>.md` with a `bot:` block and `permission: smart`. With `generate` the configured model writes
