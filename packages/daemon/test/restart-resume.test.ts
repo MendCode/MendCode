@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { QueueId, SessionEvent, SessionId } from "@mendcode/protocol"
 import type { PendingResume } from "@mendcode/store"
-import { createRestartResume, RESUME_MAX_AGE_MS, RESUME_MAX_ATTEMPTS, RESUME_MAX_PER_START, RESUME_TEXT } from "../src/restart-resume"
+import { createRestartResume, RESUME_MAX_AGE_MS, RESUME_MAX_ATTEMPTS, RESUME_TEXT } from "../src/restart-resume"
 
 const id = (value: string) => value as SessionId
 const interrupted = (turnId: string, ...extra: SessionEvent[]) => [{ type: "turn.started", turnId }, ...extra, { type: "turn.interrupted", turnId, reason: "restart", cause: "daemon_shutdown" }] as unknown as SessionEvent[]
@@ -16,7 +16,7 @@ function setup(overrides: { enabled?: boolean; sessions?: Record<string, { turn?
     store: {
       resumes: {
         put: (entry) => void (rows.has(entry.sessionId) || rows.set(entry.sessionId, entry)),
-        list: (limit) => [...rows.values()].slice(0, limit),
+        list: (limit, offset = 0) => [...rows.values()].slice(offset, offset + limit),
         remove: (sessionId) => void rows.delete(sessionId),
       },
       launchers: { get: (child) => sessions[child]?.launcher },
@@ -58,7 +58,7 @@ describe("resuming the turns a daemon shutdown interrupted", () => {
   })
 
   test("each reason that blocks a resume reaches the launcher; a turn the user moved on from is dropped quietly", async () => {
-    const shellTurn = [{ type: "turn.started", turnId: "trn_1" }, { type: "item.started", kind: "user_message", meta: { shell: true } }, { type: "turn.interrupted", turnId: "trn_1" }] as unknown as SessionEvent[]
+    const shellTurn = [{ type: "turn.started", turnId: "trn_1" }, { type: "item.started", kind: "user_message", meta: { shell: true } }, { type: "turn.interrupted", turnId: "trn_1", cause: "daemon_shutdown" }] as unknown as SessionEvent[]
     const cases: Array<{ name: string; setup: () => ReturnType<typeof setup>; reason?: string }> = [
       { name: "setting off", setup: () => setup({ enabled: false, sessions: { ses_a: { turn: interrupted("trn_1"), launcher: "ses_l" }, ses_l: {} } }), reason: "resumeAfterRestart is off" },
       { name: "shell", setup: () => setup({ sessions: { ses_a: { turn: shellTurn, launcher: "ses_l" }, ses_l: {} } }), reason: "a shell command is never run again" },
@@ -117,19 +117,50 @@ describe("resuming the turns a daemon shutdown interrupted", () => {
     expect(h.told[0]!.text).toContain("stayed down for hours")
   })
 
-  test("more sessions than the cap resume the cap and report the rest, paging through the table", async () => {
+  test("a missing shutdown cause or deliberate stop prevents resumption", async () => {
+    const crash = interrupted("1")
+    Reflect.deleteProperty(crash[1]!, "cause")
+    const stopped = interrupted("2", { type: "turn.cancelled", turnId: "2" } as unknown as SessionEvent)
+    const h = setup({ sessions: { a: { turn: crash }, b: { turn: stopped } } })
+    h.resumer.record(id("a"), "1"); h.resumer.record(id("b"), "2")
+    await h.resumer.start()
+    expect(h.resumed).toEqual([])
+  })
+
+  test("a failed resume keeps its row without blocking the next session", async () => {
+    const h = setup({ sessions: { a: { turn: interrupted("1") }, b: { turn: interrupted("2") } }, resume(session) { if (session === "a") throw new Error("offline"); return true } })
+    h.resumer.record(id("a"), "1"); h.resumer.record(id("b"), "2")
+    await h.resumer.start()
+    expect([...h.rows.keys()]).toEqual(["a"])
+    expect(h.resumed.map(r => r.sessionId)).toEqual(["a", "b"])
+  })
+
+  test("37 valid turns across two pages resume once, spread over time", async () => {
     const sessions: Record<string, { turn: SessionEvent[]; launcher: string }> = {}
     const h = setup({ sessions: sessions as never })
     ;(sessions as Record<string, unknown>).ses_l = {}
-    const total = RESUME_MAX_PER_START + 40
+    const total = 37
     for (let i = 0; i < total; i++) {
       sessions[`ses_${String(i).padStart(3, "0")}`] = { turn: interrupted(`trn_${i}`), launcher: "ses_l" }
       h.resumer.record(id(`ses_${String(i).padStart(3, "0")}`), `trn_${i}`)
     }
-    await h.resumer.start()
-    expect(h.resumed).toHaveLength(RESUME_MAX_PER_START)
-    expect(h.told).toHaveLength(total - RESUME_MAX_PER_START)
-    expect(h.told[0]!.text).toContain("interrupted at once")
+    const running = h.resumer.start()
+    await Bun.sleep(10)
+    expect(h.resumed.length).toBeLessThan(total)
+    await running
+    expect(new Set(h.resumed.map(r => r.sessionId)).size).toBe(total)
+    expect(h.told).toHaveLength(0)
     expect(h.rows.size).toBe(0)
+  })
+
+  test("stopping during restart scatter leaves unclaimed turns for the next startup", async () => {
+    const h = setup({ sessions: { a: { turn: interrupted("1") }, b: { turn: interrupted("2") } } })
+    h.resumer.record(id("a"), "1"); h.resumer.record(id("b"), "2")
+    const running = h.resumer.start()
+    await Bun.sleep(10)
+    h.resumer.stop()
+    await running
+    expect(h.resumed).toHaveLength(1)
+    expect(h.rows.has("b")).toBe(true)
   })
 })

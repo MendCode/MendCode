@@ -90,10 +90,12 @@ export type ModelRequest = {
   fetch?: import("./provider-http").Fetch
   /** Auxiliary/subagent calls are agent-initiated even when their last message has role user. */
   initiator?: "user" | "agent"
-  /** Local admission metadata, never sent to a provider. */
-  pacePriority?: "person" | "normal"
   retryAttempt?: number
-  onProviderWait?(kind: "pause" | "near", delayMs: number): void
+  /** Shared across attempts of this logical call, never sent on the wire. */
+  badRequestRetry?: { used: boolean }
+  /** Only the engine owns the transient, expanded attachment projection. */
+  releaseAttachments?(): void
+  onProviderWait?(kind: "pause", delayMs: number): void
   /**
    * Opt-in: lets the caller (the engine's request hook) replace the provider's request body right before it is
    * sent. Return `undefined` to keep it. Only adapters that build a JSON body call it (the Responses adapter does).

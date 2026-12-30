@@ -35,6 +35,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Changed
 
+- After a temporary OpenAI limit, each call waits the time it was asked to and the retries are spread out, so your chats do not all call again at once.
 - When OpenAI limits an account for a short while, the working row says so while the call waits.
 - Many sub-agents at once hold less memory: each request to the model is released as soon as it is sent.
 - Bot show and session inspect show the last model used and warn when it differs from the chat's configured model.

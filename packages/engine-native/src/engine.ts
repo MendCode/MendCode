@@ -17,7 +17,7 @@ import { breathe, historyFingerprint } from "./slices"
 import { acceptSummary, RESUME_GUIDANCE, summaryBody } from "./compaction-summary"
 import { type RunningProcess, assistantPhaseContext, buildCompactionPrompt, compactionTriggerContext, engineAnchor, imageAttachmentContext, languageContinuityContext, latestUserRequestContext, localRescueSummary, preservedTailSnapshotContext, recentOperationalContext, renderTranscript, resumeImageRefs, subagentTaskContext, todoContext, transcriptReferenceContext } from "./compaction-context"
 import type { CompactionConfig } from "@mendcode/protocol"
-import { OPENAI_LIMIT_NEAR, OPENAI_SHORT_PAUSE } from "@mendcode/protocol"
+import { OPENAI_SHORT_PAUSE } from "@mendcode/protocol"
 import { ReasoningError, type ReasoningPort } from "./reasoning"
 import { attachmentTokens, requestEstimates } from "./request-profile"
 import { SIDE_ANSWER_UNCACHED_TOKENS, type EngineEvent, type EnginePort, type EngineResolution, type SideAnswer, type SideQuestion, type TaskPort, type TurnInput, type TurnOutcome } from "@mendcode/kernel"
@@ -566,6 +566,7 @@ export function createNativeEngine(options: {
   defaultContextWindow?(): number | undefined
   /** Bytes of an attached blob (the daemon reads its content-addressed store). */
   readBlob?(ref: BlobRef): Promise<Uint8Array>
+  modelImage?(ref: BlobRef): Promise<{ bytes: Uint8Array; mime: string }>
   readStoredFile?(file: string): Uint8Array | undefined
   /**
    * Stores image bytes a tool returned and registers them with the session (so blob cleaning keeps them). History keeps
@@ -797,8 +798,8 @@ export function createNativeEngine(options: {
       if (!port.acceptsImages?.(input.sessionId)) notes.push(`[${(evidence?.images?.length ?? 0) + requestImages.length} image(s) of the request or named by the executor were not sent: the advisor model does not accept images]`)
       else {
         for (const ref of picked.refs) {
-          const bytes = await options.readBlob?.(ref).catch(() => undefined)
-          if (bytes) images.push({ mime: ref.mime, base64: Buffer.from(bytes).toString("base64") })
+          const image = await requestImage(ref)
+          if (image) images.push(image)
           else picked.missing.push(ref.name ?? ref.sha256.slice(0, 12))
         }
         if (images.length) notes.push(`[${images.length} image(s) are attached, in order: ${picked.refs.map((ref) => `${ref.name ?? ref.sha256.slice(0, 12)}${requestImages.includes(ref) ? " (from the user's request)" : " (from the executor)"}`).join(", ")}]`)
@@ -1353,12 +1354,33 @@ export function createNativeEngine(options: {
   const pruneNow = (sessionId: SessionId, messages: readonly ModelMessage[]) =>
     compactionConfig().prune !== false && prunable(messages) && pruneDue(contextTokens.get(sessionId) ?? historyTokens(messages), compactAt(sessionId))
 
+  // Keep these references out of the scope captured by the long-lived prompt trace.
+  function releaseProjection(request: ModelMessage[], outgoing: ModelMessage[]) {
+    return () => { for (let i = 0; i < request.length; i++) request[i] = outgoing[i]! }
+  }
+  const expanding = new Map<string, Promise<RequestImage | undefined>>()
+  function requestImage(ref: BlobRef, provider?: string): Promise<RequestImage | undefined> {
+    const webp = provider === "chatgpt" || provider === "openai" || provider === "anthropic"
+    if (!webp || !options.modelImage) return expandImage(ref, false)
+    const key = `${ref.sha256}:${ref.mime}`
+    const existing = expanding.get(key)
+    if (existing) return existing
+    const image = expandImage(ref, true).finally(() => expanding.delete(key))
+    expanding.set(key, image)
+    return image
+  }
+  async function expandImage(ref: BlobRef, webp: boolean): Promise<RequestImage | undefined> {
+    const copy = webp ? await options.modelImage?.(ref).catch(() => undefined) : undefined
+    const bytes = copy?.bytes ?? await options.readBlob?.(ref).catch(() => undefined)
+    if (bytes) return { mime: copy?.mime ?? ref.mime, base64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64") }
+  }
+
   /** Resolves attachment refs to bytes for the request only; a missing blob degrades to a text note. */
-  async function withImages(messages: ModelMessage[]): Promise<ModelMessage[]> {
+  async function withImages(messages: ModelMessage[], provider: string): Promise<ModelMessage[]> {
     if (!messages.some((m) => m.role === "user" && m.attachments?.length)) return messages
-    return Promise.all(
-      messages.map(async (message) => {
-        if (message.role !== "user" || !message.attachments?.length) return message
+    const resolved = messages.slice()
+    for (const [index, message] of messages.entries()) {
+        if (message.role !== "user" || !message.attachments?.length) continue
         const images: RequestImage[] = []
         const documents: import("./provider").RequestDocument[] = []
         let missing = 0
@@ -1367,9 +1389,14 @@ export function createNativeEngine(options: {
         const slots = new Map<number, import("./provider").RequestPart>()
         for (const at of attachmentOrder(message.content, message.attachments)) {
           const ref = message.attachments[at]!
+          if (ref.mime.startsWith("image/")) {
+            const image = await requestImage(ref, provider)
+            if (image) slots.set(at, { image: images.push(image) - 1 })
+            else missing++
+            continue
+          }
           const bytes = await options.readBlob?.(ref).catch(() => undefined)
           if (bytes && ref.mime === "application/pdf") slots.set(at, { document: documents.push({ mime: "application/pdf", base64: Buffer.from(bytes).toString("base64"), name: ref.name ?? "document.pdf" }) - 1 })
-          else if (bytes && ref.mime.startsWith("image/")) slots.set(at, { image: images.push({ mime: ref.mime, base64: Buffer.from(bytes).toString("base64") }) - 1 })
           // A long paste the prompt kept as its label: the text itself goes where the label stands.
           else if (bytes && ref.mime === "text/plain") texts.push(at), slots.set(at, { text: pastedText(bytes) })
           else missing++
@@ -1380,9 +1407,9 @@ export function createNativeEngine(options: {
         // An adapter that reads `content` alone (no `layout`) still gets each pasted text, where its label stands.
         const pasted = new Map(texts.map((at) => [at, (slots.get(at) as { text: string }).text]))
         const content = inlineTexts(message.content, message.attachments, pasted).text
-        return { ...message, content: content + note, images, ...(documents.length ? { documents } : {}), ...(layout ? { layout } : {}) }
-      }),
-    )
+        resolved[index] = { ...message, content: content + note, images, ...(documents.length ? { documents } : {}), ...(layout ? { layout } : {}) }
+    }
+    return resolved
   }
 
   /** Blob refs for the images a tool result carries (at most 2, each within 5 MB); none when storing is not configured. */
@@ -1446,6 +1473,7 @@ export function createNativeEngine(options: {
     let carriedImage: ItemId | undefined
     /** A provider deadline (`RetryableProviderError.immediate`) skips the backoff once per call; if it fires again the usual waits apply. */
     let retriedAtOnce = false
+    const badRequestRetry = { used: false }
     for (let attempt = 0; ; attempt++) {
       const exhausted = input.workflow?.beforeCall()
       if (exhausted) throw new Error(`workflow budget: ${exhausted}`)
@@ -1523,8 +1551,8 @@ export function createNativeEngine(options: {
         // Hooks see a copy of the messages (history stays the engine's) and only cost an await when a handler exists.
         if (!compound && !bareHooks && hooks?.has("context", cwd)) outgoing = (await hooks.context?.({ sessionId: input.sessionId, cwd, role: hookRole, messages: structuredClone(outgoing) })) ?? outgoing
         if (share) outgoing = [...outgoing, { role: "user", content: share.prompt, ...(share.aside?.length ? { attachments: [...share.aside] } : {}) }, ...continued]
-        const request = await withImages(outgoing)
         const provider = options.provider.idFor?.(choice?.model) ?? options.provider.id
+        const request = await withImages(outgoing, provider)
         const model = choice?.model ?? options.provider.model
         const modelRef = { sessionId: input.sessionId, cwd, provider, model, role: hookRole }
         const shaped = !compound && hooks?.has("chat.params", cwd) ? await hooks.parameters?.({ ...modelRef, parameters: structuredClone(choice?.parameters ?? {}) }) : undefined
@@ -1593,10 +1621,13 @@ export function createNativeEngine(options: {
         providerStarted = true
         const maxOutputTokens = compact?.maxOutputTokens ?? shaped?.maxOutputTokens
         const modelRequest: ModelRequest = { system, messages: request, tools: requestTools, ...(role === "subagent" || options.tasks?.isChild(input.sessionId) || textKind !== "agent_message" || carried ? { initiator: "agent" as const } : {}), ...(projection.nativeContext ? { nativeContext: projection.nativeContext } : {}), ...(maxOutputTokens ? { maxOutputTokens } : {}), ...(hostedTools.length ? { hostedTools } : {}), ...(choice ? { model: choice.model, effort: choice.effort, parameters: choice.parameters, ...(choice.fast !== undefined ? { fast: choice.fast } : {}) } : {}), ...(reasoning ? { effort: reasoning.effort } : {}), ...(parameters ? { parameters } : {}), ...transport, ...(traceBody ?? transformBody ? { transformBody: (traceBody ?? transformBody)! } : {}), ...(cacheKey ? { cacheKey } : {}), ...(cacheKeyForBody ? { cacheKeyForBody } : {}), cacheMode, signal: call.signal }
+        if (provider === "chatgpt" || provider === "openai") {
+          modelRequest.badRequestRetry = badRequestRetry
+          if (request !== outgoing && !compound) modelRequest.releaseAttachments = releaseProjection(request, outgoing)
+        }
         if (provider === "chatgpt") {
           modelRequest.retryAttempt = attempt
-          modelRequest.onProviderWait = (kind, delayMs) => input.emit({ type: "retrying", attempt: attempt + 1, delayMs, message: kind === "pause" ? OPENAI_SHORT_PAUSE : OPENAI_LIMIT_NEAR })
-          if ((role === "main" || role === "plan") && modelRequest.initiator === undefined && request.at(-1)?.role === "user") modelRequest.pacePriority = "person"
+          modelRequest.onProviderWait = (_, delayMs) => input.emit({ type: "retrying", attempt: attempt + 1, delayMs, message: OPENAI_SHORT_PAUSE })
         }
         const cacheTtl = cacheMode === "off" ? undefined : options.cacheTtl?.({ sessionId: input.sessionId, role: hookRole, provider })
         if (cacheTtl) modelRequest.cacheTtl = cacheTtl
@@ -3360,7 +3391,8 @@ export function createNativeEngine(options: {
           try {
             const result = await compactionDeadline(input.signal, config.timeout_ms ?? DEFAULT_COMPACTION_TIMEOUT_MS, async (signal) => {
               const projection = await checkpointContext(options.provider, request)
-              return options.provider.compact!({ ...request, ...projection, messages: await withImages(projection.messages), signal })
+              const provider = options.provider.idFor?.(active?.model) ?? options.provider.id
+              return options.provider.compact!({ ...request, ...projection, messages: await withImages(projection.messages, provider), signal })
             })
             if (!Array.isArray(result.output) || !result.output.length || result.output.some((item) => !item || typeof item !== "object" || Array.isArray(item))) throw new NativeCompactionError("malformed", "Native checkpoint is malformed")
             if (Buffer.byteLength(JSON.stringify(result.output)) > 4 * 1024 * 1024) throw new NativeCompactionError("oversized", "Native checkpoint exceeds 4 MiB")

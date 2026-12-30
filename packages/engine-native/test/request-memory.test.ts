@@ -1,10 +1,10 @@
-import { expect, spyOn, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { mkdtempSync, rmdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createNativeEngine, createResponsesProvider, memoryHistory, type ModelRequest } from "../src"
 import { RetryableProviderError } from "../src/provider"
-import { createPrefixPool, createSerializationGate, serializationGate } from "../src/request-memory"
+import { createPrefixPool, prepareRequest } from "../src/request-memory"
 import { createIdFactory } from "@mendcode/protocol"
 import { defineTool } from "@mendcode/tools"
 import { z } from "zod"
@@ -151,34 +151,17 @@ test("independent calls can dispatch while headers are held", async () => {
   await Promise.all(calls)
 })
 
-test("serialization admission is FIFO, byte bounded, abortable and permits oversized work alone", async () => {
-  const gate = createSerializationGate(10)
+test("synchronous preparation starts directly, even reentrantly, without waiting for a global permit", async () => {
   const signal = new AbortController().signal
-  const first = await gate.acquire(signal, 6)
-  const second = await gate.acquire(signal, 4)
   const order: string[] = []
-  const large = gate.acquire(signal, 11).then((release) => { order.push("large"); return release })
-  const abort = new AbortController()
-  const cancelled = gate.acquire(abort.signal, 1)
-  const last = gate.acquire(signal, 1).then((release) => { order.push("last"); return release })
-  abort.abort()
-  await expect(cancelled).rejects.toThrow()
-  first()
-  await Promise.resolve()
-  expect(order).toEqual([])
-  second()
-  const releaseLarge = await large
-  expect(order).toEqual(["large"])
-  releaseLarge()
-  releaseLarge()
-  const releaseLast = await last
-  expect(order).toEqual(["large", "last"])
-  releaseLast()
-  const already = new AbortController()
-  already.abort()
-  await expect(gate.acquire(already.signal)).rejects.toThrow()
-  const release = await gate.acquire(signal)
-  release()
+  const done = prepareRequest(signal, () => {
+    void prepareRequest(signal, () => order.push("inner"))
+    order.push("outer")
+  })
+  expect(order).toEqual(["inner", "outer"])
+  await done
+  await expect(prepareRequest(AbortSignal.abort(), () => order.push("cancelled"))).rejects.toThrow()
+  expect(order).toHaveLength(2)
 })
 
 test("two concurrent native agents share their effective frozen tools", async () => {
@@ -204,6 +187,30 @@ test("two concurrent native agents share their effective frozen tools", async ()
   expect(Object.isFrozen(seen[0]!.tools[0]!.parameters)).toBe(true)
   for (const resolve of resume) resolve()
   await Promise.all(calls)
+})
+
+test("simultaneous identical model images share expansion and drop it before headers", async () => {
+  const ready = Promise.withResolvers<void>(), end = Promise.withResolvers<void>()
+  let reads = 0, sent = 0
+  const images: WeakRef<object>[] = []
+  const p = createResponsesProvider({ ...example, id: "chatgpt", fetch: async () => {
+    if (++sent === 2) ready.resolve()
+    await end.promise; return answer()
+  } })
+  const engine = createNativeEngine({ provider: { ...p, stream(req) {
+    const m = req.messages[0]!
+    if (m.role === "user") images.push(new WeakRef(m.images!))
+    return p.stream(req)
+  } }, history: memoryHistory(), tools: [], system: () => "sys", cwdFor: () => "/repo", compactionPrompt: "summary", modelImage: async () => {
+    reads++; await tick(); return { bytes: Buffer.alloc(100_000), mime: "image/webp" }
+  } })
+  const calls = [1, 2].map(() => engine.runTurn({ ...turn("image"), attachments: [{ sha256: "a".repeat(64), bytes: 120_000, mime: "image/png" }] }))
+  await ready.promise
+  try {
+    for (let i = 0; i < 4; i++) { await tick(); Bun.gc(true) }
+    expect(images.map(r => !r.deref())).toEqual([true, true])
+    expect(reads).toBe(1)
+  } finally { end.resolve(); await Promise.all(calls) }
 })
 
 test("prepared bodies and request carriers can be collected before headers", async () => {
@@ -258,8 +265,6 @@ test("cancelling a pending hook ends its request and leaves admission free", asy
   controller.abort()
   const result = await Promise.race([running.then(() => "cancelled"), new Promise<string>((resolve) => setTimeout(() => resolve("timeout"), 200))])
   expect(result).toBe("cancelled")
-  const release = await serializationGate.acquire(new AbortController().signal)
-  release()
   await consume(provider.stream({ ...request, signal: new AbortController().signal }))
   expect(calls).toBe(1)
 })
@@ -323,17 +328,13 @@ test("admission is available after failures and cancellation", async () => {
   for (mode of ["success", "throw", "reject"]) {
     if (mode === "success") await consume(provider.stream(request))
     else await expect(consume(provider.stream(request))).rejects.toThrow()
-    const release = await serializationGate.acquire(request.signal)
-    release()
   }
   const controller = new AbortController()
-  const release = await serializationGate.acquire(request.signal)
+  mode = "success"
   const waiting = consume(provider.stream({ ...request, signal: controller.signal }))
   controller.abort()
   await waiting
-  release()
-  const next = await serializationGate.acquire(request.signal)
-  next()
+  await consume(provider.stream(request))
 })
 
 test("prepared Responses bodies are collectible during an open event stream", async () => {
@@ -572,8 +573,6 @@ test("only final bytes survive login, with or without a hook", async () => {
   try {
     await tick()
     for (const order of orders) expect(order).toEqual(["build", "route", "serialize", "auth"])
-    const release = await serializationGate.acquire(new AbortController().signal)
-    release()
     for (let i = 0; i < 4; i++) { await tick(); Bun.gc(true) }
     expect(refs).toHaveLength(40)
     expect(refs.filter((ref) => ref.deref())).toHaveLength(0)
@@ -610,23 +609,14 @@ test("a hook sees original non-schema values with their toJSON method", async ()
   expect(sent).toContain('"encrypted_content":"checkpoint"')
 })
 
-test("a queued abort removes a real waiter without building or blocking its neighbor", async () => {
+test("an already aborted request neither builds nor blocks its neighbor", async () => {
   const controller = new AbortController()
   let builds = 0, posts = 0
   const provider = createResponsesProvider({ ...example, takesImages: () => { builds++; return true }, fetch: async () => { posts++; return complete() } })
-  const release = await serializationGate.acquire(new AbortController().signal)
-  const admission = spyOn(serializationGate, "acquire")
+  controller.abort()
   const cancelled = consume(provider.stream({ ...request(), signal: controller.signal }))
   const neighbor = consume(provider.stream({ ...request(), transformBody: async (body) => body }))
-  try {
-    await tick()
-    expect(admission).toHaveBeenCalledTimes(2)
-    expect(builds).toBe(0)
-    controller.abort()
-    await cancelled
-    expect(builds).toBe(0)
-    expect(posts).toBe(0)
-  } finally { admission.mockRestore(); release() }
+  await cancelled
   await neighbor
   expect(builds).toBe(1)
   expect(posts).toBe(1)

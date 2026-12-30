@@ -477,7 +477,7 @@ async function completeWithUsage(input: { system: string; prompt: string; images
     const provider = routedProvider()
     // An ACP agent runs whole sessions, not single completions: a session on one falls back to the default model here.
     const model = input.model && acpAgents.agentOf(input.model.model) === undefined ? usableEffort(input.model, modelCatalog) : undefined
-    const request = { system: input.system, messages: [{ role: "user" as const, content: input.prompt, ...(input.images?.length ? { images: input.images } : {}) }], tools: [], ...(model ? { model: model.model, effort: model.effort, parameters: model.parameters } : {}), signal: input.signal }
+    const request = { badRequestRetry: { used: false }, system: input.system, messages: [{ role: "user" as const, content: input.prompt, ...(input.images?.length ? { images: input.images } : {}) }], tools: [], ...(model ? { model: model.model, effort: model.effort, parameters: model.parameters } : {}), signal: input.signal }
     for await (const event of retryingCompletion({ attempt: () => provider.stream(request), signal: input.signal })) {
       if (event.type === "text") {
         text += event.delta
@@ -1080,7 +1080,8 @@ export const daemon = await startDaemon({
           cwdFor: (sessionId) => store.sessionDirectoryHuddle(sessionId)?.directory || cwd,
           // `read` and `@file` load nearby instructions by the same rules (names, root markers, includes) as the system prompt.
           instructions: instructionControls(() => store.settings.get()),
-          readBlob: async (ref) => new Uint8Array(store.readBlob(ref.sha256)),
+          readBlob: async (ref) => store.readBlob(ref.sha256),
+          modelImage: (ref) => store.modelImage(ref, async bytes => (await import("@mendcode/tools/image-downscale")).modelWebp(bytes)),
           // Tool images (screenshots): bytes go to the blob store, history keeps the ref, and the session owns it so cleaning keeps it.
           storeBlob: async (bytes, mime, sessionId) => {
             const ref = store.putBlob(bytes, mime)

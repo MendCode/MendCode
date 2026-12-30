@@ -1,67 +1,10 @@
 import { types } from "node:util"
 import type { ToolSpec } from "./provider"
 
-/** Preparation has no reliable size estimate without revisiting history, so callers reserve all 16 MiB. */
-export function createSerializationGate(budget = 16 * 1024 * 1024) {
-  if (!Number.isSafeInteger(budget) || budget <= 0) throw new RangeError("Invalid serialization budget")
-  let used = 0
-  type Waiter = { weight: number; signal: AbortSignal; resolve: (release: () => void) => void; reject: (error: Error) => void; abort: () => void }
-  const queue: Waiter[] = []
-  const aborted = () => new DOMException("The operation was aborted", "AbortError")
-  function grant() {
-    while (queue.length && used + queue[0]!.weight <= budget) {
-      const waiter = queue.shift()!
-      waiter.signal.removeEventListener("abort", waiter.abort)
-      used += waiter.weight
-      let released = false
-      waiter.resolve(() => {
-        if (released) return
-        released = true
-        used -= waiter.weight
-        grant()
-      })
-    }
-  }
-  return {
-    tryPrepare<T>(signal: AbortSignal, prepare: () => T) {
-      if (used || queue.length) return undefined
-      signal.throwIfAborted()
-      used = budget
-      try { return { value: prepare() } }
-      finally { used = 0; grant() }
-    },
-    acquire(signal: AbortSignal, bytes = budget): Promise<() => void> {
-      if (signal.aborted) return Promise.reject(aborted())
-      if (!Number.isSafeInteger(bytes) || bytes <= 0) return Promise.reject(new RangeError("Invalid reservation"))
-      return new Promise((resolve, reject) => {
-        const waiter: Waiter = {
-          weight: Math.min(bytes, budget), signal, resolve, reject,
-          abort: () => {
-            const index = queue.indexOf(waiter)
-            if (index < 0) return
-            queue.splice(index, 1)
-            signal.removeEventListener("abort", waiter.abort)
-            reject(aborted())
-            grant()
-          },
-        }
-        queue.push(waiter)
-        signal.addEventListener("abort", waiter.abort, { once: true })
-        grant()
-      })
-    },
-  }
-}
-
-export const serializationGate = createSerializationGate()
-
-/** Only synchronous preparation belongs here. Return { pending } rather than awaiting the transport. */
+/** Start immediately, preserving the transport's asynchronous error boundary. */
 export async function prepareRequest<T>(signal: AbortSignal, prepare: () => T): Promise<T> {
-  const release = await serializationGate.acquire(signal)
-  try {
-    signal.throwIfAborted()
-    return prepare()
-  } finally { release() }
+  signal.throwIfAborted()
+  return prepare()
 }
 
 /** Only intern trees that JSON can round-trip without running user code or losing data. */

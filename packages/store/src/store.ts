@@ -18,7 +18,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { createAgentCommandRecords } from "./agent-commands"
 import { createSessionBackgroundRecords } from "./session-background"
 import { createUsageWidgets } from "./usage-widgets"
-import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs"
 import path from "node:path"
 import {
   DEFAULT_AREA,
@@ -552,6 +552,30 @@ function blobRefsOf(event: SessionEvent): BlobRef[] {
   return [...(event.blob ? [event.blob] : []), ...(event.attachments ?? [])]
 }
 
+const MODEL_IMAGE_CACHE_BYTES = 512 * 1024 * 1024
+// Reserve decoder memory before reading the original, never for cache hits or uploads.
+let availableDecoders = 2
+const decoderWaiters: Array<() => void> = []
+async function decodeImage<T>(run: () => Promise<T>) {
+  if (availableDecoders) availableDecoders--
+  else await new Promise<void>(resolve => decoderWaiters.push(resolve))
+  try { return await run() } finally {
+    const next = decoderWaiters.shift()
+    if (next) next(); else availableDecoders++
+  }
+}
+
+function completeWebp(bytes: Buffer) {
+  if (bytes.length < 20 || bytes.toString("ascii", 0, 4) !== "RIFF" || bytes.readUInt32LE(4) + 8 !== bytes.length || bytes.toString("ascii", 8, 12) !== "WEBP") return false
+  let image = false, at = 12
+  while (at + 8 <= bytes.length) {
+    const size = bytes.readUInt32LE(at + 4), kind = bytes.toString("ascii", at, at + 4)
+    if ((kind === "VP8 " && size >= 10) || (kind === "VP8L" && size >= 5)) image = true
+    at += 8 + size + (size % 2)
+  }
+  return image && at === bytes.length
+}
+
 /**
  * The single writer of MendCode state (P1). Implements the kernel's event sinks: every append
  * assigns `seq`, validates, persists and updates projections in one transaction, so pages read
@@ -570,6 +594,74 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   const privacyFiles = { beforeConvert: () => beginConversion(privacyDatabase.enabled()), enabled: privacyDatabase.enabled, sealed: privacyDatabase.sealed, warn: (message: string) => options.warn?.(message) }
   const blobs = createBlobFiles(path.join(options.dir, "blobs"), privacyFiles)
   const privateFiles = createPrivateFiles(options.dir, privacyFiles)
+  const imageDir = path.join(options.dir, "model-images")
+  let imageBytes: number | undefined
+  function trimModelImages(limit = MODEL_IMAGE_CACHE_BYTES) {
+    if (!existsSync(imageDir) || !lstatSync(imageDir).isDirectory()) return
+    const files: { file: string; size: number; used: number }[] = []
+    let total = 0
+    for (const hash of readdirSync(imageDir)) {
+      if (!/^[a-f0-9]{64}$/.test(hash)) continue
+      const file = path.join(imageDir, hash), stat = lstatSync(file)
+      if (!stat.isFile() || stat.nlink !== 1) continue
+      if (!existsSync(blobs.pathOf(hash))) { rmSync(file, { force: true }); continue }
+      files.push({ file, size: stat.size, used: stat.mtimeMs })
+      total += stat.size
+    }
+    if (total > limit) for (const entry of files.sort((a, b) => a.used - b.used)) {
+      rmSync(entry.file, { force: true })
+      total -= entry.size
+      if (total <= limit) break
+    }
+    imageBytes = total
+  }
+  type Picture = { bytes: Uint8Array; mime: string }
+  // Share only in-flight work for identical originals. No decoded or encoded image stays resident.
+  const converting = new Map<string, Promise<Picture>>()
+  async function modelImage(ref: BlobRef, convert: (bytes: Uint8Array) => Promise<Uint8Array | undefined>): Promise<Picture> {
+    const hash = ref.sha256
+    if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error("Invalid image reference")
+    const original = () => ({ bytes: blobs.read(hash), mime: ref.mime })
+    if (ref.mime !== "image/png" && ref.mime !== "image/jpeg") return original()
+    const active = converting.get(hash)
+    if (active) return active
+    const file = path.join(imageDir, hash)
+    const work = async () => {
+      if (existsSync(file)) {
+        try {
+          const bytes = privateFiles.read(file)
+          if (bytes && ((bytes.length === 1 && bytes[0] === 0) || completeWebp(bytes))) {
+            const time = new Date()
+            try { utimesSync(file, time, time) } catch { /* read-only cache */ }
+            return bytes.length === 1 ? original() : { bytes, mime: "image/webp" }
+          }
+        } catch { /* A damaged copy can be regenerated from the original. */ }
+      }
+      return decodeImage(async () => {
+        const source = original()
+        let bytes: Uint8Array | undefined
+        try { bytes = await convert(source.bytes) } catch { return source }
+        if (!bytes?.length) return source
+        const smaller = bytes.length < source.bytes.length
+        try {
+          if (existsSync(blobs.pathOf(hash))) {
+            mkdirSync(imageDir, { recursive: true, mode: 0o700 })
+            if (!lstatSync(imageDir).isDirectory()) return source
+            privateFiles.write(file, smaller ? bytes : Uint8Array.of(0))
+            if (imageBytes === undefined || (imageBytes += statSync(file).size) > MODEL_IMAGE_CACHE_BYTES) trimModelImages(MODEL_IMAGE_CACHE_BYTES * 0.9)
+          }
+        } catch { /* A read-only cache must not block a request. */ }
+        return smaller ? { bytes, mime: "image/webp" } : source
+      })
+    }
+    const pending = work().finally(() => converting.delete(hash))
+    converting.set(hash, pending)
+    return pending
+  }
+  function removeBlob(hash: string) {
+    blobs.remove(hash)
+    if (/^[a-f0-9]{64}$/.test(hash)) rmSync(path.join(imageDir, hash), { force: true })
+  }
   const environment = createEnvironment(options.dir, now)
   const db = privateDb.db
   // Only a database that has no tables yet takes a new page size. A table whose rows are keyed by text (events) keeps a
@@ -1000,13 +1092,13 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     let freedBytes = 0
     for (const blob of orphans) {
       db.query("DELETE FROM blobs WHERE sha256 = ?").run(blob.sha256)
-      blobs.remove(blob.sha256)
+      removeBlob(blob.sha256)
       freedBytes += blob.bytes
     }
     // Strays are decided after the rows above are gone, so a just-orphaned blob is not counted twice.
     const strays = strayFiles(graceMs)
     for (const file of strays) {
-      blobs.remove(file.name)
+      removeBlob(file.name)
       freedBytes += file.bytes
     }
     return { removed: orphans.length + strays.length, freedBytes }
@@ -2170,6 +2262,8 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     },
     blobPath: blobs.pathOf,
     readBlob: blobs.read,
+    modelImage,
+    trimModelImages,
     readStoredFile(file: string) {
       const hash = path.basename(file)
       if (/^[a-f0-9]{64}$/.test(hash) && path.resolve(file) === path.resolve(blobs.pathOf(hash))) return blobs.read(hash)
@@ -2184,7 +2278,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         const target = privacyDatabase.enabled()
         return { enabled: target && pending === 0, target, pending, unreadable: [...blobs.unreadable.keys(), ...privateFiles.unreadable.keys()] }
       },
-      set(enabled: boolean) { fileCheck = "done"; beginConversion(enabled); privacyDatabase.set(enabled); convertFiles() },
+      set(enabled: boolean) { fileCheck = "done"; beginConversion(enabled); privacyDatabase.set(enabled); convertFiles(); trimModelImages() },
       /** The opening check `deferFileCheck` left for later, a shard directory per turn of the event loop; the full opening conversion runs only when it finds something to act on. */
       checkFiles(): Promise<void> {
         if (fileCheck === "running") return fileChecking ?? Promise.resolve()
@@ -2364,10 +2458,11 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
      * and never sent. Only files go; rows and sessions are untouched, so it is safe whenever the daemon is idle.
      */
     removeStrayBlobs(graceMs = STRAY_SWEEP_GRACE_MS) {
+      trimModelImages()
       let freedBytes = 0
       const strays = strayFiles(graceMs)
       for (const file of strays) {
-        blobs.remove(file.name)
+        removeBlob(file.name)
         freedBytes += file.bytes
       }
       return { removed: strays.length, freedBytes }
