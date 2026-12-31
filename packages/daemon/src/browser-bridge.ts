@@ -42,6 +42,7 @@ export function toWire(input: UserBrowserInput, id: number): Record<string, unkn
     case "open": return { id, op: "open", url: input.url }
     case "tabs": return { id, op: "tabs" }
     case "read": return { id, op: "read", tabId: input.tabId }
+    case 'batch': return {id,op:'batch',tabId:input.tabId,origin:input.origin,steps:input.steps,timeoutMs:input.timeoutMs}
     case "click": return { id, op: "click", tabId: input.tabId, selector: input.selector }
     case "type": return { id, op: "type", tabId: input.tabId, selector: input.selector, text: input.text, ...(input.submit ? { submit: true } : {}) }
     case "close": return { id, op: "close", tabId: input.tabId }
@@ -145,7 +146,13 @@ export function createUserBrowserBridge(options: UserBrowserBridgeOptions) {
     if (message.ok !== true) {
       const reason = String(message.error ?? "failed")
       if (reason === "unknown operation" && OWN_TAB_ACTIONS.has(entry.method)) return entry.resolve({ ok: false, error: "the installed extension is older than 0.2.0 and cannot organize tabs. Next: run install again, then reload the extension in the browser's extensions page and accept its new permissions." })
-      return entry.resolve({ ok: false, error: `extension: ${clip(reason, 300)}` })
+      return entry.resolve({ ok: false, error: `extension: ${clip(reason, entry.method === 'batch' ? 3000 : 300)}` })
+    }
+    if (entry.method === 'batch') {
+      const result = message.data as {report?:unknown;images?:unknown} | null
+      if (!Array.isArray(result?.images) || typeof result.report !== 'string') return entry.resolve({ok:false,error:'Invalid batch response. Do not repeat.'})
+      const images = result.images.filter((v): v is string => typeof v === 'string' && v.startsWith('/9j/')).map(v=>({mime:'image/jpeg' as const,bytes:Buffer.from(v,'base64')}))
+      return entry.resolve({ok:true,text:NOTE+'\n'+result.report,images})
     }
     entry.resolve({ ok: true, text: describe(entry.method, message.data) })
   }
@@ -192,25 +199,30 @@ export function createUserBrowserBridge(options: UserBrowserBridgeOptions) {
           const expected = Buffer.from(token ?? "")
           if (message.type !== "hello" || !token || given.length !== expected.length || !timingSafeEqual(given, expected)) return void socket.destroy()
           authenticated = true
-          link?.destroy()
+          disconnect()
           link = socket
           tabs.clear()
           send({ type: "sites", sites: sites.list() })
           continue
         }
-        answer(message)
+        if (socket === link) answer(message)
       }
     })
     socket.on("close", () => {
       if (link !== socket) return
-      link = undefined
-      for (const [id, entry] of pending) {
-        clearTimeout(entry.timer)
-        entry.resolve({ ok: false, error: "the browser extension disconnected" })
-        pending.delete(id)
-      }
+      disconnect()
     })
     socket.on("error", () => socket.destroy())
+  }
+
+  function disconnect() {
+    link?.destroy()
+    link = undefined
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer)
+      entry.resolve({ok:false,error:'Browser disconnected. Check state before retrying.'})
+    }
+    pending.clear()
   }
 
   function call(input: UserBrowserInput, signal: AbortSignal): Promise<UserBrowserOutcome> {
@@ -218,14 +230,17 @@ export function createUserBrowserBridge(options: UserBrowserBridgeOptions) {
     const wire = toWire(input, id)
     if (!wire) return Promise.resolve({ ok: false, error: "not a browser operation" })
     if (!link) return Promise.resolve({ ok: false, error: "the browser extension is not connected: is the browser running with the MendCode extension loaded? (action status)" })
+    if (signal.aborted) return Promise.resolve({ok:false,error:'cancelled'})
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         pending.delete(id)
-        resolve({ ok: false, error: "the browser extension did not answer in time" })
+        resolve({ ok: false, error: "the browser extension did not answer in time; check state, do not repeat" })
+        disconnect()
       }, timeoutMs)
       pending.set(id, { resolve, timer, method: input.action })
       signal.addEventListener("abort", () => {
         if (pending.delete(id)) {
+          send({type:'cancel',id})
           clearTimeout(timer)
           resolve({ ok: false, error: "cancelled" })
         }
@@ -250,7 +265,7 @@ export function createUserBrowserBridge(options: UserBrowserBridgeOptions) {
       case "status":
         return { ok: true, text: status() }
       case "install": {
-        const result = (options.install ?? installUserBrowser)({ dataDir: options.dataDir, home: options.home, ...(options.execPath ? { execPath: options.execPath } : {}), ...(options.platform ? { platform: options.platform } : {}) })
+        const result = (options.install ?? installUserBrowser)({ dataDir: options.dataDir, home: options.home, ...(input.visual ? {visual:true} : {}), ...(options.execPath ? { execPath: options.execPath } : {}), ...(options.platform ? { platform: options.platform } : {}) })
         if (!result.ok) return { ok: false, error: result.error }
         start()
         return { ok: true, text: [`Installed for ${result.browsers.join(", ")}. Wrote:`, ...result.written.map((file) => `  ${file}`), "", "Next, tell the user:", ...result.steps.map((step, index) => `${index + 1}. ${step}`)].join("\n") }
@@ -272,6 +287,7 @@ export function createUserBrowserBridge(options: UserBrowserBridgeOptions) {
         // The extension refuses these until the user turns on "Let MendCode organize my tabs" in its popup.
         return call(input, signal)
       default: {
+        if (input.action==='batch' && input.origin !== tabs.get(input.tabId)) return {ok:false,error:'Target changed. List tabs and approve the current origin.'}
         if (!tabs.has(input.tabId)) return { ok: false, error: `tab ${input.tabId} is not one MendCode opened; call tabs to list the MendCode group` }
         if (!sites.list().includes(tabs.get(input.tabId)!)) return { ok: false, error: `${tabs.get(input.tabId)} is no longer an allowed site` }
         return call(input, signal)
@@ -297,10 +313,7 @@ export function createUserBrowserBridge(options: UserBrowserBridgeOptions) {
     /** Whether anything is listening; false for a daemon that never opted in. */
     listening: () => server !== undefined,
     stop() {
-      for (const entry of pending.values()) clearTimeout(entry.timer)
-      pending.clear()
-      link?.destroy()
-      link = undefined
+      disconnect()
       server?.close()
       server = undefined
       if (existsSync(files.socket)) rmSync(files.socket, { force: true })
