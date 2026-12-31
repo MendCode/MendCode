@@ -2319,11 +2319,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     store, now: () => clock.now(), settings: (directory) => memorySettings(store.settings.get(), directory), extract: extractBudgeted,
     // A scripted run (headless, eval, replay, PR review child) configures run limits: it is not a conversation to learn from.
     ineligible: (sessionId) => reviewIneligible(runLimits, sessionId as SessionId),
-    ...(options.dreamEligible ? { eligibleDirectory: options.dreamEligible } : {}), dataDir: options.dir,
+    eligibleDirectory: dreamEligible, dataDir: options.dir,
     commit: (job, memories) => {
       let proposed = 0
       const notices: MemoryEntry[] = []
       extractedNotices = notices
+      if (!dreamEligible(job.directory)) { maintainMemory(job.directory); return 0 }
       // What the user asked in this turn: a fact that only restates it is the task, not a durable fact, so it waits for review. So does one for every project that the user never said lasts.
       const asked = job.text.split("\n").filter((line) => line.startsWith("user:")).map((line) => line.slice(5)).join(" ")
       for (const memory of memories.slice(0, 20)) {
@@ -2332,6 +2333,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const home = memory.scope === "user" ? projectNamedIn(memory.text, [job.directory, ...new Set([...store.memories.list({ profile: areaOf(store.settings.get(), job.directory) }).flatMap((entry) => (entry.scope === "project" && entry.directory ? [entry.directory] : [])), ...(store.settings.get().trustedToolDirs ?? [])])]) : undefined
         const scope = home ? "project" : memory.scope
         const directory = home ?? job.directory
+        if (directory !== job.directory && !dreamEligible(directory)) continue
         const known = store.memories.list({ directory, profile: areaOf(store.settings.get(), directory) })
         if (findDuplicate(known, memory.text)) continue
         // Almost the same as one already kept: that one is refreshed, not a second one made. One that was archived stays archived.
@@ -2392,7 +2394,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     async stop() { if (extractionLoad) await (await extractionLoad).stop() },
   }
   function maintainMemory(directory?: string) {
-    const settings = memorySettings(store.settings.get(), directory)
+    const raw = store.settings.get()
+    const settings = memorySettings(raw, directory)
     const report = memoryMaintenance(store.memories.list({ ...(directory ? { directory } : {}), profile: areaOf(settings, directory) }), settings.memoryMaintenance)
     if (report.policy === "auto-consolidate" && settings.memoryEnabled !== false) for (const duplicate of report.duplicates) {
       store.memories.update(duplicate.memoryId, { status: "archived", reason: "Duplicate of another memory" })
@@ -2400,9 +2403,20 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       globalSink.append({ type: "memory.changed", memoryId: duplicate.memoryId, change: "updated" })
     }
     // A proposal nobody decided in `memoryPendingDays` leaves Pending: restorable from Archived, never silently saved.
-    if (settings.memoryEnabled !== false) for (const expired of expiredPending(store.memories.list({ ...(directory ? { directory } : {}), profile: areaOf(settings, directory) }), { now: clock.now(), days: settings.memoryPendingDays })) {
-      if (expired.action === "delete") { const before = store.memories.get(expired.memoryId); store.memories.delete(expired.memoryId); announceMemory(expired.memoryId, "deleted", before) }
-      else { store.memories.update(expired.memoryId, { status: "archived", reason: "Proposal not decided in time" }); announceMemory(expired.memoryId, "updated") }
+    const now = clock.now()
+    const groups = new Map<string | undefined, MemoryEntry[]>()
+    for (const entry of store.memories.list({ status: "pending" })) {
+      const group = groups.get(entry.directory)
+      if (group) group.push(entry)
+      else groups.set(entry.directory, [entry])
+    }
+    for (const [dir, entries] of groups) {
+      const policy = dir === directory ? settings : memorySettings(raw, dir)
+      if (policy.memoryEnabled === false || policy.memoryPendingDays === 0) continue
+      for (const expired of expiredPending(entries, { now, days: policy.memoryPendingDays })) {
+        if (expired.action === "delete") { const before = store.memories.get(expired.memoryId); store.memories.delete(expired.memoryId); announceMemory(expired.memoryId, "deleted", before) }
+        else { store.memories.update(expired.memoryId, { status: "archived", reason: "Proposal not decided in time" }); announceMemory(expired.memoryId, "updated") }
+      }
     }
     linkCloseMemories(directory)
     return report
@@ -3041,7 +3055,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
               finally { if (!failedCall || used) auxiliaryUsage.record({ role: "dream", directory }, used, model.model) }
             },
             // A user-scope proposal belongs to the profile of the project Dream read; the category's policy decides what becomes of it.
-            propose: (entry) => proposeMemory({ ...entry, directory: entry.directory ?? directory, origin: { originEngine: "dream" }, ...(consolidationPolicy === "preview" ? { forceReview: true } : {}) }).outcome,
+            propose: (entry) => proposeMemory({ ...entry, directory: entry.directory ?? directory, origin: { originEngine: "dream" }, ...(consolidationPolicy === "preview" ? { forceReview: true } : {}) }, trigger === "manual").outcome,
             // A repeat is merged at once when proposals need no approval here; the archived one can be restored. Anything else waits.
             revise: (entry) => {
               const revisionId = addRevision(entry)
@@ -3153,8 +3167,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     return store.dreamRuns.interrupted({ since: clock.now() - 36 * 3_600_000, errorPrefix: DREAM_INTERRUPTED, limit: 200 }).filter(dreamEligible).slice(0, MAX_RECOVERED_DREAMS)
   }
   /** Why Dream may not run by itself on a folder (see `dreamProjectSkip`), or undefined. */
-  const dreamSkip = (directory: string) => options.dreamEligible ? (options.dreamEligible(directory) ? undefined : "not eligible") : dreamProjectSkip(directory, { dataDir: options.dir })
-  const dreamEligible = (directory: string) => dreamSkip(directory) === undefined
+  function dreamSkip(directory: string) {
+    return options.dreamEligible ? (options.dreamEligible(directory) ? undefined : "not eligible") : dreamProjectSkip(directory, { dataDir: options.dir })
+  }
+  function dreamEligible(directory: string) { return dreamSkip(directory) === undefined }
   /** At most this many interrupted projects are resumed per check; the rest wait for the next one (every 15 minutes while scheduled). */
   const MAX_RECOVERED_DREAMS = 5
   let dreamTimer: TimerHandle | undefined
@@ -3449,7 +3465,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
    * the caller allows nothing beyond review (Evolution's suggest mode). The agent only knows markers, but a proposal is
    * stored for long: a secret it still carries (read from a file) is redacted.
    */
-  function proposeMemory(entry: { scope: MemoryScope; directory?: string; sessionId?: SessionId; text: string; category: string; forceReview?: boolean; cap?: "review"; details?: MemoryEntry["details"]; origin?: MemoryOrigin }): { memoryId?: string; outcome: "pending" | "saved" | "dropped" } {
+  function proposeMemory(entry: { scope: MemoryScope; directory?: string; sessionId?: SessionId; text: string; category: string; forceReview?: boolean; cap?: "review"; details?: MemoryEntry["details"]; origin?: MemoryOrigin }, manualDream = false): { memoryId?: string; outcome: "pending" | "saved" | "dropped" } {
+    if (entry.scope === "session" && !(entry.sessionId && store.hasSession(entry.sessionId))) return { outcome: "dropped" }
+    const directory = entry.directory ?? (entry.sessionId ? store.sessionDirectory(entry.sessionId) : undefined)
+    if (!manualDream && directory !== undefined && !dreamEligible(directory)) return { outcome: "dropped" }
     const safe = redactSecrets(entry.text)
     const settings = memorySettings(store.settings.get(), entry.directory)
     if (settings.memoryEnabled === false) return { outcome: "dropped" }
@@ -3461,7 +3480,6 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     if (entry.scope === "project" && entries.filter((memory) => memory.scope === "project").length >= (settings.memoryProjectMaxEntries ?? 3)) return { outcome: "dropped" }
     const policy = memoryPolicyFor(entry.category, settings.memoryPolicies)
     if (policy === "never") return { outcome: "dropped" }
-    if (entry.scope === "session" && !(entry.sessionId && store.hasSession(entry.sessionId))) return { outcome: "dropped" }
     // What the user told Today for this project or kind (docs/today.md): "never keep" drops the proposal, "always accept" saves it
     // without a review, so nothing piles up in Pending. A redacted secret and a caller's review cap still wait for the user.
     const rule = todayMemoryRule(entry.directory, entry.category)

@@ -37,6 +37,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Changed
 
+- Undecided memory proposals expire in every project using its own settings, even when the project stays closed, and can be restored. Automatic proposals skip temporary, missing and tool-created folders; what you ask to remember is always kept.
 - The sidebar reopens on the last All or Recent tab you chose.
 - New images are sent in a smaller format when possible, without changing the ones already sent or losing the prompt cache of earlier conversations.
 - After a temporary OpenAI limit, each call waits the time it was asked to and the retries are spread out, so your chats do not all call again at once.
