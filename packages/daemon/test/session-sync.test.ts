@@ -769,6 +769,35 @@ async function deviceCountingTurns(hubDir: string, port: number, here: string, h
   return { ...node, ran, threads: (sessionId: SessionId) => threadsPort!(sessionId) }
 }
 
+test("hub history keeps the image reference when only the device holds the original PNG", async () => {
+  const folder = path.join(tempDir("hubroot"), "app")
+  mkdirSync(folder, { recursive: true })
+  const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS }, engine: scripted })
+  const id = await newSession(hub.client, folder)
+  const original = Buffer.alloc(4096, 5)
+  const ref = hub.daemon.store.putBlob(original, "image/png")
+  expect((await hub.client.send({ type: "user.submit", sessionId: id, text: "look", attachments: [ref] })).ok).toBe(true)
+  await until(() => turnsDone(hub.daemon, id) === 1 && hub.daemon.store.lastTurnStatus(id) === "completed", "image turn")
+  const file = hub.daemon.store.blobPath(ref.sha256)
+  const restored = Buffer.alloc(2048, 7)
+  const hash = (data: Buffer) => new Bun.CryptoHasher("sha256").update(data).digest("hex")
+  const body = `${ref.sha256}:${ref.bytes}:${hash(restored)}:${restored.length}:${"b".repeat(64)}`
+  writeFileSync(`${file}.mzi.info`, `${body}:${hash(Buffer.from(body))}`)
+  writeFileSync(file, restored)
+  expect(hub.daemon.store.blobStored(ref.sha256, ref.bytes, true)).toBe(false)
+  const port = hub.daemon.remotePort
+  if (port === undefined) throw new Error("missing hub port")
+  const here = path.join(tempDir("deviceroot"), "app")
+  const { dir } = pairDevice(hub.dir, port, "laptop", undefined, { run: true, pathMap: [{ from: here, to: folder }] })
+  const local = openStore({ dir })
+  try { local.putBlob(original, ref.mime) } finally { local.close() }
+  const device = await deviceCountingTurns(hub.dir, port, here, folder, dir)
+  await syncNow(device.client)
+  sameElsewhere(events(device.daemon, id), hubLast(hub, id))
+  expect(device.daemon.store.sessionBlob(id, ref.sha256)?.bytes).toBe(original.length)
+  expect(device.daemon.store.readBlob(ref.sha256)).toEqual(original)
+})
+
 test("a hub chat whose attachment is missing on the hub is still copied (with a note), and a message to it runs on the hub, never on the device", async () => {
   const hubFolder = path.join(tempDir("hubroot"), "app")
   mkdirSync(hubFolder, { recursive: true })

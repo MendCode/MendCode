@@ -14,7 +14,7 @@ export type QuestionPrompt = { title: string; detail: string; options?: Question
 
 export type ToolContext = {
   /** Decrypted application-owned files, without ever writing a plaintext temporary copy. */
-  readStoredFile?: ((file: string) => Uint8Array | undefined) | undefined
+  readStoredFile?: ((file: string) => Uint8Array | Promise<Uint8Array> | undefined) | undefined
   /** Absolute project root; relative paths resolve against it. */
   cwd: string
   /** The session whose turn runs this call, for tools that record where their result came from (memory). */

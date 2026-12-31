@@ -743,7 +743,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   let idleWatch: ReturnType<typeof setInterval> | undefined
   const storeWarnings: string[] = []
   let warnStore = (message: string) => { storeWarnings.push(message) }
-  const store = openStore({ dir: options.dir, now: () => clock.now(), warn: (message) => warnStore(message), groupCommits: true, deferFileCheck: true })
+  const store = openStore({ dir: options.dir, now: () => clock.now(), warn: (message) => warnStore(message), groupCommits: true, deferFileCheck: true,
+    unpackImage: async bytes => (await import("./unpack-image")).unpackOffThread(bytes) })
   // From here the data directory is this daemon's (the store holds its writer lock): a start that fails from now on releases it.
   started.stop = stop
   /**
@@ -2092,6 +2093,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const engine: typeof rawEngine = {
     ...rawEngine,
     async runTurn(turn) {
+      // Model history decodes grouped rows in place; appends never rewrite the prefix.
       if (assignments.take(turn.sessionId, turn.deliveryId, turn.text, turn.authority?.synthetic === true)) turn = { ...turn, confirmedAssignment: true }
       // Bots: the memory reader loads at the first turn of a bot's session, never for any other turn.
       if (botsOn() && isBotSession(turn.sessionId)) {
@@ -2756,7 +2758,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
 
   /** Undo, redo, fork points, timeline and export. Busy means a turn is running or still finishing: its history must not be rewritten under it. */
-  const transfers = createSessionTransfer({ store, ids })
+  const projectsDir = options.foreignThreads ? path.join(options.foreignThreads.homes.claude, "projects") : ""
+  const restore = async (externalId: string) => {
+    const { claudeRestore } = await import("./session-import-source")
+    await claudeRestore(store, options.dir, projectsDir)(externalId)
+  }
+  const transfers = createSessionTransfer({ store, ids, restore, ...(options.foreignThreads ? { homes: options.foreignThreads.homes } : {}) })
   const history = createSessionHistory({
     store,
     snapshots,
@@ -3307,10 +3314,15 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   /** Daily at 03:30 local while `retentionDays` is set (off, no timer, otherwise — P6). A missed window is not caught up. */
   const RETENTION_AT = { hours: 3, minutes: 30 }
   let retentionTimer: TimerHandle | undefined
+  let coldStart: TimerHandle | undefined
+  let coldStorage: ReturnType<typeof import("./cold-storage").createColdStorage> | undefined
   function armRetentionSchedule() {
     retentionTimer?.cancel()
     retentionTimer = undefined
     const armed = store.settings.get()
+    if (coldStorage) coldStorage.configure()
+    else if (armed.coldAfterDays) coldStart ??= clock.setTimer(60_000, startColdStorage)
+    else { coldStart?.cancel(); coldStart = undefined }
     if (!armed.retentionDays && !effectiveWorktreeGcDays(armed.worktreeGcDays)) return
     const next = new Date(clock.now())
     next.setHours(RETENTION_AT.hours, RETENTION_AT.minutes, 0, 0)
@@ -4408,7 +4420,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const threads = createThreads({
     clock,
     store,
-    ...(options.foreignThreads ? { foreign: createForeignThreads(options.foreignThreads) } : {}),
+    ...(options.foreignThreads ? { foreign: createForeignThreads({ ...options.foreignThreads, restoreClaude: restore, logs: store.cold.claudeLogs }) } : {}),
     startPlan: (from, directory) => sessionStarter.plan(from, directory),
     // Experimental bots: a bot reads its own chats and notes through the tool (bot-recall.ts, docs/agents.md); nothing here runs with the flag off.
     botOf: botNameOf,
@@ -4903,11 +4915,27 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     step: () => store.foldStoredDeltas(20),
     warn: error => logLine("warn", `[DAEMON]: idle delta folding failed: ${error instanceof Error ? error.message : String(error)}`),
   })
+  function startColdStorage() {
+    if (stopped) return
+    void import("./cold-storage").then(({ createColdStorage }) => {
+      coldStart = undefined
+      if (stopped || coldStorage || (store.settings.get().coldAfterDays ?? 0) === 0) return
+      coldStorage = createColdStorage({
+        clock, store, dir: options.dir, projectsDir, typing,
+        coldAfterDays: () => store.settings.get().coldAfterDays,
+        busy: () => stopped || store.cold.unavailable() || [...actors.values()].some(actorWorking) || liveJobs() > 0 || engineJobs() > 0 || background.listAll().some(task => task.status === "running"),
+        held: id => !sessionIdle(id as SessionId) || attachedToTerminal(id as SessionId) ||
+          agentProcesses.running().some(entry => entry.sessionId === id && entry.runs === "engine"),
+        warn: message => logLine("warn", message),
+      })
+    }).catch(error => logLine("warn", `[COLD]: ${String(error)}`))
+  }
 
   /** Deletes a session and everything it holds; refused while a turn runs in it. */
   function removeSession(sessionId: SessionId): "removed" | "unknown" | "busy" {
     if (!store.hasSession(sessionId)) return "unknown"
     if (actors.get(sessionId)?.snapshot().turnId || sessionSharing.status(sessionId).url) return "busy"
+    coldStorage?.opened(sessionId)
     // Its side chat goes with it.
     const side = asideSessions.sideOf(sessionId)
     if (side) removeSession(side)
@@ -4996,6 +5024,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
 
   function subscribe(connection: Connection, sessionId: SessionId, afterSeq: number) {
+    coldStorage?.opened(sessionId)
     // Replay is synchronous and the store is the only writer in this process, so no event can slip
     // between the replay and the live stream: no gap, no duplicate (I4).
     connection.subscriptions.set(sessionId, afterSeq)
@@ -5285,7 +5314,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     // A run token also starts chats and runs turns, only in the folders this daemon already works in and only for the hub's own sessions.
     if ((connection.peer?.scope === "sync" || connection.peer?.scope === "sync-run") && command.type !== "hello" && command.type !== "sync.peer") {
       const { SYNC_TOKEN_REFUSAL, syncRunRefusal } = await import("./sync/run-peer")
-      const refusal = connection.peer.scope === "sync" ? (command.type.startsWith("pty.") ? remoteRefusal("pty_requires_full_token") : SYNC_TOKEN_REFUSAL) : syncRunRefusal({ command, sessionDirectory: (id) => store.sessionDirectory(id as SessionId), isRoot: (id) => { const info = store.sessionInfo(id as SessionId); return info !== undefined && !info.parentId }, knownFolder: (directory) => existsSync(directory) && knownProjectDirectory(directory), blobStored: (sha256, bytes) => existsSync(store.blobPath(sha256)) && store.readBlob(sha256).length === bytes, workflowOrigin: (workflowId) => store.workflows.originOf(workflowId), rootOf: (id) => { let at = id as SessionId; for (let depth = 0; depth < 8; depth++) { const info = store.sessionInfo(at); if (!info) return undefined; if (!info.parentId) return at; at = info.parentId as SessionId } return undefined }, held: (id) => syncGuard?.(id as SessionId, "queue.added") !== undefined, taskParent: (taskId) => tasks.get(taskId as SessionId)?.parentId, forkedFrom: (id) => store.sessionTree.forkOf(id as SessionId)?.parentId })
+      const refusal = connection.peer.scope === "sync" ? (command.type.startsWith("pty.") ? remoteRefusal("pty_requires_full_token") : SYNC_TOKEN_REFUSAL) : syncRunRefusal({ command, sessionDirectory: (id) => store.sessionDirectory(id as SessionId), isRoot: (id) => { const info = store.sessionInfo(id as SessionId); return info !== undefined && !info.parentId }, knownFolder: (directory) => existsSync(directory) && knownProjectDirectory(directory), blobStored: (sha256, bytes) => store.blobStored(sha256, bytes, true), workflowOrigin: (workflowId) => store.workflows.originOf(workflowId), rootOf: (id) => { let at = id as SessionId; for (let depth = 0; depth < 8; depth++) { const info = store.sessionInfo(at); if (!info) return undefined; if (!info.parentId) return at; at = info.parentId as SessionId } return undefined }, held: (id) => syncGuard?.(id as SessionId, "queue.added") !== undefined, taskParent: (taskId) => tasks.get(taskId as SessionId)?.parentId, forkedFrom: (id) => store.sessionTree.forkOf(id as SessionId)?.parentId })
       if (refusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: refusal })
     }
     // A chat bot's token runs turns inside its own folder and nothing else (docs/remote.md, "Bot bridge").
@@ -6555,6 +6584,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           await store.privacy.checkFiles()
           if (command.type === "privacy.set") {
             if ([...actors.values()].some(actorWorking) || liveJobs()) return reply(connection, command.id, { ok: false, code: "busy", message: "[PRIVACY]: wait for active turns and jobs to finish" })
+            if (coldStorage?.active) return reply(connection, command.id, { ok: false, code: "busy", message: "[COLD]: wait for the storage pass to finish" })
+            if (command.enabled && store.cold.hasClaudePackages()) return reply(connection, command.id, { ok: false, code: "busy", message: "[COLD]: stop the daemon and run mendcode storage --thaw before enabling privacy" })
             store.privacy.set(command.enabled)
           }
           return reply(connection, command.id, { ok: true, result: store.privacy.status() })
@@ -7117,7 +7148,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       }
       case "storage.report": {
         const cap = worktreeCapBytes(store.settings.get().worktreeCapGb)
-        return reply(connection, command.id, { ok: true, result: { ...store.storageReport(), trashBytes: await (await projectRestService()).storage.trashBytes("cached"), ...(cap ? { worktreeCapBytes: cap, worktreeBytes: await (await projectRestService()).storage.managedBytes(clientGone(connection)) } : {}) } })
+        const cold = store.cold.report(store.settings.get().coldAfterDays ?? 0)
+        return reply(connection, command.id, { ok: true, result: { ...store.storageReport(), cold, trashBytes: await (await projectRestService()).storage.trashBytes("cached"), ...(cap ? { worktreeCapBytes: cap, worktreeBytes: await (await projectRestService()).storage.managedBytes(clientGone(connection)) } : {}) } })
       }
       case "storage.worktrees":
         if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: worktree storage is local only" })
@@ -7768,11 +7800,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const info = store.sessionBlob(command.sessionId, command.sha256) ?? (local ? connection.attached?.get(command.sha256) ?? store.drafts.get(command.sessionId)?.attachments.find((ref) => ref.sha256 === command.sha256) : undefined)
         if (!info) return reply(connection, command.id, { ok: false, code: "target_mismatch", message: "[DAEMON]: no such attachment in this session" })
         const offset = command.offset ?? 0
-        if (offset > info.bytes) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: offset is past the end of the attachment" })
-        const length = Math.min(ATTACHMENT_READ_CHUNK, info.bytes - offset)
-        blobReads ??= (await import("./blob-reads")).createBlobReads({ read: (sha256) => store.readBlob(sha256) })
-        const chunk = blobReads.chunk(command.sha256, offset, length)
-        return reply(connection, command.id, { ok: true, result: { sha256: command.sha256, mime: info.mime, bytes: info.bytes, offset, data: chunk.toString("base64"), done: offset + length >= info.bytes } })
+        blobReads ??= (await import("./blob-reads")).createBlobReads({ read: store.readBlob })
+        const part = await blobReads.partAsync(command.sha256, offset, ATTACHMENT_READ_CHUNK, store.readBlobAsync)
+        if (!part) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: offset is past the end of the attachment" })
+        return reply(connection, command.id, { ok: true, result: { sha256: command.sha256, mime: info.mime, ...part } })
       }
       case "attachment.paste":
         try {
@@ -7799,7 +7830,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         // Best effort: the prompt copies whatever is still missing when it goes. Only blobs this machine holds, whole, are sent.
         if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[ATTACHMENT]: files are attached from this machine only" })
         if (!syncHubOf?.(command.sessionId)) return reply(connection, command.id, { ok: true, result: { staged: false } })
-        const held = existsSync(store.blobPath(command.attachment.sha256)) && store.readBlob(command.attachment.sha256).length === command.attachment.bytes
+        const held = store.blobStored(command.attachment.sha256, command.attachment.bytes, true)
         if (!held) return reply(connection, command.id, { ok: true, result: { staged: false } })
         const staged = await (await syncService()).stage(command.sessionId, command.attachment)
         return reply(connection, command.id, { ok: true, result: { staged } })
@@ -8297,8 +8328,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       }
       case "usage.recover": {
         if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "Usage recovery is local only" })
-        try { return reply(connection, command.id, { ok: true, result: await recoverUsage(store, command) }) }
-        catch { return reply(connection, command.id, { ok: false, code: "invalid_command", message: "Recovery refused: check the idle session, harness binding, JSONL file (32 MiB max) and preview fingerprint." }) }
+        try { return reply(connection, command.id, { ok: true, result: await recoverUsage(store, command, restore) }) }
+        catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: error instanceof Error && error.message.startsWith("[COLD]:") ? error.message : "Recovery refused: check the idle session, harness binding, JSONL file (1 GiB max) and preview fingerprint." }) }
       }
       case "usage.query": {
         if (command.from > command.to) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: usage range is reversed" })
@@ -9500,6 +9531,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     release(() => worktreeStartTimer?.cancel())
     release(() => storagePasses.abort.abort())
     await release(() => Promise.all(storagePasses.running))
+    release(() => coldStart?.cancel())
+    await release(() => coldStorage?.dispose())
     release(() => idleDeltaFold.dispose())
     release(() => idleSettledPrune.dispose())
     release(() => idleCompaction.dispose())

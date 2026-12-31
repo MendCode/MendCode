@@ -2,7 +2,6 @@ import type { Command, ItemId, MessageRevision, SessionEvent, SessionId } from "
 import { historyMark, type Store } from "@mendcode/store"
 import type { ModelMessage } from "@mendcode/engine-native"
 import type { Outcome } from "./session-history"
-import { statSync } from "node:fs"
 
 type Mutation = Extract<Command, { type: "session.message.delete" | "session.part.delete" | "session.part.update" }>
 type Snapshot = MessageRevision["snapshot"]
@@ -100,9 +99,8 @@ export function createMessageMutations(deps: {
         if (command.type === "session.part.delete") snapshot.attachments = snapshot.attachments.filter((ref) => ref.sha256 !== sha)
         else if (command.part.type === "file") {
           const old = snapshot.attachments.find((ref) => ref.sha256 === sha)!
-          let bytes: number
-          try { bytes = store.readBlob(sha).length } catch { return fail("target_mismatch", "attachment blob unavailable") }
-          if (command.part.attachment.bytes !== bytes || command.part.attachment.mime !== old.mime) return fail("target_mismatch", "attachment bytes and MIME are immutable")
+          if (!store.blobStored(sha, old.bytes)) return fail("target_mismatch", "attachment blob unavailable")
+          if (command.part.attachment.bytes !== old.bytes || command.part.attachment.mime !== old.mime) return fail("target_mismatch", "attachment bytes and MIME are immutable")
           const name = command.part.attachment.name ? deps.capture(sessionId, command.part.attachment.name) : undefined
           if (name && "ok" in name) return name
           const attachment = { ...command.part.attachment, ...(name ? { name: name.text } : {}) }

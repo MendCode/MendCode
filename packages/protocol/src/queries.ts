@@ -698,6 +698,8 @@ const SharedSettings = lazySchema(() => z.strictObject({
   memoryPolicies: z.partialRecord(z.enum(MEMORY_CATEGORY_IDS), z.enum(MEMORY_POLICIES)).optional(),
   /** Once a day (03:30 local) remove sessions idle for this many days, then orphan blobs; off when unset. */
   retentionDays: intIn(7, 3650).optional(),
+  /** Pack idle chats without deleting them. Packing is off when unset or zero. */
+  coldAfterDays: intIn(0, 365).optional(),
   /** In the same daily pass (03:30 local): remove the daemon's merged, clean, unused worktrees idle this many days; 14 when unset, 0 turns it off. */
   worktreeGcDays: intIn(0, 3650).optional(),
   /** Disk cap in GB for the worktrees MendCode manages: the storage page warns above it and the daily pass frees safe ones first; nothing unsafe is removed. Unset = no cap. */
@@ -895,6 +897,10 @@ export const Settings = lazySchema(() => SharedSettings.extend({
 }))
 export type Settings = z.infer<typeof Settings>
 
+export function effectiveColdAfterDays(days?: number): number {
+  return days ?? 0
+}
+
 /** `sandbox.status` ack: the effective setting and whether this system can enforce it. Local clients only. */
 export const SandboxStatus = lazySchema(() => z.strictObject({
   mode: z.enum(["off", "read-only", "workspace-write"]),
@@ -1014,6 +1020,16 @@ export type StorageSession = z.infer<typeof StorageSession>
 
 /** Where the disk goes. Sizes are bytes; `otherBytes` is the database minus events and engine history (indexes, projections, free pages). */
 export const StorageReport = lazySchema(() => z.strictObject({
+  /** Current packed data, not cumulative savings. Omit unknown counters rather than reporting zero. */
+  cold: z.strictObject({
+    afterDays: intIn(0, 365).optional(),
+    sessions: z.number().int().nonnegative().optional(),
+    beforeBytes: z.number().int().nonnegative().optional(),
+    afterBytes: z.number().int().nonnegative().optional(),
+    packedImages: z.number().int().nonnegative().optional(),
+    packedClaudeSessions: z.number().int().nonnegative().optional(),
+    pendingClaudeSessions: z.number().int().nonnegative().optional(),
+  }).optional(),
   goalFiles: z.number().int().nonnegative().optional(),
   goalBytes: z.number().int().nonnegative().optional(),
   orphanGoalFiles: z.number().int().nonnegative().optional(),

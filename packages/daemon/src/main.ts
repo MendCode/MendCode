@@ -794,7 +794,7 @@ export const daemon = await startDaemon({
                 set: (sessionId, agent, acpSessionId) => store.engineBindings.set(sessionId, `acp:${agent}`, acpSessionId),
               },
               clock,
-              readBlob: async (ref) => new Uint8Array(store.readBlob(ref.sha256)),
+              readBlob: ref => store.readBlobAsync(ref.sha256),
               ...(process.env.MENDCODE_ACP_TRACE
                 ? { trace: (direction: "in" | "out", line: string) => appendFileSync(process.env.MENDCODE_ACP_TRACE!, `${direction} ${line.trimEnd().slice(0, 2000)}\n`) }
                 : {}),
@@ -811,7 +811,11 @@ export const daemon = await startDaemon({
             const lean = () => claudeContextArgs(store.settings.get().claudeContext ?? "lean")
             const harnessText = await harnessSystem()
             const appendSystem = withMemoryFor(harnessText)
+            const { claudeBeforeResume, claudeRestore } = await import("./session-import-source")
+            const projectsDir = foreignRoot ? path.join(process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(foreignRoot, ".claude"), "projects") : ""
+            const restore = claudeRestore(store, dir, projectsDir)
             const engine = createClaudeEngine({
+              beforeResume: claudeBeforeResume(restore),
               bin: claudeBin,
               // A Read of a picture: its image goes to the blob store, owned by the session, so the call's card shows it.
               storeImage: (bytes, mime, sessionId) => {
@@ -895,7 +899,7 @@ export const daemon = await startDaemon({
               // folder, one per data directory (never in a copy of the data directory); the next daemon empties what a crash left there.
               onEnvironmentChange: (listener) => store.environment.subscribe(listener),
               environmentDir: path.join(tmpdir(), `mendcode-claude-env-${Bun.hash(dir).toString(36)}`),
-              readBlob: async (ref) => new Uint8Array(store.readBlob(ref.sha256)),
+              readBlob: ref => store.readBlobAsync(ref.sha256),
               ...(process.env.MENDCODE_CLAUDE_TRACE
                 ? { trace: (direction: "in" | "out", line: string) => appendFileSync(process.env.MENDCODE_CLAUDE_TRACE!, `${direction} ${line.trimEnd().slice(0, 2000)}\n`) }
                 : {}),
@@ -1078,15 +1082,16 @@ export const daemon = await startDaemon({
           compactionAhead,
           transcript: (input) => transcripts.save(input),
           pause: breathe,
-          readStoredFile: store.readStoredFile,
+          readStoredFile: store.readStoredFileAsync,
           contextWindowFor: (sessionId) => modelCatalog.list().find((model) => model.id === mainModel(sessionId).model)?.contextWindow,
           defaultContextWindow: () => store.settings.get().defaultContextWindow,
           contextWindowOverrideFor: (sessionId, model) => windowOverride({ meta: store.meta, sessionId, model: model ? findModel(modelCatalog.list(), model) : undefined, settings: store.settings.get() })?.tokens,
           cwdFor: (sessionId) => store.sessionDirectoryHuddle(sessionId)?.directory || cwd,
           // `read` and `@file` load nearby instructions by the same rules (names, root markers, includes) as the system prompt.
           instructions: instructionControls(() => store.settings.get()),
-          readBlob: async (ref) => store.readBlob(ref.sha256),
           modelImage: (ref) => store.modelImage(ref, async bytes => (await import("@mendcode/tools/image-downscale")).modelWebp(bytes)),
+          blobReadSize: store.blobReadSize,
+          readBlob: ref => store.readBlobAsync(ref.sha256),
           // Tool images (screenshots): bytes go to the blob store, history keeps the ref, and the session owns it so cleaning keeps it.
           storeBlob: async (bytes, mime, sessionId) => {
             const ref = store.putBlob(bytes, mime)
@@ -1201,7 +1206,7 @@ export const daemon = await startDaemon({
             set: (sessionId, sessionFile) => store.engineBindings.set(sessionId, "pi", sessionFile),
           },
           clock,
-          readBlob: async (ref) => new Uint8Array(store.readBlob(ref.sha256)),
+          readBlob: ref => store.readBlobAsync(ref.sha256),
           ...(process.env.MENDCODE_PI_TRACE
             ? { trace: (direction: "in" | "out", line: string) => appendFileSync(process.env.MENDCODE_PI_TRACE!, `${direction} ${line.trimEnd().slice(0, 2000)}\n`) }
             : {}),

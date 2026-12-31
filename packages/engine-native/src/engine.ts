@@ -1,7 +1,7 @@
 import { estimateTokens, IMAGE_TOKENS, redactSecretsSliced, usageContext, taskMode } from "@mendcode/protocol/wire"
 import { explicitMemoryConsent, memoryWrite, restatesRequest } from "./memory-consent"
 import { condenseCommandOutput, limitToolOutput, redactedToolStream } from "./tool-output"
-import { recentImageReferences } from "./image-references"
+import { recentImageReferences as readRecentImages } from "./image-references"
 import { CONTINUITY_TOOLS, continuityResult } from "./continuity"
 import { declaredRoots, expandedShellPatterns, externalPatterns, matchingRule, nestedShellPatterns, permissionMatch, permissionName, permissionPatterns, policyRules, projectRulesOf, splitDeclared, toolDisabled, withoutBlindAllow } from "./permission-rules"
 import { workflowToolAsks, workflowToolDenied } from "./workflow-policy"
@@ -567,7 +567,8 @@ export function createNativeEngine(options: {
   /** Bytes of an attached blob (the daemon reads its content-addressed store). */
   readBlob?(ref: BlobRef): Promise<Uint8Array>
   modelImage?(ref: BlobRef): Promise<{ bytes: Uint8Array; mime: string } | undefined>
-  readStoredFile?(file: string): Uint8Array | undefined
+  blobReadSize?(sha: string, original: number): number
+  readStoredFile?(file: string): Uint8Array | Promise<Uint8Array> | undefined
   /**
    * Stores image bytes a tool returned and registers them with the session (so blob cleaning keeps them). History keeps
    * only the resulting ref. Without it, tool images are dropped and the model is told so.
@@ -739,6 +740,8 @@ export function createNativeEngine(options: {
    */
   inlineShell?(text: string): Array<{ marker: string; command: string }>
 }): EnginePort {
+  const recentImageReferences = (messages: ModelMessage[], count: number, read?: typeof options.readBlob) =>
+    readRecentImages(messages, count, read, options.blobReadSize)
   const hooks = options.hooks
   const secrets = options.secrets
   const compactionPromptFor = (cwd: string) => (typeof options.compactionPrompt === "function" ? options.compactionPrompt(cwd) : options.compactionPrompt)
@@ -3566,7 +3569,7 @@ export function createNativeEngine(options: {
         if (input.signal.aborted) return { status: "ok" }
         const native = checkpoint.method === "native"
         const retained = portable.length - selected.tail.length
-        const resumeImages = native ? [] : resumeImageRefs(portable.slice(0, Math.max(0, retained)), selected.tail)
+        const resumeImages = native ? [] : resumeImageRefs(portable.slice(0, Math.max(0, retained)), selected.tail, options.blobReadSize)
         const content = native ? summary : [summary, engineAnchor({ messages: portable, tail: selected.tail, processes: runningProcesses(input.sessionId), plan: options.plans?.pointer?.(input.sessionId) }), RESUME_GUIDANCE].filter(Boolean).join("\n\n")
         if (!native) options.plans?.anchored?.(input.sessionId)
         checkpoint.tailMessages = selected.tail.length

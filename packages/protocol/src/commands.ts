@@ -834,7 +834,7 @@ export const FilesSearch = lazySchema(() => z.strictObject({
   limit: z.number().int().positive().max(200).optional(),
 }))
 
-/** Ack result: `StorageReport`. */
+/** Ack result: `StorageReport`, including optional cold storage counters. Never triggers packing. */
 export const StorageReportQuery = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("storage.report"),

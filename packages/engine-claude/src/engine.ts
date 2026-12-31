@@ -433,6 +433,8 @@ export function createClaudeEngine(options: {
   modelFor(sessionId: SessionId, override?: import("@mendcode/protocol").ModelChoice): ClaudeModelChoice
   /** Persistent session → Claude Code session id, so a restart resumes the conversation. */
   bindings?: { get(sessionId: SessionId): string | undefined; set(sessionId: SessionId, claudeSessionId: string): void }
+  /** Restore a dormant transcript before starting Claude Code with its id. Reject to stop the turn. */
+  beforeResume?(externalId: string): Promise<void>
   onQuota?(snapshot: QuotaDraft): void
   /** Read at each request: `false` lets a call Claude Code flags in `full` access through unattended (the `engineSafetyPrompts` setting). Unset asks. */
   safetyPrompts?(): boolean | undefined
@@ -495,6 +497,7 @@ export function createClaudeEngine(options: {
   const stall = options.stall === false ? undefined : options.stall ?? { checkMs: STALL_CHECK_MS, socketlessMs: STALL_SOCKETLESS_MS, limitMs: STALL_LIMIT_MS }
   const sockets = options.sockets ?? (async (pid: number) => (await import("./sockets")).hasInternetSockets(pid))
   const connections = new Map<SessionId, Connection>()
+  let stopGeneration = 0
   // Only with credentials to pass on; a bridged turn's engine shares its parent's (one folder, one owner).
   const envRefresh = options.environment ? options.environmentRefresh ?? createEnvironmentRefresh({ dir: options.environmentDir, inherited: process.env.CLAUDE_ENV_FILE }) : undefined
   /** After an `/env` save: each running process gets the session's current credentials in its delta, or loses the delta when they match what it started with. */
@@ -1196,11 +1199,26 @@ export function createClaudeEngine(options: {
     }
   }
 
-  function open(sessionId: SessionId, model: ClaudeModelChoice, permission: PermissionMode, withThinkingDisplay: boolean, ahead?: { args: string[]; env: Record<string, string> }, context?: number, strict = false): Connection {
+  async function open(sessionId: SessionId, model: ClaudeModelChoice, permission: PermissionMode, withThinkingDisplay: boolean, ahead: { args: string[]; env: Record<string, string> } | undefined, context: number | undefined, strict: boolean, signal: AbortSignal, generation: number): Promise<Connection> {
     const cwd = options.cwdFor(sessionId)
     const environment = options.environment?.(sessionId)
     // Fast mode and a session's run limits may each bring `--settings`: one merged value, so neither depends on how a repeated option is read.
     const args = mergeSettingsArgs([...claudeArgs({ ...model, permission, resume: options.bindings?.get(sessionId), thinkingDisplay: withThinkingDisplay, appendSystem: [options.appendSystem?.(cwd, sessionId), MCP_RELOAD_NOTE, options.replyLanguage ? REPLY_LANGUAGE_NOTE : undefined, environment?.note].filter(Boolean).join("\n\n") }), ...compactLanguageArgs(sessionId), ...(ahead?.args ?? []), ...(options.sessionArgs?.(sessionId) ?? []), ...(options.processArgs ?? [])])
+    // Inspect the final arguments: a fork can supply its parent through process arguments instead of a binding.
+    if (options.beforeResume) {
+      for (const [index, arg] of args.entries()) {
+        if (arg !== "--resume" && !arg.startsWith("--resume=")) continue
+        const id = arg === "--resume" ? args[index + 1] : arg.slice("--resume=".length)
+        if (!id || id.startsWith("-")) throw new Error("[COLD]: missing Claude session id; resume cancelled")
+        try { await options.beforeResume(id) }
+        catch (error) {
+          throw new Error(`[COLD]: could not restore Claude session ${id}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+        const running = connections.get(sessionId)
+        if (running && !running.closed) return running
+      }
+    }
+    if (generation !== stopGeneration || signal.aborted) throw new Error("[COLD]: Claude launch cancelled")
     const refresh = envRefresh?.start()
     const compact = policyFor(sessionId, model, context)
     const extra = { ...options.env?.(sessionId, model), ...(compact ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(compact.window) } : {}), ...environment?.values, ...ahead?.env, ...refresh?.env }
@@ -1262,6 +1280,7 @@ export function createClaudeEngine(options: {
   }
 
   async function connectionFor(input: TurnInput): Promise<Connection> {
+    const generation = stopGeneration
     const packing = compactions.get(input.turnId)
     // An automatic compaction stays on the model of the turn it follows; a manual one takes the session's model now.
     const model = (!packing || packing.automatic ? modes.get(input.sessionId)?.model : undefined) ?? options.modelFor(input.sessionId, input.selection?.model)
@@ -1297,7 +1316,7 @@ export function createClaudeEngine(options: {
       // Another turn of the session may have started one while the module was written.
       connection = connections.get(input.sessionId)
     }
-    connection ??= open(input.sessionId, model, mode, thinkingDisplay, ahead, context, strict)
+    connection ??= await open(input.sessionId, model, mode, thinkingDisplay, ahead, context, strict, input.signal, generation)
     connection.idle?.cancel()
     try {
       await connection.ready
@@ -1306,7 +1325,7 @@ export function createClaudeEngine(options: {
       // A `claude` that does not know `--thinking-display` exits at start: it is started once more without the flag, and stays without it.
       if (!thinkingDisplay || thinkingDisplayAccepted || !/process exited/.test(error instanceof Error ? error.message : "")) throw error
       close(connection, "restarted without --thinking-display")
-      connection = open(input.sessionId, model, mode, false, ahead, context, strict)
+      connection = await open(input.sessionId, model, mode, false, ahead, context, strict, input.signal, generation)
       await connection.ready
       thinkingDisplay = false
     }
@@ -1424,6 +1443,7 @@ export function createClaudeEngine(options: {
       } catch (error) {
         installed()
         const message = error instanceof Error ? error.message : String(error)
+        if (message.startsWith("[COLD]:")) return { status: "error", code: "claude_restore", message }
         // Only a `claude` that could not be started is missing; one that started and exited said why, and its words are kept.
         const unstarted = !message.startsWith("[CLAUDE]") && /ENOENT|Executable not found|not found in \$PATH/i.test(message)
         // A start that fails because the chat's folder is not on this machine is not a missing `claude`.
@@ -1676,6 +1696,7 @@ export function createClaudeEngine(options: {
         delete session.blocked
         session.context = record.postTokens ?? 0
       }
+      if (outcome.status === "error" && outcome.code === "claude_restore") return outcome
       if (automatic && !input.signal.aborted && (outcome.status === "error" || !record.done)) {
         if (session) session.blocked = true
         return { status: "ok", note: "Claude Code could not compact. It will manage this context until it shrinks." }
@@ -1694,6 +1715,7 @@ export function createClaudeEngine(options: {
     },
     /** Ends every process; `reason` is what `onClose` reports (a bridged turn's own process ends with its turn). */
     stop(reason = "engine stopped") {
+      stopGeneration++
       // Every process ends even when a callback throws for one (a daemon stopping has closed its database): one left running goes on
       // writing beside the process the next daemon starts for the same session.
       const each = (end: () => void) => { try { end() } catch { /* the next one still ends */ } }
