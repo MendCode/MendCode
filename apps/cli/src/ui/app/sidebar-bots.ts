@@ -2,7 +2,7 @@ import type { BotListReport, Command, ExternalBotInfo, ModelChoice, SessionId, S
 import { MAX_FRAME_BYTES } from "@mendcode/protocol/wire"
 import type { GoChats, GoToRequest, HubStart } from "./go-to"
 import { botKey, botMoreName, botName, externalActivityOf, externalBotOf, groupDirectory, hostKey, placeOfId, isBotId, isBotMoreId, isExternalActivityId, isExternalBotId, isExternalGroupId, isGroupId, externalBotId, isMoreId, isMoreProjectsId, isNewChatId, isTeamId, moreDirectory, multiFoldState, multiSectionStarts, multiStops, reachesBot, renderMultiSidebar, REVEAL_PAGE, type MultiInput, type SidebarHold, recentWindow } from "../../view/sidebar-multi"
-import { createProjectProbe, eligibleDirectory, FRESH_MS, projectListsSession, typedFamilies, typedWithin, type ProjectInspection } from "../../view/sidebar-projects"
+import { createProjectProbe, eligibleDirectory, FRESH_MS, projectListsSession, recentHomeDirectory, typedFamilies, typedWithin, type ProjectInspection } from "../../view/sidebar-projects"
 import { isAway, markAnimates, restingWorkflow, sessionMark, sidebarKind, waitsOnYou } from "../../view/sidebar"
 import { familyKey, familyOfKey } from "../../view/sidebar-family"
 import { createSidebarPlaces } from "./sidebar-places"
@@ -148,6 +148,7 @@ export function createSidebarBots(ctx: AppContext) {
   let projectsRevealed = 0
   const home = env.HOME ?? homedir()
   const tmpRoots = [tmpdir(), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
+  const recentHome = (directory: string) => recentHomeDirectory({ directory, home, tmpRoots })
   /** The folders that are projects, asked of the disk once each and off the render path; a remote terminal has no local disk to ask. */
   const probe = input.remote
     ? { isProject: (directory: string) => eligibleDirectory({ directory, home, tmpRoots }), eligible: (directory: string) => eligibleDirectory({ directory, home, tmpRoots }), canonical: (directory: string) => directory, resolved: async (directory: string) => directory }
@@ -693,7 +694,7 @@ export function createSidebarBots(ctx: AppContext) {
       revealed,
       // Remembered ownership only places chats under a Bots section; without the flag there is none, so the chats stay under Projects.
       ...(botsOn() ? { chatBots: chatHosts } : {}),
-      projects: { isProject: probe.isProject, eligible: probe.eligible, canonical: probe.canonical, count: state.tuiProfile.sidebarProjectCount, from: state.tuiProfile.sidebarProjectsFrom, hidden: hiddenSet() },
+      projects: { isProject: probe.isProject, eligible: probe.eligible, recentHome, canonical: probe.canonical, count: state.tuiProfile.sidebarProjectCount, from: state.tuiProfile.sidebarProjectsFrom, hidden: hiddenSet() },
       visits: noteVisit(),
       projectsRevealed,
       ...(othersStale || botsStale ? { stale: { ...(othersStale && allProjects() ? { projects: true } : {}), ...(botsStale ? { bots: true } : {}) } } : {}),

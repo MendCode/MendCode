@@ -28,7 +28,7 @@ import { lineWidth, textWidth, wrap } from "./wrap"
  *
  * Every row that can be picked has an id: a session's own id, `group:<directory>` or `bot:<name>`.
  */
-export type MultiSession = Pick<SessionSummary, "sessionId" | "title" | "state" | "queued" | "updatedAt" | "directory"> & Partial<Pick<SessionSummary, "archivedAt" | "goal" | "lifecycle" | "draft" | "parentId" | "tool" | "paused" | "lastSeq" | "agent" | "model" | "since" | "pending" | "pendingKind" | "origin" | "lastHumanAt" | "agents" | "compacting" | "named" | "createdAt" | "hub" | "launchedBy" | "later" | "backAt">> & { /** A bot's chat known only from the bot list: where it stands in the order (see `sessionOrderAt`). */ orderAt?: number | undefined }
+export type MultiSession = Pick<SessionSummary, "sessionId" | "title" | "state" | "queued" | "updatedAt" | "directory"> & Partial<Pick<SessionSummary, "archivedAt" | "goal" | "lifecycle" | "draft" | "parentId" | "tool" | "paused" | "lastSeq" | "agent" | "model" | "since" | "pending" | "pendingKind" | "origin" | "lastHumanAt" | "agents" | "compacting" | "named" | "createdAt" | "hub" | "launchedBy" | "later" | "backAt" | "today">> & { /** A bot's chat known only from the bot list: where it stands in the order (see `sessionOrderAt`). */ orderAt?: number | undefined }
 
 /**
  * The rows held still while the pointer or the selection is in the list (docs/sidebar.md "A list that holds still"). The first
@@ -59,7 +59,7 @@ export type MultiInput = {
    * Which folders are projects and how many show: absent, every folder with a session is listed (no cap). `canonical` names a
    * linked worktree by its main repo, so its sessions list under it.
    */
-  projects?: { isProject(directory: string): boolean; canonical?(directory: string): string; /** Path-only check (no disk): a folder used in the last day lists as a project even when it is no git root. */ eligible?(directory: string): boolean; /** The most projects listed before `+ N more projects`; 0 fills the sidebar's height. */ count: number; /** `sidebarProjectsFrom`: `you` lists the projects a person typed in first; absent, `all`. */ from?: SidebarProjectsFrom; /** `sidebarHiddenProjects` as a set of canonical folders; never listed, the opened one apart. */ hidden?: ReadonlySet<string> }
+  projects?: { isProject(directory: string): boolean; canonical?(directory: string): string; /** Path-only check (no disk): a folder used in the last day lists as a project even when it is no git root. */ eligible?(directory: string): boolean; recentHome?(directory: string): boolean; /** The most projects listed before `+ N more projects`; 0 fills the sidebar's height. */ count: number; /** `sidebarProjectsFrom`: `you` lists the projects a person typed in first; absent, `all`. */ from?: SidebarProjectsFrom; /** `sidebarHiddenProjects` as a set of canonical folders; never listed, the opened one apart. */ hidden?: ReadonlySet<string> }
   /** Days of activity a project's list reaches back; older sessions wait behind `+ N older`. Absent, `DEFAULT_RECENT_DAYS`; 0 lists every age. */
   recentDays?: number
   /** Each project's rank time, kept between frames (see `rankProjects`); absent, every frame ranks from scratch. */
@@ -148,6 +148,7 @@ const ACTIVITY_ROWS = 3
 const GROUP = "group:"
 const BOT = "bot:"
 const MORE = "more:"
+const RECENT_CLOCK_SKEW_MS = 5_000
 const MORE_PROJECTS = "projects:"
 const BOT_MORE = "botmore:"
 /** A bot of another app (`bot.list` `external`) that a connector can chat with: `xbot:<origin>:<id>`. */
@@ -420,13 +421,15 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   const sections = shown(input)
   const botsShown = sections.includes("bots") && (botNames.size > 0 || externalHost.size > 0 || (input.chatBots?.size ?? 0) > 0)
   const typedUnder = typedFamilies<MultiSession>({ sessions: input.sessions, known, typed: (session) => typedWithin(session, input.now, recentWindow(input.recentDays)), away: isAway })
+  const probe = input.projects
+  const projects = recentView && probe?.recentHome ? { ...probe, eligible: (directory: string) => probe.eligible?.(directory) === true || probe.recentHome?.(directory) === true } : probe
   /** Whether the list has a place for a session of its own: under its bot, or in a folder the list draws. */
   const stands = (session: MultiSession): boolean => {
     if (session.parentId || (session.sessionId !== input.current && hiddenEmpty(session, input))) return false
     if (botsShown && ofBot(session)) return true
     if (!sections.includes("projects")) return sections.includes("sessions") && session.directory === input.directory
     // The icons column draws the opened folder only, whatever the list's scope is.
-    return input.scope === "folder" || input.icons ? session.directory === input.directory : !input.projects || projectListsSession({ session, opened: input.directory, now: input.now, isProject: input.projects.isProject, eligible: input.projects.eligible, hidden: input.projects.hidden, typed: () => typedUnder.has(session.sessionId) })
+    return input.scope === "folder" || input.icons ? session.directory === input.directory : !projects || projectListsSession({ session, opened: input.directory, now: input.now, isProject: projects.isProject, eligible: projects.eligible, hidden: projects.hidden, typed: () => typedUnder.has(session.sessionId) })
   }
   /** Whether a family can hang from this session: it stands in the list, or under one that does. */
   const drawn = new Map<SessionId, boolean>()
@@ -487,11 +490,13 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     const state = mark(member)
     const visit = input.visits?.get(member.sessionId)
     // Visits are this terminal's own and end with it; what a person wrote comes with the session, so Recent is still there after a restart.
-    const conversation = member.lastHumanAt === undefined || member.parentId ? 0 : !recentView ? sessionActivityAt(member) : member.lastHumanAt <= input.now ? member.lastHumanAt : 0
+    const at = member.lastHumanAt
+    const conversation = at === undefined || member.parentId ? 0 : !recentView ? sessionActivityAt(member)
+      : Number.isFinite(at) && at <= input.now + RECENT_CLOCK_SKEW_MS ? Math.min(at, input.now) : 0
     const recent = Math.max(visit?.at ?? 0, conversation)
     return state === "unread" || busyMark(state) || (recent > 0 && recent <= input.now && input.now - recent < (recentView ? FRESH_MS : 60 * 60_000))
   })
-  const projectInput: MultiInput = botsShown || families.attached.size || input.activeOnly ? { ...input, sessions: input.sessions.filter((session) => !families.attached.has(session.sessionId) && !(botsShown && ofBot(session)) && keep(session)) } : input
+  const projectInput: MultiInput = botsShown || families.attached.size || input.activeOnly ? { ...input, ...(projects ? { projects } : {}), sessions: input.sessions.filter((session) => !families.attached.has(session.sessionId) && !(botsShown && ofBot(session)) && keep(session)) } : input
   const lastUsed = (session: MultiSession) => Math.max(...familyOf(session).map(sessionActivityAt))
   const symbol = (value: SessionMark): Span => markSymbol(value, { g, spinner: input.spinner, blink: input.blink, ascii: input.ascii })
   const names = new Map<string, string>()
@@ -582,7 +587,8 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       const away = elsewhere && free - textWidth(elsewhere) - 2 >= 8 ? elsewhere : ""
       const titleRoom = away ? free - textWidth(away) - 2 : free
       const strong = current || session.sessionId === picked
-      const label = rowLabel(session, { untitled: "Untitled session", marker: "Draft", ascii: input.ascii })
+      const original = rowLabel(session, { untitled: "Untitled session", marker: "Draft", ascii: input.ascii })
+      const label = recentView && session.today ? { ...original, text: "Today" } : original
       // Quiet: titles read in the body color and break at a word; classic: idle titles are muted and cut at the cell.
       const title = quiet
         ? labelSpans({ ...label, text: truncateWords(label.text, titleRoom - (label.glyph ? textWidth(`${label.glyph} `) : label.marker ? textWidth(`${label.marker} · `) : 0)) }, titleRoom, { fg: strong || !idle ? "text" : "body", bold: strong })
