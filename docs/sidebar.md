@@ -92,6 +92,10 @@ A click is also checked against the row under it: when the row on that line beca
 
 The list follows other terminals live and cheaply. Every `session.activity` push is applied in place to the list of the other folders and to the bots' states, with no request. Only a session no list holds (a possible new chat of a bot) asks for the bot list again, once per second at most for any number of pushes, after a random 0 to 1.5 s so many terminals do not ask together. The full lists (`session.list`, `bot.list`) are asked on the first show, on the first show after pushes came while the list was hidden, after a reconnect, and every 60 s (jittered) only while the list shows; a hidden list does nothing but note that pushes came and has no timer. A list that fails to arrive never empties what is drawn: the projects and bots it had stay (a bot whose app did not answer too), its heading reads `stale`, and it is asked again after about 5 s, then twice as long after each failure up to a minute; the first good answer replaces it, a held list included.
 
+On first show the list asks immediately, even while you type or move the mouse. Later refreshes wait for 400 ms of quiet. Until each answer arrives you see the last known chats, with no working or waiting marks, or `loading` if there is no usable copy. A failed request keeps those rows through the retry; a good answer replaces them even while the pointer holds the list still.
+
+The local terminal keeps up to 200 rows and 64 KiB in `<dataDir>/tui/sidebar-copy.json` (mode `0600`). Only titles, grouping and ordering details are kept, not messages or drafts. A complete refresh replaces the file only if the list changed. Remote connections neither read nor write it.
+
 ### Which chats appear
 
 An open project shows its first `sidebarPreviewCount` sessions (`/customize` › Top & side › Sessions per project, 1 to 50, default 3), the same number for every project and for a bot's chats. Pinned project sessions come first.

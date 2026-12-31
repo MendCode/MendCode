@@ -576,13 +576,20 @@ export function createSession(ctx: AppContext, actions: {
     await changeSession({ type: "rename", sessionId: state.sessionId, title: title.trim() })
   }
 
+  function replaceSessions(folder: string | undefined, sessions: SessionSummary[]) {
+    state.sessions = sessions
+    state.sessionsFolder = folder
+    // The sidebar takes its folder's list now: a list of every project may replace it before the next frame.
+    if (folder) state.sidebarBots?.sessions()
+  }
+
   /** "This project" asks for the folder's own sessions with their children (nested under them); all projects, the top ones of each. */
   async function reloadSessions() {
     const folder = state.page === "sessions" && state.sessionList.scope === "project" ? state.sessionList.directory : undefined
     const reply = await input.send({ type: "session.list", limit: SESSION_PAGE, archived: true, hideEmpty: true, ...(folder ? { directory: folder, roots: false } : {}) })
     if (!reply.ok) fail(reply.error.message)
     else {
-      state.sessions = (reply.result?.sessions as SessionSummary[]) ?? []
+      replaceSessions(folder, (reply.result?.sessions as SessionSummary[] | undefined) ?? [])
       allLoaded = isWholeList(state.sessions)
     }
     // Metadata and message matches belong to the list just replaced: a filter still typed asks again.
@@ -613,10 +620,11 @@ export function createSession(ctx: AppContext, actions: {
     // A switch within the same folder to a session the list already holds: the list is current (activity pushes keep it so), so it is
     // not read again on every switch.
     if (!options.listed) {
-      const reply = await input.send({ type: "session.list", limit: 50, archived: true, hideEmpty: true, ...(input.directory ? { directory: input.directory } : {}) })
+      const folder = input.directory
+      const reply = await input.send({ type: "session.list", limit: 50, archived: true, hideEmpty: true, ...(folder ? { directory: folder } : {}) })
       if (sessionId !== state.sessionId) return
       if (reply.ok) {
-        state.sessions = (reply.result?.sessions as SessionSummary[] | undefined) ?? []
+        replaceSessions(folder, (reply.result?.sessions as SessionSummary[] | undefined) ?? [])
         for (const listed of state.sessions) if (!state.agentTitles.get(listed.sessionId)?.trim()) state.agentTitles.set(listed.sessionId, listed.title)
         parentFromList()
       }

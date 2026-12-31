@@ -457,6 +457,8 @@ export type AppState = {
   /** The companion next to the prompt; its module loads only once a pet is chosen (an unset pet costs nothing). */
   pet: PetSlot | undefined
   sessions: SessionSummary[]
+  /** The folder whose successful reply `sessions` came from, even if empty; undefined before one, or for a list of every project. */
+  sessionsFolder?: string | undefined
   /** The newest sessions of every project as listed at attach (`loadAgentSessions`): the home's Completed reads them with `sessions`. */
   homeRecent: SessionSummary[]
   renameFromChat: boolean
