@@ -70,6 +70,10 @@ export function createBlobFiles(root: string, privacy?: { enabled(): boolean; se
     return { originalBytes: Number(parts[2]), restored: parts[3]!, bytes: Number(parts[4]), packed: parts[5]! }
   }
   function info(sha: string) { return parseInfo(load(`${sha}.mzi.info`), sha) }
+  function receiptOf(sha: string, originalBytes: number, restored: Uint8Array, packed: string) {
+    const body = `${sha}:${originalBytes}:${hash(restored)}:${restored.length}:${packed}`
+    return encode(Buffer.from(`${body}:${hash(Buffer.from(body))}`), `${sha}.mzi.info`)
+  }
   function validate(bytes: Buffer, name: string) {
     const sha = name.slice(0, 64)
     if (name.endsWith(".info")) { parseInfo(bytes, sha); return }
@@ -103,12 +107,10 @@ export function createBlobFiles(root: string, privacy?: { enabled(): boolean; se
     }
     return decode(readFileSync(file), name)
   }
-  function verified(sha: string, bytes: Uint8Array) {
-    const record = info(sha)
-    if (bytes.length !== record.bytes || hash(bytes) !== record.restored) throw new Error("[STORE]: restored blob verification failed")
-    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  }
-  function unpack(sha: string, packed: Buffer) { return verified(sha, codec().unpackImage(packed)) }
+  // `load` already matched the package to its receipt. The PNG rebuilt from it is not compared byte for byte: another zlib (a new
+  // runtime, another machine) encodes the same pixels differently, and the original is no longer there to fall back to.
+  const view = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  function unpack(packed: Buffer) { return view(codec().unpackImage(packed)) }
   function originalBytes(sha: string) {
     if (!/^[a-f0-9]{64}$/.test(sha) || !existsSync(pathOf(`${sha}.mzi.info`))) return undefined
     return info(sha).originalBytes
@@ -125,14 +127,14 @@ export function createBlobFiles(root: string, privacy?: { enabled(): boolean; se
     }
   }
   function read(sha: string): Buffer {
-    return plain(sha) ?? unpack(sha, load(`${sha}.mzi`))
+    return plain(sha) ?? unpack(load(`${sha}.mzi`))
   }
   async function readAsync(sha: string, decodeImage?: (bytes: Uint8Array) => Promise<Uint8Array>): Promise<Buffer> {
     if (!decodeImage) return read(sha)
     const original = plain(sha)
     if (original) return original
     const bytes = await decodeImage(load(`${sha}.mzi`))
-    return plain(sha) ?? verified(sha, bytes)
+    return plain(sha) ?? view(bytes)
   }
   function materialize(sha: string, finishInterrupted = false) {
     if (!/^[a-f0-9]{64}$/.test(sha)) throw new Error("[STORE]: invalid blob hash")
@@ -143,11 +145,14 @@ export function createBlobFiles(root: string, privacy?: { enabled(): boolean; se
       if (existsSync(file)) {
         const original = load(sha)
         if (!finishInterrupted) return file
-        if (hash(original) !== sha && !unpack(sha, load(`${sha}.mzi`)).equals(original)) throw new Error("[STORE]: conflicting image copies")
+        if (hash(original) !== sha && hash(original) !== info(sha).restored && !unpack(load(`${sha}.mzi`)).equals(original)) throw new Error("[STORE]: conflicting image copies")
         syncFile(file)
         syncFile(path.dirname(file))
       } else {
         const bytes = read(sha)
+        const record = info(sha)
+        // The receipt names the bytes about to become the normal file, before they do.
+        if (hash(bytes) !== record.restored) publish(`${packed}.info`, receiptOf(sha, record.originalBytes, bytes, record.packed), (disk) => { decode(disk, `${sha}.mzi.info`) })
         publish(file, encode(bytes, sha), (disk) => { decode(disk, sha) })
       }
       rmSync(packed)
@@ -190,7 +195,7 @@ export function createBlobFiles(root: string, privacy?: { enabled(): boolean; se
       if (existsSync(packed)) {
         // Interrupted after publishing the second copy: never discard an unverified first copy.
         const copies = commit()
-        const restored = unpack(sha, load(`${sha}.mzi`))
+        const restored = unpack(load(`${sha}.mzi`))
         const after = lstatSync(packed).size + lstatSync(receipt).size
         if (restored.length > bytes.length || (!restored.equals(bytes) && hash(bytes) !== sha) || after >= stat.size) return
         return (stillCold: () => boolean) => {
@@ -202,8 +207,7 @@ export function createBlobFiles(root: string, privacy?: { enabled(): boolean; se
       const image = codec().packImage(bytes)
       if (!image) return
       const restored = codec().unpackImage(image)
-      const body = `${sha}:${prior?.originalBytes ?? bytes.length}:${hash(restored)}:${restored.length}:${hash(image)}`
-      const metadata = encode(Buffer.from(`${body}:${hash(Buffer.from(body))}`), `${sha}.mzi.info`)
+      const metadata = receiptOf(sha, prior?.originalBytes ?? bytes.length, view(restored), hash(image))
       const output = encode(image, `${sha}.mzi`)
       const before = stat.size + (prior ? lstatSync(receipt).size : 0), after = output.length + metadata.length
       if (after > before * 0.9) return
@@ -212,7 +216,7 @@ export function createBlobFiles(root: string, privacy?: { enabled(): boolean; se
       return (stillCold: () => boolean) => {
         if (!unchanged() || !stillCold()) return
         publish(receipt, metadata, (disk) => { decode(disk, `${sha}.mzi.info`) })
-        publish(packed, output, (disk) => { unpack(sha, decode(disk, `${sha}.mzi`)) })
+        publish(packed, output, (disk) => { unpack(decode(disk, `${sha}.mzi`)) })
         const copies = commit()
         if (!unchanged() || !stillCold()) return
         return { before, after, commit: copies }

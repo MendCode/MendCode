@@ -135,3 +135,17 @@ test("a damaged pack never publishes a normal file; two copies after interruptio
   files.remove(sha)
   expect(files.has(sha)).toBe(false)
 }))
+
+// The receipt names the bytes one zlib produced; another (a new runtime, another machine) encodes the same pixels differently.
+test("a package written with another zlib still opens and materializes", () => fixture((root, file, sha) => {
+  expect(createBlobFiles(root).pack(sha)).toBeDefined()
+  const receipt = `${file}.mzi.info`
+  const [, original, , , packed] = readFileSync(receipt, "ascii").split(":")
+  const body = `${sha}:${original}:${"0".repeat(64)}:1:${packed}`
+  writeFileSync(receipt, `${body}:${new Bun.CryptoHasher("sha256").update(body).digest("hex")}`)
+  const picture = Buffer.from(unpackImage(readFileSync(`${file}.mzi`)))
+  expect(createBlobFiles(root).read(sha)).toEqual(picture)
+  expect(createBlobFiles(root).materialize(sha)).toBe(file)
+  expect(existsSync(`${file}.mzi`)).toBe(false)
+  expect(createBlobFiles(root).read(sha)).toEqual(picture)
+}))
