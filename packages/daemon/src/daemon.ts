@@ -6770,7 +6770,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           // A plain session with no model and no agent of its own: its turns run on the default model of any new session (the main role).
           const opened = await todayService().open({
             alive: (sessionId) => store.hasSession(sessionId as SessionId) && !store.sessionInfo(sessionId as SessionId)?.archivedAt && store.sessionDirectory(sessionId as SessionId) === directory,
-            turns: (sessionId) => store.turns.list(sessionId as SessionId).length,
+            turns: (sessionId) => {
+              const rows = store.turns.list(sessionId as SessionId)
+              return { hasLive: rows.some((turn) => !turn.reverted), total: rows.length }
+            },
             create: async (title) => {
               const id = ids("session")
               store.createSession({ id, directory, title, origin: connectionOrigin(connection) })
