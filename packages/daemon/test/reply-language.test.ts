@@ -6,7 +6,7 @@ test("the standalone Codex constructor receives the daemon's reply-language call
   // Importing main starts a daemon. Check its constructor wiring without starting services;
   // engine-codex/test/engine.test.ts covers the callback's effect on turn input.
   const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8")
-  const standalone = main.split('? createCodexEngine!({')[1]?.split(': createFauxEngine!')[0]
+  const standalone = main.split('? codex!.createCodexEngine({')[1]?.split(': createFauxEngine!')[0]
   expect(standalone).toBeDefined()
   expect(standalone).toMatch(/^\s*replyLanguage\s*,/m)
 })
