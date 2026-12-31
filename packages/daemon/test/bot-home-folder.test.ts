@@ -272,6 +272,8 @@ test("only the intended full-access hub opens the chat, even after a rename", as
   await send(hub, { ...save, create: true })
   const device = await pair(hub)
   const identity = deviceId(hub.dir)
+  const status: CommandInput = { type: "sync.control", input: { action: "status", botHome: true } }
+  expect(await send(device, status)).toMatchObject({ remote: "hub", deviceId: identity.id, connected: true })
   for (const label of ["office", "renamed"]) {
     put(devicePath(hub.dir), JSON.stringify({ ...identity, label }))
     const id = await chat(device)
@@ -279,6 +281,7 @@ test("only the intended full-access hub opens the chat, even after a rename", as
     expect(hub.daemon.store.sessionAgent(id)).toBe(save.name)
   }
   const limited = await pair(hub, true)
+  expect(await send(limited, status)).not.toHaveProperty("deviceId")
   const before = sessions(hub)
   const local = sessions(device)
   const run = remoteTokens(hub.dir).create({ name: "runner", sync: true, run: true })
@@ -290,13 +293,13 @@ test("only the intended full-access hub opens the chat, even after a rename", as
   expect(await limited.client.send(open)).toMatchObject({ ok: false, error: { code: "forbidden" } })
   expect(sessions(limited)).toEqual([])
   put(devicePath(hub.dir), JSON.stringify({ ...identity, label: "renamed", id: "different" }))
-  expect(await device.client.send(open)).toMatchObject({ ok: false, error: { message: expect.stringContaining("different device") } })
+  expect(await device.client.send(open)).toMatchObject({ ok: false, error: { message: "hub is offline" } })
   put(devicePath(hub.dir), JSON.stringify(identity))
   rmSync(directory, { recursive: true })
   expect(await device.client.send(open)).toMatchObject({ ok: false, error: { message: expect.stringContaining("folder") } })
   expect(sessions(hub)).toEqual(before)
   expect(sessions(device)).toEqual(local)
   await hub.daemon.stop()
-  expect((await device.client.send(open)).ok).toBe(false)
+  expect(await device.client.send(open)).toMatchObject({ ok: false, error: { message: "hub is offline" } })
   expect(sessions(device)).toEqual(local)
 }, 20_000)

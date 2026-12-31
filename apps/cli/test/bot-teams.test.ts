@@ -127,7 +127,7 @@ describe("bots grouped by team", () => {
 
 describe("the team in the form and in bot list", () => {
   const press = (form: BotFormState, ...keys: string[]) => keys.reduce((current, key) => botFormKey(current, key).form!, form)
-  const onTeam = (form: BotFormState) => ({ ...form, row: 8 })
+  const onTeam = (form: BotFormState) => ({ ...form, row: 9 })
 
   test("it is typed or picked from the teams there are, on create and on edit", () => {
     const fresh = onTeam(newBotForm({ name: "pixel", teams: ["Apps", "Delfin"] }))

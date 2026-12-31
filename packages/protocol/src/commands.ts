@@ -85,8 +85,7 @@ export const SessionFanout = lazySchema(() => z.strictObject({ id: CommandId, cl
 /** Every command carries a client-generated id so retries after reconnect are idempotent. */
 const base = { id: CommandId, clientId: ClientId }
 
-/** The client accepts home in bot identities, including those in agent reports. */
-export const BOT_HOME_CAPABILITY = "bot-home"
+export { BOT_HOME_CAPABILITY } from "./constants"
 export const Hello = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("hello"),

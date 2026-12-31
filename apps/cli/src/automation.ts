@@ -7,7 +7,7 @@ import path from "node:path"
 import { MEMORY_USAGE, parseMemoryAutomation, type MemoryAutomation } from "./memory-automation"
 import type { Client } from "@mendcode/client"
 import type { GlobalEvent, Loop, MemoryEntry, PackageInfo, Area, RecipesReport, Settings, SessionEvent, SessionId, SessionSummary, StorageCleanResult, StorageReport, StorageWorktreesReport, UsageReport, UsageWasteReport, WorkflowRun, WorkflowSummary } from "@mendcode/protocol"
-import { AGENT_SHELL_ENV, MODEL_ROLES, TUI_OPERATIONS, DEFAULT_AREA, AREA_NAME, areaFor, promptCostLine, promptCostOf, promptCostWarning, usageTokens, type PromptStatus, type SchemaIndex, type SchemaPage } from "@mendcode/protocol/wire"
+import { AGENT_SHELL_ENV, isSessionId, MODEL_ROLES, TUI_OPERATIONS, DEFAULT_AREA, AREA_NAME, areaFor, promptCostLine, promptCostOf, promptCostWarning, usageTokens, type PromptStatus, type SchemaIndex, type SchemaPage } from "@mendcode/protocol/wire"
 import { createHeadlessRun, EXIT as RUN_EXIT } from "./run"
 import { COMPAT, compatEnvelope } from "./compat"
 import { isScriptFile, parseRunArguments } from "./view/workflow-script"
@@ -1629,8 +1629,19 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
         ? { ok: true as const, model: command.model ? { model: command.model, ...(command.variant ? { variant: command.variant } : {}), ...(command.effort ? { effort: command.effort } : {}), ...(command.fast ? { fast: true as const } : {}) } : undefined, agent: undefined }
         : await sessionSelection(client, command, { directory: dir })
       if (!selected.ok) return fail(selected.message)
+      let useHome = false
+      if (selected.agent && !command.projectDir && !command.parent) {
+        const listed = await daemon({ type: "agents.list", directory: dir })
+        if (!listed.ok) return fail(listed.message)
+        const agents = listed.result.agents
+        useHome = Array.isArray(agents) && agents.some((entry: unknown) => !!entry && typeof entry === "object" && "name" in entry && entry.name === selected.agent && "bot" in entry && !!entry.bot && typeof entry.bot === "object" && "home" in entry.bot && !!entry.bot.home)
+      }
       // `--hub`: the folder is the sync hub's own (`--dir` as typed, `~` when absent) and the chat runs there.
-      const reply = await daemon({ type: "session.create", directory: command.hub ? command.projectDir ?? "~" : dir, ...(command.hub ? { hub: true as const } : {}), title: command.title, ...(command.parent ? { parentId: command.parent as SessionId } : {}), ...(selected.agent ? { agent: selected.agent } : {}), ...(selected.model ? { choice: selected.model } : {}) })
+      const parentId = command.parent
+      if (parentId !== undefined && !isSessionId(parentId)) return fail("invalid parent session id")
+      const selection = { title: command.title, ...(selected.agent ? { agent: selected.agent } : {}), ...(selected.model ? { choice: selected.model } : {}) }
+      const reply = useHome ? await daemon({ type: "session.create", ...selection })
+        : await daemon({ type: "session.create", ...selection, directory: command.hub ? command.projectDir ?? "~" : dir, ...(command.hub ? { hub: true } : {}), ...(parentId ? { parentId } : {}) })
       if (!reply.ok) return fail(reply.message)
       return result({ sessionId: reply.result.sessionId }, `${reply.result.sessionId}\n`)
     }

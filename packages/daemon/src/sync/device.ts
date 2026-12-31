@@ -1383,9 +1383,12 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
           if (hubFolder && bare.type === "session.create") {
             if (!client) throw new TransportError("connection closed")
             const listed = await client.send({ type: "session.dirs", path: bare.directory, expectedDeviceId: bare.expectedDeviceId, resolveOnly: bare.agent && !bare.expectedDeviceId ? true : undefined })
-            if (!listed.ok && bare.expectedDeviceId) return refused(listed.error.code, listed.error.message)
             // A run token never opens a chat with a named bot, so the usual advice to make one would not help here.
             if (!listed.ok && bare.agent && hubLacksFolders(listed.error)) return { ok: false as const, code: listed.error.code, message: `[SYNC]: ${hub} refused ${what}: a chat with a bot needs full access to ${hub} and an up-to-date MendCode there (update ${hub})` }
+            if (!listed.ok && bare.expectedDeviceId) {
+              const name = state.meta.get(`bot-device:${bare.expectedDeviceId}`)
+              return refused(listed.error.code, name && /different device|full device access/.test(listed.error.message) ? `${name} is offline` : listed.error.message)
+            }
             if (!listed.ok) return { ok: false as const, code: listed.error.code, message: folderRefusal(hub, what, listed.error) }
             if (typeof listed.result?.directory === "string") outgoing = { ...outgoing, directory: listed.result.directory } as typeof outgoing
           }
@@ -1405,6 +1408,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
           // An undo, a fork or a compaction the hub may already have run is not sent again: it would run twice.
           if (sent && HUB_ONCE.has(bare.type)) { void now().catch(() => {}); return { ok: false as const, code: "forbidden", message: `[SYNC]: the link to ${hub} ended before it answered, so ${what} may have run there; look at the chat before doing it again` } }
           if (sent && bare.type === "session.create" && bare.expectedDeviceId) return refused("forbidden", "[SYNC]: the device disconnected before answering; the chat may have been created there")
+          if (bare.type === "session.create" && bare.expectedDeviceId) return refused("forbidden", `${state.meta.get(`bot-device:${bare.expectedDeviceId}`) ?? hub} is offline`)
           if (!opening && attempt === 0 && bare.type !== "session.create") continue
           // What belongs to an existing chat waits and goes out, in order, when the link is back.
           if (HUB_COMMANDS.has(bare.type) && held.length < MAX_HELD) {
@@ -1815,6 +1819,22 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       await tailing
       await pushChain
       if (devicePorts) (await devicePorts).stop()
+    },
+    async botDevice() {
+      // Only the form asks. A remote name alone is never enough to direct a chat.
+      try {
+        if (!client && connecting) await connecting
+        if (!client) return { remote: hub, connected: false }
+        const { deviceId } = await call({ op: "hello", botHome: true }, false)
+        if (typeof deviceId === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(deviceId)) {
+          const key = `bot-device:${deviceId}`
+          if (state.meta.get(key) !== hub) state.meta.set(key, hub)
+          return { remote: hub, deviceId, connected: true }
+        }
+      } catch (error) {
+        if (client && !(error instanceof TransportError || error instanceof SyncRefusal)) throw error
+      }
+      return { remote: hub, connected: false }
     },
     status() {
       return {

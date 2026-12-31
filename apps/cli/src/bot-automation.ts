@@ -97,7 +97,8 @@ export async function runBotAutomation(ctx: Context, command: BotAutomation & Co
   let sessionId: SessionId | undefined = command.fresh ? undefined : restingChat(found, ctx.directory)
   if (!sessionId) {
     if (!found.own && !found.chat) return ctx.fail(`${found.name} cannot be chatted with from here`)
-    const made = await ctx.request({ type: "session.create", directory: ctx.directory, title: "", ...(found.own ? { agent: found.name } : { choice: { model: found.chat! } }) })
+    const home = found.own && !command.projectDir && report.bots.find((bot) => bot.name === found?.name)?.identity.home
+    const made = await ctx.request({ type: "session.create", ...(home ? {} : { directory: ctx.directory }), title: "", ...(found.own ? { agent: found.name } : { choice: { model: found.chat! } }) })
     if (!made.ok) return ctx.fail(made.message, 1, made.code)
     sessionId = made.result.sessionId as SessionId
   }

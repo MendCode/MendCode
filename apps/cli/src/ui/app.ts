@@ -802,8 +802,8 @@ export function createApp(input: AppInput) {
   const today = { command: async (args: string) => (await loadToday()).command(args) }
   const { titleCommand, pinCommand, tuckCommand, snoozeCommand, chatPlace, prMetadata } = createSessionLifecycle(ctx, reloadSessions, {
     switchSession: (id) => switchSession(id),
-    openNew: async (id) => {
-      const stayed = await placeNewSession(id)
+    openNew: async (id, placed) => {
+      const stayed = placed ? undefined : await placeNewSession(id)
       await switchSession(id)
       startNewChatPanel(ctx)
       if (stayed) say(stayed, "info")

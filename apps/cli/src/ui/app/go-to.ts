@@ -37,8 +37,8 @@ export type GoChats = {
   visits: Visits
   /** When each folder was last used. */
   folderAt: ReadonlyMap<string, number>
-  /** The bot a chat belongs to: its row id and its look. */
-  botOf(session: SessionSummary): { id: string; name: string; shape?: BotShape | undefined; color?: BotColor | undefined } | undefined
+  /** The bot a chat belongs to: its row id, its look and whether its new chats have a usual folder. */
+  botOf(session: SessionSummary): { id: string; name: string; home?: boolean; shape?: BotShape | undefined; color?: BotColor | undefined } | undefined
   open(sessionId: SessionId): Promise<void>
   /** Chats that hold every word in the title or the folder, among all there are and not only `sessions`. */
   find?(words: string, held: (sessionId: string) => boolean): Promise<readonly SessionSummary[] | undefined>
@@ -554,6 +554,8 @@ export function createGoTo(ctx: AppContext) {
       const bot = session && chats.botOf(session)
       close()
       if (!fresh) return chats.open(row.id as SessionId)
+      // The folder of an old chat is not one the person named: a bot with a usual place opens there.
+      if (bot?.home) return chats.chatWith(bot.id)
       if (session?.hub !== undefined && session.hub === hub?.name && session.hubDirectory) return hub.start(session.hubDirectory)
       if (bot) return chats.chatWith(bot.id, session!.directory)
       return from.start(session?.directory ?? from.folders[0] ?? from.base)

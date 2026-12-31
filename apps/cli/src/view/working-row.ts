@@ -1,6 +1,6 @@
 import type { SessionStats } from "@mendcode/extension-api"
 import type { ForegroundState } from "@mendcode/protocol"
-import { OPENAI_LIMIT_NEAR, OPENAI_SHORT_PAUSE } from "@mendcode/protocol"
+import { OPENAI_LIMIT_NEAR, OPENAI_SHORT_PAUSE } from "@mendcode/protocol/wire"
 import { compact } from "./format"
 import { isStatPart, partSpans } from "./stat-parts"
 import { ACTIVITY_PARTS_DEFAULT, type ActivityPart } from "@mendcode/protocol/wire"

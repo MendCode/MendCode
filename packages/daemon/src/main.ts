@@ -435,7 +435,7 @@ function chatgptProvider(input: { onResponseHeaders?: (headers: Headers) => void
     fastSettings: () => extractionSettings(),
     allowsPriority: chatgptModels.allowsPriority,
     tierRejected(model: string) {
-      if (chatgptModels.refusePriority(model)) announceModels(`OpenAI rechazó service_tier para ${model}. Se reintenta sin prioridad y se desactiva para este modelo hasta reiniciar.`)
+      if (chatgptModels.refusePriority(model)) announceModels(`OpenAI refused the priority tier for ${model}. MendCode retries without it and keeps this model on standard speed until it restarts.`)
     },
   }
   const codex = createResponsesProvider({ ...common, ...priority, baseUrl: CHATGPT_CODEX_BASE_URL, systemAsDeveloper: true })

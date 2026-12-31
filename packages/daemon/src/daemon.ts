@@ -8926,6 +8926,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         try {
           const result = await (await syncService()).peer(connection.peer.name, command.input, clientGone(connection), (body) => send(connection, { v: PROTOCOL_VERSION, kind: "global", body: body as unknown as GlobalEvent }), connection.peer.scope === "sync-run")
           if (command.input.op === "hello") Object.assign(result, {
+            ...(command.input.botHome && !connection.peer.scope ? { deviceId: (await import("./pr-review/device")).deviceId(options.dir).id } : {}),
             version: options.runtimeInfo?.version ?? DEV_VERSION, protocolVersion: PROTOCOL_VERSION,
             features: connection.peer.scope === "sync" ? [] : ["chat", "prompt", "notice", "code"],
           })

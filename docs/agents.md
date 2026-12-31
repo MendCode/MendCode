@@ -777,6 +777,8 @@ message of yours that says "bot" or names one of them carries one line telling t
 | Model | Choose from the catalog or use the session's model. When the bot sets no effort, the chat shows the model's default if known. |
 | Permission | `plan`, `ask`, `smart` (default), `edits` or `full`. |
 
+After **Model**, set **Folder** to open new chats there by default. Leave it empty for the current folder. If a paired computer is available, use ←→ on **Device** to choose it. A device needs a folder; `~` means home on that computer. An explicit folder wins, and existing chats stay where they are. If the device is offline or the folder is missing, no chat opens elsewhere.
+
 A live face above the rows follows the name, shape and color: the generated picture (or the bot's own image) where the terminal draws images, else a small pixel-art face of half blocks (plain ASCII with the ASCII glyph setting).
 
 Tab or ↑↓ move between rows, ←→ change a choice, Enter on a button presses it, Esc discards. A problem shows under its row; nothing is written while one is open. The bot's page also has Delete (`d`) and the form has a Delete button; both ask first as `/bot delete` does.

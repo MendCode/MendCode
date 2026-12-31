@@ -1,5 +1,7 @@
 // No runtime dependency on zod (imported by wire.ts for thin clients).
 export const PROTOCOL_VERSION = 1 as const
+/** The client accepts home in bot identities, including those in agent reports. */
+export const BOT_HOME_CAPABILITY = "bot-home"
 
 /** The title the daemon gives a workflow's own sessions: `workflow · <name>` for the run, `workflow · <name> · <task>` for each task. */
 export const WORKFLOW_SESSION_PREFIX = "workflow · "
@@ -248,4 +250,16 @@ export const WORKFLOW_SIZE_GUIDE: Record<WorkflowSize, { agents?: number; phases
   medium: { agents: 20, phases: 4, text: "medium: at most 20 agents in 4 phases" },
   large: { agents: 60, phases: 6, text: "large: at most 60 agents in 6 phases" },
   unrestricted: { text: "unrestricted: as many agents as the work needs, still with declared budget caps" },
+}
+
+/** What a retry says when OpenAI slows a chat down; the terminal shows both in its own words. */
+export const OPENAI_SHORT_PAUSE = "OpenAI requested a short pause; not the weekly quota"
+export const OPENAI_LIMIT_NEAR = "OpenAI short request limit is near"
+
+/** Older clients require the strict retry event. Match only messages the engine can produce. */
+export const providerWait = {
+  message(provider: string) { return `${provider} is not answering` },
+  provider(message: string) {
+    return ["OpenAI", "Anthropic", "Bedrock", "Gemini", "Provider"].find((name) => providerWait.message(name) === message)
+  },
 }

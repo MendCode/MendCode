@@ -1,5 +1,5 @@
 import type { BotListReport, Command, ExternalBotInfo, ModelChoice, SessionId, SessionSummary } from "@mendcode/protocol"
-import { MAX_FRAME_BYTES } from "@mendcode/protocol/wire"
+import { isSessionId, MAX_FRAME_BYTES } from "@mendcode/protocol/wire"
 import type { GoChats, GoToRequest, HubStart } from "./go-to"
 import { botKey, botMoreName, botName, externalActivityOf, externalBotOf, groupDirectory, hostKey, placeOfId, isBotId, isBotMoreId, isExternalActivityId, isExternalBotId, isExternalGroupId, isGroupId, externalBotId, isMoreId, isMoreProjectsId, isNewChatId, isTeamId, moreDirectory, multiFoldState, multiSectionStarts, multiStops, reachesBot, renderMultiSidebar, REVEAL_PAGE, type MultiInput, type SidebarHold, recentWindow } from "../../view/sidebar-multi"
 import { createProjectProbe, eligibleDirectory, FRESH_MS, projectListsSession, recentHomeDirectory, typedFamilies, typedWithin, type ProjectInspection } from "../../view/sidebar-projects"
@@ -1059,7 +1059,7 @@ export function createSidebarBots(ctx: AppContext) {
         botOf(session) {
           const host = hostOfRow(session.sessionId, session)
           const look = host === undefined ? undefined : chatLook(session.sessionId, session)
-          return look ? { id: isExternalBotId(host!) ? host! : `bot:${host}`, ...look } : undefined
+          return look ? { id: isExternalBotId(host!) ? host! : `bot:${host}`, home: !!report?.bots.find((bot) => bot.name === host)?.identity.home, ...look } : undefined
         },
         find: askFind,
         // Also one nobody wrote in yet.
@@ -1070,7 +1070,7 @@ export function createSidebarBots(ctx: AppContext) {
           // Gone through until a visit counts: the key pressed again goes on from here.
           if (state.visits) state.visits = { ...state.visits, walk: [...visits.walk.filter((id) => id !== current), current] }
         },
-        chatWith: (id, directory) => startBotChat(isBotId(id) ? botName(id) : id, directory ?? (openedDirectory() || home), deps),
+        chatWith: (id, directory) => startBotChat(isBotId(id) ? botName(id) : id, directory, deps),
       }
       return {
         title: "Go to", ...(tab ? { tab } : {}), ...folderRequest(list, latest), chats,
@@ -1085,6 +1085,7 @@ export function createSidebarBots(ctx: AppContext) {
 
   /** The window for a bot's new chat: the same one, asking only for the folder ("Chat with <bot>"). */
   async function pickBotFolder(host: string, deps: SidebarDeps) {
+    if (report?.bots.find((bot) => bot.name === host)?.identity.home) return startBotChat(host, undefined, deps)
     if (!isExternalBotId(host) && !report?.bots.some((bot) => bot.name === host)) return say("that bot is gone from the list · /bot list shows them", "warning")
     const external = isExternalBotId(host) ? externalOf(host) : undefined
     if (isExternalBotId(host) && !external) return say("that bot is gone from the list · /bot list shows them", "warning")
@@ -1099,12 +1100,14 @@ export function createSidebarBots(ctx: AppContext) {
   }
 
   /** A chat with a bot (its name, or the row id of another app's) in that folder. */
-  async function startBotChat(host: string, directory: string, deps: SidebarDeps) {
+  async function startBotChat(host: string, directory: string | undefined, deps: SidebarDeps) {
     const external = isExternalBotId(host) ? externalOf(host) : undefined
     if (isExternalBotId(host) && !external) return say("that bot is gone from the list · /bot list shows them", "warning")
     release()
     state.sidebarFocus = false
-    const sessionId = external ? await createExternalSession(external, directory) : await createBotSession(host, directory)
+    const current = directory ?? (openedDirectory() || home)
+    const useHome = directory === undefined && report?.bots.find((bot) => bot.name === host)?.identity.home
+    const sessionId = external ? await createExternalSession(external, current) : await createBotSession(host, useHome ? undefined : current)
     if (!sessionId) return
     await deps.switchSession(sessionId)
     startNewChatPanel(ctx)
@@ -1270,7 +1273,16 @@ export function createSidebarBots(ctx: AppContext) {
    * A blank chat in `directory`, the one `/new` opens, marked to take the bot as its agent when its first message goes (input.ts).
    * Until then the daemon lists nothing for it, and no bot or project shows an untitled row. The id, or undefined after saying why not.
    */
-  async function createBotSession(name: string, directory: string): Promise<SessionId | undefined> {
+  async function createBotSession(name: string, directory?: string): Promise<SessionId | undefined> {
+    if (directory === undefined) {
+      // The daemon checks the device and sets the agent at creation, not on the first message.
+      const created = await input.send({ type: "session.create", agent: name, title: "" })
+      if (!created.ok) return void fail(created.error.message.replace(/^\[(BOT|SYNC)\]: /, ""))
+      const id = created.result?.sessionId
+      if (!isSessionId(id)) return void fail("the session was not created")
+      noteChat(id, name)
+      return id
+    }
     // A blank chat with this bot that holds an unsent message is not empty to the daemon, so a new chat would be another one: the
     // user comes back to the chat they left, with the message as they left it.
     const key = `${name}\n${directory}`
@@ -1340,6 +1352,13 @@ export function createSidebarBots(ctx: AppContext) {
     const avatarKey = ensureAvatar(bot)
     state.botCard?.stop()
     const close = () => { card.stop(); if (state.botCard === card) state.botCard = undefined; state.page = "chat"; requestFrame() }
+    const newSession = async (directory?: string) => {
+      const sessionId = await createBotSession(name, directory)
+      if (!sessionId) return
+      close()
+      await deps.switchSession(sessionId)
+      startNewChatPanel(ctx)
+    }
     const card = createBotCard({
       face: {
         capability: () => capability(avatarKey ? avatars.get(avatarKey) : undefined) ?? {},
@@ -1355,13 +1374,8 @@ export function createSidebarBots(ctx: AppContext) {
           close()
           await deps.switchSession(sessionId as SessionId)
         },
-        async newSession(directory) {
-          const sessionId = await createBotSession(bot.name, directory)
-          if (!sessionId) return
-          close()
-          await deps.switchSession(sessionId)
-          startNewChatPanel(ctx)
-        },
+        newHomeSession: newSession,
+        newSession,
         async edit() {
           await (await import("./bots")).runBotCommand(ctx, `edit ${bot.name}`, { from: "bot" })
           requestFrame()

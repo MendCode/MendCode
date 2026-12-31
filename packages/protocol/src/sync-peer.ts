@@ -62,7 +62,7 @@ export const SyncMemoryRow = lazySchema(() => z.strictObject({
 export type SyncMemoryRow = z.infer<typeof SyncMemoryRow>
 
 export const SyncPeerInput = lazySchema(() => z.discriminatedUnion("op", [
-  z.strictObject({ op: z.literal("hello") }),
+  z.strictObject({ op: z.literal("hello"), botHome: z.literal(true).optional() }),
   /** Root sessions that changed after the hub's change cursor `after`. */
   z.strictObject({ op: z.literal("changes"), after: seq }),
   /** One session's stored events after native seq `after`. */
@@ -147,7 +147,8 @@ export type SyncPeerInput = z.infer<typeof SyncPeerInput>
 
 /** This machine's own sync, local clients only: status, reload of `sync.json`, moving a session's lease, and copying a stopped hub chat afresh. */
 export const SyncControlInput = lazySchema(() => z.discriminatedUnion("action", [
-  z.strictObject({ action: z.enum(["status", "reload", "now", "hub-off"]) }),
+  z.strictObject({ action: z.literal("status"), botHome: z.union([z.literal(true), z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/)]).optional() }),
+  z.strictObject({ action: z.enum(["reload", "now", "hub-off"]) }),
   /** `code` (handoff only): the hub first gets this snapshot of the project (`mendcode move`) and the chat continues in it there. */
   z.strictObject({ action: z.enum(["take", "release", "handoff", "repair"]), sessionId: SessionId, code: SyncCodeSnapshot.optional() }),
   /**
