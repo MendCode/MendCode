@@ -14,7 +14,7 @@ import { hoistCommand } from "../../view/mentions"
 import type { AppContext } from "./context"
 import type { ItemId, SessionId, TurnId } from "@mendcode/protocol"
 import { DOUBLE_ESC_MS, RETRACT_MAX_STEPS, RETRACT_NARRATION_CHARS } from "./constants"
-import { MAX_DRAFT_CHARS } from "@mendcode/protocol/wire"
+import { createIdFactory, MAX_DRAFT_CHARS } from "@mendcode/protocol/wire"
 import { moveLongText, moveTextFiles } from "./paste-upload"
 import { createOutbox, heldForHub, linkDown, notSent, OUTBOX_HUB_NOTICE, OUTBOX_NOTICE } from "./outbox"
 
@@ -455,10 +455,11 @@ export function createInput(ctx: AppContext, actions: {
     // Sent to an idle chat another machine runs, it shows in the chat as sent now, as in a chat this machine runs: that machine's copy of
     // the message takes its place when it arrives, and meanwhile nothing calls it queued.
     const hubChat = state.sessions.some((session) => session.sessionId === submissionSession && session.hub !== undefined)
-    const inChat = !executable && stillHere && !optimistic && hubChat ? { transcript: state.transcript, key: clientRequestId } : undefined
-    if (inChat) { inChat.transcript.sending.add({ key: clientRequestId, text: shownText, at: now() }); requestFrame() }
+    const messageId = !executable && stillHere && !optimistic ? createIdFactory()("item") : undefined
+    const inChat = messageId && hubChat ? { transcript: state.transcript, key: messageId } : undefined
+    if (inChat) { inChat.transcript.sending.add({ key: inChat.key, text: shownText, at: now() }); requestFrame() }
     // Sent to an idle chat of this machine, the daemon's own copy comes in milliseconds. When it is busy and does not, the message shows as sent meanwhile.
-    const late = !executable && stillHere && !optimistic && !inChat ? { transcript: state.transcript, key: clientRequestId } : undefined
+    const late = messageId && !hubChat ? { transcript: state.transcript, key: messageId } : undefined
     const lateTimer = late ? setTimeout(() => { late.transcript.sending.add({ key: late.key, text: shownText, at: now() }); requestFrame() }, SENT_SHOWS_AFTER_MS) : undefined
     // The comments keep their own files and are still pending: only the prompt's go back to it.
     const putBack = () => { state.attachments = live; if (typed.pastes.length || long) restoreTyped(); else editor.replaceAll(text) }
@@ -467,7 +468,7 @@ export function createInput(ctx: AppContext, actions: {
     let reply: Awaited<ReturnType<typeof input.send>>
     let sentCommand: Parameters<typeof input.send>[0] | undefined
     try {
-      reply = await input.send(sentCommand = executable ? { type: "commands.execute", sessionId: submissionSession, ...executable, attachments: composed.attachments, ...(composed.text ? { contextText: `\n\n${composed.text}` } : {}) } : { type: "user.submit", sessionId: submissionSession, text: composed.text, attachments: composed.attachments, clientRequestId, ...(typeof expanded === "string" || ide.text ? { displayText: typeof expanded === "string" ? text : contextText } : {}), ...(delivery && !executable ? { delivery } : {}) })
+      reply = await input.send(sentCommand = executable ? { type: "commands.execute", sessionId: submissionSession, ...executable, attachments: composed.attachments, ...(composed.text ? { contextText: `\n\n${composed.text}` } : {}) } : { type: "user.submit", sessionId: submissionSession, text: composed.text, attachments: composed.attachments, clientRequestId, ...(messageId ? { messageId } : {}), ...(typeof expanded === "string" || ide.text ? { displayText: typeof expanded === "string" ? text : contextText } : {}), ...(delivery && !executable ? { delivery } : {}) })
     } finally {
       if (optimistic) state.optimisticQueue = state.optimisticQueue?.filter((entry) => entry !== optimistic)
       clearTimeout(lateTimer)

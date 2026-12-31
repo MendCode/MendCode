@@ -57,6 +57,9 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Fixed
 
+- `/today` offers the brief again immediately if you cancel before the first answer, without sending it twice when two terminals open it together.
+- A sent message no longer appears twice for a moment when the chat updates before the daemon replies.
+- Recent keeps Today and other home-folder chats after you switch conversations, even when a message's timestamp is a few seconds ahead.
 - A chat can stop the chats it opened, and their children, from the command line. For any other chat it says to ask you.
 - Switching chats or opening the diff keeps an unfinished comment or edit on its passage, along with the prompt you had typed.
 - Stopping a chat reaches its background grandchildren and cancels sub-agents still waiting to start, without stopping other chats.

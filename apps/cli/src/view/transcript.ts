@@ -12,7 +12,7 @@ import { toolDataField } from "./tool-card-data"
 import { errorBox, statusLine, FULL_REASONING_ROWS, reasoningLabelOf, type Attachment, type TurnEnd } from "./chat-blocks"
 import { detailsDefaults, markdownStyleFor, renderMarkdown, wrapSpans } from "./markdown"
 import { setColorOverrides } from "../ui/theme"
-import { parseMarkdownColors, parseToolRail, toolRailShown, usageContext } from "@mendcode/protocol/wire"
+import { ID_PREFIXES, parseMarkdownColors, parseToolRail, toolRailShown, usageContext } from "@mendcode/protocol/wire"
 import { mermaidGeneration } from "./mermaid-lazy"
 import { commandColor } from "./command-paint"
 import { goalCardRows, goalCardTitle, type GoalCard } from "./goal"
@@ -531,19 +531,27 @@ export function createTranscript(options: { /** Where the slash command a sent m
   /** The message a turn started with: its first user item. */
   let opening: string | undefined
   /** The user message whose text comes next (`item.completed`), and the queue id it is known to have. */
-  let arriving: { itemId: ItemId; queueId?: string } | undefined
+  let arriving: { itemId: ItemId; queueId: string } | undefined
   const oneLine = (text: string) => text.replace(/\s+/g, " ").trim()
   /** Whether an arrived message is the one queued as `queueId`: by that id, or (joined to a running turn, which names no id) by its text. */
   const isCopy = (message: { text: string; queueId?: string }, queueId: string, sentText: string) => message.queueId === queueId
     || !(message.queueId && queuedTexts.has(queueId)) && oneLine(message.text) === oneLine(queuedTexts.get(queueId) ?? sentText)
   /** A user message's text arrived: the sent message it is leaves, so nothing shows twice. Someone else's message takes none of the ones still waiting. */
-  function arrived(message: { text: string; queueId?: string }) {
-    const own = sendingBlocks.find((block) => {
+  function arrived(message: { itemId: ItemId; text: string; queueId?: string }) {
+    const own = sendingBlocks.find((block) => block.sending!.state !== "failed" && block.sending!.key === message.itemId)
+    if (own) return dropSending(own)
+    if (message.queueId) {
+      const queued = sendingBlocks.find((block) => block.sending!.state !== "failed" && taken.get(block.sending!.key) === message.queueId)
+      if (queued) return dropSending(queued)
+    }
+    // Only legacy hub events without a protocol item id can stand in for a send by text.
+    if (message.itemId.startsWith(`${ID_PREFIXES.item}_`)) return
+    const legacy = sendingBlocks.find((block) => {
       if (block.sending!.state === "failed") return false
       const queueId = taken.get(block.sending!.key)
       return queueId ? isCopy(message, queueId, block.text) : oneLine(block.text) === oneLine(message.text)
     })
-    if (own) dropSending(own)
+    if (legacy) dropSending(legacy)
     else strangers.push(message)
   }
   function dropSending(block: Block) {
@@ -1609,7 +1617,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
 
   /** A user message begins in a live event: which one, and the queue id its turn started with. */
   function noteArrival(event: SessionEvent) {
-    if ((sendingBlocks.length || opening) && event.type === "item.started" && event.kind === "user_message" && event.meta?.notice !== true && event.meta?.shell !== true) arriving = { itemId: event.itemId, ...(opening ? { queueId: opening } : {}) }
+    if (opening && event.type === "item.started" && event.kind === "user_message" && event.meta?.notice !== true && event.meta?.shell !== true) arriving = { itemId: event.itemId, queueId: opening }
     if (event.type === "turn.started") opening = event.queueId
     else if (event.type === "item.started") opening = undefined
     else if (sendingBlocks.length && event.type === "queue.added") queuedTexts.set(event.queueId, event.displayText ?? event.text)
@@ -1622,11 +1630,17 @@ export function createTranscript(options: { /** Where the slash command a sent m
     // Read again for an older page (`replayed`), the history brings no message that was on its way.
     if (replayed === undefined) noteArrival(event)
     project(event)
-    if (arriving !== undefined && event.type === "item.completed" && event.itemId === arriving.itemId) {
-      const { itemId: _itemId, ...known } = arriving
-      arriving = undefined
-      if (known.queueId) { here.add(known.queueId); if (here.size > 16) here.delete(here.values().next().value!) }
-      if (sendingBlocks.length) arrived({ text: event.text ?? "", ...known })
+    if (replayed === undefined && event.type === "item.completed" && (sendingBlocks.length || arriving)) {
+      const queueId = arriving?.itemId === event.itemId ? arriving.queueId : undefined
+      if (queueId) {
+        arriving = undefined
+        here.add(queueId)
+        if (here.size > 16) here.delete(here.values().next().value!)
+      }
+      const block = byItem.get(event.itemId)
+      if (sendingBlocks.length && block?.kind === "user_message" && !block.notice && !block.shell) {
+        arrived({ itemId: event.itemId, text: block.text, ...(queueId ? { queueId } : {}) })
+      }
     }
     remember(event)
     if (event.type === "item.delta" && !event.input && TEXT_KINDS.has(byItem.get(event.itemId)?.kind ?? "")) textDeltas++
@@ -2483,7 +2497,9 @@ export function createTranscript(options: { /** Where the slash command a sent m
     /** Messages sent to a chat another machine runs, shown as sent until that machine's copy arrives (`Block.sending`). */
     sending: {
       /** Shows `text` as a sent message now; a message that failed before goes, the new one stands in its place. */
-      add({ key, text, at }: { key: string; text: string; at: number }) {
+      add({ key, text, at }: { key: ItemId; text: string; at: number }) {
+        const real = byItem.get(key)
+        if (real?.kind === "user_message" && !real.notice && !real.shell || index.has(`sending:${key}` as ItemId)) return
         for (const failed of sendingBlocks.filter((block) => block.sending!.state === "failed")) dropSending(failed)
         const block: Block = { itemId: `sending:${key}` as ItemId, turnId: `sending:${key}` as TurnId, kind: "user_message", text, status: "ok", at, sending: { state: "sending", key } }
         sendingBlocks.push(block)
