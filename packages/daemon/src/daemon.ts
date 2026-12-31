@@ -8126,7 +8126,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           if (!touched.has(summary.sessionId)) return [summary]
           const now = sessionAutomation.detail(summary.sessionId)
           if (!now) return []
-          const gone = command.place === "tucked" ? now.archivedAt === undefined : now.archivedAt !== undefined && !command.archived
+          const gone = command.place === "tucked" ? now.archivedAt === undefined : now.archivedAt !== undefined && !command.archived && !command.ids
           return gone || command.place === "list" && now.later ? [] : [now]
         })
         const ofProject = (id: SessionId) => !command.directory || store.sessionDirectory(id) === command.directory
