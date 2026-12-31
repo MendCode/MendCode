@@ -992,7 +992,13 @@ export function createKeys(ctx: AppContext, actions: {
   async function runButton(id: string) {
     const token = buttonToken(id)
     if (token === "sidebar.all" || token === "sidebar.recent") {
-      state.sidebarRecent = token === "sidebar.recent"
+      const recent = token === "sidebar.recent"
+      state.sidebarRecent = recent
+      if (state.sidebarBots) state.sidebarBots.saveTab(recent)
+      else if (input.dataDir) {
+        const { writeSidebarTab } = await import("./sidebar-tab")
+        if (state.sidebarRecent === recent) writeSidebarTab(input.dataDir, recent)
+      }
       state.sidebarScroll = undefined
       if (state.sidebarFocus) state.sidebarSelected = id
       return requestFrame()

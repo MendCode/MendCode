@@ -37,6 +37,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Changed
 
+- The sidebar reopens on the last All or Recent tab you chose.
 - New images are sent in a smaller format when possible, without changing the ones already sent or losing the prompt cache of earlier conversations.
 - After a temporary OpenAI limit, each call waits the time it was asked to and the retries are spread out, so your chats do not all call again at once.
 - When OpenAI limits an account for a short while, the working row says so while the call waits.

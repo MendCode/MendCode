@@ -705,6 +705,7 @@ export type AppState = {
   contextArea?: { from: number; to: number } | undefined
   sidebarFocus?: boolean
   sidebarSelected?: string | undefined
+  /** Not yet restored when undefined; false is All, true is Recent. Search has its own state. */
   sidebarRecent?: boolean
   /** Where the wheel put the left list's window, and the window the last frame drew (view/sidebar-window.ts); memory only. */
   sidebarScroll?: import("../../view/sidebar-window").SidebarScroll | undefined

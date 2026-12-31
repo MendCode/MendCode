@@ -6,6 +6,7 @@ import { createProjectProbe, eligibleDirectory, FRESH_MS, projectListsSession, r
 import { isAway, markAnimates, restingWorkflow, sessionMark, sidebarKind, waitsOnYou } from "../../view/sidebar"
 import { familyKey, familyOfKey } from "../../view/sidebar-family"
 import { createSidebarPlaces } from "./sidebar-places"
+import { readSidebarTab, writeSidebarTab } from "./sidebar-tab"
 import { botIndex, keepKnownExternal, patchBotReport } from "../../view/bot-live"
 import { shownState } from "../../view/bot-state-mark"
 import { mergeActivity, type ActivityEvent } from "../../view/session-activity"
@@ -95,6 +96,7 @@ export type SidebarDeps = {
 
 export function createSidebarBots(ctx: AppContext) {
   const { input, state, env, now, requestFrame, say, fail } = ctx
+  state.sidebarRecent ??= readSidebarTab(input.dataDir)
   let report: BotListReport | undefined
   let others: SessionSummary[] = []
   const open = new Map<string, boolean>()
@@ -1244,5 +1246,9 @@ export function createSidebarBots(ctx: AppContext) {
   const searchSources = () => ({ others, bots: botsOn() ? report : undefined })
 
   // The report is kept current only while the list is on screen (hidden, a push sets a flag and patches nothing), so no one else reads it then.
-  return { live, botNames, hosts, releaseChat, rowSession, follow, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, goTo: (deps: SidebarDeps) => goTo(deps), newChatAnywhere: (deps: SidebarDeps) => goTo(deps, "projects"), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, listing, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
+  function saveTab(recent: boolean): void {
+    writeSidebarTab(input.dataDir, recent)
+  }
+
+  return { live, saveTab, botNames, hosts, releaseChat, rowSession, follow, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, goTo: (deps: SidebarDeps) => goTo(deps), newChatAnywhere: (deps: SidebarDeps) => goTo(deps, "projects"), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, listing, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
 }
