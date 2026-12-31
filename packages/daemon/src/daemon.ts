@@ -8108,12 +8108,27 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           if (!command.find?.trim() || command.ids || command.state !== undefined || command.active !== undefined) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: ranked goes with find, and not with ids, state or active" })
           return reply(connection, command.id, { ok: true, result: { sessions: [], ranked: sessionAutomation.rank(command, away).slice(0, 5_000) } })
         }
-        const listed = await sessionAutomation.listPaced(command, {
-          away,
-          // The sub-agents a list draws under their parents. The side chat of a session is not one.
-          children: () => [...askingChildren, ...workingChildren, ...store.recentSubagents(clock.now() - 86_400_000, 200)].filter((id) => !asideSessions.isAside(id)),
-        }, rest)
-        await rest()
+        // Others are answered while the list is put together: the chats they touch meanwhile are read again before it goes.
+        const touched = new Set<SessionId>()
+        const touch = (id: SessionId) => { touched.add(id) }
+        activityListeners.push(touch)
+        let paced: Awaited<ReturnType<typeof sessionAutomation.listPaced>>
+        try {
+          paced = await sessionAutomation.listPaced(command, {
+            away,
+            // The sub-agents a list draws under their parents. The side chat of a session is not one.
+            children: () => [...askingChildren, ...workingChildren, ...store.recentSubagents(clock.now() - 86_400_000, 200)].filter((id) => !asideSessions.isAside(id)),
+          }, rest)
+          await rest()
+        } finally { activityListeners.splice(activityListeners.indexOf(touch), 1) }
+        const listed = paced.flatMap((summary) => {
+          if (!store.hasSession(summary.sessionId)) return []
+          if (!touched.has(summary.sessionId)) return [summary]
+          const now = sessionAutomation.detail(summary.sessionId)
+          if (!now) return []
+          const gone = command.place === "tucked" ? now.archivedAt === undefined : now.archivedAt !== undefined && !command.archived
+          return gone || command.place === "list" && now.later ? [] : [now]
+        })
         const ofProject = (id: SessionId) => !command.directory || store.sessionDirectory(id) === command.directory
         const counts = command.counts ? { counts: { later: away.filter(ofProject).length, tucked: store.archivedCount(command.directory) } } : {}
         // The unsent drafts, in one query, so a list can label an untitled session; whoever may not call `draft.get` (a read-only token) does not get them here.
