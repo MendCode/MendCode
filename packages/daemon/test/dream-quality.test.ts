@@ -103,7 +103,7 @@ test("a report in either position does not hide a rule or an uncertain clause", 
 })
 
 test("negative synonyms preserve names, conditions, actions and argument order", () => {
-  for (const [a, b] of [["no cambia el nivel del mar", "no mueve el nivel del mar"], ["does not change sea level", "never moves sea level"], ["do not run X", "never run X"], ["Don't run X", "NEVER run X"], ["Can’t run X", "Cannot run X"], ["No ejecutes X", "NUNCA ejecutes X"]] as const) {
+  for (const [a, b] of [["no cambia el nivel del mar", "no mueve el nivel del mar"], ["does not change sea level", "never moves sea level"], ["do not run X", "never run X"], ["Don't run X", "NEVER run X"], ["Can’t run X", "Cannot run X"], ["No ejecutes X", "NUNCA ejecutes X"], ["The user's branch is stable", "THE USER'S branch IS STABLE"]] as const) {
     expect(findNearDuplicate([entry(a)], b, "project")?.text).toBe(a)
     expect(findNearDuplicate([entry(b)], a, "project")?.text).toBe(b)
   }

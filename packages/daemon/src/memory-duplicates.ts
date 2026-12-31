@@ -7,8 +7,12 @@ export const normalizeMemoryText = (text: string) => text.normalize("NFKD").repl
 export function literalArguments(text: string) {
   const tokens = text.trim().replace(/[.!?…]+$/u, "").match(/"[^"]*"|'[^']*'|`[^`]*`|“[^”]*”|‘[^’]*’|«[^»]*»|\S+/gu) ?? []
   const literals: [number, string][] = []
+  // A word in capitals is a name at the end of a rule or after the noun it names; elsewhere, or in a shouted text, it is emphasis.
+  const shouted = tokens.some((token) => /^(?:THE|IS|ARE|EL|LA|LOS|LAS|ES|SON)$/.test(token))
   for (const [index, token] of tokens.entries()) {
-    const value = token.replace(/[,;]$/, "")
+    const value = token.replace(/[,;]$/, "").replace(/^(\p{L}+)['’]s$/iu, "$1")
+    const names = !shouted && (index === tokens.length - 1 || /^(?:branch|rama|tag|etiqueta|variable|file|archivo|folder|carpeta|service|servicio|to|from|a|de)$/i.test(tokens[index - 1] ?? ""))
+    if (!names && /^\p{Lu}{2,}$/u.test(value)) continue
     if (/^(?:NEVER|ALWAYS|NUNCA|SIEMPRE|NO|NOT|JAMÁS|MUST|SHOULD|DEBE|DEBERÍA)$/.test(value) || /^(?:do|does|ca|should|must|would|could|is|are|did)n['’]t$/i.test(value)) continue
     if (value === "TEST" && tokens[index - 1]?.toLowerCase() === "bun") continue
     if (/[^\p{L}\p{M}]|.\p{Lu}/u.test(value)) literals.push([tokens.length - index, value])
@@ -117,7 +121,7 @@ function ruleOf(text: string) {
   if (/^(usa|usar)$/.test(verb) || verb === "uses" && negative) words[action] = "usa"
   if (/^(change|changes|move|moves)$/.test(verb) && /^(?:the )?(?:sea|water) level\b/.test(words.slice(action + 1).join(" "))) words[action] = "change"
   if (/^(cambia|mueve|cambies|muevas)$/.test(verb) && /^(?:el )?nivel (?:del mar|del agua)\b/.test(words.slice(action + 1).join(" "))) words[action] = "cambia"
-  return { words, action, negative, explicit, literals: literalArguments(text), key: `${action}:${words.join(" ")}`, restricted: words.some((word) => NARROWS.has(word) || word === "when" || word === "cuando") }
+  return { words, action, negative, explicit, literals: literalArguments(text.replace(/ flag set(?=[.!?…]*$)/i, " flag")), key: `${action}:${words.join(" ")}`, restricted: words.some((word) => NARROWS.has(word) || word === "when" || word === "cuando") }
 }
 
 /** Null means more than one saved target: neither replace one arbitrarily nor save another. */

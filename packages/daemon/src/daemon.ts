@@ -3075,7 +3075,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
               finally { if (!failedCall || used) auxiliaryUsage.record({ role: "dream", directory }, used, model.model) }
             },
             // A user-scope proposal belongs to the profile of the project Dream read; the category's policy decides what becomes of it.
-            propose: (entry) => proposeMemory({ ...entry, directory: entry.directory ?? directory, origin: { originEngine: "dream" }, ...(consolidationPolicy === "preview" ? { forceReview: true } : {}) }, trigger === "manual").outcome,
+            propose: (entry) => trigger !== "manual" && !dreamEligible(entry.directory ?? directory) ? "dropped"
+              : proposeMemory({ ...entry, directory: entry.directory ?? directory, origin: { originEngine: "dream" }, ...(consolidationPolicy === "preview" ? { forceReview: true } : {}) }).outcome,
             // A repeat is merged at once when proposals need no approval here; the archived one can be restored. Anything else waits.
             revise: (entry) => {
               const revisionId = addRevision(entry)
@@ -3490,10 +3491,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
    * the caller allows nothing beyond review (Evolution's suggest mode). The agent only knows markers, but a proposal is
    * stored for long: a secret it still carries (read from a file) is redacted.
    */
-  function proposeMemory(entry: { scope: MemoryScope; directory?: string; sessionId?: SessionId; text: string; category: string; forceReview?: boolean; cap?: "review"; details?: MemoryEntry["details"]; origin?: MemoryOrigin }, manualDream = false): { memoryId?: string; outcome: "pending" | "saved" | "dropped" } {
+  function proposeMemory(entry: { scope: MemoryScope; directory?: string; sessionId?: SessionId; text: string; category: string; forceReview?: boolean; cap?: "review"; details?: MemoryEntry["details"]; origin?: MemoryOrigin }): { memoryId?: string; outcome: "pending" | "saved" | "dropped" } {
     if (entry.scope === "session" && !(entry.sessionId && store.hasSession(entry.sessionId))) return { outcome: "dropped" }
-    const directory = entry.directory ?? (entry.sessionId ? store.sessionDirectory(entry.sessionId) : undefined)
-    if (!manualDream && directory !== undefined && !dreamEligible(directory)) return { outcome: "dropped" }
     const safe = redactSecrets(entry.text)
     const settings = memorySettings(store.settings.get(), entry.directory)
     if (settings.memoryEnabled === false) return { outcome: "dropped" }
