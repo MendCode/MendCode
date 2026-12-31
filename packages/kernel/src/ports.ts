@@ -28,6 +28,8 @@ export type TaskPort = {
   nests?(sessionId: SessionId): boolean
   /** Whether this session may only read: a shell command that is not on the read-only list is refused, in every permission mode (`/btw`). */
   readOnly?(sessionId: SessionId): boolean
+  /** Whether the user talks to this child session directly (`/btw` beside a session with full access): their own question may choose which app the computer tools drive. */
+  personal?(sessionId: SessionId): boolean
   /** The parent of a child launched with `fork: true`, whose first turn starts from that parent's context. */
   forkOf?(sessionId: SessionId): SessionId | undefined
 }

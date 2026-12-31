@@ -105,7 +105,7 @@ export function questionAnswerBlock(input: { width: number; question: QuestionIn
 }
 
 /** The key hint at the foot of the card; shorter words when the full line does not fit. */
-function hintRow(input: { room: number; single: boolean; review: boolean; editing: boolean; multiple: boolean }): Line {
+function hintRow(input: { room: number; single: boolean; review: boolean; editing: boolean; multiple: boolean; /** The highlighted row is the ticked answer of one's own. */ own: boolean }): Line {
   const pairs: Array<[string, string]> = input.editing
     ? [["enter", input.single && !input.multiple ? "send" : "save"], ...(input.single ? [] : [["tab", "next"] as [string, string]]), ["esc", "back"]]
     : input.review
@@ -114,7 +114,7 @@ function hintRow(input: { room: number; single: boolean; review: boolean; editin
           ...(input.single ? [] : [["tab", "next"] as [string, string]]),
           ["↑↓", "select"],
           ...(input.multiple && input.single ? [["space", "toggle"] as [string, string]] : []),
-          ["enter", input.multiple ? (input.single ? "send" : "toggle") : "confirm"],
+          ["enter", input.single && (input.multiple || input.own) ? "send" : input.own ? "next" : input.multiple ? "toggle" : "confirm"],
           ["esc", "dismiss"],
         ]
   const full: Line = pairs.flatMap(([key, word], index): Span[] => [...(index ? [{ text: " · ", fg: "muted" as const }] : []), { text: key, fg: "text" }, { text: ` ${word}`, fg: "muted" }])
@@ -207,7 +207,9 @@ export function renderQuestionBatch(input: { width: number; height: number; ques
   const below = body.length - first - window.length
   if (below > 0) window[window.length - 1] = { line: [{ text: `${marksFor(ascii).below} ${below + 1} more rows`, fg: "muted" }] }
   const top = head.length + shownIntro.length + 1
-  const rows: Row[] = [...head, ...shownIntro, { line: [] }, ...window, { line: [] }, { line: hintRow({ room, single, review, editing: draft.editing, multiple: question?.multiple === true }) }]
+  const typed = draft.custom[draft.tab]
+  const own = question !== undefined && draft.choice === question.options.length && !!typed && draft.answers[draft.tab]?.includes(typed) === true
+  const rows: Row[] = [...head, ...shownIntro, { line: [] }, ...window, { line: [] }, { line: hintRow({ room, single, review, editing: draft.editing, multiple: question?.multiple === true, own }) }]
   for (const hit of bodyHits) if (hit.row >= first && hit.row < first + window.length && !(below > 0 && hit.row === first + window.length - 1)) hits.push({ row: top + hit.row - first, index: hit.index })
   const cursor = cursorAt && cursorAt.row >= first && cursorAt.row < first + window.length ? { row: top + cursorAt.row - first, col: cursorAt.col } : { row: rows.length - 1, col: LEFT }
   return { rows: toLines(rows, width), hits, cursor }

@@ -350,13 +350,14 @@ The lightning shows for Codex and the supported Claude Code models as well.
 |---|---|
 | `aside` | `/btw` side questions |
 | `advisor` | `/advisor <model>` selects the model to consult. Unset, no advisor runs. |
-| `small` | shared default for cheap auxiliary calls; today `aside` uses it when `aside` is unset |
+| `small` | shared default for cheap auxiliary calls; `/btw` uses it only when neither the session's model nor `main` can answer |
 
 ### Role fallbacks
 
 | Roles | Fallback order |
 |---|---|
-| `aside`, `title`, `summary`, `memoryExtractor` | Own setting, then `small`, then session/main model |
+| `aside` | Own setting, then the session's model, `main`, `small` ([/btw](btw.md#the-model)) |
+| `title`, `summary`, `memoryExtractor` | Own setting, then `small`, then session/main model |
 | `memoryAssistant` | Also tries `memoryExtractor` |
 
 Auxiliary roles skip Claude Code models. `/model` exposes every role.

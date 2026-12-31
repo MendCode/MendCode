@@ -323,7 +323,7 @@ export const RequestResolve = lazySchema(() => z.strictObject({
     /** `remember` also saves an allow rule (a command prefix for `bash`, the tool for edits) for the project or for the user; the daemon derives the rule from the request. */
     z.strictObject({ kind: z.literal("approve"), scope: z.enum(["once", "session"]), memoryText: z.string().trim().min(1).max(2000).optional(), memoryAlways: z.boolean().optional(), remember: z.strictObject({ level: z.enum(["project", "user"]) }).optional() }),
     z.strictObject({ kind: z.literal("deny"), reason: z.string().max(2000).optional() }),
-    z.strictObject({ kind: z.literal("answer"), text: z.string().max(MAX_INLINE_TEXT), answers: QuestionAnswers.optional() }),
+    z.strictObject({ kind: z.literal("answer"), text: z.string().max(MAX_INLINE_TEXT), answers: QuestionAnswers.optional(), /** Images the answer names by their token (`[Image #1]`): the engine gets the path of a readable copy in the token's place. */ attachments: z.array(z.strictObject({ label: z.string().regex(/^\[Image #\d{1,6}\]$/), ref: BlobRef })).max(16).optional() }),
     PlanReviewReply,
   ]),
 }))

@@ -96,7 +96,8 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
   function addAttachment(item: PendingAttachment, named: PendingAttachment = item) {
     // A chat a hub owns gets the file while the prompt is still being written; the daemon ignores any other chat.
     if ((item.kind === "image" || item.kind === "document") && !input.remote) void input.send({ type: "attachment.stage", sessionId: state.sessionId, attachment: item.ref }).catch(() => {})
-    if (state.tuiProfile.attachmentChips === "above" && !ctx.comments.composing()) {
+    // An answer to a question knows its images by their token, like a comment: the chip row is the prompt's.
+    if (state.tuiProfile.attachmentChips === "above" && !ctx.comments.composing() && state.transcript.pendingRequests[0]?.kind !== "question") {
       state.attachments = [...state.attachments, item]
       previewAdded(item)
       return

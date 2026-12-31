@@ -5,6 +5,8 @@ import type { SessionEvent } from "@mendcode/protocol"
 
 /** How much of the conversation a side question sees: the most recent part, in characters. */
 export const ASIDE_CONTEXT_CHARS = 24_000
+/** The same for a `/btw` side session, which keeps it in its cached history and works on from it. */
+export const ASIDE_SESSION_CHARS = 80_000
 export const ASIDE_TIMEOUT_MS = 120_000
 /** `/btw history` keeps this many cleared side chats per session, each its last entries with their text cut. */
 export const ASIDE_HISTORY_THREADS = 10

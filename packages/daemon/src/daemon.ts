@@ -293,8 +293,8 @@ import { continuationTurnOptions, crossEngineRemoteRefusal, needsHuddleExclusion
 import { SETTINGS_PROPOSAL_LOCAL } from "./settings-tool"
 import { createToolInheritance, mergeToolLimits, noToolLimits, type ToolLimits } from "./tool-inheritance"
 import { createAgentCommands } from "./agent-commands"
-import { asideTranscript, createAsideStore } from "./aside"
-import { ASIDE_AGENT, createAsideSessions } from "./aside-session"
+import { ASIDE_SESSION_CHARS, asideTranscript, createAsideStore } from "./aside"
+import { ASIDE_FULL_AGENT, ASIDE_READ_AGENT, createAsideSessions } from "./aside-session"
 import { RECAP_SYSTEM, RECAP_TIMEOUT_MS, recapPrompt, recapText } from "./recap"
 import { readSidebar, sidebarScope, updateSidebar } from "./sidebar"
 import { systemReport } from "./system-report"
@@ -314,7 +314,7 @@ import { createBackgroundTasks, type BackgroundPort, type InteractivePort, type 
 import { backgroundNotice, isBackgroundNotice, quietNotice, watchNotice } from "./background-notice"
 import { createQuietCommands, QUIET_LIMITS } from "./quiet-commands"
 import { findModel, type PermissionMode } from "@mendcode/protocol"
-import { CatalogRefreshError, catalogId, catalogModel, claudeFamilyId, filteredCatalog, imageRefusal, invalidChoice, modelsReport, nearModels, resolveModel, usableEffort, modelEngine, type ModelCatalog } from "./models"
+import { asideRoles, CatalogRefreshError, catalogId, catalogModel, claudeFamilyId, filteredCatalog, imageRefusal, invalidChoice, modelsReport, nearModels, resolveModel, usableEffort, modelEngine, type ModelCatalog } from "./models"
 import type { ProviderService } from "./providers"
 import { createActivityThrottle } from "./session-activity"
 import { createLiveTokens } from "./live-tokens"
@@ -1426,7 +1426,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const extensions: EngineExtensions = Object.assign(manager, { hooks: withTurnSnapshots(mflowHooks.hooks, snapshots), prompts: createPromptFiles({ layersFor, enabled: extensionsEnabled }), reload: (directory: string) => uiReload.reload(directory) })
 
   const asides = createAsideStore(options.dir)
-  /** `/btw`: a hidden child session per main session, running the read-only agent on the aside model (docs/btw.md). */
+  const asidePermission = (main: SessionId) => capPermission(livePermission(main), agents.port().primary(main, undefined, { prompt: false })?.permission)
+  /** Whether a side session only reads: always, except beside a main session with full access (docs/btw.md). */
+  const asideReads = (id: SessionId) => asideSessions.isAside(id) && livePermission(id) !== "full"
+  /** `/btw`: a hidden child session per main session (docs/btw.md). */
   const asideSessions = createAsideSessions({
     meta: store.meta,
     hasSession: (id) => store.hasSession(id),
@@ -1435,13 +1438,18 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       const side = ids("session")
       store.createSession({ id: side, directory, title: "btw", parentId: main })
       store.secrets.copy(main, side)
-      store.setSessionAgent(side, ASIDE_AGENT)
       return side
     },
-    model(main, side) {
+    agent: (side, acts) => store.setSessionAgent(side, acts ? ASIDE_FULL_AGENT : ASIDE_READ_AGENT),
+    model(main, side, acts) {
       if (!catalog.selectable) return undefined
-      // The aside role (then `small`, then the session's model); a role never resolves to a Claude Code model, which runs whole sessions only.
-      const choice = resolveModel({ role: "aside", session: store.sessionModel(main), roles: rolesFor(store.settings.get(), store.sessionDirectory(main)), catalog })
+      const session = store.sessionModel(main)
+      const roles = rolesFor(store.settings.get(), store.sessionDirectory(main))
+      // The aside role, or the model the session itself runs, so a side question is answered as well as a prompt. A Claude Code
+      // session keeps it only with full access: that engine cannot hold a side session to the read-only agent's tools.
+      const own = roles.aside ?? session ?? roles.main
+      const claude = acts && modelEngine(own, catalog) === "claude" && options.safeMode !== true && store.meta.get(`session.local-tools.restricted:${main}`) !== "true"
+      const choice = claude ? usableEffort(own!, catalog) : resolveModel({ role: "aside", session, roles: asideRoles(roles, session, catalog), catalog })
       store.setSessionModel(side, choice)
       return catalogModel(catalog, choice.model)?.name ?? choice.model
     },
@@ -1455,17 +1463,17 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         if (event.type === "item.started") open.set(event.itemId, event.seq)
         else if (event.type === "item.completed") open.delete(event.itemId)
       }
-      const text = asideTranscript(events)
+      const text = asideTranscript(events, ASIDE_SESSION_CHARS)
       return { text, seq: open.size ? Math.min(...open.values()) - 1 : last, cut: from > afterSeq || text.startsWith("…") }
     },
     now: () => clock.now(),
-    // The main session's mode, but a full-access one counts as `smart` here; the engine then runs only read-only commands in a side session (`tasks.readOnly`), whatever the mode (docs/btw.md).
-    permission: (main) => capPermission(capPermission(livePermission(main), agents.port().primary(main, undefined, { prompt: false })?.permission), "smart"),
-    async submit(side, text, mode) {
+    // The main session's mode. Only with full access does the side session act; in any other it reads (`tasks.readOnly`), whatever the mode (docs/btw.md).
+    permission: asidePermission,
+    async submit(side, text, mode, question, attended) {
       const actor = actorFor(side)
       if (!actor) throw new Error("side session is gone")
       await actor.handle({ id: ids("command"), clientId: taskClientId, type: "session.permission.set", sessionId: side, mode })
-      const result = await actor.handle({ id: ids("command"), clientId: taskClientId, type: "user.submit", sessionId: side, text, attachments: [] })
+      const result = await actor.handle({ id: ids("command"), clientId: taskClientId, type: "user.submit", sessionId: side, text, attachments: [] }, question, undefined, attended)
       if (!result.ok) throw new Error(result.message)
     },
     async cancel(side) {
@@ -1871,7 +1879,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     auxiliary: auxiliaryUsage,
     trace,
     // A side session (`/btw`) runs as a child: its agent's tools and model, no orientation, no recall.
-    tasks: { ...tasks.modelPort, status: (parentId, input, signal) => input.action === "progress" ? agentProgress(parentId, input.task_id, signal) : tasks.modelPort.status(parentId, input, signal), isChild: (sessionId) => tasks.modelPort.isChild(sessionId) || asideSessions.isAside(sessionId), nests, readOnly: (sessionId) => asideSessions.isAside(sessionId) },
+    tasks: { ...tasks.modelPort, status: (parentId, input, signal) => input.action === "progress" ? agentProgress(parentId, input.task_id, signal) : tasks.modelPort.status(parentId, input, signal), isChild: (sessionId) => tasks.modelPort.isChild(sessionId) || asideSessions.isAside(sessionId), nests, readOnly: asideReads, personal: (sessionId) => asideSessions.isAside(sessionId) && !asideReads(sessionId) },
     clock,
     store,
     grants,
@@ -3710,6 +3718,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const blueprintsOn = () => featureOn(store.settings.get(), "blueprints", { safeMode: options.safeMode === true })
   /** A chat of the user's own: not a sub-agent, a loop, a review, Today or a bot, which are not for thinking an idea through. */
   const blueprintChat = (sessionId: SessionId) => blueprintsOn() && !readOnlyRun(sessionId) && store.tasks.get(sessionId) === undefined && workflows.execution(sessionId) === undefined && !loops.forSession(sessionId) && !reviewSessions.isReview(sessionId) && !isTodaySession(sessionId) && !isBotSession(sessionId)
+  // Full access taken from a session is taken from its side chat too, also in the middle of an answer.
+  sessionObservers.push((event) => {
+    if (event.type !== "session.permission" || event.mode === "full") return
+    const side = asideSessions.sideOf(event.sessionId)
+    if (side && livePermission(side) === "full") void actorFor(side)?.handle({ id: ids("command"), clientId: taskClientId, type: "session.permission.set", sessionId: side, mode: event.mode })
+  })
   // Whatever took the chat out of plan mode (a command, the agent picker, an approved plan) ended its draft.
   sessionObservers.push((event) => { if (event.type === "session.permission" && event.mode !== "plan") store.meta.delete(blueprintKey(event.sessionId)) })
   const setMode = async (sessionId: SessionId, mode: PermissionMode) => {
@@ -4143,7 +4157,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     return { ...input, workflow: restricted, selection: { ...input.selection, ...(execution.model ? { model: execution.model } : {}), ...(execution.agent && depth === 1 ? { agent: execution.agent } : {}) }, permissionMode: () => execution.readOnly ? "plan" as const : capPermission(input.permissionMode(), execution.permission) }
   }
   /** An internal run in plan mode only to stay read-only (the engines then send it no plan note). */
-  const readOnlyRun = (sessionId: SessionId) => reviewSessions.isReview(sessionId) && !reviewSessions.isEditor(sessionId) || loops.reportOnlySession(sessionId) || workflowContext(sessionId)?.workflow.execution.readOnly === true || asideSessions.isAside(sessionId) || compoundCalls.get(sessionId)?.critic === true
+  const readOnlyRun = (sessionId: SessionId) => reviewSessions.isReview(sessionId) && !reviewSessions.isEditor(sessionId) || loops.reportOnlySession(sessionId) || workflowContext(sessionId)?.workflow.execution.readOnly === true || asideReads(sessionId) || compoundCalls.get(sessionId)?.critic === true
   /** What the buttons and the tool of a draft work with; their code loads with the first of them (blueprint-commands.ts). */
   const blueprintDeps: import("./blueprint-commands").BlueprintDeps = {
     store, open: openBlueprint, on: blueprintsOn, allowed: blueprintChat, start: startBlueprint, setMode, permission: livePermission, actorFor: (sessionId) => actorFor(sessionId),
@@ -6286,6 +6300,14 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           if (problem) return reply(connection, command.id, { ok: false, code: "target_mismatch", message: `[DAEMON]: ${problem}` })
         }
         if (command.type === "request.resolve") {
+          if (command.decision.kind === "answer" && command.decision.attachments) {
+            // The images of an answer become paths the asking agent can read, before anything else takes the answer.
+            const privacy = store.privacy.status()
+            const refusal = syncHubOf?.(command.sessionId) ? "images in an answer need a chat that runs on this machine" : privacy.enabled || privacy.target ? "images in an answer are off while chats are stored encrypted" : undefined
+            const pictured = await (await import("./answer-images")).withImagePaths(command.decision, { attached: connection.attached, read: store.readBlob, refusal })
+            if ("error" in pictured) return reply(connection, command.id, { ok: false, code: "invalid_command", message: `[ATTACHMENT]: ${pictured.error}` })
+            command.decision = pictured.decision
+          }
           const result = childApprovals?.resolve(command, isHumanTerminal(connection)) ?? elevation?.resolve(command, isHumanTerminal(connection)) ?? extensionDialogs.resolve(command) ?? continuity.resolve(command)
           if (result) return reply(connection, command.id, result)
         }
@@ -6732,7 +6754,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         if ("ok" in question) return reply(connection, command.id, question)
         if (asideSessions.busy(command.sessionId)) return reply(connection, command.id, { ok: false, code: "busy", message: "Side chat is answering" })
         try {
-          const thread = await asideSessions.ask(command.sessionId, question.text)
+          const thread = await asideSessions.ask(command.sessionId, question.text, atOwnTerminal(connection))
           if (thread.error) return reply(connection, command.id, { ok: false, code: "internal", message: `[DAEMON]: ${thread.error}` })
           return reply(connection, command.id, { ok: true, result: { text: thread.messages.findLast((message) => message.role === "assistant")?.text ?? "", thread } })
         } catch (error) {
