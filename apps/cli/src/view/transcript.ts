@@ -1081,6 +1081,8 @@ export function createTranscript(options: { /** Where the slash command a sent m
   function defaultBody(block: Block, width: number): Line[] {
     switch (block.kind) {
       case "user_message":
+        // A message has no text until its item completes: nothing to draw yet.
+        return block.text || block.status !== "running" ? builtinRows(block, width) : []
       case "agent_message":
       case "reasoning":
         return builtinRows(block, width)
