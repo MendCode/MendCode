@@ -31,7 +31,8 @@ describe("fast service tier (/fast)", () => {
     await drain(make().stream(request()))
     await drain(make().stream({ ...request(), model: "b" }))
     expect(bodies.map(b => b.service_tier)).toEqual(["priority", undefined, undefined, "priority"])
-    expect({ ...bodies[1], service_tier: "priority" }).toEqual(bodies[0]!)
+    const retried: Record<string, unknown> = { ...bodies[1], service_tier: "priority" }
+    expect(retried).toEqual(bodies[0]!)
     expect(warnings).toEqual(["a"])
   })
 
