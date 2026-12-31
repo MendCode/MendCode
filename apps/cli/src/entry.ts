@@ -9,6 +9,8 @@ if (process.argv.length <= 4 && (words.includes("--help") || words.includes("--v
 // Keep daemon validation and storage out of the terminal client's startup graph.
 if (process.argv[2] === "__daemon") await import("../../../packages/daemon/src/main")
 else if (process.argv[2] === "__cold-storage") await (await import("../../../packages/daemon/src/cold-storage-worker")).coldWorkerMain()
+// A report over the whole database (storage, usage) runs there, never on the daemon's loop (packages/daemon/src/report-host.ts).
+else if (process.argv[2] === "__report-host") await (await import("../../../packages/daemon/src/report-host")).runReportHost()
 else if (process.argv[2] === "__unpack-image") await (await import("../../../packages/daemon/src/unpack-image")).runImageUnpack()
 // The sandboxed process a workflow script runs in: it loads only the script runtime, never the CLI or the daemon.
 // A first code graph build scans its files there, with every JIT tier on (packages/codegraph/src/scan-host.ts).

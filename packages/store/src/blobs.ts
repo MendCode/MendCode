@@ -360,12 +360,12 @@ export function createBlobFiles(root: string, privacy?: { enabled(): boolean; se
       if (freed && !sha256.endsWith(".tmp")) privacy?.materialized?.(sha256)
       return freed
     },
-    /** Every file in the store (including partial `.tmp` writes) with size and mtime. */
-    scan() {
+    /** Every file in the store (including partial `.tmp` writes) with size and mtime; `shard` reads one two-letter folder alone. */
+    scan(shard?: string) {
       const files = new Map<string, { name: string; bytes: number; mtimeMs: number }>()
       // Only the two-letter shard directories hold blobs; a stray file next to them (.DS_Store) is not a shard, and an entry that vanishes mid-scan is skipped.
       for (const dir of readdirSync(root, { withFileTypes: true })) {
-        if (!dir.isDirectory() || !/^[a-f0-9]{2}$/.test(dir.name)) continue
+        if (!dir.isDirectory() || !/^[a-f0-9]{2}$/.test(dir.name) || shard !== undefined && dir.name !== shard) continue
         const full = path.join(root, dir.name)
         let names: string[]
         try { names = readdirSync(full) } catch { continue }

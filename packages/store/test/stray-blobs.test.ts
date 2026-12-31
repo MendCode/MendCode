@@ -32,6 +32,17 @@ test("the idle sweep removes a pasted image never sent once it is a week old, an
   store.close()
 })
 
+test("the sweep done one folder at a time removes the same files as the whole one", () => {
+  const { store } = setup()
+  const refs = Array.from({ length: 12 }, (_, n) => store.putBlob(image(n + 20, 100 + n), "image/png"))
+  for (const [n, ref] of refs.entries()) age(store.blobPath(ref.sha256), n % 3 ? 8 : 2)
+  let removed = 0
+  for (let shard = 0; shard < 256; shard++) removed += store.removeStrayBlobs(undefined, shard).removed
+  expect(removed).toBe(8)
+  expect(refs.map((ref) => existsSync(store.blobPath(ref.sha256)))).toEqual(refs.map((_, n) => n % 3 === 0))
+  store.close()
+})
+
 const send = (store: ReturnType<typeof openStore>, sessionId: SessionId, attachments: { sha256: string; bytes: number; mime: string }[]) =>
   store.sessionSink.append({ type: "item.completed", sessionId, itemId: ids("item"), status: "ok", text: "look", attachments } as never)
 

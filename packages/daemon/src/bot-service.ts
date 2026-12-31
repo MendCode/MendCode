@@ -82,6 +82,8 @@ export type BotContext = {
   now?(): number
   /** The schedules (loops) owned by `name`; absent when the host has no loops. */
   schedules?(name: string): BotSchedule[]
+  /** Lets the host answer everyone else when this has worked for a while (pacer.ts); awaited between the bots of the list. */
+  rest?(): Promise<void> | undefined
 }
 
 const isBot = (agent: AgentsReport["agents"][number]) => agent.bot !== undefined && agent.source === "user" && agent.trusted
@@ -128,12 +130,14 @@ function withChats(bot: ExternalBotInfo, context: BotContext, now: number): Exte
 export async function listBots(context: BotContext, asked: { fresh?: boolean | undefined; bot?: string | undefined } = {}): Promise<BotListReport> {
   const report = context.agents()
   const now = (context.now ?? Date.now)()
-  const bots: BotInfo[] = report.agents.filter(isBot).map((agent) => {
+  const bots: BotInfo[] = []
+  for (const agent of report.agents.filter(isBot)) {
+    await context.rest?.()
     // A chat left for later is in Later, not under its bot.
     const sessions = context.sessions(agent.name).filter((session) => !session.later)
     const byProject = new Map<string, SessionDetail[]>()
     for (const session of sessions) byProject.set(session.directory, [...(byProject.get(session.directory) ?? []), session])
-    return {
+    bots.push({
       name: agent.name,
       description: agent.description,
       identity: agent.bot!,
@@ -148,14 +152,18 @@ export async function listBots(context: BotContext, asked: { fresh?: boolean | u
         state: botStateOf(group, now),
         sessions: group.map(botSession),
       })).sort((a, b) => a.directory.localeCompare(b.directory)),
-    }
-  })
+    })
+  }
   const problems = [...report.problems]
   const external: ExternalBotInfo[] = []
   let refreshing = false
   for (const connector of context.connectors()) {
     try {
-      external.push(...(await connector.list(asked)).map((bot) => withChats(bot, context, now)))
+      const listed = await connector.list(asked)
+      for (const bot of listed) {
+        await context.rest?.()
+        external.push(withChats(bot, context, now))
+      }
       const problem = connector.problem?.()
       if (problem) problems.push({ file: `connector:${connector.id}`, message: problem })
       if (connector.pending?.()) refreshing = true

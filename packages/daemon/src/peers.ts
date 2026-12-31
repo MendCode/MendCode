@@ -155,7 +155,7 @@ export function createPeers(input: {
   state(sessionId: SessionId): string
   notify(sessionId: SessionId, text: string, delivery?: "queue" | "steer", oneWay?: true): Promise<QueueId | undefined>
   /** A session's figures as text (`session stats`), or undefined when it is gone. */
-  stats?(sessionId: SessionId): string | undefined
+  stats?(sessionId: SessionId): Promise<string | undefined>
   /** A page of a session's conversation (`sessions read`) for `from`, which the daemon may refuse (a turn a remote client started). */
   read?(from: SessionId, sessionId: SessionId, cursor: string | undefined): ReturnType<NonNullable<PeerPort["read"]>>
   /** The plan files of `from`'s project (or of `where`), and one by id; the daemon may refuse both for a turn a remote client started. */
@@ -295,13 +295,13 @@ export function createPeers(input: {
       const expand = (ref: string) => (input.info(ref as SessionId) || ref.length < MIN_SHORT_ID ? ref : expandSuffix(ref, universe()))
       return {
         expand,
-        stats(requested) {
+        async stats(requested) {
           const target = requested === "self" ? requested : expand(requested)
           const id = (target === "self" || target === from ? from : target) as SessionId
           const origin = input.info(from)
           const info = input.info(id)
           if (!origin || !info || info.directory !== origin.directory) return { ok: false, message: `no session ${target} in this project; use sessions to list them` }
-          const text = input.stats?.(id)
+          const text = await input.stats?.(id)
           return text ? { ok: true, output: text } : { ok: false, message: "session figures are not available here" }
         },
         // An exact id is the user's own pointer, so it may name a session of another project; listing stays within this one.

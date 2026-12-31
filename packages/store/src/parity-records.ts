@@ -34,6 +34,8 @@ export function createParityRecords(db: Database) {
   ) WITHOUT ROWID`)
   // A restart's recovery reads the unsettled tasks (`unsettled`): a handful, among every task the data directory ever held.
   db.run(`CREATE INDEX IF NOT EXISTS child_tasks_unsettled ON child_tasks(id) WHERE json_extract(payload, '$.state') IN ${UNSETTLED_SQL}`)
+  // One parent's tasks are asked for with every session tree and task list: without this each one read and parsed every task.
+  db.run("CREATE INDEX IF NOT EXISTS child_tasks_parent ON child_tasks(json_extract(payload, '$.parentId'), id)")
   db.run(`CREATE TABLE IF NOT EXISTS memory_extractions (
     id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     turn_id TEXT NOT NULL, payload TEXT NOT NULL, UNIQUE(session_id, turn_id)
@@ -81,7 +83,7 @@ export function createParityRecords(db: Database) {
       list(parentId?: string): TaskRecord[] {
         const rows = parentId === undefined
           ? db.query<{ payload: string }, []>("SELECT payload FROM child_tasks").all()
-          : db.query<{ payload: string }, [string]>("SELECT payload FROM child_tasks WHERE json_extract(payload, '$.parentId') = ?").all(parentId)
+          : db.query<{ payload: string }, [string]>("SELECT payload FROM child_tasks WHERE json_extract(payload, '$.parentId') = ? ORDER BY id").all(parentId)
         return rows.map((row) => TaskRecord.parse(JSON.parse(row.payload)))
       },
       /** The tasks in `states` (a subset of `UNSETTLED_TASK_STATES`), read through their partial index, never by parsing every task. */

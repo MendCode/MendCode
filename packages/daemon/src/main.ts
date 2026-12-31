@@ -552,7 +552,11 @@ const foreignRoot = process.env.MENDCODE_FOREIGN_HOME || (atDefaultDir ? homedir
 // (the runtime, the modules, the prompts) loaded while N stopped; the store is opened the moment N lets go of the data directory.
 const afterPid = Number(arg("after-pid"))
 if (Number.isSafeInteger(afterPid) && afterPid > 1 && !hosting.active) await (await import("@mendcode/program/handover")).waitForHandover(dir, afterPid)
+// A script run with `nice` that starts the daemon must not leave it slow for every terminal (priority.ts). A terminal hosting it keeps its own.
+const lowered = hosting.active ? undefined : (await import("./priority")).restorePriority()
+if (lowered) process.stderr.write(`${new Date().toISOString()} WARN [DAEMON]: running below the normal priority (${(await import("./priority")).priorityText(lowered)}), taken from the process that started it: everything will be slow. Run mendcode daemon restart from a normal shell\n`)
 export const daemon = await startDaemon({
+  ...(lowered ? { priority: lowered } : {}),
   acpChats: {
     known: (agent) => acpAgents.get(agent) !== undefined,
     list: async (input) => (await import("../../engine-acp/src/history")).createAcpHistory({ agents: acpAgents }).list(input),

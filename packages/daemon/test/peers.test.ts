@@ -87,12 +87,12 @@ describe("peers", () => {
     const other = await create("/work/other", "elsewhere")
     await client.send({ type: "user.submit", sessionId: b, text: "hello", attachments: [] })
     await until(() => completed(of(b)) === 1)
-    const report = port(a).stats!(b)
+    const report = await port(a).stats!(b)
     expect(report.ok).toBe(true)
     expect(report.ok && report.output).toContain(`session ${b} "ui"`)
     expect(report.ok && report.output).toContain("turns 1: 1 completed, 0 cancelled, 0 failed, 0 running")
-    expect(port(a).stats!("self")).toMatchObject({ ok: true })
-    expect(port(a).stats!(other)).toMatchObject({ ok: false })
+    expect(await port(a).stats!("self")).toMatchObject({ ok: true })
+    expect(await port(a).stats!(other)).toMatchObject({ ok: false })
   })
 
   test("sessions read gives a conversation of any project by its exact id: its messages and a line per tool, never the tool's output", async () => {

@@ -10,7 +10,8 @@ import { homedir, tmpdir } from "node:os"
 import { existsSync } from "node:fs"
 import { mkdtemp, realpath, stat } from "node:fs/promises"
 import path from "node:path"
-import { DEFAULT_DIR, runInherited, ensureDaemon, envDataDir, stopIfStale, terminateDaemon, waitForSocketGone, warmBinary } from "./launcher"
+import { inspectLockOwner } from "@mendcode/program/daemon-identity"
+import { DEFAULT_DIR, runInherited, ensureDaemon, envDataDir, niceOf, slowedDaemon, stopIfStale, terminateDaemon, waitForSocketGone, warmBinary } from "./launcher"
 import { resolveProcessMode, startsSolo } from "./process-modes"
 import { loadRunOutput, type RunOutput } from "./run-output"
 import { readPipedStdin, STDIN_FIRST_BYTE_MS } from "./run-stdin"
@@ -208,7 +209,7 @@ if (argv.includes("daemon") || argv.includes("service")) {
     const options = { dir, cwd, command, ...(daemonService.engine ? { engine: daemonService.engine } : {}), ...(daemonService.remote ? { remote: daemonService.remote } : {}), ...(daemonService.serviceDir ? { serviceDir: daemonService.serviceDir } : {}) }
     const host = runtime.createUserService(options)
     process.exit(await createDaemonServiceCli({
-      dir, cwd, host, out: process.stdout, err: process.stderr, now: Date.now, sleep: Bun.sleep, lockOwner: () => runtime.daemonLockOwner(dir),
+      dir, cwd, host, out: process.stdout, err: process.stderr, now: Date.now, sleep: Bun.sleep, lockOwner: () => runtime.daemonLockOwner(dir), nice: niceOf,
       connect: async () => {
         const client = createClient({ ...(defaultLocalTransport() === "tcp" || readLocalEndpoint(dir) ? { localTcp: () => readLocalEndpoint(dir) } : { socketPath: path.join(dir, "mendd.sock") }), name: "daemon-control", reconnect: false, timeoutMs: 2000 })
         try { await client.connect(); return client } catch { client.close(); return undefined }
@@ -643,12 +644,15 @@ async function connect(after?: number) {
     // A headless wait never starts one: a daemon stopped on purpose stays stopped, and the run ends when none comes back.
     ...(remoteAttach ? {} : { beforeReconnect: headlessWait ? daemonBackOrExit : async () => { await pendingStop; return ensureDaemon(daemonOptions) } }),
   })
-  const { connectPatiently } = await import("./connect-patiently")
+  const { connectPatiently, slowDaemonNote } = await import("./connect-patiently")
   const next = await connectPatiently({
     build,
     onWait: (attempt, error) => {
       log("WARN", `daemon slow to answer (attempt ${attempt}): ${error instanceof Error ? error.message : String(error)}`)
-      if (attempt === 1) startNote.say("the daemon is slow to answer (the computer may be short on memory); still trying…")
+      if (attempt === 1) {
+        const owner = remoteAttach ? undefined : inspectLockOwner({ dir: daemonDataDir ?? envDataDir() })
+        startNote.say(slowDaemonNote(owner && owner.state !== "none" ? { pid: owner.pid, nice: niceOf(owner.pid) } : undefined))
+      }
     },
   })
   if (fromSession) guardClient(next, process.argv.slice(2))
@@ -699,7 +703,7 @@ let daemonOlder = false
 let skewRestarts = 0
 const expectedBuildId = remoteAttach ? "" : computeBuildId()
 let stoppingPid: number | undefined
-const freshness = remoteAttach ? "fresh" : await stopIfStale(client, expectedBuildId, { stopping: (pid) => { stoppingPid = pid } })
+const freshness = remoteAttach ? "fresh" : await stopIfStale(client, expectedBuildId, { stopping: (pid) => { stoppingPid = pid }, slowed: () => !soloHost && slowedDaemon(daemonDataDir ?? envDataDir()) !== undefined })
 if (freshness === "stopped") {
   skewRestarts++
   client.close()
@@ -708,6 +712,7 @@ if (freshness === "stopped") {
   if (stoppingPid === undefined) await waitForSocketGone(socketPath)
   ;({ client, socketPath } = await connectOrExit(stoppingPid))
 } else if (freshness === "busy") daemonOlder = true
+else if (freshness === "slowed") startupNotice = `the daemon runs at low priority (nice ${slowedDaemon(daemonDataDir ?? envDataDir())?.nice ?? "?"}) and is slow · /daemon restart`
 else if (freshness === "legacy") startupNotice = "daemon outdated; run with --restart-daemon"
 
 /** After a reconnect: the same check as at startup, so a daemon replaced behind this terminal's back is not trusted blindly. */
@@ -715,7 +720,7 @@ async function checkDaemonSkew(): Promise<"fresh" | "restarting" | "busy" | "leg
   if (client.daemonBuildId === expectedBuildId) return "fresh"
   if (skewRestarts > 0) return "busy"
   const result = await stopIfStale(client, expectedBuildId)
-  if (result !== "stopped") return result
+  if (result !== "stopped") return result === "slowed" ? "fresh" : result
   skewRestarts++
   pendingStop = waitForSocketGone(socketPath)
   return "restarting"

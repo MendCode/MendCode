@@ -66,6 +66,11 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Fixed
 
+- On a large data directory, lists of chats and bots, a chat's inspection, its tree and its sub-agents no longer hold every open terminal while they are put together: the daemon answers others every few milliseconds meanwhile.
+- `/usage`, `mendcode storage`, the waste report and the figures of a long chat are read by a short-lived process of their own on a large database: they held the daemon for up to 14 seconds.
+- A daemon started by a command run at low priority (`nice`, `taskpolicy`, `&` in zsh) no longer stays slow for every terminal unnoticed: it leaves macOS's background mode at start, `daemon status` and its log say a priority it could not restore, `daemon restart` refuses to replace a normal daemon from such a command, and the next terminal opened normally replaces a slowed one once it is idle.
+- "The daemon is slow to answer" no longer blames the computer's memory: it names the process and says whether it is busy or runs at low priority.
+- Every line of the daemon's log carries its date and time.
 - The side list opens with every bot of the last time, not only those that were drawn, and says it is loading until the real list arrives.
 - Fast mode reaches only GPT and Codex models, on every route, and shows Codex priority as unconfirmed until there is proof.
 - `/today` offers the brief again immediately if you cancel before the first answer, without sending it twice when two terminals open it together.

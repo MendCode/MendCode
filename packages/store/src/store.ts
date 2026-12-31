@@ -12,6 +12,7 @@ import { createDeltaFold } from "./delta-fold"
 import { Database } from "bun:sqlite"
 import { createSettingsHistory } from "./settings-history"
 import { openPrivateDatabase } from "./private-database"
+import { openReaderDatabase } from "./reader-database"
 import { createPrivateFiles } from "./private-files"
 import { createEnvironment } from "./environment"
 import { createHash, randomUUID } from "node:crypto"
@@ -331,6 +332,8 @@ const STRAY_GRACE_MS = 3_600_000
 /** The daemon's own sweep of pasted-and-never-sent images waits longer than a manual clean: a draft may sit for days. */
 const STRAY_SWEEP_GRACE_MS = 7 * DAY_MS
 const TOP_SESSIONS = 10
+/** The rows of the `events_requests` index: a question to the user and every event that can settle one. The queries repeat it word for word, or SQLite reads the whole chat instead. */
+const settlesRequests = (type: string) => `${type} IN ('server.request', 'server.request.resolved', 'turn.completed', 'turn.failed', 'turn.cancelled', 'turn.interrupted')`
 /** Loops in these states are done; every other loop keeps its root session. */
 const FINISHED_LOOP_STATES = new Set(["stopped", "completed"])
 /** Workflow runs in these states are done: they are kept only up to MAX_FINISHED_WORKFLOWS and their sessions are not protected. */
@@ -484,6 +487,11 @@ function migrate(db: Database) {
   // A start reads the turns and dream runs the previous daemon left open: a handful each, found without reading every row.
   db.run("CREATE INDEX IF NOT EXISTS sessions_active_turn ON sessions(id) WHERE active_turn IS NOT NULL")
   db.run("CREATE INDEX IF NOT EXISTS dream_runs_running ON dream_runs(id) WHERE status = 'running'")
+  // A chat's sub-agents: every tree, count and cleanup asks for them, and each read the whole table of sessions.
+  db.run("CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_id, id) WHERE parent_id IS NOT NULL")
+  // What a chat still asks the user is read for every row of every list: found among its requests and what settles them, not by
+  // reading the chat's events (one chat of 140,000 took 1.6 s from a cold disk, with every terminal waiting).
+  db.run(`CREATE INDEX IF NOT EXISTS events_requests ON events(session_id, seq, type) WHERE ${settlesRequests("type")}`)
   // The empty-chat check (empty-sessions.ts) starts from the untitled root chats: a few ids, so the start's cleanup and a listing that hides them never read every session.
   db.run("CREATE INDEX IF NOT EXISTS sessions_blank ON sessions(id) WHERE parent_id IS NULL AND title = ''")
   if (!columns("queue_items").has("authority_text")) db.run("ALTER TABLE queue_items ADD COLUMN authority_text TEXT")
@@ -582,15 +590,15 @@ function completeWebp(bytes: Buffer) {
  * assigns `seq`, validates, persists and updates projections in one transaction, so pages read
  * precomputed rows instead of scanning history (A8).
  */
-export function openStore(options: { dir: string; unpackImage?: (bytes: Uint8Array) => Promise<Uint8Array>; warn?: (message: string) => void; now?: () => number; dayOf?: (at: number) => string; /** Streamed deltas share commits (private-database.ts, `group`): the daemon, the only writer of its data directory while it runs. */ groupCommits?: boolean; /** false writes the uncompressed legacy forms (how the "before" size is measured); reading handles both. */ compress?: boolean; /** Page size of a database created now (an existing file keeps its own); 4096 was the size before 16384. */ pageSize?: number; /** The opening header check of blobs and private files waits for `privacy.checkFiles()` (the daemon runs it once it listens); an interrupted conversion still resumes at open. */ deferFileCheck?: boolean }) {
-  mkdirSync(options.dir, { recursive: true })
+export function openStore(options: { dir: string; /** Only to read, beside the process that writes: no lock, and nothing it does while opening is written (reader-database.ts). */ reader?: boolean; unpackImage?: (bytes: Uint8Array) => Promise<Uint8Array>; warn?: (message: string) => void; now?: () => number; dayOf?: (at: number) => string; /** Streamed deltas share commits (private-database.ts, `group`): the daemon, the only writer of its data directory while it runs. */ groupCommits?: boolean; /** false writes the uncompressed legacy forms (how the "before" size is measured); reading handles both. */ compress?: boolean; /** Page size of a database created now (an existing file keeps its own); 4096 was the size before 16384. */ pageSize?: number; /** The opening header check of blobs and private files waits for `privacy.checkFiles()` (the daemon runs it once it listens); an interrupted conversion still resumes at open. */ deferFileCheck?: boolean }) {
+  if (!options.reader) mkdirSync(options.dir, { recursive: true })
   const now = options.now ?? Date.now
   const dayOf = options.dayOf ?? localDay
-  const lock = acquireWriterLock(path.join(options.dir, "mendd.lock"))
+  const lock = options.reader ? { release() {} } : acquireWriterLock(path.join(options.dir, "mendd.lock"))
   let privateDb: ReturnType<typeof openPrivateDatabase> | undefined
   try {
   const dbPath = path.join(options.dir, "mendd.db")
-  privateDb = openPrivateDatabase(options.dir, dbPath)
+  privateDb = options.reader ? openReaderDatabase(options.dir, dbPath) : openPrivateDatabase(options.dir, dbPath)
   const privacyDatabase = privateDb
   const privacyFiles = { beforeConvert: () => beginConversion(privacyDatabase.enabled()), enabled: privacyDatabase.enabled, sealed: privacyDatabase.sealed, warn: (message: string) => options.warn?.(message) }
   const blobs = createBlobFiles(path.join(options.dir, "blobs"), { ...privacyFiles, materialized: (sha, bytes) => {
@@ -1099,11 +1107,13 @@ export function openStore(options: { dir: string; unpackImage?: (bytes: Uint8Arr
   const unsent = `${draftBlobsSql} UNION SELECT json_extract(value, '$.sha256') FROM queue_items, json_each(queue_items.attachments)`
   /** Files in the blob store that no `blobs` row owns (abandoned uploads, partial writes), old enough to be safe. */
   function strayFiles(graceMs = STRAY_GRACE_MS, files = blobs.scan()) {
-    // An image attached to an unsent draft or to a message still waiting in the queue has no `blobs` row yet; it is kept like an owned one.
-    const known = new Set(db.query<{ sha256: string }, []>(`SELECT sha256 FROM blobs UNION SELECT * FROM (${draftBlobsSql})
-      UNION SELECT json_extract(value, '$.sha256') FROM queue_items, json_each(queue_items.attachments)`).all().map((row) => row.sha256))
     const cutoff = Date.now() - graceMs
-    return files.filter((file) => !known.has(file.name) && file.mtimeMs <= cutoff)
+    const owned = db.query<{ n: number }, [string]>("SELECT 1 AS n FROM blobs WHERE sha256 = ?")
+    const loose = files.filter((file) => file.mtimeMs <= cutoff && !owned.get(file.name))
+    if (!loose.length) return []
+    // An image attached to an unsent draft or to a message still waiting in the queue has no `blobs` row yet; it is kept like an owned one.
+    const known = new Set(db.query<{ sha256: string }, []>(`WITH unsent(sha256) AS (${unsent}) SELECT sha256 FROM unsent`).all().map((row) => row.sha256))
+    return loose.filter((file) => !known.has(file.name))
   }
 
   function removeOrphanBlobs(graceMs?: number) {
@@ -1190,7 +1200,7 @@ export function openStore(options: { dir: string; unpackImage?: (bytes: Uint8Arr
   privateDb.start()
   // The header check reads every blob's first bytes: thousands of files in a long-used data directory, seconds on a busy disk.
   // Deferred, reads already accept either form (blobs.ts `read`); an interrupted conversion has its list and resumes here.
-  let fileCheck: "due" | "running" | "done" = options.deferFileCheck && !conversion ? "due" : "done"
+  let fileCheck: "due" | "running" | "done" = options.reader || options.deferFileCheck && !conversion ? "due" : "done"
   let fileChecking: Promise<void> | undefined
   let closed = false
   if (fileCheck === "done") convertFiles(true)
@@ -2078,8 +2088,20 @@ export function openStore(options: { dir: string; unpackImage?: (bytes: Uint8Arr
       return db.query<{ status: string }, [string]>("SELECT status FROM turns_read WHERE session_id = ? AND reverted = 0 ORDER BY seq DESC LIMIT 1").get(sessionId)?.status
     },
     pendingRequestsOf(sessionId: SessionId): Array<Extract<SessionEvent, { type: "server.request" }>> {
-      return db.query<OwnEventRow, [string]>(`SELECT e.seq, e.type, e.at, e.payload FROM events e WHERE e.session_id = ?1 AND e.type = 'server.request'
-        AND NOT EXISTS (SELECT 1 FROM events r WHERE r.session_id = e.session_id AND r.seq > e.seq AND ((r.type IN ('turn.completed', 'turn.failed', 'turn.cancelled', 'turn.interrupted') AND COALESCE(json_extract(e.payload, '$.async'), 0) = 0) OR (r.type = 'server.request.resolved' AND json_extract(r.payload, '$.requestId') = json_extract(e.payload, '$.requestId')))) ORDER BY e.seq DESC LIMIT 100`).all(sessionId).map(ownEvent(sessionId)) as Array<Extract<SessionEvent, { type: "server.request" }>>
+      // The index alone says which rows matter; only the requests still in doubt, and the answers after them, are read.
+      const rows = db.query<{ seq: number; type: string }, [string]>(`SELECT seq, type FROM events INDEXED BY events_requests WHERE session_id = ? AND ${settlesRequests("type")} ORDER BY seq DESC`).all(sessionId)
+      const asked = rows.filter((row) => row.type === "server.request")
+      if (!asked.length) return []
+      const read = (seqs: number[]) => db.query<OwnEventRow, [string, string]>("SELECT seq, type, at, payload FROM events WHERE session_id = ? AND seq IN (SELECT value FROM json_each(?)) ORDER BY seq DESC").all(sessionId, JSON.stringify(seqs)).map(ownEvent(sessionId))
+      const turnEnd = rows.find((row) => row.type.startsWith("turn."))?.seq ?? 0
+      // A turn that ended took its questions with it, except the ones asked without waiting for the answer.
+      const open = (read(asked.map((row) => row.seq)) as Array<Extract<SessionEvent, { type: "server.request" }>>).filter((event) => event.seq > turnEnd || event.async)
+      if (!open.length) return []
+      const answered = new Map<string, number>()
+      for (const event of read(rows.filter((row) => row.type === "server.request.resolved" && row.seq > open.at(-1)!.seq).map((row) => row.seq))) {
+        if (event.type === "server.request.resolved" && !answered.has(event.requestId)) answered.set(event.requestId, event.seq)
+      }
+      return open.filter((event) => (answered.get(event.requestId) ?? 0) < event.seq).slice(0, 100)
     },
     sessionSummary(sessionId: SessionId) {
       const row = db.query<SessionRow, [string]>(`SELECT id, title, directory, created_at, updated_at, last_seq, parent_id, archived_at, origin, last_human_at, ${LAUNCHED_BY} FROM sessions WHERE id = ?`).get(sessionId)
@@ -2105,6 +2127,15 @@ export function openStore(options: { dir: string; unpackImage?: (bytes: Uint8Arr
     /** The ids of every session that holds the words of `find`, the closest titles first: one read of all the titles, for as many pages as wanted. `shownOnly`: only those that hold them in what a list shows, the title and the folder's own name, in the order it draws them. */
     findSessions(options: SessionQuery, shownOnly = false): SessionId[] {
       return ranked(options, shownOnly) as SessionId[]
+    },
+    /**
+     * Every chat of the list with the agent and the model it runs on, the last used first: one read of the table for whoever asks
+     * about many agents or models at once (the bot list), where a query for each would scan it as many times. `empty`: nobody used it.
+     */
+    sessionRoster(): Array<{ sessionId: SessionId; agent: string; model?: string; empty: boolean }> {
+      const blank = new Set<string>(emptySessions.list().map((session) => session.sessionId))
+      return db.query<{ id: SessionId; agent: string; model: string | null }, []>("SELECT id, COALESCE(agent, CASE WHEN permission_mode = 'plan' THEN 'plan' ELSE 'build' END) AS agent, model FROM sessions WHERE archived_at IS NULL AND parent_id IS NULL ORDER BY updated_at DESC, id DESC").all()
+        .map((row) => ({ sessionId: row.id, agent: row.agent, ...(row.model !== null ? { model: row.model } : {}), empty: blank.has(row.id) }))
     },
     listSessions(options: SessionQuery = {}) {
       const limit = Math.min(options.limit ?? 100, 500)
@@ -2555,10 +2586,10 @@ export function openStore(options: { dir: string; unpackImage?: (bytes: Uint8Arr
      * Deletes blob files no row owns and no draft holds that are older than `graceMs` (a week by default): images pasted
      * and never sent. Only files go; rows and sessions are untouched, so it is safe whenever the daemon is idle.
      */
-    removeStrayBlobs(graceMs = STRAY_SWEEP_GRACE_MS) {
-      trimModelImages()
+    removeStrayBlobs(graceMs = STRAY_SWEEP_GRACE_MS, shard?: number) {
+      if (!shard) trimModelImages()
       let freedBytes = 0
-      const strays = strayFiles(graceMs)
+      const strays = strayFiles(graceMs, blobs.scan(shard?.toString(16).padStart(2, "0")))
       for (const file of strays) {
         removeBlob(file.name)
         freedBytes += file.bytes
@@ -2569,6 +2600,8 @@ export function openStore(options: { dir: string; unpackImage?: (bytes: Uint8Arr
      * Where the disk goes. Aggregates only: one pass over events for per-session bytes (octet_length
      * reads the record header, not the payload). Charge references their actual on-disk size.
      */
+    /** What the database takes on disk now. */
+    databaseBytes: () => fileSize(dbPath),
     storageReport(): StorageReport {
       const one = <T>(sql: string) => db.query<T, []>(sql).get()
       const num = (sql: string) => Number(one<{ n: number | null }>(sql)?.n ?? 0)

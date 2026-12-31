@@ -169,7 +169,9 @@ import { withExternalAgent, withHandoff } from "./external-turn"
 import { createPortableContext, handoffNote } from "./portable-context"
 import { createHarnessHistory, harnessContextReport } from "./harness-context"
 import { createSideNotes } from "./side-notes"
-import type { ContextReport } from "@mendcode/protocol"
+import type { ContextReport, UsageReport, UsageWasteReport } from "@mendcode/protocol"
+import type { SessionStats } from "@mendcode/store"
+import { pacer } from "./pacer"
 
 /** Events of a harness session `/context` reads at a time. */
 const HARNESS_CONTEXT_PAGE = 1_000
@@ -303,7 +305,7 @@ import { createIdleCompaction } from "./idle-compaction"
 import { queryFiles } from "./files-query"
 import { createWorktreeManager } from "./worktrees"
 import { createTsmManager } from "./tsm"
-import { daemonLogger, type LogLevel } from "./logging"
+import { daemonLogger, stderrLog, type LogLevel } from "./logging"
 import { readGitStatus } from "./git-status"
 import { readGitBranch } from "./git-branch"
 import { searchFiles } from "./files-index"
@@ -318,7 +320,8 @@ import { createActivityThrottle } from "./session-activity"
 import { createLiveTokens } from "./live-tokens"
 import { createUsageToday, localDay } from "./usage-today"
 import type { WastePrice } from "./usage-waste"
-import { createUsageQuery, createUsageWaste, usageProject, usageScope } from "./usage"
+import { hostedReport, hostsReports, STATS_HERE_EVENTS } from "./report-hosted"
+import { createUsageWaste, usageProject } from "./usage"
 import { createReleaseControl, type ReleaseOptions } from "./release-control"
 import { createUsageWeather, type UsageWeatherService } from "./usage-weather"
 import { createIdeBridge, type IdeAdapter } from "./ide"
@@ -585,6 +588,8 @@ export type DaemonOptions = RemoteListenerOptions & {
   dev?: boolean
   /** Reported in the handshake so clients can detect a stale daemon. */
   buildId?: string
+  /** What stayed below the normal priority when the process started (priority.ts); absent when nothing did. */
+  priority?: import("./priority").Priority
   mcp?: McpControl
   lsp?: Pick<import("@mendcode/lsp").LspManager, "query"> & Partial<Pick<import("@mendcode/lsp").LspManager, "diagnostics" | "status" | "workspaceSymbols">>
   /** `lsp install`: downloads a builtin server into the LSP cache (main.ts passes `installLspServer` with the cache folder). */
@@ -703,7 +708,7 @@ export async function startDaemon(options: DaemonOptions) {
     return await openDaemon(options, started)
   } catch (error) {
     try { await started.stop?.() }
-    catch (teardown) { (options.log ?? ((level, message) => void process.stderr.write(`${level.toUpperCase()} ${message}\n`)))("warn", `[DAEMON]: releasing a failed start: ${teardown instanceof Error ? teardown.message : String(teardown)}`) }
+    catch (teardown) { (options.log ?? stderrLog)("warn", `[DAEMON]: releasing a failed start: ${teardown instanceof Error ? teardown.message : String(teardown)}`) }
     throw error
   }
 }
@@ -834,7 +839,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
   let nextConnection = 1
 
-  const logLine = daemonLogger(() => options.logLevel ?? store.settings.get().logLevel ?? "INFO", options.log ?? ((level: "info" | "warn" | "error", message: string) => void process.stderr.write(`${level.toUpperCase()} ${message}\n`)))
+  const logLine = daemonLogger(() => options.logLevel ?? store.settings.get().logLevel ?? "INFO", options.log ?? stderrLog)
   warnStore = (message) => logLine("warn", message)
   for (const message of storeWarnings.splice(0)) warnStore(message)
   /** A loop held past a second says so in the log, with the commands it happened under (docs/performance.md). */
@@ -4067,17 +4072,25 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
    * meets the conditions, with or without a terminal attached. "Idle" is what eviction means by it (no turn, nothing queued, not
    * paused), plus nothing a turn is about to be started for: a pending request, a background task or a child task still running.
    */
+  // The user's own tariff first (budgets.prices, by catalog id), then the public list price.
+  const modelPrice = (provider: string, model: string) => {
+    const prices = store.settings.get().budgets?.prices ?? {}
+    return prices[`${provider}:${model}`] ?? prices[model] ?? options.listPrice?.(provider, model)
+  }
+  const providerType = (id: string) => options.providers?.list(true).find((provider) => provider.id === id)?.type
+  /** A chat's figures read all its events and its sub-agents': a long one (140,000 events, 1.5 s) is read beside the daemon. */
+  async function statsOf(sessionId: SessionId): Promise<SessionStats | undefined> {
+    const long = (store.lastSeq(sessionId) ?? 0) > STATS_HERE_EVENTS || store.sessionChildIndex()(sessionId).length > 0
+    if (!long || !hostsReports(store)) return store.sessionStats.get(sessionId, clock.now())
+    return await hostedReport<SessionStats | null>({ kind: "stats", dir: options.dir, now: clock.now(), sessionId }) ?? undefined
+  }
   const usageWaste = createUsageWaste({
     store,
     ...(options.defaultDirectory ? { defaultDirectory: options.defaultDirectory } : {}),
     now: () => clock.now(),
     settings: () => store.settings.get(),
-    // The user's own tariff first (budgets.prices, by catalog id), then the public list price.
-    price: (provider, model) => {
-      const prices = store.settings.get().budgets?.prices ?? {}
-      return prices[`${provider}:${model}`] ?? prices[model] ?? options.listPrice?.(provider, model)
-    },
-    providerType: (id) => options.providers?.list(true).find((provider) => provider.id === id)?.type,
+    price: modelPrice,
+    providerType,
     feature: (id) => featureOn(store.settings.get(), id, { safeMode: options.safeMode }),
   })
   const idleCompaction = createIdleCompaction({
@@ -4376,7 +4389,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   /** Messages between the sessions of one project (`sessions`, `tell`); answers return to the sender as notices. */
   const peers = createPeers({
     clock,
-    stats: (sessionId) => { const stats = store.sessionStats.get(sessionId, clock.now()); return stats ? sessionStatsText(stats) : undefined },
+    stats: async (sessionId) => { const stats = await statsOf(sessionId); return stats ? sessionStatsText(stats) : undefined },
     // Another session's conversation stays on this machine: a turn a remote or peer client started reads none, as with `threads`.
     read: (from, sessionId, cursor) => {
       if (store.meta.get(`session.local-tools.restricted:${from}`) === "true") return { ok: false, message: "reading another session is local only" }
@@ -4433,6 +4446,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const threads = createThreads({
     clock,
     store,
+    stats: statsOf,
     ...(options.foreignThreads ? { foreign: createForeignThreads({ ...options.foreignThreads, restoreClaude: restore, logs: store.cold.claudeLogs }) } : {}),
     startPlan: (from, directory) => sessionStarter.plan(from, directory),
     // Experimental bots: a bot reads its own chats and notes through the tool (bot-recall.ts, docs/agents.md); nothing here runs with the flag off.
@@ -4903,14 +4917,15 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   armMemoryTidy()
   armWorktreeStartPass()
   // Images pasted and never sent leave a file no row owns; the first idle step after start removes week-old ones.
-  let straysSwept = false
+  // One of the 256 folders per step: a store of thousands of files read at once held every terminal for a third of a second.
+  let strayShard = 0
   // Each step does one small piece (a few milliseconds on a large store, docs/performance.md) and the next follows soon after:
   // the same work as fewer, larger steps, without holding a thread the terminal may share for 100 ms at a time.
   const idleSettledPrune = createIdleDeltaFold({ clock, delayMs: SETTLED_PRUNE_DELAY_MS, onWake: true, againMs: IDLE_STEP_AGAIN_MS, typing,
     watch: () => loopWatch.begin("idle.prune"),
     busy: () => [...actors.values()].some(actorWorking) || liveJobs() > 0 || engineJobs() > 0,
     step: () => {
-      if (!straysSwept) { straysSwept = true; store.removeStrayBlobs(); return { complete: false } }
+      if (strayShard < 256) { store.removeStrayBlobs(undefined, strayShard++); return { complete: false } }
       if (!store.pruneSettledEvents(5).complete) return { complete: false }
       if (!store.sealSettledTurns(5).complete) return { complete: false }
       // Global events from before each one was kept only until the next (a data folder from an older build).
@@ -5530,7 +5545,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   } })
   const serverControl = createServerControl({ store, catalog, extras: serverConfigExtras,
     logLevel: () => options.logLevel ?? store.settings.get().logLevel ?? "INFO",
-    log: options.log ?? ((level, message) => void process.stderr.write(`${level.toUpperCase()} ${message}\n`)),
+    log: options.log ?? stderrLog,
     changed: (settings, patch) => {
       globalSink.append({ type: "settings.changed", settings })
       extensions.invalidateAll()
@@ -5989,24 +6004,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           if (!parent || !store.hasSession(parent)) break
           anchor = parent
         }
-        // One read of the settings, the sessions' parents and the child tasks for the whole tree: asked per node, a tree of a
+        // One read of the settings and the sessions' parents for the whole tree: asked per node, a tree of a
         // project with a few hundred sub-agents held the daemon for a third of a second each time a chat was opened.
         const settings = store.settings.get()
         const modelOf = (id: SessionId) => resolveModel({ role: "main", session: store.sessionModel(id), roles: rolesFor(settings, store.sessionDirectory(id)), catalog }).model
         const childrenOf = store.sessionChildIndex()
-        // Read once the tree reaches a session with children: a chat with none (an engine's own sub-agents live in its items) parses no task records.
-        let tasksByParent: Map<string, import("@mendcode/protocol").TaskRecord[]> | undefined
-        const tasksOf = (parent: SessionId) => {
-          if (!tasksByParent) {
-            tasksByParent = new Map()
-            for (const task of store.tasks.list()) {
-              const siblings = tasksByParent.get(task.parentId)
-              if (siblings) siblings.push(task)
-              else tasksByParent.set(task.parentId, [task])
-            }
-          }
-          return tasksByParent.get(parent) ?? []
-        }
+        // A tree of hundreds of sub-agents is put together a few milliseconds at a time: the other terminals go on meanwhile.
+        const rest = pacer()
         const stateOf = (id: SessionId) => ((actors.get(id)?.snapshot().foreground ?? "idle") === "idle" ? "idle" : "running")
         const family = store.sessionTree.family(anchor)
         const nodes: Array<Record<string, unknown>> = family.map((node, index) => ({
@@ -6021,16 +6025,18 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         // Daemon-owned tasks and bridge-created sessions share one bounded lineage. A peer sees no result text.
         const known = new Set(family.map((node) => node.sessionId as string))
         const local = !connection.remoteAddress && !connection.peer
-        const addTasks = (parent: SessionId, depth: number) => {
+        const addTasks = async (parent: SessionId, depth: number): Promise<void> => {
           if (depth > TREE_TASK_DEPTH) return
           const children = childrenOf(parent)
           if (!children.length) return
-          const childTasks = new Map(visibleTasks(tasksOf(parent)).map((task) => [task.taskId, task]))
+          const childTasks = new Map(visibleTasks(store.tasks.list(parent)).map((task) => [task.taskId, task]))
           for (const id of children.slice(0, TREE_NODES)) {
             if (nodes.length >= TREE_NODES) break
             if (!known.has(id)) {
               known.add(id)
-              const info = store.sessionSummary(id)!
+              await rest()
+              const info = store.sessionSummary(id)
+              if (!info) continue
               const task = childTasks.get(id)
               const bridgeChild = Boolean(store.meta.get(`orchestration.lineage:${id}`))
               const last = store.lastTurnStatus(id)
@@ -6048,11 +6054,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
                 ...(task ? { agent: task.agent, description: task.description } : {}),
                 ...(headline ? { headline } : {}),
               })
-              addTasks(id, depth + 1)
+              await addTasks(id, depth + 1)
             }
           }
         }
-        for (const node of family) addTasks(node.sessionId, 1)
+        for (const node of family) await addTasks(node.sessionId, 1)
         return reply(connection, command.id, { ok: true, result: { current: command.sessionId, nodes } })
       }
       case "session.merge": {
@@ -7207,7 +7213,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       case "storage.report": {
         const cap = worktreeCapBytes(store.settings.get().worktreeCapGb)
         const cold = store.cold.report(store.settings.get().coldAfterDays ?? 0)
-        return reply(connection, command.id, { ok: true, result: { ...store.storageReport(), cold, trashBytes: await (await projectRestService()).storage.trashBytes("cached"), ...(cap ? { worktreeCapBytes: cap, worktreeBytes: await (await projectRestService()).storage.managedBytes(clientGone(connection)) } : {}) } })
+        const report = hostsReports(store) ? await hostedReport<ReturnType<typeof store.storageReport>>({ kind: "storage", dir: options.dir, now: clock.now() }) : store.storageReport()
+        return reply(connection, command.id, { ok: true, result: { ...report, cold, trashBytes: await (await projectRestService()).storage.trashBytes("cached"), ...(cap ? { worktreeCapBytes: cap, worktreeBytes: await (await projectRestService()).storage.managedBytes(clientGone(connection)) } : {}) } })
       }
       case "storage.worktrees":
         if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: worktree storage is local only" })
@@ -8069,8 +8076,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       case "job.cancel":
         return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: no job types are registered in F1" })
       case "session.list": {
+        const rest = pacer()
         if (!connection.remoteAddress && !connection.peer && featureOn(store.settings.get(), "session_meta", { safeMode: options.safeMode })) {
-          for (const session of store.listSessions({ directory: command.directory, limit: 500 })) lifecycle.evaluate(session.sessionId)
+          for (const session of store.listSessions({ directory: command.directory, limit: 500 })) { await rest(); if (store.hasSession(session.sessionId)) lifecycle.evaluate(session.sessionId) }
         }
         places?.sweep()
         const away = places?.later() ?? []
@@ -8078,11 +8086,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           if (!command.find?.trim() || command.ids || command.state !== undefined || command.active !== undefined) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: ranked goes with find, and not with ids, state or active" })
           return reply(connection, command.id, { ok: true, result: { sessions: [], ranked: sessionAutomation.rank(command, away).slice(0, 5_000) } })
         }
-        const listed = sessionAutomation.list(command, {
+        const listed = await sessionAutomation.listPaced(command, {
           away,
           // The sub-agents a list draws under their parents. The side chat of a session is not one.
           children: () => [...askingChildren, ...workingChildren, ...store.recentSubagents(clock.now() - 86_400_000, 200)].filter((id) => !asideSessions.isAside(id)),
-        })
+        }, rest)
+        await rest()
         const ofProject = (id: SessionId) => !command.directory || store.sessionDirectory(id) === command.directory
         const counts = command.counts ? { counts: { later: away.filter(ofProject).length, tucked: store.archivedCount(command.directory) } } : {}
         // The unsent drafts, in one query, so a list can label an untitled session; whoever may not call `draft.get` (a read-only token) does not get them here.
@@ -8126,7 +8135,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         return reply(connection, command.id, result ? { ok: true, result: { ...result, session: { ...result.session, ...modelDetails(command.sessionId) } } } : { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
       }
       case "session.stats": {
-        const stats = store.sessionStats.get(command.sessionId, clock.now())
+        const stats = await statsOf(command.sessionId)
         return reply(connection, command.id, stats ? { ok: true, result: { stats, text: sessionStatsText(stats) } } : { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
       }
       case "session.detach": {
@@ -8392,15 +8401,14 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       case "usage.query": {
         if (command.from > command.to) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: usage range is reversed" })
         const profile = options.usageProfile ? await options.usageProfile().catch(() => ({})) : {}
-        const [{ usageBreakdown }, { usageLaunched }] = await Promise.all([import("./usage-breakdown"), import("./usage-launched")])
-        const visible = usageScope(store, command, options.defaultDirectory)
-        const report = createUsageQuery(store, options.defaultDirectory, usageBreakdown)(command, localDay(clock.now()), visible)
-        const launched = await usageLaunched({ store, from: command.from, to: command.to, ...(visible.kind === "global" ? {} : { directories: visible.directories }), harnesses: report.harnesses })
+        const { type: _type, id: _id, clientId: _clientId, ...query } = command
+        const asked = { kind: "usage" as const, dir: options.dir, now: clock.now(), ...(options.defaultDirectory ? { defaultDirectory: options.defaultDirectory } : {}), query, today: localDay(clock.now()) }
+        const report = hostsReports(store) ? await hostedReport<Omit<UsageReport, "quotas">>(asked)
+          : await (await import("./report-host")).buildReport(store, asked, async () => ({ prices: [], types: [] })) as Omit<UsageReport, "quotas">
         return reply(connection, command.id, {
           ok: true,
           result: {
             ...report,
-            launched,
             quotas: store.latestQuota(),
             ...(Object.keys(profile).length ? { profile } : {}),
           },
@@ -8408,6 +8416,18 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       }
       case "usage.waste": {
         if (command.from > command.to) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: usage range is reversed" })
+        if (hostsReports(store)) {
+          const { type: _type, id: _id, clientId: _clientId, ...query } = command
+          const settings = store.settings.get()
+          const result = await hostedReport<UsageWasteReport>({
+            kind: "waste", dir: options.dir, now: clock.now(), ...(options.defaultDirectory ? { defaultDirectory: options.defaultDirectory } : {}), query,
+            features: { idle_compact: featureOn(settings, "idle_compact", { safeMode: options.safeMode }), wait_cache: featureOn(settings, "wait_cache", { safeMode: options.safeMode }) },
+          }, (models) => ({
+            prices: models.flatMap(([provider, model]) => { const price = modelPrice(provider, model); return price ? [[provider, model, price]] : [] }),
+            types: [...new Set(models.map(([provider]) => provider))].flatMap((id) => { const type = providerType(id); return type ? [[id, type]] : [] }),
+          }))
+          return reply(connection, command.id, { ok: true, result })
+        }
         return reply(connection, command.id, { ok: true, result: usageWaste(command) })
       }
       case "usage.weather.query":
@@ -8485,12 +8505,17 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           const session = foreground && foreground !== "idle" && foreground !== "error" ? sessionAutomation.detail(id) : undefined
           return session?.model ? [session] : []
         })
+        // The chats of every bot from one read of the table: a query for each bot scanned it whole, over a hundred times per list.
+        let roster: ReturnType<typeof store.sessionRoster> | undefined
+        const chatsWhere = (mine: (chat: ReturnType<typeof store.sessionRoster>[number]) => boolean) =>
+          (roster ??= store.sessionRoster()).filter(mine).slice(0, 100).flatMap((chat) => sessionAutomation.detail(chat.sessionId) ?? [])
         const context: import("./bot-service").BotContext = {
           fromAgent: !!(connection.agent || connection.client?.callerAgent),
           dir: options.dir,
           agents: () => agents.report({ directory: options.dir }),
-          sessions: (name) => sessionAutomation.list({ agent: name, roots: true, limit: 100 }),
-          sessionsOfModel: (model) => sessionAutomation.list({ model, roots: true, limit: 100, hideEmpty: true }),
+          sessions: (name) => chatsWhere((chat) => chat.agent === name),
+          sessionsOfModel: (model) => chatsWhere((chat) => !chat.empty && chat.model?.startsWith(model) === true),
+          rest: pacer(),
           // A prefix, as `sessionsOfModel` matches in the store.
           busySessionsOfModel: (model) => busySessions().filter((session) => session.model!.model.startsWith(model)),
           unusedChat: (sessionId) => store.emptySessions.has(sessionId as SessionId, { anyModel: true }),
@@ -8794,6 +8819,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           running: true, pid: process.pid, dataDir: options.dir, engine: options.info?.engine ?? "unknown",
           ...(options.buildId ? { buildId: options.buildId } : {}),
           clients: [...connections].filter((peer) => peer.clientId).length,
+          ...(options.priority ? { priority: options.priority } : {}),
           activeTurns: [...actors.values()].filter(actorWorking).length,
           work: workingSessions(),
           backgroundJobs: liveJobs() + engineJobs(),

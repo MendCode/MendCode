@@ -96,6 +96,10 @@ export function createUsageCalls(input: { db: Database; dayOf(at: number): strin
     lastModel(sessionId: string): { model: string; provider: string } | undefined {
       return db.query<{ model: string; provider: string }, [string]>("SELECT model, provider FROM usage_calls WHERE session_id = ? ORDER BY seq DESC LIMIT 1").get(sessionId) ?? undefined
     },
+    /** Every model a call was made to, with its provider. */
+    models(): Array<[provider: string, model: string]> {
+      return db.query<{ provider: string; model: string }, []>("SELECT DISTINCT provider, model FROM usage_calls").all().map((row) => [row.provider, row.model])
+    },
     /** The calls of the range, each session's in order. */
     calls(range: UsageCallRange): UsageCallRow[] {
       return db.query<UsageCallRow, string[]>(`

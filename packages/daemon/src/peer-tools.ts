@@ -54,7 +54,7 @@ export const sessionsTool = defineTool({
       return { output, truncated: false, title: `Session ${read}${cursor ? ` from ${cursor}` : ""}`, isError: false, meta: { read: true, ...(page.next ? { next: page.next } : {}) } }
     }
     if (stats) {
-      const report = context.peers.stats?.(stats) ?? { ok: false as const, message: "session figures are not available here" }
+      const report = await context.peers.stats?.(stats) ?? { ok: false as const, message: "session figures are not available here" }
       if (!report.ok) return fail({ title: `Session stats ${stats}`, message: report.message })
       return { output: report.output, truncated: false, title: `Session stats ${stats}`, isError: false, meta: { stats: true } }
     }
