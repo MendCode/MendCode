@@ -17,14 +17,16 @@ function world() {
     return next
   }
   const cancel = (id:number) => { native.delete(id) }
+  const reported:string[] = []
   const window:Record<string|symbol,any> = { requestAnimationFrame:request, cancelAnimationFrame:cancel,
+    reportError:(error:Error)=>reported.push(error.message),
     addEventListener:(k:string,f:()=>void)=>listeners.set(k,f), removeEventListener:(k:string)=>listeners.delete(k) }
   const document = { hidden:true, getAnimations:()=>animations,
     addEventListener:window.addEventListener, removeEventListener:window.removeEventListener }
   const frames = new Function('window','document','location','performance','setTimeout','clearTimeout',pageScript+';return hiddenFrames')(
     window,document,{origin},{now:()=>time+=16},(f:()=>void)=>{timers.set(++next,f);return next},(id:number)=>timers.delete(id))
   return {
-    window, document, animations, native, listeners, timers, request, cancel,
+    window, document, animations, native, listeners, timers, request, cancel, reported,
     run:(command:string,lease='a',site=origin)=>frames(site,command,lease),
     raf:(f:Frame):number=>window.requestAnimationFrame(f),
     drop:(id:number)=>window.cancelAnimationFrame(id),
@@ -45,8 +47,13 @@ test('finishes running finite animations and leaves every other one alone',()=>{
   w.animations.push(...list)
   w.run('begin')
   expect(list.map(a=>'done' in a && a.done)).toEqual([false,false,true,false,false,false,false,false])
+  expect(w.reported).toEqual(['cannot finish'])
+  w.animations.splice(0,w.animations.length,animation('running',200,()=>{throw new DOMException('stopped','InvalidStateError')}))
+  w.run('tick')
+  expect(w.reported).toEqual(['cannot finish'])
   w.document.getAnimations=()=>{throw Error('unavailable')}
   expect(()=>w.run('tick')).not.toThrow()
+  expect(w.reported).toEqual(['cannot finish','unavailable'])
 })
 
 test('each frame callback runs once, cancelled ones never, nested ones on a later tick',()=>{
@@ -62,6 +69,7 @@ test('each frame callback runs once, cancelled ones never, nested ones on a late
   w.raf(t=>{seen.push('last');times.push(t)})
   w.run('tick')
   expect(seen).toEqual(['first','last'])
+  expect(w.reported).toEqual(['page bug'])
   expect(times[0]).toBe(times[1]!)
   w.run('tick')
   w.draw()

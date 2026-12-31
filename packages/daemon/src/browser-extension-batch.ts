@@ -5,7 +5,11 @@ const screenshots = new Map()
 function frameLease(tabId, job) {
   const id=crypto.randomUUID()
   let documentId, origin
-  const inject=command=>chrome.scripting.executeScript({target:{tabId,documentIds:[documentId]},world:'MAIN',func:hiddenFrames,args:[origin,command,id]}).catch(()=>{})
+  // Frames are a help, never the operation: a failure here must not replace the operation's own result or error.
+  const inject=command=>chrome.scripting.executeScript({target:{tabId,documentIds:[documentId]},world:'MAIN',func:hiddenFrames,args:[origin,command,id]}).catch(error=>{
+    // Expected when the document navigated away or the tab closed: nothing is left to drive or restore.
+    if (!/^(No tab with id|No document with id|No frame with id|Frame with ID .* was removed|The tab was closed)/.test(error.message)) console.warn('Hidden frames '+command+' failed: '+error.message)
+  })
   async function drive(command) {
     const check=()=>{ if (job.cancel || job.channel!==port) throw Error('Cancelled') }
     check()
@@ -30,7 +34,14 @@ function frameLease(tabId, job) {
       await pause(ms)
     },
     async release() {
-      if (documentId && await owned(tabId).catch(()=>null)) await inject('end')
+      if (!documentId) return
+      try { await owned(tabId) }
+      catch (error) {
+        // The tab closed or access was withdrawn: inject nothing. The page's own expiry restores its frames.
+        console.warn('Hidden frames left to expire: '+error.message)
+        return
+      }
+      await inject('end')
     },
   }
 }

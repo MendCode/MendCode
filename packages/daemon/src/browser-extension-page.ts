@@ -218,7 +218,8 @@ function hiddenFrames(origin, command, lease) {
         if (!callback) continue
         pending.delete(id)
         cancel.call(window,id)
-        try { callback.call(window,now) } catch {}
+        // As natively: the page's error reaches its own reporting and the later callbacks still run.
+        try { callback.call(window,now) } catch (error) { window.reportError(error) }
       }
     }
     // Only for a worker that disappears before it ends the lease.
@@ -230,12 +231,16 @@ function hiddenFrames(origin, command, lease) {
     state = window[key] = { lease, stop, tick }
   }
   if (command === 'tick') state.tick()
-  let animations = []
-  try { animations = document.getAnimations() } catch {}
-  for (const animation of animations) {
-    try {
-      if (animation.playState === 'running' && Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish()
-    } catch {}
-  }
+  // The page can replace any of this, so its failures are reported to it and never stop the operation.
+  try {
+    for (const animation of document.getAnimations()) {
+      try {
+        if (animation.playState === 'running' && Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish()
+      } catch (error) {
+        // Expected: an animation with a zero playback rate cannot be finished, so it stays as it is.
+        if (error.name !== 'InvalidStateError') window.reportError(error)
+      }
+    }
+  } catch (error) { window.reportError(error) }
 }
 `
