@@ -120,6 +120,7 @@ test('a cancel through window.cancelAnimationFrame always wins and no callback r
   const later=w.raf(()=>seen.push('later'))
   w.raf(()=>seen.push('once'))
   w.run('tick','b')
+  expect(seen).toEqual(['first'])
   w.draw()
   w.run('tick','b')
   expect(seen).toEqual(['first','once'])
