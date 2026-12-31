@@ -2016,7 +2016,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   function modelDetails(sessionId: SessionId) {
     let missing: ModelChoice | undefined
     const agent = agentModelOf(sessionId, catalog, undefined, (choice) => { missing = choice })
-    const configuredModel = agent ?? missing ?? store.sessionModel(sessionId) ?? followedDefault(sessionId)
+    // Model parameters can hold private values (metadata, keys); read-only peers receive this, so they stay out.
+    const { parameters: _private, ...configuredModel } = agent ?? missing ?? store.sessionModel(sessionId) ?? followedDefault(sessionId)
     const last = store.usageCalls.lastModel(sessionId)
     const canonical = (name: string) => catalogModel(catalog, name)?.id ?? claudeFamilyId(catalog, name) ?? name
     const sameFamilyVersion = (short: string, full: string) => {

@@ -23,6 +23,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### New
 
+- Bots can remember their usual folder and device for new chats, and say when that destination is unavailable instead of opening the chat elsewhere.
 - Set `coldAfterDays` to 1–365 to pack idle chats without losing messages or image quality. Packing is off by default. MendCode restores packed chats when you reopen them. Check `/storage` or `mendcode storage` to see how much space they use before and after packing.
 - `/fast all on` requests priority for supported GPT chats, sub-agents and workflows without changing Claude. `/fast all off` restores each chat’s choice. Task results show the model and fast mode, and `/fast status` compares the requested tier with what the provider reported.
 - `/fast` now requests priority with Sign in with ChatGPT. `⚡?` means unconfirmed. If OpenAI rejects the tier, the call retries without it and the model stays on standard speed until restart.
