@@ -96,6 +96,10 @@ import { createToasts } from "./toasts"
 const NOTICE_MS = 8_000
 /** The longest the first frame waits for the chat's history (a daemon slow to answer still gets a frame). */
 export const FIRST_FRAME_HOLD_MS = 400
+/** The longest a chat switched to waits for its history: the chat left stays on screen meanwhile, never an empty or outdated one. */
+const HISTORY_HOLD_MS = 3_000
+/** What else opens with a chat (its model, its sub-agents) and lands a moment after a late history still comes in the same frame. */
+const LATE_HOLD_MS = 100
 import type { ToastVariant } from "../view/toast"
 import { exitSummary } from "../view/exit-summary"
 import { DEFAULT_BINDINGS, type BindingAction, type LeaderState } from "./keymap"
@@ -193,6 +197,9 @@ export function createApp(input: AppInput) {
   const schedule = input.schedule ?? pacedFrames()
   /** Until when the first frame waits for the chat's history (`firstFrameHeld`); 0 once it is drawn. */
   let firstFrameHeldUntil = 0
+  /** Until when the frame of a chat switched to waits for its history, past that; and whether it was found waiting for it. */
+  let historyHeldUntil = 0
+  let historyAwaited = false
   /** The opened chat's sub-agents are on their way: the held frame waits for them too, so the Agents strip comes with the chat. */
   let openingTasks: Promise<void> | undefined
   let heldFrame: ReturnType<typeof setTimeout> | undefined
@@ -1429,41 +1436,58 @@ export function createApp(input: AppInput) {
     // The held first frame goes out as soon as the history is on the transcript, not a frame's wait later.
     // Released here, not by the hold's own check: older pages may be loading by the time the sub-agents' answer lands.
     if (firstFrameHeldUntil && appState.paging?.ready === true && openingTasks === undefined && !appState.placingReader && appState.fillingScreen !== appState.transcript) {
-      firstFrameHeldUntil = 0
-      if (heldFrame) clearTimeout(heldFrame)
-      heldFrame = undefined
+      releaseFirstFrame()
       return render()
     }
     tickFrame()
+  }
+  function releaseFirstFrame() {
+    firstFrameHeldUntil = 0
+    historyHeldUntil = 0
+    historyAwaited = false
+    if (heldFrame) clearTimeout(heldFrame)
+    heldFrame = undefined
   }
 
   const trace = createTrace(ctx)
   /**
    * Until the chat's opening window is on the transcript (at most FIRST_FRAME_HOLD_MS), nothing is drawn: a frame asked for
    * earlier (an extension's redraw, the sidebar's cards) would show the chrome around an empty chat, and after `/restart` it
-   * would replace the previous process's frame with that. The held frame goes out once the history is there.
+   * would replace the previous process's frame with that. The held frame goes out once the history is there. A chat switched to
+   * waits longer for it (HISTORY_HOLD_MS): the chat left, still on screen, says more than an empty one.
    */
   function firstFrameHeld() {
     if (!firstFrameHeldUntil) return false
-    const left = firstFrameHeldUntil - performance.now()
-    if (left > 0 && appState.page === "chat" && (appState.paging?.loading === true || appState.placingReader === true || appState.fillingScreen === appState.transcript || openingTasks !== undefined && appState.paging !== undefined)) {
+    // A page opened meanwhile is drawn; the chat behind it still waits.
+    if (appState.page !== "chat") return false
+    const at = performance.now()
+    const awaiting = appState.paging?.loading === true && !appState.paging.ready
+    if (awaiting) historyAwaited = true
+    else if (historyAwaited) {
+      historyAwaited = false
+      if (historyHeldUntil) firstFrameHeldUntil = Math.max(firstFrameHeldUntil, at + LATE_HOLD_MS)
+    }
+    const left = (awaiting ? Math.max(historyHeldUntil, firstFrameHeldUntil) : firstFrameHeldUntil) - at
+    if (left > 0 && (appState.paging?.loading === true || appState.placingReader === true || appState.fillingScreen === appState.transcript || openingTasks !== undefined && appState.paging !== undefined)) {
       appState.frameScheduled = false
-      heldFrame ??= setTimeout(() => { heldFrame = undefined; requestFrame() }, left + 1)
+      if (heldFrame) clearTimeout(heldFrame)
+      heldFrame = setTimeout(() => { heldFrame = undefined; requestFrame() }, left + 1)
       return true
     }
-    firstFrameHeldUntil = 0
-    if (heldFrame) clearTimeout(heldFrame)
-    heldFrame = undefined
+    releaseFirstFrame()
     return false
   }
   /**
    * A chat opens (at start or on a switch) with no list of its sub-agents yet: the list is asked for now, beside the history, and the
    * chat's frame waits for both (at most FIRST_FRAME_HOLD_MS), so the Agents strip is in the chat's first frame instead of pushing the
-   * prompt down a round trip later. A chat on a hub answers its list from there while its history is read here.
+   * prompt down a round trip later. A chat on a hub answers its list from there while its history is read here. `also` is what a
+   * switch waits for besides (its model, its mode): with it, the history has HISTORY_HOLD_MS.
    */
-  function openWithTasks(also?: Promise<void>) {
+  function openWithTasks(also?: ReadonlyArray<Promise<unknown> | undefined>) {
     firstFrameHeldUntil = performance.now() + FIRST_FRAME_HOLD_MS
-    const asked = also ? Promise.all([refreshLiveTasks(ctx), also.catch(() => undefined)]).then(() => undefined) : refreshLiveTasks(ctx)
+    historyHeldUntil = also ? performance.now() + HISTORY_HOLD_MS : 0
+    historyAwaited = false
+    const asked = also ? Promise.allSettled([refreshLiveTasks(ctx), ...also]).then(() => undefined) : refreshLiveTasks(ctx)
     openingTasks = asked
     void asked.finally(() => {
       if (openingTasks !== asked) return
