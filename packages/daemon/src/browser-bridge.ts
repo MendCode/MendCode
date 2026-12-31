@@ -252,20 +252,22 @@ export function createUserBrowserBridge(options: UserBrowserBridgeOptions) {
     if (!wire) return Promise.resolve({ ok: false, error: "not a browser operation" })
     if (!link) return Promise.resolve({ ok: false, error: "the browser extension is not connected: is the browser running with the MendCode extension loaded? (action status)" })
     if (signal.aborted) return Promise.resolve({ok:false,error:'cancelled'})
-    return new Promise((resolve) => {
+    return new Promise((done) => {
+      const resolve = (value: UserBrowserOutcome) => { signal.removeEventListener("abort", abort); done(value) }
       const timer = setTimeout(() => {
         pending.delete(id)
         resolve({ ok: false, error: "the browser extension did not answer in time; check state, do not repeat" })
         disconnect()
       }, timeoutMs)
       pending.set(id, { resolve, timer, method: input.action, ...(input.action === 'read' ? { read: input } : {}) })
-      signal.addEventListener("abort", () => {
+      const abort = () => {
         if (pending.delete(id)) {
           send({type:'cancel',id})
           clearTimeout(timer)
           resolve({ ok: false, error: "cancelled" })
         }
-      }, { once: true })
+      }
+      signal.addEventListener("abort", abort, { once: true })
       send(wire)
     })
   }
