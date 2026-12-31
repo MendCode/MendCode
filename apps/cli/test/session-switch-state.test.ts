@@ -155,6 +155,22 @@ test("an approval that came while the chat was away is in its first frame, and a
   expect(h.screen()).toContain("Allow Run alpha?")
 })
 
+test("an approval already read but not drawn yet, its chat still waiting for the model, is shown by a key and not answered by it", async () => {
+  for (const key of ["\r", "y", "1"]) {
+    const [a, b] = [chatLog("alpha"), chatLog("beta")]
+    askApproval(b)
+    const h = await terminal([a, b])
+    h.mute.add("models.list")
+    void h.choose(b)
+    await Bun.sleep(60)
+    expect(h.screen()).not.toContain("Allow Run beta?")
+    await h.app.onKey(key)
+    await Bun.sleep(20)
+    expect(h.sentOf("request.resolve")).toEqual([])
+    expect(h.screen()).toContain("Allow Run beta?")
+  }
+})
+
 test("A → B → C in a hurry ends on C: B's late answers draw nothing and move nothing", async () => {
   for (const hidden of [false, true]) {
     const [a, b, c] = [chatLog("alpha"), chatLog("beta"), chatLog("gamma")]

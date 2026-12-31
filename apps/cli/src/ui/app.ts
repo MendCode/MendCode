@@ -1449,6 +1449,14 @@ export function createApp(input: AppInput) {
     heldFrame = undefined
   }
 
+  /** A request read with a chat whose frame is still held is not on screen: what is typed or clicked then shows it, and answers nothing. */
+  function showsHeldRequest() {
+    if (!firstFrameHeldUntil || appState.page !== "chat" || !appState.transcript.pendingRequests.length) return false
+    releaseFirstFrame()
+    render()
+    return true
+  }
+
   const trace = createTrace(ctx)
   /**
    * Until the chat's opening window is on the transcript (at most FIRST_FRAME_HOLD_MS), nothing is drawn: a frame asked for
@@ -1653,9 +1661,11 @@ export function createApp(input: AppInput) {
     },
     /** Raw stdin chunk: split into keys and handled in order. */
     onInput(data: string) {
+      if (showsHeldRequest()) return Promise.resolve()
       return onInput(data, (key) => this.onKey(key))
     },
     onKey(key: string) {
+      if (showsHeldRequest()) return Promise.resolve()
       return onKey(key)
     },
   }
