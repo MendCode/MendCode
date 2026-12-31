@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { createIdFactory, type WorkflowSummary, type WorkflowTaskState, type WorkflowTaskSummary, type WorkflowVerification } from "@mendcode/protocol"
-import type { Line } from "../src/ui/theme"
+import { glyphs, type Line } from "../src/ui/theme"
 import { createWorkflowsPageState, needsTick, renderWorkflowsPage, selectedWorkflow, workflowLevels, workflowsPageKey, workflowTaskOrder, type WorkflowsPageState } from "../src/view/workflows-page"
 import { textWidth } from "../src/view/wrap"
 
@@ -210,6 +210,29 @@ describe("the list", () => {
     expect(out).not.toContain("Workflows · one")
     const project = screen(renderWorkflowsPage({ runs, state: createWorkflowsPageState("project"), width: 100, height: 40, now: NOW, directory: "/w/one" }))
     expect(project).toContain("Workflows · one")
+  })
+
+  test("a run that advances keeps its place, and so do its folder and runs started at the same moment, whatever order they arrive in", () => {
+    const runs = [
+      workflow({ name: "alpha", directory: "/w/one", startedAt: NOW - 3 * MIN }),
+      workflow({ name: "beta", directory: "/w/two", startedAt: NOW - 9 * MIN }),
+      workflow({ name: "gamma", directory: "/w/two", startedAt: NOW - 9 * MIN }),
+      workflow({ name: "delta", directory: "/w/two", startedAt: NOW - 12 * MIN }),
+    ]
+    const order = (list: WorkflowSummary[]) => screen(render(list, createWorkflowsPageState("all"), 100)).match(/alpha|beta|gamma|delta|one ·|two ·/g)
+    const before = order(runs)
+    expect(before).toHaveLength(6)
+    for (const busy of runs) expect(order([{ ...busy, updatedAt: NOW }, ...runs.filter((run) => run !== busy).reverse()])).toEqual(before)
+  })
+
+  test("the row under the cursor stays in its columns with every glyph set", () => {
+    for (const set of ["unicode", "nerd", "ascii"] as const) {
+      const column = (name: string) => {
+        const line = renderWorkflowsPage({ runs: sample, state: at(name), width: 100, height: 40, now: NOW, glyphs: glyphs({ MENDCODE_GLYPHS: set }) }).map(text).find((row) => row.includes("docs sweep"))!
+        return textWidth(line.slice(0, line.indexOf("docs sweep")))
+      }
+      expect(column("docs sweep")).toBe(column("broken"))
+    }
   })
 
   test("the cursor moves over rows by key, skips headings and stays when runs arrive", () => {

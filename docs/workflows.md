@@ -123,7 +123,8 @@ The page opens with workflows from all projects; tab, `1` and `2` switch between
 title row and change with what the cursor is on; `?` lists them all.
 
 The list groups runs by the work item they are about (a script's `item`, `subject` or `target` argument), else by the chat that
-started them. A group with a live run comes first and is open; finished groups stay closed until `space`. Runs of one name
+started them. A group with a live run comes first and is open; finished groups stay closed until `space`. Within each, the
+newest start comes first, so a run that only advances never moves. Runs of one name
 started together, such as a council's reviewers, show as one row `mend-council ×3`; repeated instant runs with the same outcome
 fold the same way. Each row leads with a mark (`●` working, `?` waiting for you, `✓` done, `◈` ended as a draft, `✗` failed or
 blocked, `·` paused, stopped or queued), then where the run is (`Build 2/7`) or how it ended (`merge-ready`, `draft`,
