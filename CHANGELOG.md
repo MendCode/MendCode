@@ -68,6 +68,9 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Fixed
 
+- A message that arrives while a chat with images is being compacted is kept, and a compaction you cancel no longer replaces the conversation.
+- An extension that edits a tool's schema before a request no longer stops the turn on Anthropic and Chat Completions models.
+- Asking twice for the same sub-agent while its worktree is being made no longer starts two of them.
 - In a question from the agent, Enter on your own answer sends it or goes to the next question. Before, it took the answer's tick off and you had to move to another option. Going back to an answered question keeps your answer highlighted.
 - A session list no longer brings back chats deleted, archived or renamed while it was being put together.
 - A packed image always opens, also after an update of MendCode changes how images are rebuilt.
