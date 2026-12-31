@@ -23,6 +23,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### New
 
+- Answers to the agent's questions take images: paste one or drop the file, in your own answer or straight on the list of options.
 - Bots can remember their usual folder and device for new chats, and say when that destination is unavailable instead of opening the chat elsewhere.
 - Set `coldAfterDays` to 1–365 to pack idle chats without losing messages or image quality. Packing is off by default. MendCode restores packed chats when you reopen them. Check `/storage` or `mendcode storage` to see how much space they use before and after packing.
 - `/fast all on` requests priority for supported GPT chats, sub-agents and workflows without changing Claude. `/fast all off` restores each chat’s choice. Task results show the model and fast mode, and `/fast status` compares the requested tier with what the provider reported.
@@ -39,6 +40,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Changed
 
+- `/btw` runs the model of your session and sees more of it. Beside a session with full access it can do what that session can: files, commands, the computer, the browser, memory and other sessions. In any other mode it only reads, as before. Set the `aside` role in `/model roles` to keep a cheaper model ([/btw](docs/btw.md)).
 - The sidebar shows your last known chats as soon as it opens and refreshes them immediately, even while you type or move the mouse. It also reopens on the last All or Recent tab you chose, even if you quit while searching.
 - Automatic memory keeps supported, lasting facts, skips task progress and repeated rules, and asks before replacing a contradictory memory.
 - The browser reads long pages in parts, puts the main content first and keeps private field values and drafts out of page reads.
@@ -66,6 +68,9 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Fixed
 
+- In a question from the agent, Enter on your own answer sends it or goes to the next question. Before, it took the answer's tick off and you had to move to another option. Going back to an answered question keeps your answer highlighted.
+- A session list no longer brings back chats deleted, archived or renamed while it was being put together.
+- A packed image always opens, also after an update of MendCode changes how images are rebuilt.
 - On a large data directory, lists of chats and bots, a chat's inspection, its tree and its sub-agents no longer hold every open terminal while they are put together: the daemon answers others every few milliseconds meanwhile.
 - `/usage`, `mendcode storage`, the waste report and the figures of a long chat are read by a short-lived process of their own on a large database: they held the daemon for up to 14 seconds.
 - A daemon started by a command run at low priority (`nice`, `taskpolicy`, `&` in zsh) no longer stays slow for every terminal unnoticed: it leaves macOS's background mode at start, `daemon status` and its log say a priority it could not restore, `daemon restart` refuses to replace a normal daemon from such a command, and the next terminal opened normally replaces a slowed one once it is idle.
