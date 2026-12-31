@@ -1,7 +1,7 @@
 import { createEmojiGate } from "../../emoji/gate"
 import { reviewActivityView } from "../lazy-pages"
 import { HOME_RECENT_MS, HOME_WORKING, inProject } from "../../view/project-scope"
-import { featureOn, ideSelectionKey } from "@mendcode/protocol/wire"
+import { featureOn, findModel, ideSelectionKey } from "@mendcode/protocol/wire"
 import { subagentRunOf } from "./subagent-run"
 import type { createPrompt } from "./prompt"
 import { PET_MIN_WIDTH } from "../breakpoints"
@@ -1035,7 +1035,7 @@ export function createChatRows(ctx: AppContext, actions: {
     if (custom) return renderWorkingReplacement({ width, margin, line: custom[0] ?? [], interruptHint: hint })
     const waiting = localState === "waiting_approval" ? state.transcript.pendingRequests[0]?.kind : undefined
     const current = state.turnState.current
-    const modelInfo = state.modelReport?.models?.find((model) => model.id === state.effectiveModel?.model)
+    const modelInfo = findModel(state.modelReport?.models ?? [], state.effectiveModel?.model ?? "")
     const effort = state.effectiveModel?.effort ?? modelInfo?.defaultEffort
     const reasons = Boolean(modelInfo?.efforts.length) && effort !== undefined && effort !== "none"
     const quiet = quietTurn({ state: localState, ...(current ? { current } : {}), ...(state.lastEventAt !== undefined ? { lastEventAt: state.lastEventAt } : {}), now: now(), retrying: retry !== undefined, reasons })

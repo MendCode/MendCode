@@ -69,6 +69,9 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Fixed
 
+- A message from another chat no longer waits for the whole response when the queue says `After tools`: the agent reads it after its next tool, without your authority. If the response stops before reading it, it goes back to the queue.
+- A chat whose bot names one version of a Claude model shows its effort and context again instead of `n/a`, and its effort can be changed with the keys.
+- The list in `/workflows` no longer jumps while agents work: a run changes place only when one starts or ends, and the chosen row stays in its columns with Nerd Font symbols.
 - Switching to another chat shows it as it is now from the first moment: no old messages, answered approvals, blank screen or the other chat's model while it loads. The chat you leave stays on screen until then, and choosing several chats in a row ends on the last one.
 - A message that arrives while a chat with images is being compacted is kept, and a compaction you cancel no longer replaces the conversation.
 - An extension that edits a tool's schema before a request no longer stops the turn on Anthropic and Chat Completions models.

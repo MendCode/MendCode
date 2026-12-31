@@ -4,7 +4,7 @@
  */
 import { modelRef, PINNED_CLAUDE } from "./model-context"
 
-type Row = { id: string; name: string; provider?: string | undefined; engine?: string | undefined; resolved?: string | undefined }
+type Row = { id: string; name?: string | undefined; provider?: string | undefined; engine?: string | undefined; resolved?: string | undefined }
 
 /** Request intent, not a receipt. Provider-less native catalog rows are ChatGPT. */
 export function fastFor(settings: { fastGpt?: boolean | undefined; serviceTier?: string | undefined }, model: { id: string; engine?: string | undefined; provider?: string | undefined; noPriority?: boolean | undefined }, session?: boolean, tier?: unknown): boolean {
@@ -34,7 +34,7 @@ export function findModel<T extends Row>(models: readonly T[], id: string): T | 
   const pinned = PINNED_CLAUDE.exec(id)
   const alias = pinned ? models.find((model) => model.engine === "claude" && model.id === pinned[1]) : undefined
   if (!pinned || !alias) return undefined
-  const [head = alias.name, ...tags] = alias.name.split(" · ")
+  const [head, ...tags] = (alias.name ?? alias.id).split(" · ")
   const shown = `${head} ${pinned[2]}${pinned[3] ? `.${pinned[3]}` : ""}${pinned[4] ? ` (${pinned[4]})` : ""}`
   const { resolved: _resolved, ...rest } = alias
   return { ...rest, id, name: [shown, ...tags].join(" · ") } as T

@@ -1,4 +1,5 @@
 import type { ModelChoice, ModelsReport, ReasoningEffort } from "@mendcode/protocol"
+import { findModel } from "@mendcode/protocol/wire"
 
 /**
  * F2 / F3: the next model, and the next effort of the current model, for the session (v1's `f2` model cycle and
@@ -19,7 +20,7 @@ export function nextModelChoice(report: ModelsReport, ids?: readonly string[], d
 export function nextEffortChoice(report: ModelsReport, direction = 1): ModelChoice | undefined {
   if (!report.selectable) return undefined
   const current = report.effective ?? report.roles.main ?? report.defaults
-  const info = report.models.find((model) => model.id === current.model)
+  const info = findModel(report.models, current.model)
   if (!info || info.efforts.length === 0) return undefined
   const options: Array<ReasoningEffort | undefined> = [...info.efforts]
   const at = options.indexOf(current.effort ?? info.defaultEffort)
@@ -30,7 +31,7 @@ export function nextEffortChoice(report: ModelsReport, direction = 1): ModelChoi
 /** Named variants include the model default; effort-only models keep their existing F3 cycle. */
 export function nextVariantChoice(report: ModelsReport, direction = 1): ModelChoice | undefined {
   const current = report.session ?? report.effective ?? report.roles.main ?? report.defaults
-  const info = report.models.find((model) => model.id === current.model)
+  const info = findModel(report.models, current.model)
   if (!report.selectable || !info?.variants || !Object.keys(info.variants).length) return nextEffortChoice(report, direction)
   const options: Array<string | undefined> = [undefined, ...Object.keys(info.variants)]
   const next = options[(Math.max(0, options.indexOf(current.variant)) + direction + options.length) % options.length]

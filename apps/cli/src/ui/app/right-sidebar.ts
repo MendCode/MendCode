@@ -15,7 +15,7 @@ import { panelCard, facts, sparkline, sparkRows, labelValue } from "../../view/p
 import { panelSession } from "../../view/panel-session"
 import { forecastTurns } from "../../view/context-forecast"
 import { compact } from "../../view/format"
-import { featureOn, type BacklogItem } from "@mendcode/protocol/wire"
+import { featureOn, findModel, type BacklogItem } from "@mendcode/protocol/wire"
 import { backlogCard } from "../../view/backlog"
 import type { OrbitCamera, OrbitGraph, OrbitNode, OrbitView } from "../../view/panel-orbit"
 import type { OrbitCode } from "../../view/panel-orbit-code"
@@ -395,7 +395,7 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
 
   const isRunning = () => ["generating", "tool", "compacting"].includes(state.transcript.foreground)
   const modelName = () => sessionModelId(state.effectiveModel?.model, state.transcript.lastUsage?.model, state.modelReport)
-  const modelInfo = () => state.modelReport?.models?.find((candidate) => candidate.id === (state.effectiveModel?.model ?? modelName()))
+  const modelInfo = () => findModel(state.modelReport?.models ?? [], state.effectiveModel?.model ?? modelName() ?? "")
   const providerName = () => servedByProvider(state.effectiveModel?.model ?? modelName(), state.modelReport) ?? state.transcript.lastUsage?.provider
   /** The newest cache-miss note since the last user message (only present while `Cache notices` is on). */
   const cacheMiss = () => {
