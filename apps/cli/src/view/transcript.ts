@@ -408,6 +408,8 @@ export function createTranscript(options: { /** Where the slash command a sent m
   /** The title of the session whose interrupt cancelled the last turn; undefined when the user cancelled it or it ended another way. */
   let lastStopBy: string | undefined
   let permissionMode: PermissionMode = "ask"
+  /** Whether an event gave the state and the mode; and whether the daemon did (`seedState`): then no page back changes them. */
+  const heard = { foreground: false, permission: false, seeded: false }
   /** The session's last model call: its model and the context it used (input + cache read + output tokens). */
   let lastUsage: { provider: string; model: string; contextTokens: number | undefined; /** When the provider received the call: its prompt cache's lifetime counts from here. */ callAt?: number; /** The window the engine states, when it manages its own context. */ contextWindow?: number; /** The engine's figures disagreed and the tokens were clamped to the window. */ contextApprox?: boolean; /** Where MendCode packs this session, as the engine said with that call. */ compactAt?: number } | undefined
   const usageNotes = createUsageNotes(options.compactNotice ? { notice: options.compactNotice } : {})
@@ -1789,6 +1791,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
         break
       case "foreground.state":
         foreground = event.state
+        heard.foreground = true
         break
       case "session.orchestration": {
         const id = `orchestration:${event.groupId}` as ItemId
@@ -1811,6 +1814,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
       }
       case "session.permission":
         permissionMode = event.mode
+        heard.permission = true
         break
       case "goal.changed": {
         goal = event.change === "cleared" ? undefined : event.goal
@@ -1889,7 +1893,9 @@ export function createTranscript(options: { /** Where the slash command a sent m
       if ("itemId" in event && typeof event.itemId === "string") touchedItems.add(event.itemId)
       if ("turnId" in event && typeof event.turnId === "string") touchedTurns.add(event.turnId)
     }
+    const current = { foreground, permissionMode }
     if (!joinOlder(older, missed, touchedItems, touchedTurns)) replayWith(older, missed, touchedItems, touchedTurns)
+    if (heard.seeded) ({ foreground, permissionMode } = current)
     olderLoaded += Math.max(0, blocks.length - previousCount)
     invalidateCounts()
   }
@@ -2568,6 +2574,17 @@ export function createTranscript(options: { /** Where the slash command a sent m
       if (lastUsage) return
       lastUsage = { provider: event.provider, model: event.model, contextTokens: usageContext(event), callAt: event.at - (event.profile?.durationMs ?? 0), ...(event.contextWindow ? { contextWindow: event.contextWindow } : {}), ...(event.contextApprox ? { contextApprox: true } : {}), ...(event.compactAt ? { compactAt: event.compactAt } : {}) }
       usageNotes.apply(event)
+      revision++
+    },
+    /**
+     * The session's state and permission mode as the daemon has them, for an opening window with no event that says so: a mode set
+     * long ago, a turn at work since before the window. An event already applied is as new as they are and wins.
+     */
+    seedState(session: { state?: ForegroundState | undefined; permission?: PermissionMode | undefined }) {
+      if (!session.state || !session.permission) return
+      if (!heard.foreground) foreground = session.state
+      if (!heard.permission) permissionMode = session.permission
+      heard.seeded = true
       revision++
     },
     /**
