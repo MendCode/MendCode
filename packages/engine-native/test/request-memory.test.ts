@@ -11,6 +11,8 @@ import { z } from "zod"
 import type { TurnInput } from "@mendcode/kernel"
 import { postStream } from "../src/provider-http"
 import { idleWatchdog } from "../src/openai-responses"
+import { createChatCompletionsProvider } from "../src/openai-compatible"
+import { createAnthropicProvider } from "../src/anthropic-messages"
 
 const complete = () => new Response('data: {"type":"response.completed","response":{}}\n\n')
 const answer = () => new Response('data: {"type":"response.output_text.delta","delta":"done"}\n\ndata: {"type":"response.completed","response":{}}\n\n')
@@ -123,6 +125,36 @@ test("hook receives mutable schema and preparation precedes authentication", asy
   expect(order).toEqual(["hook", "route", "auth"])
   expect(sent[0]).toContain('"type":"number"')
   expect(schema.properties.path.type).toBe("string")
+})
+
+for (const adapter of ["chat", "anthropic"] as const) test(`native request hooks can edit pooled schemas for ${adapter} without changing the next call`, async () => {
+  const sent: string[] = []
+  const fetch = async (_url: string, init: RequestInit) => {
+    sent.push(String(init.body))
+    return new Response(adapter === "chat" ? 'data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n' : 'data: {"type":"message_stop"}\n\n')
+  }
+  const provider = adapter === "chat"
+    ? createChatCompletionsProvider({ id: "example", model: "example", baseUrl: example.baseUrl, fetch })
+    : createAnthropicProvider({ id: "anthropic", model: "example", baseUrl: example.baseUrl, apiKey: () => "test-key", fetch })
+  const edited = turn("edit"), ordinary = turn("ordinary")
+  const tool = defineTool({ name: "read", description: "read", permission: "read", args: z.object({ path: z.string() }), execute: async () => ({ output: "ok", title: "read", truncated: false, isError: false }) })
+  const engine = createNativeEngine({ provider, tools: [tool], history: memoryHistory(), cwdFor: () => "/srv/app", system: () => "system", compactionPrompt: "summarize", hooks: {
+    has: (name) => name === "request.before",
+    requestBody: async ({ sessionId, body }) => {
+      if (sessionId === edited.sessionId) {
+        type Schema = { properties: { path: { type: string } } }
+        const tools = body.tools as Array<{ function?: { parameters: Schema }; input_schema?: Schema }>
+        const schema = adapter === "chat" ? tools[0]!.function!.parameters : tools[0]!.input_schema!
+        schema.properties.path.type = "number"
+      }
+      return body
+    },
+  } })
+  expect(await engine.runTurn(edited)).toEqual({ status: "ok" })
+  expect(await engine.runTurn(ordinary)).toEqual({ status: "ok" })
+  expect(sent).toHaveLength(2)
+  expect(sent[0]).toContain('"path":{"type":"number"')
+  expect(sent[1]).toContain('"path":{"type":"string"')
 })
 
 test("model conversion failure happens before fetch and is not a network error", async () => {
