@@ -577,6 +577,27 @@ test("a cancel that lands in the pauses after the summary leaves the history as 
   expect(await load(h.sessionId)).toEqual(long)
 })
 
+for (const change of ["cancel", "append"] as const) test(`image preparation cannot install a compaction after ${change}`, async () => {
+  const controller = new AbortController()
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  const h = fixture({ tail_turns: 0 }, {
+    hooks: { has: (name) => name === "compact.before", compactBefore: async () => ({ summary: "accepted summary" }) },
+    modelImage: async () => { entered.resolve(); await release.promise; return { bytes: new Uint8Array(10), mime: "image/webp" } },
+  }, { id: "openai" })
+  const original: ModelMessage[] = [{ role: "user", content: "old image", attachments: [{ sha256: "a".repeat(64), bytes: 100, mime: "image/png" }] }, assistant("old answer")]
+  await h.history.save(h.sessionId, original)
+  const compact = h.engine.compact({ ...h.input, signal: controller.signal })
+  await entered.promise
+  const expected = change === "append" ? [...original, user("new message during image preparation")] : original
+  if (change === "cancel") controller.abort()
+  else await h.history.save(h.sessionId, expected)
+  release.resolve()
+  const outcome = await compact
+  expect(await h.history.load(h.sessionId)).toEqual(expected)
+  expect(outcome).toMatchObject(change === "cancel" ? { status: "ok" } : { status: "error", code: "compaction_failed" })
+  expect(outcome).not.toHaveProperty("compacted")
+})
+
 test("the sliced fingerprint of a history is the fingerprint of the whole array", async () => {
   const messages: ModelMessage[] = [user("a"), assistant("b"), { role: "tool", callId: "c", name: "read", output: "x".repeat(10_000), isError: false }, user("ü ✓ \"quoted\"")]
   expect(await historyFingerprint(messages)).toBe(fingerprint(messages))

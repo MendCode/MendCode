@@ -3560,6 +3560,12 @@ export function createNativeEngine(options: {
           }
         }
         if (input.signal.aborted || !summary) return { status: "ok" }
+        const native = checkpoint.method === "native"
+        const retained = portable.length - selected.tail.length
+        const resumeImages = native ? [] : resumeImageRefs(portable.slice(0, Math.max(0, retained)), selected.tail, options.blobReadSize)
+        const content = native ? summary : [summary, engineAnchor({ messages: portable, tail: selected.tail, processes: runningProcesses(input.sessionId), plan: options.plans?.pointer?.(input.sessionId) }), RESUME_GUIDANCE].filter(Boolean).join("\n\n")
+        checkpoint.tailMessages = selected.tail.length
+        const resumed = await prepareImageMessage({ role: "user", content: `${SUMMARY_PREFIX}\n\n${content}`, compaction: checkpoint, ...(resumeImages.length ? { attachments: resumeImages } : {}) }, () => choiceFor(modelFor(input.sessionId, "main"), lastAgent.get(input.sessionId)), pending?.prepared)
         await pause()
         const reloaded = (await options.history.load(input.sessionId)) ?? []
         await pause()
@@ -3567,13 +3573,7 @@ export function createNativeEngine(options: {
         await pause()
         // A cancel during the pauses above already told the user the compaction stopped: the history stays as it was. Nothing awaits between here and the write.
         if (input.signal.aborted) return { status: "ok" }
-        const native = checkpoint.method === "native"
-        const retained = portable.length - selected.tail.length
-        const resumeImages = native ? [] : resumeImageRefs(portable.slice(0, Math.max(0, retained)), selected.tail, options.blobReadSize)
-        const content = native ? summary : [summary, engineAnchor({ messages: portable, tail: selected.tail, processes: runningProcesses(input.sessionId), plan: options.plans?.pointer?.(input.sessionId) }), RESUME_GUIDANCE].filter(Boolean).join("\n\n")
         if (!native) options.plans?.anchored?.(input.sessionId)
-        checkpoint.tailMessages = selected.tail.length
-        const resumed = await prepareImageMessage({ role: "user", content: `${SUMMARY_PREFIX}\n\n${content}`, compaction: checkpoint, ...(resumeImages.length ? { attachments: resumeImages } : {}) }, () => choiceFor(modelFor(input.sessionId, "main"), lastAgent.get(input.sessionId)), pending?.prepared)
         const replacement: ModelMessage[] = [resumed, ...selected.tail]
         if (pending) replacement.push(...pending.messages.slice(pending.boundary))
         await options.history.replace(input.sessionId, replacement)
