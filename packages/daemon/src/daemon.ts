@@ -772,6 +772,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   /** Opt-in dictation (`voice.enabled`): the daemon alone records and uploads; never reachable from remote clients. */
   const voice = createVoice({ dir: options.dir, clock, settings: () => effectiveSettings(store.settings.get(), { safeMode: options.safeMode }), recorder: options.voice?.recorder ?? createVoiceRecorder(), ...(options.voice?.local ? { local: options.voice.local } : {}), allowed: () => featureOn(store.settings.get(), "voice", { safeMode: options.safeMode === true }), live: (owner, update) => { const connection = owner as Connection; if (connections.has(connection)) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: { type: "voice.live", gseq: 0, at: clock.now(), ...update } }) }, ...(options.providers?.imageTransport ? { credentials: (provider: string) => options.providers!.imageTransport!(provider) } : {}), ...(options.voice?.fetch ? { fetch: options.voice.fetch } : {}) })
   const connections = new Set<Connection>()
+  const huddleOn = () => featureOn(store.settings.get(), "huddle", { safeMode: options.safeMode })
   let huddleHost: Promise<ReturnType<typeof import("./huddle-host").createHuddleHost>> | undefined
   const huddles = () => huddleHost ??= import("./huddle-host").then(({ createHuddleHost }) => {
     const host = createHuddleHost(store, (message) => {
@@ -787,7 +788,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           break
         }
       }
-    }, (message) => logLine("warn", message))
+    }, (message) => logLine("warn", message), huddleOn)
     return host
   })
   /** `attachment.put` pieces of a file still being sent, by connection and upload id (a long paste as text). */
@@ -1890,7 +1891,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     // The host is built below; tools only call this during turns, after startup.
     workflows: (sessionId) => workflows.port(sessionId, store.sessionInfo(sessionId)?.directory ?? process.cwd()),
     peers: (sessionId) => peers.port(sessionId),
-    huddle: (id) => store.huddleMember(id) ? huddles().then((host) => host.engine(id)) : undefined,
+    huddle: (id) => store.huddleToolSeen(id) && huddleOn() ? huddles().then((host) => host.engine(id)) : undefined,
     threads: (sessionId) => assignments.port(sessionId, threads.port(sessionId)),
     packages: selfPackages,
     sessionMeta: (sessionId) => async (request) => {
@@ -5627,6 +5628,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   async function commands1(connection: AdmittedConnection, command: Command): Promise<void | typeof UNHANDLED> {
     switch (command.type) {
       case "huddle.create": case "huddle.add": case "huddle.list": case "huddle.read": case "huddle.post": {
+        const disabled = () => reply(connection, command.id, { ok: false, code: "forbidden", message: "Huddle is part of the full tier. Enable it with /tier huddle on." })
+        if (!huddleOn()) return disabled()
         const ids = [command.sessionId, ...(command.type === "huddle.create" ? command.members : command.type === "huddle.add" ? [command.member] : [])]
         const base = connection.directory ?? (connection.remoteAddress ? options.defaultDirectory ?? process.cwd() : store.sessionDirectory(command.sessionId))
         for (const id of ids) {
@@ -5636,7 +5639,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           if (connection.remoteAddress && !knownProjectDirectory(directory) || !base || usageProject(canonicalDir(directory)).id !== usageProject(canonicalDir(base)).id) return reply(connection, command.id, { ok: false, code: "target_mismatch", message: "Session outside selected workspace" })
         }
         try {
-        const host = await huddles(), view = host.forSession(command.sessionId)
+        const host = await huddles()
+        if (!huddleOn()) return disabled()
+        const view = host.forSession(command.sessionId)
         const result = command.type === "huddle.create" ? host.create(command.sessionId, command.members)
           : command.type === "huddle.add" ? host.add(command.sessionId, command.room, command.member)
           : command.type === "huddle.list" ? view.list()

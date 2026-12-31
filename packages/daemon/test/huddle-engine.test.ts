@@ -85,6 +85,7 @@ test("workspace writes check secondary Huddle members even in a linked worktree"
   repo("worktree", "add", "--detach", linked)
   const token = remoteTokens(dir).create({ name: "user" }).token
   const daemon = await startDaemon({ dir, socketPath: path.join(dir, "daemon.sock"), defaultDirectory: project, http: { enabled: true }, httpListen: false, extensionsEnabled: false, engine: ({ clock }) => createFauxEngine({ clock }) })
+  daemon.store.settings.set({ tier: "full" })
   const client = createClient({ socketPath: daemon.socketPath, name: "terminal" })
   try {
     await client.connect()
@@ -327,6 +328,7 @@ test("replaying a socket post after reopening returns the original without anoth
   try {
     for (const replay of [false, true]) {
       const daemon = await startDaemon({ dir, socketPath, engine: ({ clock }) => createFauxEngine({ clock }) })
+      daemon.store.settings.set({ tier: "full" })
       const client = createClient({ socketPath, name: "observer", onGlobal: (event) => events.push(event) })
       let frames = ""
       const raw = await Bun.connect({ unix: socketPath, socket: { data: (_socket, data) => { frames += data.toString() } } })
@@ -356,6 +358,7 @@ test("replaying a socket post after reopening returns the original without anoth
 test("socket commands, restricted peers, retry and one event per subscriber", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "huddle-socket-")), project = mkdtempSync(path.join(tmpdir(), "huddle-project-"))
   const daemon = await startDaemon({ dir, socketPath: path.join(dir, "daemon.sock"), listen: "127.0.0.1:0", defaultDirectory: project, engine: ({ clock }) => createFauxEngine({ clock }) })
+  daemon.store.settings.set({ tier: "full" })
   const events: GlobalEvent[] = []
   const client = createClient({ socketPath: daemon.socketPath, name: "huddle-test", onGlobal: (event) => events.push(event) })
   const tokens = remoteTokens(dir), full = tokens.create({ name: "full" }), restricted = tokens.create({ name: "restricted", readOnly: true }), sync = tokens.create({ name: "sync", sync: true })

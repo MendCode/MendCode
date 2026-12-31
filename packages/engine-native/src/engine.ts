@@ -873,6 +873,7 @@ export function createNativeEngine(options: {
   }
 
   const policy = () => options.permissionPolicy?.() ?? {}
+  const huddleOn = () => featureOn(policy(), "huddle")
   /** The bot port a `bot_*` tool call gets (a bot's turn only); nothing for any other tool. */
   const botFor = (sessionId: SessionId, tool: string): { bot?: import("@mendcode/tools").BotPort } => {
     const bot = tool.startsWith("bot_") ? options.bot?.(sessionId) : undefined
@@ -1590,7 +1591,7 @@ export function createNativeEngine(options: {
         const shaped = !compound && hooks?.has("chat.params", cwd) ? await hooks.parameters?.({ ...modelRef, parameters: structuredClone(choice?.parameters ?? {}) }) : undefined
         const transport = !compound && hooks?.has("chat.headers", cwd) ? await hooks.headers?.(modelRef) : undefined
         const parameters = shaped?.parameters as NonNullable<ModelChoice["parameters"]> | undefined
-        const requestTools = !compound && hooks?.has("tool.definition", cwd) ? await Promise.all(callTools.map(async (tool) => ({ ...tool, ...await hooks.definition?.({ sessionId: input.sessionId, cwd, tool: tool.name, description: tool.description, parameters: structuredClone(tool.parameters) }) }))) : callTools
+        let requestTools = !compound && hooks?.has("tool.definition", cwd) ? await Promise.all(callTools.map(async (tool) => ({ ...tool, ...await hooks.definition?.({ sessionId: input.sessionId, cwd, tool: tool.name, description: tool.description, parameters: structuredClone(tool.parameters) }) }))) : callTools
         const config = options.cacheConfig?.(input.sessionId)
         const selection = selectCache({ config, directory: cwd, session: input.sessionId, provider: options.provider.idFor?.(choice?.model) ?? options.provider.id, model: choice?.model ?? options.provider.model })
         let cacheMode = selection.mode === "legacy" ? options.promptCache?.() ?? "legacy" : selection.mode
@@ -1651,6 +1652,10 @@ export function createNativeEngine(options: {
           : undefined
         reasoning?.dispatch()
         providerStarted = true
+        if (options.huddle && requestTools.some((tool) => tool.name === "huddle") && !huddleOn()) {
+          callTools = callTools.filter((tool) => tool.name !== "huddle")
+          requestTools = requestTools.filter((tool) => tool.name !== "huddle")
+        }
         const maxOutputTokens = compact?.maxOutputTokens ?? shaped?.maxOutputTokens
         const modelRequest: ModelRequest = { system, messages: request, tools: requestTools, ...(role === "subagent" || options.tasks?.isChild(input.sessionId) || textKind !== "agent_message" || carried ? { initiator: "agent" as const } : {}), ...(projection.nativeContext ? { nativeContext: projection.nativeContext } : {}), ...(maxOutputTokens ? { maxOutputTokens } : {}), ...(hostedTools.length ? { hostedTools } : {}), ...(choice ? { model: choice.model, effort: choice.effort, parameters: choice.parameters, ...(choice.fast !== undefined ? { fast: choice.fast } : {}) } : {}), ...(reasoning ? { effort: reasoning.effort } : {}), ...(parameters ? { parameters } : {}), ...transport, ...(traceBody ?? transformBody ? { transformBody: (traceBody ?? transformBody)! } : {}), ...(cacheKey ? { cacheKey } : {}), ...(cacheKeyForBody ? { cacheKeyForBody } : {}), cacheMode, signal: call.signal }
         if (provider === "chatgpt" || provider === "openai") {
@@ -2367,7 +2372,8 @@ export function createNativeEngine(options: {
     // Overlap notes (docs/overlap.md): every other shell or edit call in this repository knows of this one while it runs.
     const overlap = await options.overlap?.begin({ sessionId: input.sessionId, cwd, tool: call.name, ...(typeof (shownArgs as { command?: unknown } | undefined)?.command === "string" ? { command: (shownArgs as { command: string }).command } : {}), files: overlapFiles(call.name, shownArgs), reads: true, ...(userInitiated ? { user: true } : {}) }).catch(() => undefined)
     if (overlap?.refuse) return finish({ output: overlap.refuse, truncated: false, title: call.name, isError: true })
-    if (options.huddle && FILE_WRITE_TOOLS.has(call.name)) {
+    if (call.name === "huddle" && !huddleOn()) return finish({ output: "Huddle is part of the full tier. Enable it with /tier huddle on.", title: "Huddle", truncated: false, isError: true })
+    if (options.huddle && FILE_WRITE_TOOLS.has(call.name) && huddleOn()) {
       let refusal: string | undefined
       let warn = console.warn as (message: string) => void
       try {
@@ -2376,7 +2382,7 @@ export function createNativeEngine(options: {
         if (room) {
           const view = await room
           warn = view.warn
-          refusal = view.checkWrite(cwd, overlapFiles(call.name, runArgs))
+          if (huddleOn()) refusal = view.checkWrite(cwd, overlapFiles(call.name, runArgs))
           if (refusal?.startsWith("Unread correction #") && canReadHuddle(input, toolset.agent) === false) {
             refusal += "; read it in a local turn with Huddle enabled before retrying"
           }
@@ -2699,14 +2705,14 @@ export function createNativeEngine(options: {
         if (!attempted) stepCeiling = ceiling
       }
       // A size retry is still the same step. Inline helpers have no history of their own.
-      if (loop.persist && deliveredStep !== step && options.huddle) {
+      if (loop.persist && deliveredStep !== step && options.huddle && huddleOn()) {
         deliveredStep = step
         try {
           const { sessionId, signal } = input
           const pending = canReadHuddle(input, toolset.agent) ? options.huddle(sessionId) : undefined
           const room = pending && await pending
           if (signal.aborted) return { outcome: { status: "ok" } as TurnOutcome, answer }
-          room?.deliver(messages, (text) => secrets ? secrets.mask(sessionId, text) : text)
+          if (room && huddleOn()) room.deliver(messages, (text) => secrets ? secrets.mask(sessionId, text) : text)
         } catch { return { outcome: { status: "error", code: "huddle_history", message: "Could not save Huddle messages. Retry the turn." } as TurnOutcome, answer } }
       }
       // The last step of the engine's own limit (or the agent's) is a text-only summary of the work and what remains, so the turn never
@@ -3148,7 +3154,7 @@ export function createNativeEngine(options: {
       // A prompt's own tool exclusions stack on the session's limits: they only remove tools, and the sub-agents it launches inherit them.
       const turnExcluded = input.turnOptions?.excludeTools ?? []
       const turnLimits: RunLimits | undefined = turnExcluded.length ? { ...limits, excludeTools: [...(limits?.excludeTools ?? []), ...turnExcluded] } : limits
-      const room = compound || canReadHuddle(input, agent, limits) === false ? undefined : options.huddle?.(input.sessionId)
+      const room = compound || !options.huddle || !huddleOn() || !canReadHuddle(input, agent, limits) ? undefined : options.huddle(input.sessionId)
       const project = extra.filter((tool) => tool.name !== "huddle")
       const offered = room ? [...project, (await room).tool()] : project
       let toolset = withoutHidden(withRunLimits(withPolicy(withAgent(withSubagents({ ...withProjectTools(base, offered), extras: project }, subagents), agent)), turnLimits), cwd)

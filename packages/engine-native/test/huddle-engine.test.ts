@@ -51,7 +51,7 @@ function fixture(overlap?: Parameters<typeof createNativeEngine>[0]["overlap"], 
       },
       cwdFor: (id) => store.sessionDirectoryHuddle(id)!.directory,
       huddle: (id) => {
-        if (!store.huddleMember(id)) return undefined
+        if (!store.huddleToolSeen(id)) return undefined
         loads.push(id)
         return Promise.resolve(host.engine(id))
       },
@@ -69,7 +69,8 @@ function fixture(overlap?: Parameters<typeof createNativeEngine>[0]["overlap"], 
           return { title: name, output: "saved", truncated: false, isError: false }
         },
       })), system: () => "system", compactionPrompt: "summarize",
-      permissionPolicy: () => ({ experimental: { tool_discovery: true } }),
+      // The reservation tests call notebook_edit directly, before any tool search.
+      permissionPolicy: () => ({ tier: "full", features: { lean_tools: false }, experimental: { tool_discovery: true } }),
     })
   }
   let engine = start()
@@ -98,7 +99,7 @@ test("only members load the port and see huddle, including after restart with di
     await f.run(f.b, { turnOptions: { excludeTools: ["threads", "pr_watch"] } })
     expect(f.view(f.b).leave(f.room).ok).toBe(true)
     await f.run(f.b)
-    expect(f.requests.map((r) => r.tools.some((t) => t.name === "huddle"))).toEqual([false, false, true, true, false])
+    expect(f.requests.map((r) => r.tools.some((t) => t.name === "huddle"))).toEqual([false, false, true, true, true])
   } finally { f.close() }
 })
 

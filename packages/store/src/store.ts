@@ -672,7 +672,8 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   db.run(DDL)
   const settingsHistory = createSettingsHistory(db, now)
   let hasHuddleColumn = migrate(db)
-  const huddleMembers = new Map<string, boolean>()
+  // NULL never joined, 0 left the last room, 1 still belongs to a room.
+  const huddleMembers = new Map<string, 0 | 1 | null>()
   function dropHuddleMemberships(id: string) {
     if (hasHuddleColumn) {
       db.query("DELETE FROM huddle_reservations WHERE holder = ? AND huddle_id IN (SELECT huddle_id FROM huddle_members WHERE session_id = ?)").run(id, id)
@@ -1178,9 +1179,10 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   if (fileCheck === "done") convertFiles(true)
   return {
     openHuddleStore(factory: typeof import("./huddles").createHuddleStore) {
-      return factory(db, { hasColumn: () => hasHuddleColumn, addedColumn: () => { hasHuddleColumn = true }, changed: (id, member) => { huddleMembers.set(id, member) } })
+      return factory(db, { hasColumn: () => hasHuddleColumn, addedColumn: () => { hasHuddleColumn = true }, changed: (id, member) => { huddleMembers.set(id, member ? 1 : 0) } })
     },
-    huddleMember(sessionId: SessionId) { return huddleMembers.get(sessionId) ?? false },
+    huddleMember(sessionId: SessionId) { return huddleMembers.get(sessionId) === 1 },
+    huddleToolSeen(sessionId: SessionId) { return huddleMembers.get(sessionId) != null },
     commitHuddleTail(sessionId: SessionId, expectedLength: number, view: Pick<ReturnType<typeof import("./huddles").createHuddleStore>, "ensureSchema" | "list" | "pending" | "confirm">, format: (pages: { room: string; text: string }[]) => unknown[]) {
       view.ensureSchema()
       return db.transaction(() => {
@@ -1964,7 +1966,12 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     },
     sessionDirectoryHuddle(sessionId: SessionId) {
       const row = db.query<{ directory: string; huddleMember: number | null }, [string]>(`SELECT directory, ${hasHuddleColumn ? "huddle_member" : "NULL"} AS huddleMember FROM sessions WHERE id = ?`).get(sessionId)
-      if (row) huddleMembers.set(sessionId, row.huddleMember !== null)
+      if (row) {
+        const marker = row.huddleMember
+        huddleMembers.set(sessionId, marker === 1 || marker === 0 ? marker : null)
+        // The directory lookup reports current membership, not past tool exposure.
+        if (marker === 0) row.huddleMember = null
+      }
       return row ?? undefined
     },
     sessionChildren(sessionId: SessionId): SessionId[] {

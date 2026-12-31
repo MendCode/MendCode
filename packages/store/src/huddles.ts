@@ -154,7 +154,7 @@ export function createHuddleStore(db: Database, sessions?: { hasColumn: () => bo
     },
     leave(actor: string, room: string) {
       if (!valid(actor, room)) return invalid(); ensureSchema()
-      const result = db.transaction(() => { if (!member(actor, room)) return unavailable(); db.run("DELETE FROM huddle_reservations WHERE huddle_id=? AND holder=?", [room, actor]); db.run("DELETE FROM huddle_members WHERE huddle_id=? AND session_id=?", [room, actor]); const remaining = sessions ? Boolean(db.query("SELECT 1 FROM huddle_members WHERE session_id=? LIMIT 1").get(actor)) : false; if (sessions && !remaining) db.run("UPDATE sessions SET huddle_member=NULL WHERE id=?", [actor]); return { ok: true as const, remaining } }).immediate()
+      const result = db.transaction(() => { if (!member(actor, room)) return unavailable(); db.run("DELETE FROM huddle_reservations WHERE huddle_id=? AND holder=?", [room, actor]); db.run("DELETE FROM huddle_members WHERE huddle_id=? AND session_id=?", [room, actor]); const remaining = sessions ? Boolean(db.query("SELECT 1 FROM huddle_members WHERE session_id=? LIMIT 1").get(actor)) : false; if (sessions && !remaining) db.run("UPDATE sessions SET huddle_member=0 WHERE id=?", [actor]); return { ok: true as const, remaining } }).immediate()
       if (result.ok) sessions?.changed(actor, result.remaining)
       return result.ok ? { ok: true as const } : result
     },
