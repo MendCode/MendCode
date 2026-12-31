@@ -1384,6 +1384,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
             if (!client) throw new TransportError("connection closed")
             const listed = await client.send({ type: "session.dirs", path: bare.directory, expectedDeviceId: bare.expectedDeviceId, resolveOnly: bare.agent && !bare.expectedDeviceId ? true : undefined })
             if (!listed.ok && bare.expectedDeviceId) return refused(listed.error.code, listed.error.message)
+            // A run token never opens a chat with a named bot, so the usual advice to make one would not help here.
+            if (!listed.ok && bare.agent && hubLacksFolders(listed.error)) return { ok: false as const, code: listed.error.code, message: `[SYNC]: ${hub} refused ${what}: a chat with a bot needs full access to ${hub} and an up-to-date MendCode there (update ${hub})` }
             if (!listed.ok) return { ok: false as const, code: listed.error.code, message: folderRefusal(hub, what, listed.error) }
             if (typeof listed.result?.directory === "string") outgoing = { ...outgoing, directory: listed.result.directory } as typeof outgoing
           }
