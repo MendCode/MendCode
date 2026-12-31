@@ -21,26 +21,26 @@ function responses(tier: () => "priority" | undefined) {
 describe("fast service tier (/fast)", () => {
   test("plan: reuse the single 400 retry, retain the transformed body, share refusals with auxiliary providers", async () => {
     const bodies: Record<string, unknown>[] = [], warnings: string[] = []
-    const make = () => createResponsesProvider({ ...CHATGPT_PLAN_ROUTE, id: "chatgpt", model: "a", headers: async () => ({}), fastSettings: () => ({ fastGpt: true }),
+    const make = () => createResponsesProvider({ ...CHATGPT_PLAN_ROUTE, id: "chatgpt", model: "gpt-a", headers: async () => ({}), fastSettings: () => ({ fastGpt: true }),
       allowsPriority: model => !warnings.includes(model), tierRejected: model => warnings.push(model),
       fetch: async (_, init) => {
         const body = JSON.parse(String(init.body)); bodies.push(body)
-        return body.model === "a" && body.service_tier ? Response.json({ error: { param: "service_tier" } }, { status: 400 }) : done()
+        return body.model === "gpt-a" && body.service_tier ? Response.json({ error: { param: "service_tier" } }, { status: 400 }) : done()
       } })
     await drain(make().stream(request()))
     await drain(make().stream(request()))
-    await drain(make().stream({ ...request(), model: "b" }))
+    await drain(make().stream({ ...request(), model: "gpt-b" }))
     expect(bodies.map(b => b.service_tier)).toEqual(["priority", undefined, undefined, "priority"])
     const retried: Record<string, unknown> = { ...bodies[1], service_tier: "priority" }
     expect(retried).toEqual(bodies[0]!)
-    expect(warnings).toEqual(["a"])
+    expect(warnings).toEqual(["gpt-a"])
   })
 
   test("plan: no extra retry for unrelated or generic 400s", async () => {
     const generic = { status: 400, error: { message: "Bad Request", type: null, param: null, code: null } }
     for (const errors of [[{ error: { param: "input" } }], [generic, { error: { param: "service_tier" } }], [{ error: { param: "service_tier" } }, generic]]) {
       let calls = 0
-      const provider = createResponsesProvider({ ...CHATGPT_PLAN_ROUTE, id: "chatgpt", model: "a", headers: async () => ({}), tierRejected() {},
+      const provider = createResponsesProvider({ ...CHATGPT_PLAN_ROUTE, id: "chatgpt", model: "gpt-a", headers: async () => ({}), tierRejected() {},
         fetch: async () => Response.json(errors[calls++] ?? {}, { status: 400 }) })
       await expect(drain(provider.stream({ ...request(), fast: true }))).rejects.toThrow("400")
       expect(calls).toBe(errors.length)

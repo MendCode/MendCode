@@ -10,13 +10,14 @@ type Row = { id: string; name: string; provider?: string | undefined; engine?: s
 export function fastFor(settings: { fastGpt?: boolean | undefined; serviceTier?: string | undefined }, model: { id: string; engine?: string | undefined; provider?: string | undefined; noPriority?: boolean | undefined }, session?: boolean, tier?: unknown): boolean {
   const local = session ?? settings.serviceTier === "fast"
   if (model.engine === "claude") return local && claudeFastModel(model.id)
+  if (!/^(?:(?:openai|chatgpt|codex):)?(?:gpt|codex)(?:-|$)/i.test(model.id)) return false
   if (model.engine === "codex") return !!settings.fastGpt || local
   if (model.noPriority || (model.engine && model.engine !== "native") || (model.provider && model.provider !== "openai" && model.provider !== "chatgpt")) return false
   return !!settings.fastGpt || (tier === undefined ? local : tier === "priority" || tier === "fast")
 }
 
 export function taskMode(run?: { model: string; engine?: string; fast?: boolean | undefined }): string {
-  return run ? ` · model: ${run.model} · ${run.fast && run.engine === "native" ? "rápido pedido, sin confirmar" : `fast: ${run.fast ? "on" : "off"}`}` : ""
+  return run ? ` · model: ${run.model} · ${run.fast && (run.engine === "native" || run.engine === "codex") ? "rápido pedido, sin confirmar" : `fast: ${run.fast ? "on" : "off"}`}` : ""
 }
 
 /**

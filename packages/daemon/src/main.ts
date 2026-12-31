@@ -431,13 +431,16 @@ const CHATGPT_FIRST_EVENT_TIMEOUT_MS = 20_000
 /** The ChatGPT login's provider: a Sign in with ChatGPT login is spent on api.openai.com, a Codex-style one on the subscription backend; chosen per call. */
 function chatgptProvider(input: { onResponseHeaders?: (headers: Headers) => void; pace?: false }): import("@mendcode/engine-native").ModelProvider {
   const common = { id: NATIVE_DEFAULTS.providerId, model: NATIVE_DEFAULTS.model, effort: NATIVE_DEFAULTS.effort, headers: subscriptionHeaders, headerTimeoutMs: CHATGPT_HEADER_TIMEOUT_MS, firstEventTimeoutMs: CHATGPT_FIRST_EVENT_TIMEOUT_MS, ...(input.pace === false ? {} : { pace: { log: logLine } }), ...(input.onResponseHeaders ? { onResponseHeaders: input.onResponseHeaders } : {}) }
-  const codex = createResponsesProvider({ ...common, baseUrl: CHATGPT_CODEX_BASE_URL, systemAsDeveloper: true, fastSettings: () => extractionSettings() })
-  // The route's own limits and its cache routing header: CHATGPT_PLAN_ROUTE (chatgpt-auth.ts).
-  const plan = createResponsesProvider({ ...common, ...CHATGPT_PLAN_ROUTE, fastSettings: () => extractionSettings(),
+  const priority = {
+    fastSettings: () => extractionSettings(),
     allowsPriority: chatgptModels.allowsPriority,
-    tierRejected(model) {
+    tierRejected(model: string) {
       if (chatgptModels.refusePriority(model)) announceModels(`OpenAI rechazó service_tier para ${model}. Se reintenta sin prioridad y se desactiva para este modelo hasta reiniciar.`)
     },
+  }
+  const codex = createResponsesProvider({ ...common, ...priority, baseUrl: CHATGPT_CODEX_BASE_URL, systemAsDeveloper: true })
+  // The route's own limits and its cache routing header: CHATGPT_PLAN_ROUTE (chatgpt-auth.ts).
+  const plan = createResponsesProvider({ ...common, ...priority, ...CHATGPT_PLAN_ROUTE,
     ...(input.pace === false ? {} : { pace: { log: logLine, account: () => providerAuth.chatgpt.planAccount() } }) })
   const pick = () => providerAuth.chatgpt.route() === "plan" ? plan : codex
   return {
@@ -539,7 +542,7 @@ function systemParts(root: string, memory: string, prompts: PromptFiles, modelID
 }
 
 // Only the selected engine's package is loaded (P5): codex and faux are not needed by a native daemon.
-const createCodexEngine = engineName === "codex" ? (await import("@mendcode/engine-codex")).createCodexEngine : undefined
+const codex = engineName === "codex" ? await import("@mendcode/engine-codex") : undefined
 const createFauxEngine = engineName !== "native" && engineName !== "codex" ? (await import("@mendcode/engine-faux")).createFauxEngine : undefined
 
 const otlp = otlpFromEnvironment(process.env)
@@ -1114,7 +1117,8 @@ export const daemon = await startDaemon({
         }),
         })
       : engineName === "codex"
-      ? createCodexEngine!({
+      ? codex!.createCodexEngine({
+          fast: fastFor(store.settings.get(), { engine: "codex", id: codex!.CODEX_MODEL }),
           cwd,
           clock,
           replyLanguage,

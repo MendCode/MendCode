@@ -131,13 +131,15 @@ test("plan requests from chat, children with and without a preference, and workf
     } })
   const h = await start({ provider })
   settings = () => h.store.settings.get()
+  // Let children inherit a GPT model rather than the harness default (script-1).
+  h.store.settings.set({ models: { main: { model: "gpt-6-sol" } } })
   const parent = await openSession(h)
   await say(h, parent, "standard")
   h.store.settings.set({ tier: "full", fastGpt: true })
   await say(h, parent, "fast")
   const child = () => h.client.send({ type: "task.run", sessionId: parent, input: { description: "Child", prompt: "check" } })
   expect(taskOf(await child()).state).toBe("completed")
-  h.store.settings.set({ models: { subagent: { model: "gpt-6-sol", fast: false } } })
+  h.store.settings.set({ models: { main: { model: "gpt-6-sol" }, subagent: { model: "gpt-6-sol", fast: false } } })
   expect(taskOf(await child()).state).toBe("completed")
   expect(bodies).toEqual([undefined, "priority", "priority", "priority"])
   const plan = { name: "research", objective: "check", tasks: [{ kind: "agent", id: "survey", title: "Survey", prompt: "survey-plan-fast", mode: "read" }] }

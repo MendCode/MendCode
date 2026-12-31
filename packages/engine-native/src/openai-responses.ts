@@ -374,6 +374,7 @@ export function createResponsesProvider(options: {
   pace?: { pacer?: ReturnType<typeof createProviderPause>; account?(): string | undefined; log?(message: string): void }
 }): ModelProvider {
   const doFetch: Fetch = options.fetch ?? ((url, init) => fetch(url, init))
+  let refusedPriority: Set<string> | undefined
   const responsesUrl = `${options.baseUrl.replace(/\/$/, "")}/responses`
   const connectionError = (error: unknown) => classifyConnectionError(error, `[PROVIDER]: ${options.id} ${error instanceof Error ? error.message : String(error)}`)
   const guard = createNoticeGuard()
@@ -436,11 +437,11 @@ export function createResponsesProvider(options: {
       }
       const finishBody = (body: Record<string, unknown>) => {
         for (const field of options.unsupportedFields ?? []) delete body[field]
-        if (body.service_tier === "priority" && options.allowsPriority?.(String(body.model)) === false) delete body.service_tier
+        const sentModel = String(body.model)
+        if (body.service_tier === "priority" && (!fastFor({}, { id: sentModel, provider: options.id }, true) || refusedPriority?.has(sentModel) || options.allowsPriority?.(sentModel) === false)) delete body.service_tier
         const key = request.cacheKeyForBody?.(body)
         if (request.cacheKeyForBody) { if (key) body.prompt_cache_key = key; else delete body.prompt_cache_key }
         if (request.cacheMode === "off") delete body.prompt_cache_key
-        const sentModel = String(body.model)
         try { return { key, sentModel, tier: tierName(body.service_tier), json: JSON.stringify(body) } }
         catch (error) { throw connectionError(error) }
       }
@@ -532,6 +533,7 @@ export function createResponsesProvider(options: {
         try { yield* attempt(client) } catch (error) {
           if (!replay || retry.used || request.signal.aborted) throw error
           if (error instanceof TierRejected) {
+            ;(refusedPriority ??= new Set()).add(replay.sentModel)
             options.tierRejected?.(replay.sentModel)
             const body = JSON.parse(replay.json)
             delete body.service_tier
@@ -664,7 +666,7 @@ export function createResponsesProvider(options: {
       if (options.authHint && (response.status === 401 || response.status === 403)) throw new Error(`[AUTH]: ${options.id} ${response.status} ${options.authHint} ${detail}`.trim())
       const message = `[PROVIDER]: ${options.id} ${response.status} ${detail}`.trim()
       const badRequest = response.status === 400 ? badRequestKind(raw) : undefined
-      if (options.tierRejected && sent === "priority" && response.status === 400 && /\bservice_tier\b/i.test(raw)) throw new TierRejected(message)
+      if (sent === "priority" && response.status === 400 && /\bservice_tier\b/i.test(raw)) throw new TierRejected(message)
       if (badRequest === "empty" && (options.id === "chatgpt" || options.id === "openai")) throw new EmptyBadRequest(message)
       if (clientSearch && ((!badRequest && response.status === 400) || response.status === 422)) throw new SearchShapeRejected(message)
       const quota = response.status === 429 && isQuotaBody(raw)

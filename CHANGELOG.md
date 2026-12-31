@@ -62,6 +62,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Fixed
 
+- Fast mode reaches only GPT and Codex models, on every route, and shows Codex priority as unconfirmed until there is proof.
 - `/today` offers the brief again immediately if you cancel before the first answer, without sending it twice when two terminals open it together.
 - A sent message no longer appears twice for a moment when the chat updates before the daemon replies.
 - Recent keeps Today and other home-folder chats after you switch conversations, even when a message's timestamp is a few seconds ahead.

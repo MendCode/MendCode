@@ -638,6 +638,7 @@ export function createChrome(ctx: AppContext, actions: {
   /** What the pack can say this frame. With the status line in the prompt's border, what it already says (folder, branch, model, effort, context) is left out. */
   function fastPending(id: string | undefined) {
     const engine = externalEngine(id, state.modelReport)
+    if (engine === "codex") return true
     if (engine && engine !== "native") return false
     const last = state.transcript.recentCalls.at(-1)
     return !last || last.model !== id || last.tiers?.[0] !== "priority" || last.tiers[1] !== "priority"
