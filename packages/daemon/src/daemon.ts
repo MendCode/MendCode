@@ -4343,12 +4343,14 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
   /**
    * A notice (a session's message, or the answer to one) for a session here, or for a chat another machine owns: there it is queued as a
-   * notice too, so it neither ends a cancel the user made nor interrupts a running turn, as `notify` does here.
+   * notice too, so it neither ends a cancel the user made nor interrupts a running turn, as `notify` does here. Without `delivery` the
+   * session's queue policy decides when it is read; a chat's assignment (`queueId`) always gets a turn of its own.
    */
   async function noticeToOwner(sessionId: SessionId, text: string, delivery?: "queue" | "steer", oneWay?: true, queueId?: QueueId): Promise<QueueId | undefined> {
     const refusal = syncGuard?.(sessionId, "queue.added")
-    if (!refusal) return oneWay ? actorFor(sessionId)?.peerReply(text) : actorFor(sessionId)?.notify(text, queueId, false, delivery ?? "queue")
-    const sent = syncNotice?.(sessionId, text, delivery ?? "queue")
+    const when = delivery ?? (queueId ? "queue" : undefined)
+    if (!refusal) return oneWay ? actorFor(sessionId)?.peerReply(text) : actorFor(sessionId)?.notify(text, queueId, false, when)
+    const sent = syncNotice?.(sessionId, text, oneWay ? "queue" : when)
     if (!sent) throw new Error(refusal)
     try { return await sent } catch (error) { throw new Error(`${refusal} (${(error instanceof Error ? error.message : String(error)).replace(/^\[SYNC\]: /, "")})`) }
   }

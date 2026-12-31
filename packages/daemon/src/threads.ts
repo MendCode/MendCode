@@ -502,7 +502,7 @@ export function createThreads(input: ThreadsInput) {
           const device = input.peers(from).remote?.(resolved.id)
           if (device) {
             const delivered = await input.peers(from).tell(resolved.id, request.text, { elsewhere: true })
-            return delivered.ok ? { ok: true, output: `Message sent to ${resolved.id} on ${JSON.stringify(device.device)}. ${delivered.waiting ? "That session is busy; it reads the message when its turn ends." : "That session is answering now."} Its answer arrives here as a notice, or use threads wait.` } : delivered
+            return delivered.ok ? { ok: true, output: `Message sent to ${resolved.id} on ${JSON.stringify(device.device)}. ${delivered.waiting ? "That session is busy; it reads the message after its next tool result, or when its turn ends." : "That session is answering now."} Its answer arrives here as a notice, or use threads wait.` } : delivered
           }
           // Marked before the send: the target's turn may start before `tell` returns, and that start must count.
           const previous = messaged.get(resolved.id)
@@ -516,7 +516,7 @@ export function createThreads(input: ThreadsInput) {
           }
           trimTicks(messaged)
           if (request.elsewhere === true) remember(from, resolved.id, sentAt)
-          return { ok: true, output: `Message queued for ${resolved.id}. ${sent.waiting ? "That session is busy; it reads the message when its turn ends." : "That session is answering now."} Its answer arrives here as a notice, or use threads wait.` }
+          return { ok: true, output: `Message queued for ${resolved.id}. ${sent.waiting ? "That session is busy; it reads the message after its next tool result, or when its turn ends." : "That session is answering now."} Its answer arrives here as a notice, or use threads wait.` }
         },
         wait: async (request) => {
           const resolved = resolve(from, request.sessionId, request.elsewhere === true)

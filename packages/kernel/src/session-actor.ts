@@ -1107,7 +1107,7 @@ export function createSessionActor(options: SessionActorOptions) {
         dropShown()
         // A steered message goes first; otherwise the policy decides, and a message marked `queue` always waits for the response.
         const steered = queue.find((candidate) => candidate.delivery === "steer")
-        // Another session's request waits for a turn of its own; the answers right behind it do not wait with it.
+        // A notice marked `queue` waits for a turn of its own; the answers right behind it do not wait with it.
         const ready = queue.findIndex((candidate) => !(candidate.notice && candidate.delivery === "queue"))
         const next = ready > 0 && !queue[ready]!.reply ? undefined : queue[ready]
         const first = steered ?? (options.queueMode?.() === "after-tools" && next?.delivery !== "queue" ? next : undefined)
@@ -1117,8 +1117,8 @@ export function createSessionActor(options: SessionActorOptions) {
         // A notice kept outside the queue joins when no message of the user's is due at this boundary (that one goes alone, first).
         // Neither a notice that rides nor an answer this session asked for changes what the turn may do.
         const context = (candidate: QueueEntry) => candidate.rides || candidate.reply
-        // An answer handed over while the tools run goes alone: it comes back to the queue if the engine drops it unread.
-        const handed = message.whileTools && entry?.reply
+        // Another session's message or answer handed over while the tools run goes alone: it comes back to the queue if the engine drops it unread.
+        const handed = message.whileTools && entry?.notice && !entry.rides
         const outside = !message.userOnly && !handed && (!entry || context(entry)) && steerable() ? options.waitingNotice?.() : undefined
         if (!entry && !outside) return message.reply(undefined)
         const itemId = entry?.messageId ?? ids("item")
@@ -1136,8 +1136,8 @@ export function createSessionActor(options: SessionActorOptions) {
         }
         const joined = outside && taken.some((each) => !each.queued) ? outside : undefined
         const authority = !entry || context(entry) ? undefined : { sourceId: itemId, text: entry.authorityText ?? entry.text, ...(entry.notice ? { synthetic: true } : {}) }
-        // The user's own message, or an answer, taken while the tools run: it shows as steering until the model reads it (`read`).
-        if (message.whileTools && entry && (!entry.notice || entry.reply) && !entry.rides && !joined && taken.length === 1) {
+        // The user's own message, or another session's, taken while the tools run: it shows as steering until the model reads it (`read`).
+        if (message.whileTools && entry && !entry.rides && !joined && taken.length === 1) {
           const queueId = entry.queueId
           queue.splice(queue.indexOf(entry), 1)
           sent.push({ entry, turnId: turn.turnId, itemId, text })

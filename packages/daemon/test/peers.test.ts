@@ -16,11 +16,11 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-async function boot() {
+async function boot(wrap: (engine: ReturnType<typeof createFauxEngine>) => ReturnType<typeof createFauxEngine> = (engine) => engine) {
   const dir = mkdtempSync(path.join(tmpdir(), "mendd-peers-"))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   let portFor: ((sessionId: SessionId) => PeerPort) | undefined
-  const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), engine: ({ clock, peers }) => ((portFor = peers), createFauxEngine({ clock, deltaMs: 1 })) })
+  const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), engine: ({ clock, peers }) => ((portFor = peers), wrap(createFauxEngine({ clock, deltaMs: 1 }))) })
   const events: SessionEvent[] = []
   const client = createClient({ socketPath: daemon.socketPath, name: "peers", onEvent: (event) => void events.push(event) })
   await client.connect()
@@ -145,6 +145,36 @@ describe("peers", () => {
     await until(() => completed(of(a)) === 1)
     expect(completed(of(b))).toBe(2)
     expect(notices(of(a))[0]).toContain("echo: [message from session")
+  })
+
+  test("a busy target whose queue is after-tools reads the message inside its running turn, unless the sender asked it to wait", async () => {
+    let atTool = () => {}
+    const tool = new Promise<void>((resolve) => { atTool = resolve })
+    const joined: Array<string | undefined> = []
+    const { client, create, of, port } = await boot((engine) => ({
+      ...engine,
+      async runTurn(turn) {
+        if (turn.text !== "long work") return engine.runTurn(turn)
+        await tool
+        const taken = await turn.takeQueued?.({ whileTools: true })
+        taken?.read?.(true)
+        joined.push(taken?.text, (await turn.takeQueued?.({ whileTools: true }))?.text)
+        return engine.runTurn({ ...turn, text: "port 4100" })
+      },
+    }))
+    expect((await client.send({ type: "settings.set", patch: { queue: { mode: "after-tools" } } })).ok).toBe(true)
+    const a = await create("/work/app", "api")
+    const b = await create("/work/app", "ui")
+    await client.send({ type: "user.submit", sessionId: b, text: "long work", attachments: [] })
+    await until(() => of(b).some((event) => event.type === "turn.started"))
+    expect(await port(a).tell(b, "which port?")).toEqual({ ok: true, waiting: true })
+    expect(await port(a).tell(b, "later", { mode: "queue" })).toEqual({ ok: true, waiting: true })
+    atTool()
+    await until(() => completed(of(b)) === 2)
+    expect(joined[0]).toContain("which port?")
+    expect(joined[1]).toBeUndefined()
+    await until(() => notices(of(a)).length > 0)
+    expect(notices(of(a))[0]).toContain("port 4100")
   })
 
   test("a target turn that is cancelled still answers the sender with how it ended", async () => {
