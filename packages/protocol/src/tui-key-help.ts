@@ -73,6 +73,7 @@ export const PROFILE_KEY_HELP: Readonly<Record<string, string>> = {
   codeMapCard: "the code map card: open or folded",
   toolDensity: "spacing of tool call cards: calm, standard or dense",
   diffView: "an edit's diff: unified, split (old left, new right) or auto (split on wide terminals)",
+  diffLength: "how many lines of a diff a card shows before a click: auto (all in full view, 40 in balanced), 16, 40 or full",
   diffContext: "unchanged lines a diff shows before and after each change (0 shows only the changes)",
   diffLineRows: "screen rows one long diff line may take before it is cut with an ellipsis",
   toolRail: "which tool cards draw the thin rule at their left: comma list of tool:on|off (name, prefix* or *); default turns it off for file tools",

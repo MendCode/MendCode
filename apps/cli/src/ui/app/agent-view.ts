@@ -11,7 +11,7 @@ export type ViewPrompt = { text: string; attachments: AppState["attachments"]; p
  * queue are the view's own: the thread shows only what was sent from it, and the conversation's prompt waits until it is back.
  */
 const BODY = new Set<PropertyKey>([
-  "blocks", "olderBlocks", "loadOlder", "totalLines", "viewport", "from", "blockLines", "attachmentsOf", "visibleCount", "offsetFor", "offsetForAnchor",
+  "blocks", "olderBlocks", "loadOlder", "totalLines", "viewport", "from", "blockLines", "openDiffHeader", "attachmentsOf", "visibleCount", "offsetFor", "offsetForAnchor",
   "pinWindow", "toggleTools", "toggleDetails", "toggleConceal", "revealFind", "endFind", "refresh", "revision",
 ])
 // `setMode` and `setAppearance` stay the session's: it passes them on to every thread, so the chat reads one way wherever the reader goes.

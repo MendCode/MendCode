@@ -704,6 +704,10 @@ export type AppState = {
   contextHover?: boolean
   /** The web address under the mouse pointer in the transcript: its rows draw underlined, and a click opens it. */
   hoverLink?: string | undefined
+  /** The transcript's full-width control under the pointer (a diff's "N more lines"): its item, or `pinned` for the row over the transcript. */
+  hoverStrip?: string | undefined
+  /** The row over the transcript that names the open diff being read: a click closes that card. */
+  pinnedCard?: { row: number; itemId: import("@mendcode/protocol").ItemId } | undefined
   contextArea?: { from: number; to: number } | undefined
   sidebarFocus?: boolean
   sidebarSelected?: string | undefined

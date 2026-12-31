@@ -19,7 +19,7 @@ import { goalCardRows, goalCardTitle, type GoalCard } from "./goal"
 import { limitCardLine, limitCardRows, type LimitCard, type UsageLimitView } from "./usage-limit"
 import { hasSecretMarker, maskSecretMarkers } from "./secret-markers"
 import { graftTraceRender } from "./graft-map"
-import { FOLD_CARD, FOLD_PAGE, isCompactTool, isFileEdit, parseToolTitle, SPINNER_FRAMES, splitDiffAt, TOOL_PAGE_LINES, type ToolLevel } from "./tool-card"
+import { DIFF_OPEN_ROWS, FOLD_CARD, FOLD_PAGE, isCompactTool, isFileEdit, parseToolTitle, SPINNER_FRAMES, splitDiffAt, TOOL_PAGE_LINES, type ToolLevel } from "./tool-card"
 import { countsOf } from "./tool-summary"
 import { DEFAULT_IMAGE_ROOM, generatedImageCaps, IMAGE_TOOLS, imageWaitConfig, type ImageRoom } from "./image-wait"
 import { callArgs, type CallArgs } from "./tool-data"
@@ -38,7 +38,7 @@ import { plainViewHost, type ViewHost } from "./views"
 import { assistantBody } from "./message-views"
 import { textWidth } from "./wrap"
 import { generatedImagePath, imageActionRow, shownImagePath } from "./image-actions"
-import { carryMeta, copyOf, foldOf, gutterOf, markFold, pictureOf, softWrapOf, type CopyRegion } from "./line-meta"
+import { carryMeta, copyOf, foldOf, gutterOf, isHeading, isStrip, markFold, pictureOf, softWrapOf, type CopyRegion } from "./line-meta"
 import { createUsageNotes, type CompactNoticeConfig, type UsageNote } from "./usage-notes"
 import { modelLabel } from "./model-label"
 import { type ChildDone, childDoneRows, parseChildNotice } from "./child-done"
@@ -115,7 +115,7 @@ export type Block = {
 
 /** `spans` carry style; `text` is the same content as plain text (tests, search, width). */
 /** `gutter`: leading cells that are chrome (inset, lead glyph); `soft`: the row only continues a wrapped line (see `line-meta`). */
-export type ViewLine = { text: string; spans: Line; kind: ItemKind | "gap" | "status"; itemId?: ItemId; row?: number; gutter?: number; soft?: "space" | "none"; fold?: number; /** `copy` buttons drawn in the row (code, table, list, quote and diagram headers). */ copy?: readonly CopyRegion[]; image?: ImageRow }
+export type ViewLine = { text: string; spans: Line; kind: ItemKind | "gap" | "status"; itemId?: ItemId; row?: number; gutter?: number; soft?: "space" | "none"; fold?: number; /** The whole row is one control (`markStrip`). */ strip?: true; /** `copy` buttons drawn in the row (code, table, list, quote and diagram headers). */ copy?: readonly CopyRegion[]; image?: ImageRow }
 
 /** One of the rows an inline image takes: which attachment, its cells, and where it starts (column) and which row of it this is. */
 /** The picture index of a chart starts here, past any attachment's. */
@@ -211,6 +211,9 @@ type Cached = { key: string; count: number; lines: ViewLine[] | undefined; other
  * a 10,000 message scroll). An older block keeps only its row count and is laid out again when it comes into view.
  */
 export const ROWS_CACHE_BLOCKS = 600
+/** A tool card of more rows than this is a diff shown whole; only the last few of them keep their rows, more than a screen ever shows. */
+const LONG_CARD_ROWS = 60
+const ROWS_CACHE_LONG = 8
 
 const TOOL_TAIL_LINES = 4
 const INDENT = "  "
@@ -384,6 +387,8 @@ export function createTranscript(options: { /** Where the slash command a sent m
   const cache = new Map<ItemId, Cached>()
   /** Blocks holding rows in `cache`, least recently used first. */
   const retained = new Set<ItemId>()
+  /** Those of them that are long tool cards, least recently used first. */
+  const longCards = new Set<ItemId>()
   const continuitySnapshot = new Map<string, import("@mendcode/protocol").ContinuitySummary>()
   const asyncRequests = new Map<RequestId, Extract<SessionEvent, { type: "server.request" }>>()
   const resolvedRequests = new Set<RequestId>()
@@ -708,12 +713,17 @@ export function createTranscript(options: { /** Where the slash command a sent m
     return plan
   }
 
+  /** Whether a diff shows whole without a click (`diffLength`): the full view's default. */
+  const diffsWhole = () => mode !== "minimal" && (appearance.diffLength === "full" || appearance.diffLength === "auto" && mode === "full")
+
   /** How much of a tool's card shows: a card the reader opened or closed keeps that; else ctrl+o, the `toolOutput` setting and the view decide. */
   function levelOf(block: Block): ToolLevel {
     const own = toolOpen.get(block.itemId)
     if (own) return "full"
     if (own === undefined && toolOutput === "auto" && toolsOpenAll) return "full"
     if (toolOutput === "collapsed") return "summary"
+    // A finished change shows its whole diff where the setting says so; one the reader closed keeps to its first rows.
+    if (own === undefined && block.status === "ok" && diffsWhole() && isFileEdit(block.title)) return "full"
     // Outside `minimal`, a call that changed a file shows its diff or content as the full view does.
     return toolOutput === "expanded" || mode === "full" || (mode === "balanced" && isFileEdit(block.title)) ? "preview" : "summary"
   }
@@ -770,7 +780,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
    * scrolled off), and a card with a header to open from opens from its body rows too. Rows that turn the page keep that.
    */
   function foldWholeCard(block: Block, lines: Line[]) {
-    if (levelOf(block) !== "full" && !lines.some((row) => foldOf(row) === FOLD_CARD)) return
+    if (levelOf(block) !== "full" && !(mode === "minimal" && opensFromRow(block)) && !lines.some((row) => foldOf(row) === FOLD_CARD)) return
     for (const row of lines) if (foldOf(row) === undefined && row.some((span) => span.text.trim())) markFold(row, FOLD_CARD)
   }
 
@@ -826,8 +836,12 @@ export function createTranscript(options: { /** Where the slash command a sent m
     if (block.title === "plan_submit" && block.text.trim()) return "plan"
     // An image being generated keeps its wait canvas in every view, as in v1; it becomes a row again once it is done.
     if (block.status === "running" && IMAGE_TOOLS.has(parseToolTitle(block.title).name)) return undefined
-    return mode === "minimal" ? "minimal" : undefined
+    // A finished change opens from its row to its whole diff, as a card does in the other views.
+    return mode === "minimal" && !(opensFromRow(block) && levelOf(block) === "full") ? "minimal" : undefined
   }
+
+  /** A call the minimal view keeps on a row of its own, out of the runs it folds, so that a click has a diff to open. */
+  const opensFromRow = (block: Block) => block.status === "ok" && isFileEdit(block.title)
 
   /** Which turn-status row a status block is. */
   function statusVariant(block: Block): TurnStatusModel["variant"] | undefined {
@@ -931,7 +945,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
       const prepare = (shown: ToolCardModel): ToolCardModel => ({ ...shown, output: output.slice(0, 400) })
       // A running image tool draws the wait canvas; reduced motion holds it on its first frame.
       const imageWait = block.status === "running" && IMAGE_TOOLS.has(name) ? imageWaitConfig(appearance, options.motion?.() ?? true, imageRoom()) : undefined
-      return { slot, model, prepare, extra: { ...(hooks ? { custom: (view: ToolView) => hooks.tool(block.input ? { ...view, input: block.input } : view) } : {}), ...(imageWait ? { imageWait } : {}), ...((options.splitDiff ? options.splitDiff(width) : splitDiffAt(appearance.diffView, width)) ? { splitDiff: true } : {}), ...(toolRailShown(parseToolRail(appearance.toolRail), name) ? {} : { rail: false }), diffContext: appearance.diffContext, diffLineRows: appearance.diffLineRows, design: toolDesign } }
+      return { slot, model, prepare, extra: { ...(hooks ? { custom: (view: ToolView) => hooks.tool(block.input ? { ...view, input: block.input } : view) } : {}), ...(imageWait ? { imageWait } : {}), ...((options.splitDiff ? options.splitDiff(width) : splitDiffAt(appearance.diffView, width)) ? { splitDiff: true } : {}), ...(toolRailShown(parseToolRail(appearance.toolRail), name) ? {} : { rail: false }), diffContext: appearance.diffContext, diffLineRows: appearance.diffLineRows, ...(appearance.diffLength === "16" ? { diffRows: 16 } : {}), design: toolDesign } }
     }
     if (slot === "tool.row") return { slot, model: toolRowModel(block, toolRowVariant(block)!) }
     if (slot === "compaction.card") {
@@ -1007,12 +1021,14 @@ export function createTranscript(options: { /** Where the slash command a sent m
     }
     if (variant !== "minimal") return base
     const at = index.get(block.itemId) ?? -1
-    const hidden = (b: Block | undefined) => b?.kind === "tool_call" && b.meta?.memorySaved !== true && b.status === "ok"
+    // Whatever its status, a call that changes a file stays out of the runs: a row above it never moves when it finishes.
+    const change = (b: Block | undefined) => b?.kind === "tool_call" && isFileEdit(b.title)
+    const hidden = (b: Block | undefined) => b?.kind === "tool_call" && b.meta?.memorySaved !== true && b.status === "ok" && !change(b)
     let run = 1
-    while (hidden(blocks[at - run])) run++
+    while (!change(block) && hidden(blocks[at - run])) run++
     // A failure is never folded away: the last line of its output says what went wrong.
     const reason = block.status !== "running" && block.status !== "ok" ? block.text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split("\n").findLast((line) => line.trim()) : undefined
-    return { ...base, run, folded: hidden(block) && blocks[at + 1]?.kind === "tool_call", ...(reason ? { reason } : {}) }
+    return { ...base, run, folded: hidden(block) && blocks[at + 1]?.kind === "tool_call" && !change(blocks[at + 1]), ...(reason ? { reason } : {}) }
   }
 
   /** Rows a custom view marked clickable become the fold rows the transcript's own click handling knows. */
@@ -1141,17 +1157,23 @@ export function createTranscript(options: { /** Where the slash command a sent m
     return end === undefined ? "" : `:k${end}${commandColor()}`
   }
 
-  /** Marks a block's rows as just used; the oldest ones past `ROWS_CACHE_BLOCKS` give their rows back and keep only their count. */
-  function retain(itemId: ItemId) {
+  /** Marks a block's `rows` as just used; the oldest blocks past `ROWS_CACHE_BLOCKS`, and the oldest long cards past `ROWS_CACHE_LONG`, give their rows back and keep only their count. */
+  function retain({ kind, itemId }: Block, rows: number) {
     retained.delete(itemId)
     retained.add(itemId)
-    while (retained.size > ROWS_CACHE_BLOCKS) {
-      const oldest = retained.values().next().value!
-      retained.delete(oldest)
-      const entry = cache.get(oldest)
-      if (entry) entry.lines = undefined
-      if (entry?.other) entry.other.lines = undefined
-    }
+    if (retained.size > ROWS_CACHE_BLOCKS) giveBack(retained.values().next().value!)
+    if (kind !== "tool_call" || rows <= LONG_CARD_ROWS) return
+    longCards.delete(itemId)
+    longCards.add(itemId)
+    if (longCards.size > ROWS_CACHE_LONG) giveBack(longCards.values().next().value!)
+  }
+
+  function giveBack(itemId: ItemId) {
+    retained.delete(itemId)
+    longCards.delete(itemId)
+    const entry = cache.get(itemId)
+    if (entry) entry.lines = undefined
+    if (entry?.other) entry.other.lines = undefined
   }
 
   /** A block's cache entry for layout `key`: a reasoning block's layout before becomes the current one again when it is asked for. */
@@ -1318,7 +1340,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
     const { hidden, key } = layoutOf(block, width)
     const cached = cachedAt(block, key)
     if (finished && cached?.key === key && cached.lines) {
-      retain(block.itemId)
+      retain(block, cached.count)
       return cached.lines
     }
     const live = finished ? undefined : liveLines.get(block.itemId)
@@ -1332,7 +1354,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
       const before = block.kind === "reasoning" ? cached : undefined
       const other = before && before.key !== key ? { key: before.key, count: before.count, lines: before.lines } : before?.other
       cache.set(block.itemId, { key, count: lines.length, lines, ...(other ? { other } : {}) })
-      retain(block.itemId)
+      retain(block, lines.length)
     } else keepLive(block.itemId, { revision, width, key, text: block.text, at, tick, lines })
     return lines
   }
@@ -1342,7 +1364,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
     const rows = hidden ? [] : styled(withSecretTails(block), width)
     while (rows.length && !rows.at(-1)!.some((span) => span.text.trim())) rows.pop()
     const kind = block.kind === "status" ? "status" : block.kind
-    const lines: ViewLine[] = rows.map((spans, row) => ({ spans, text: spans.map((s) => s.text).join(""), kind, itemId: block.itemId, row, ...(gutterOf(spans) ? { gutter: gutterOf(spans) } : {}), ...(softWrapOf(spans) ? { soft: softWrapOf(spans)! } : {}), ...(foldOf(spans) !== undefined ? { fold: foldOf(spans)! } : {}), ...(copyOf(spans) ? { copy: copyOf(spans)! } : {}) }))
+    const lines: ViewLine[] = rows.map((spans, row) => ({ spans, text: spans.map((s) => s.text).join(""), kind, itemId: block.itemId, row, ...(gutterOf(spans) ? { gutter: gutterOf(spans) } : {}), ...(softWrapOf(spans) ? { soft: softWrapOf(spans)! } : {}), ...(foldOf(spans) !== undefined ? { fold: foldOf(spans)! } : {}), ...(isStrip(spans) ? { strip: true as const } : {}), ...(copyOf(spans) ? { copy: copyOf(spans)! } : {}) }))
     // A chart the terminal can paint: its text cells are blanked and the chat view places the picture over them. Each chart of a
     // message has its own index (the row it starts at), so two equal ones are two pictures.
     if (images?.charts?.()) {
@@ -2417,6 +2439,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
       childNotices.delete(itemId)
       cache.delete(itemId)
       retained.delete(itemId)
+      longCards.delete(itemId)
       grown.delete(itemId)
       threads.delete(itemId)
     }
@@ -2747,6 +2770,14 @@ export function createTranscript(options: { /** Where the slash command a sent m
       invalidateCounts()
     },
     get concealed() { return conceal },
+    /** The row naming the file whose diff row `row` of an open card belongs to, for the row pinned while that one is scrolled off; undefined for any other block. */
+    openDiffHeader(itemId: ItemId, width: number, row: number): ViewLine | undefined {
+      const block = byItem.get(itemId)
+      if (block?.kind !== "tool_call" || !isFileEdit(block.title) || levelOf(block) !== "full") return undefined
+      const lines = linesOf(block, width)
+      for (let at = Math.min(row, lines.length - 1); at >= 0; at--) if (isHeading(lines[at]!.spans)) return lines[at]
+      return undefined
+    },
     /** Ctrl+O (S3): expands or collapses every tool card; only tool caches are invalidated. */
     toggleTools() {
       toolsExpanded = !toolsExpanded
@@ -2805,7 +2836,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
             toolOpen.set(block.itemId, true)
             revealedCards.set(block.itemId, own)
           }
-          toolPage.set(block.itemId, Math.floor(Math.max(0, lines.findIndex(has)) / TOOL_PAGE_LINES))
+          toolPage.set(block.itemId, Math.floor(Math.max(0, lines.findIndex(has)) / (isFileEdit(block.title) ? DIFF_OPEN_ROWS : TOOL_PAGE_LINES)))
           cache.delete(block.itemId)
           invalidateCounts()
         }

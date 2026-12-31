@@ -1378,6 +1378,13 @@ The width is the chat column's (the terminal less the sidebars, margins and scro
 A file that only gains or only loses lines (a new file, a deletion) stays unified.
 
 `/changes` keeps its unified diff, where comments attach to rows.
+#### Diff length
+
+(Look > Diff length, `diffLength`): how many lines of a diff a card shows before you click it.
+
+`auto` (the default) shows the whole diff in the full view and its first 40 lines in balanced; `16` and `40` set that number in both; `full` shows it whole in both. The minimal view always keeps one row.
+
+A click opens or closes a diff in any view and wins over the setting ([layout](layout.md#open-and-fold-cards)).
 
 Three more keys shape these cards and have no row on the page; set them in the profile file or with `customize_ui`.
 

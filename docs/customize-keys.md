@@ -71,6 +71,7 @@ Type one of these commands to open its row or toggle it. Where a command takes a
 | `glyphs` | Glyphs |
 | `sessionAccent` | Session accent |
 | `diffView` | Diff view |
+| `diffLength` | Diff length |
 | `toolDesign` | Tool design |
 
 #### Markdown

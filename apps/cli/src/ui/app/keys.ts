@@ -1,4 +1,5 @@
 import { foldForPage } from "./caps-pages"
+import { FOLD_CARD } from "../../view/tool-frame"
 import { scopeToggleHit } from "../lazy-pages"
 import type { createSession } from "./session"
 import { modelWithEffort } from "../../view/model-label"
@@ -159,7 +160,7 @@ export function createKeys(ctx: AppContext, actions: {
 }) {
   const { input, state, now, editor, say, fail, requestFrame, drafts, random, leader } = ctx
   let suspendArmedAt = -Infinity
-  const details = createDetails(ctx, { chatWidth: () => actions.transcriptWidth() })
+  const details = createDetails(ctx, { chatWidth: () => actions.transcriptWidth(), openFile: (path) => actions.fileOpen.openFile(path) })
   const blockCopy = createBlockCopy(ctx, { chatWidth: () => actions.transcriptWidth() })
   const mouseSelection = createMouseSelection(ctx, { by: (rows) => actions.scrollTranscript(rows), width: () => actions.transcriptWidth(), offset: () => ctx.view.get(state.sessionId).offset, fold: details.click, card: (itemId) => actions.openAgentCard(itemId), openPath: (text, at) => actions.fileOpen.clickPath(text, at), openUrl: (url) => {
     // A loopback address in a chat the hub runs is the hub's own: forward its port first (docs/sync.md, "Ports of a hub chat").
@@ -717,6 +718,7 @@ export function createKeys(ctx: AppContext, actions: {
       if (index < state.mentionResults.length) return completeMention(index)
     }
     if (click && state.page === "chat") {
+      if (state.pinnedCard?.row === click.row && click.col >= 0) return details.click(state.pinnedCard.itemId, FOLD_CARD)
       const hit = state.requestArea?.hits.find((candidate) => click.row === state.requestArea!.top + candidate.row && (candidate.from === undefined || click.col >= candidate.from && click.col < candidate.to!))
       if (state.requestArea && hit) return state.requestArea.kind === "approval" ? pickApproval(hit.index) : pickQuestion(hit.index)
       const chip = state.sendChipArea

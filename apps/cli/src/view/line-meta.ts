@@ -19,12 +19,24 @@ const folds = new WeakMap<Line, number>()
 /** The summary row of the n-th `<details>` block of a message (document order): clicking it, or the details key at it, folds or opens that block. */
 export const markFold = (row: Line, ordinal: number) => void folds.set(row, ordinal)
 export const foldOf = (row: Line) => folds.get(row)
-/** Keeps a summary row's fold mark on `to`, a row rebuilt from it. */
+/** Keeps a summary row's fold mark on `to`, a row rebuilt from it, and what else the row is on a card (`markStrip`, `markHeading`). */
 export function carryFold(from: Line, to: Line): Line {
   const fold = folds.get(from)
   if (fold !== undefined) folds.set(to, fold)
+  if (strips.has(from)) strips.add(to)
+  if (headings.has(from)) headings.add(to)
   return to
 }
+
+const strips = new WeakSet<Line>()
+/** A full-width row whose whole width is one control (a diff's "N more lines"): it lights up under the pointer. */
+export const markStrip = (row: Line): Line => (strips.add(row), row)
+export const isStrip = (row: Line) => strips.has(row)
+
+const headings = new WeakSet<Line>()
+/** The row that names one file of a diff card. */
+export const markHeading = (row: Line): Line => (headings.add(row), row)
+export const isHeading = (row: Line) => headings.has(row)
 
 /** A `copy` button drawn in a row: the cells `[from, to)` answer a click, and `text` is what they put on the clipboard (`label` says what, for the notice). */
 export type CopyRegion = { from: number; to: number; text: string; label: string; /** A button that opens `text` instead of copying it: an image file in the system's viewer or its folder, a child session (`child`, its id), or a goal's action (`goal`, its name). */ open?: "image" | "folder" | "child" | "goal" | "goal" }

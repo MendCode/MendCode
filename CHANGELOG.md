@@ -40,6 +40,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Changed
 
+- Diffs are no longer cut in the full view. In balanced a click on "Show N more lines", a row as wide as the chat, opens the whole diff, and in minimal a click on the change's row does. While you read a long one its file name stays at the top, and a click there closes it. Choose how much shows in `/customize` > Look > Diff length.
 - `/btw` runs the model of your session and sees more of it. Beside a session with full access it can do what that session can: files, commands, the computer, the browser, memory and other sessions. In any other mode it only reads, as before. Set the `aside` role in `/model roles` to keep a cheaper model ([/btw](docs/btw.md)).
 - The sidebar shows your last known chats as soon as it opens and refreshes them immediately, even while you type or move the mouse. It also reopens on the last All or Recent tab you chose, even if you quit while searching.
 - Automatic memory keeps supported, lasting facts, skips task progress and repeated rules, and asks before replacing a contradictory memory.

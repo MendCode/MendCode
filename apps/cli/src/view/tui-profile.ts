@@ -131,6 +131,8 @@ export const TOOL_DENSITIES = ["calm", "standard", "dense"] as const
  * loses lines, stay unified.
  */
 export const DIFF_VIEWS = ["unified", "split", "auto"] as const
+/** How much of a diff a card shows before a click: `auto` is all of it in the full view and 40 rows in balanced. The minimal view keeps one row. */
+export const DIFF_LENGTHS = ["auto", "16", "40", "full"] as const
 export { TIMESTAMP_PLACES }
 /**
  * Where the chat says the time. The setting was a boolean before it had places: `true` (the time over each message) reads as
@@ -297,6 +299,7 @@ export type TuiProfile = {
   codeMapCard: (typeof CODE_MAP_CARDS)[number]
   toolDensity: (typeof TOOL_DENSITIES)[number]
   diffView: (typeof DIFF_VIEWS)[number]
+  diffLength: (typeof DIFF_LENGTHS)[number]
   /** Unchanged lines a diff shows before and after each change. */
   diffContext: number
   /** Screen rows one long diff line may take before it ends in an ellipsis. */
@@ -625,6 +628,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   codeMapCard: "auto",
   toolDensity: "calm",
   diffView: "unified",
+  diffLength: "auto",
   diffContext: 3,
   diffLineRows: 4,
   toolRail: TOOL_RAIL_DEFAULT,
@@ -1027,6 +1031,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     codeMapCard: oneOf(CODE_MAP_CARDS, source.codeMapCard) ?? "auto",
     toolDensity: oneOf(TOOL_DENSITIES, source.toolDensity) ?? "calm",
     diffView: oneOf(DIFF_VIEWS, source.diffView) ?? "unified",
+    diffLength: oneOf(DIFF_LENGTHS, source.diffLength) ?? "auto",
     diffContext: boundedInt(source.diffContext, 0, 6, 3),
     diffLineRows: boundedInt(source.diffLineRows, 1, 50, 4),
     toolRail: typeof source.toolRail === "string" && !toolRailProblems(source.toolRail).length ? source.toolRail.trim() : TOOL_RAIL_DEFAULT,
