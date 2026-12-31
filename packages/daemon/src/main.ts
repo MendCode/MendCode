@@ -1273,7 +1273,7 @@ export const daemon = await startDaemon({
         const [confidence, durability, changeRisk] = [score(memory.confidence), score(memory.durability), score(memory.changeRisk)]
         const sensitivity = memory.sensitivity === "low" || memory.sensitivity === "medium" || memory.sensitivity === "high" ? memory.sensitivity : undefined
         const details = { ...(confidence !== undefined ? { confidence } : {}), ...(durability !== undefined ? { durability } : {}), ...(changeRisk !== undefined ? { changeRisk } : {}), ...(sensitivity ? { sensitivity } : {}) }
-        return { scope: memory.scope as "project" | "user", text: memory.text, category: memory.category, ...(Object.keys(details).length ? { details } : {}) }
+        return { scope: memory.scope as "project" | "user", text: memory.text, category: memory.category, ...(typeof memory.quote === "string" ? { quote: memory.quote } : {}), ...(Object.keys(details).length ? { details } : {}) }
       })
     },
   } : {}),

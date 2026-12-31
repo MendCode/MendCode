@@ -124,7 +124,7 @@ import { normalizeQuotaRefresh, type QuotaRefreshProvider } from "@mendcode/prot
 import { capPermission, declaredRoots, memoryNoticeMeta, memoryNoticeText, restatesRequest, saysItLasts, structuredValidator } from "@mendcode/engine-native"
 import { clearRepeats, expiredPending, memoryMaintenance } from "./memory-maintenance"
 import { closestLinks } from "./memory-links"
-import { closestMemories, coveredBy, findDuplicate, findNearDuplicate, projectNamedIn, similarFirst } from "./memory-duplicates"
+import { closestMemories, CONFLICT_REASON, coveredBy, findContradiction, findDuplicate, findNearDuplicate, normalizeMemoryText, projectNamedIn, similarFirst } from "./memory-duplicates"
 import type { createMemoryExtraction, ExtractedMemory } from "./memory-extraction"
 import { createChildTasks, visibleTasks } from "./child-tasks"
 import { activeDescendants } from "./agent-tree"
@@ -2330,7 +2330,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       if (!dreamEligible(job.directory)) { maintainMemory(job.directory); return 0 }
       // What the user asked in this turn: a fact that only restates it is the task, not a durable fact, so it waits for review. So does one for every project that the user never said lasts.
       const asked = job.text.split("\n").filter((line) => line.startsWith("user:")).map((line) => line.slice(5)).join(" ")
-      for (const memory of memories.slice(0, 20)) {
+      const notes: ExtractedMemory[] = []
+      for (const { quote: _quote, ...memory } of memories.slice(0, 20)) {
         if (!memory.text.trim() || memory.text.length > 2_000) continue
         // A user rule that names one known project belongs to that project, not to every chat.
         const home = memory.scope === "user" ? projectNamedIn(memory.text, [job.directory, ...new Set([...store.memories.list({ profile: areaOf(store.settings.get(), job.directory) }).flatMap((entry) => (entry.scope === "project" && entry.directory ? [entry.directory] : [])), ...(store.settings.get().trustedToolDirs ?? [])])]) : undefined
@@ -2339,9 +2340,20 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         if (directory !== job.directory && !dreamEligible(directory)) continue
         const known = store.memories.list({ directory, profile: areaOf(store.settings.get(), directory) })
         if (findDuplicate(known, memory.text)) continue
-        // Almost the same as one already kept: that one is refreshed, not a second one made. One that was archived stays archived.
+        const conflict = findContradiction(known, memory.text, scope)
+        if (conflict === null) continue
+        if (conflict) {
+          const settings = memorySettings(store.settings.get(), directory)
+          if (settings.memoryEnabled === false || [memory.category, conflict.category].some((category) => memoryPolicyFor(category, settings.memoryPolicies) === "never" || todayMemoryRule(directory, category) === "decline")) continue
+          const text = redactSecrets(memory.text).text
+          const key = normalizeMemoryText(text)
+          if (known.some((row) => row.status === "pending" && row.kind === "update" && row.targetId === conflict.memoryId && normalizeMemoryText(row.text) === key)) continue
+          if (addRevision({ kind: "update", targetId: conflict.memoryId, text, reason: CONFLICT_REASON, forceReview: true })) proposed++
+          continue
+        }
         const near = findNearDuplicate(known, memory.text, scope)
         if (near) { if (near.status !== "archived") store.memories.update(near.memoryId, {}); continue }
+        notes.push(memory)
         const result = proposeMemory({ ...memory, scope, directory, origin: originOf(job.sessionId), forceReview: memorySettings(store.settings.get(), job.directory).memoryRequireApproval !== false || restatesRequest(asked, memory.text) || scope === "user" && !saysItLasts(asked) })
         if (result.outcome !== "dropped") proposed++
         if (result.outcome === "saved" && result.memoryId) {
@@ -2349,7 +2361,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           if (written) notices.push(written)
         }
       }
-      keepBotNotes(job, memories)
+      keepBotNotes(job, notes)
       maintainMemory(job.directory)
       return proposed
     },
@@ -3516,7 +3528,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
 
   /** A Dream revision waits as a pending row that copies the target's scope and category; it is never applied on its own. */
-  function addRevision(entry: { kind: "update" | "archive"; targetId: string; text: string; reason: string }) {
+  function addRevision(entry: { kind: "update" | "archive"; targetId: string; text: string; reason: string; forceReview?: boolean }) {
     const target = store.memories.get(entry.targetId as MemoryId)
     if (!target || target.status !== "saved") return undefined
     // A Today rule for the target's project or kind decides the revision too: declined ones are never stored, accepted ones are applied below.
@@ -3539,7 +3551,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     })
     announceMemory(memoryId, "added")
     // A revision whose text had a secret redacted waits for the user, as a new proposal does.
-    if (rule === "accept" && !safe.count) decidePendingMemory(memoryId, true)
+    if (!entry.forceReview && rule === "accept" && !safe.count) decidePendingMemory(memoryId, true)
     return memoryId
   }
 

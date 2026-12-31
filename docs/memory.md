@@ -152,6 +152,8 @@ Every review job and every skip except "too little to review yet" leaves one row
 
 A review is one durable job per session. One worker persists queued/running/completed/skipped/failed state, attempts and retry deadlines, with 128 pending jobs retained; a job that finished leaves no row, and only the newest 20 failed or skipped ones stay to be retried.
 
+Automatic review skips objectives and progress reports. Each proposed fact needs a quote from a user message in the reviewed exchange. The quote is checked, not saved. You can still save objectives yourself or import notes explicitly. A rule that reverses a saved rule waits in Pending as an update, even with automatic approval, a Today accept rule or nightly consolidation.
+
 A call times out after 45 seconds, retries twice with backoff, and never applies a late result after timeout or shutdown.
 
 Restart recovers interrupted jobs; settlement writes proposals and completion in one transaction. Disabling generation while a call runs discards its result. Without an extractor, jobs remain queued with a reason.

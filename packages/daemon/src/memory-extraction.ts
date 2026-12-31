@@ -5,7 +5,56 @@ import { reviewPolicy } from "./memory-config"
 import { reviewDigest } from "./memory-review-digest"
 import { wellFormed } from "./well-formed"
 
-export type ExtractedMemory = { scope: "project" | "user"; text: string; category: string; details?: MemoryEntry["details"] }
+export type ExtractedMemory = { scope: "project" | "user"; text: string; category: string; quote?: string; details?: MemoryEntry["details"] }
+type SupportedMemory = ExtractedMemory & { quote: string }
+
+const ACTION_REPORTS = [
+  /^(?:(?:we|i|the team) (?:have |has )?)?(?:just |already )?(?:finished|completed|fixed|delivered|deployed|shipped|merged|implemented|started|working on) (.+)$/,
+  /^(?:ya )?(?:se )?(?:terminamos|terminó|acabamos|completamos|completó|arreglamos|corregimos|entregamos|desplegamos|implementamos|estamos trabajando en) (.+)$/,
+]
+const STATES = [
+  /^(.+?) (?:(?:is|are|has been|have been) (?:now )?)?(?:done|complete|completed|fixed|delivered|deployed|in progress|pending|under review)$/,
+  /^(.+?) (?:(?:ya )?(?:está|están|quedó|fue) )?(?:list[oa]s?|terminad[oa]s?|completad[oa]s?|corregid[oa]s?|entregad[oa]s?|en curso|en progreso|pendientes?|en revisión)$/,
+]
+const RESULT = /^(?:(?:all|the|las|los) )?(?:tests?|build|ci|pruebas|compilación) (?:just |have |ya )?(?:passed|failed|pasaron|fallaron|pasó|falló)(?: today| hoy)?$/
+const LABEL = /^(?:todo|next steps?|current status|status|remaining work|pending|próximos? pasos?|siguiente paso|estado actual|pendiente|queda pendiente|falta)\s*[:—-]\s*/
+
+// Unknown words in a subject, action object or list may introduce a rule.
+const EN_OBJECT = /^(?:(?:unit|integration|functional|regression|smoke|end-to-end|test|api|security) ){0,2}(?:tests?|suites?|migration|deployment|builds?|ci|api|docs|permissions|routes|work|releases?|changes?|patch(?:es)?|fix(?:es)?|features?|branch(?:es)?|pages?|forms?|login|bugs?|screens?)$/
+const ES_OBJECT = /^(?:pruebas?|migración|despliegue|compilación|api|permisos|rutas|documentación|cambios?|arreglos?|parches?|función|funciones|ramas?|páginas?|formularios?|pantallas?|error(?:es)?|versión|versiones)(?: (?:unitarias?|funcionales?|de integración|de regresión|de seguridad)){0,2}$/
+
+function reportObject(part: string) {
+  const object = part.replace(/^(?:the|an?|el|la|los|las|un|una|unos|unas)\s+/, "")
+  return EN_OBJECT.test(object) || ES_OBJECT.test(object)
+}
+
+function progressOnly(text: string) {
+  const clauses = text.split(/[.;!\n]+|,?\s+(?:but|pero)\s+/i).map((part) => part.trim()).filter(Boolean)
+  return clauses.length > 0 && clauses.every((clause) => {
+    let listing = false
+    for (const raw of clause.toLowerCase().split(/,?\s+(?:and|y)\s+|,\s+/)) {
+      const part = raw.replace(LABEL, "")
+      if (part !== raw) listing = false
+      const matches = (pattern: RegExp) => reportObject(pattern.exec(part)?.[1] ?? "")
+      if (ACTION_REPORTS.some(matches)) {
+        listing = true
+      } else if (STATES.some(matches) || RESULT.test(part)) {
+        listing = false
+      } else if (!listing || !reportObject(part)) return false
+    }
+    return true
+  })
+}
+
+/** Each user line is one uninterrupted passage. */
+export function supportedMemories(digest: string, candidates: ExtractedMemory[]) {
+  const passages = digest.split("\n").filter((line) => line.startsWith("user: ")).map((line) => line.slice(6).replace(/\s+/g, " "))
+  return candidates.filter((memory): memory is SupportedMemory => {
+    if (typeof memory.quote !== "string" || memory.category.trim().toLowerCase() === "objective") return false
+    const quote = memory.quote.trim().replace(/\s+/g, " ")
+    return !!quote && passages.some((passage) => passage.includes(quote)) && !progressOnly(memory.text)
+  })
+}
 
 /** A message that is only a greeting or an acknowledgement. */
 const ACKNOWLEDGEMENT = /^(hi|hello|hey|hola|ok|okay|k|thanks?|thank you|thx|gracias|yes|yep|no|nope|si|sí|sure|great|cool|nice|perfect|done|got it|continue|go on|go ahead|continúa|continua)[\s.!?¡¿,]*$/i
@@ -61,7 +110,7 @@ export function createMemoryExtraction(options: {
   settings(directory?: string): Settings
   now(): number
   extract?: ((job: ExtractionJob, signal: AbortSignal) => Promise<ExtractedMemory[]>) | undefined
-  commit(job: ExtractionJob, memories: ExtractedMemory[]): number
+  commit(job: ExtractionJob, memories: SupportedMemory[]): number
   settled?(job: ExtractionJob): void
   /** Extra reasons a session is not reviewed (a scripted or headless run); returns the reason. */
   ineligible?(sessionId: string): string | undefined
@@ -256,7 +305,8 @@ export function createMemoryExtraction(options: {
             release(job)
             continue
           }
-          const proposed = store.extraction.settle(job, () => options.commit(job, memories))
+          const valid = supportedMemories(job.text, memories)
+          const proposed = store.extraction.settle(job, () => options.commit(job, valid))
           log({ sessionId: job.sessionId, directory: job.directory, trigger: info.trigger, turns: info.turns, calls: job.attempts, proposed, outcome: "ran" })
           completedAt = now()
           options.settled?.(job)

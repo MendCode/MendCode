@@ -7,7 +7,7 @@ afterEach(async () => { for (const h of all.splice(0).reverse()) await h.cleanup
 
 test("daemon extraction obeys approval and scoped caps; use stays independent", async () => {
   let count = 0
-  const h = await boot({ steps: ["one", "two", "three", "four", "five", "six"].map((text) => stop(text)), extractMemory: async () => [{ scope: "project", text: `Use pnpm ${++count}`, category: "commands" }], dreamEligible: () => true })
+  const h = await boot({ steps: ["one", "two", "three", "four", "five", "six"].map((text) => stop(text)), extractMemory: async () => [{ scope: "project", text: `Use pnpm ${++count}`, category: "commands", quote: "durable preference" }], dreamEligible: () => true })
   all.push(h)
   const sessionId = await openSession(h)
   await h.client.send({ type: "settings.set", patch: { memoryGenerate: true, memoryUse: false, memoryPolicies: { commands: "auto" }, memoryProjectMaxEntries: 2, memoryReviewEveryTurns: 2 } })
@@ -50,7 +50,7 @@ test("daemon maintenance previews then archives generated duplicates without cha
 })
 
 test("a memory extracted after a turn records the session and the engine it came from", async () => {
-  const h = await boot({ steps: [stop("one"), stop("two")], dreamEligible: () => true, extractMemory: async () => [{ scope: "project", text: "Deploys go through the release script", category: "commands" }] })
+  const h = await boot({ steps: [stop("one"), stop("two")], dreamEligible: () => true, extractMemory: async () => [{ scope: "project", text: "Deploys go through the release script", category: "commands", quote: "How do we deploy this service to production?" }] })
   all.push(h)
   const sessionId = await openSession(h)
   await h.client.send({ type: "settings.set", patch: { memoryGenerate: true, memoryReviewEveryTurns: 2 } })

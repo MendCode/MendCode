@@ -1,17 +1,9 @@
 import { redactSecrets, type DreamReport, type MemoryEntry } from "@mendcode/protocol"
 import { sharedMemoryRevision } from "@mendcode/store"
+import { CONFLICT_REASON, literalArguments, normalizeMemoryText } from "./memory-duplicates"
 import { CONSOLIDATOR_BATCH, type ConsolidatorDecision, type SemanticConsolidator } from "./memory-consolidator"
 
-const normalized = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()
-
-function duplicate(left: string, right: string) {
-  if (!left || !right) return false
-  if (left.includes(right) || right.includes(left)) return true
-  const a = new Set(left.split(" ").filter((word) => word.length > 3))
-  const b = new Set(right.split(" ").filter((word) => word.length > 3))
-  const common = [...a].filter((word) => b.has(word)).length
-  return common >= 4 && common >= .8 * Math.min(a.size, b.size) && common >= .65 * Math.max(a.size, b.size)
-}
+const normalized = (text: string) => normalizeMemoryText(text).replace(/\bonly (?=after |before )/, "") + literalArguments(text)
 
 type Decision = NonNullable<DreamReport["consolidation"]>["decisions"][number]
 
@@ -66,11 +58,15 @@ export async function consolidateMemory(input: {
       record({ memoryId: memory.memoryId, outcome: "failed", reason: "Proposal changed during consolidation" })
       continue
     }
+    if (memory.kind === "update" && memory.reason === CONFLICT_REASON) {
+      record({ memoryId: memory.memoryId, outcome: input.policy === "preview" ? "preview" : "kept", reason: CONFLICT_REASON, by: "host" })
+      continue
+    }
     const text = normalized(memory.text)
     const model = advice.get(memory.memoryId)
     const scored = { confidence: Math.min(memory.details?.confidence ?? .7, model?.confidence ?? 1), durability: Math.min(memory.details?.durability ?? .7, model?.durability ?? 1), changeRisk: Math.max(memory.details?.changeRisk ?? .3, model?.changeRisk ?? 0) }
     const target = entries.find((entry) => entry.memoryId === memory.targetId)
-    const unsafe = known.some((entry) => entry.scope === memory.scope && duplicate(entry.text, text)) && memory.kind !== "archive" ? "Already remembered" : memory.details?.action ? "Control proposal requires explicit approval"
+    const unsafe = known.some((entry) => entry.scope === memory.scope && entry.text === text) && memory.kind !== "archive" ? "Already remembered" : memory.details?.action ? "Control proposal requires explicit approval"
       : redactSecrets(memory.text).count > 0 || /\[REDACTED/.test(memory.text) ? "Redacted memory requires review"
       : memory.details?.sensitivity === "medium" || memory.details?.sensitivity === "high" ? "Sensitive memory requires review"
       : scored.confidence < .9 ? "Confidence below .9"
