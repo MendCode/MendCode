@@ -1,11 +1,45 @@
 // All debugger commands are fixed here. No page script, protocol command or target id comes from a step.
 export const batchScript = String.raw`
 const screenshots = new Map()
+// A hidden document draws no frames. One lease per operation drives them, pinned to the document an authorized probe named.
+function frameLease(tabId, job) {
+  const id=crypto.randomUUID()
+  let documentId, origin
+  const inject=command=>chrome.scripting.executeScript({target:{tabId,documentIds:[documentId]},world:'MAIN',func:hiddenFrames,args:[origin,command,id]}).catch(()=>{})
+  async function drive(command) {
+    const check=()=>{ if (job.cancel || job.channel!==port) throw Error('Cancelled') }
+    check()
+    const tab=await owned(tabId)
+    check()
+    if (!tab.pendingUrl && tab.status!=='loading' && new URL(tab.url).origin===origin) await inject(command)
+  }
+  return {
+    get hidden() { return !!documentId },
+    // Takes a probe's hidden mark. True when the page was just settled for the first time, so the probe must run again.
+    async see(frame, site) {
+      const hidden=frame.result.hidden
+      delete frame.result.hidden
+      if (!hidden) documentId=undefined
+      if (!hidden || documentId===frame.documentId) return false
+      documentId=frame.documentId;origin=site
+      await drive('begin')
+      return true
+    },
+    async wait(ms) {
+      if (documentId) await drive('tick')
+      await pause(ms)
+    },
+    async release() {
+      if (documentId && await owned(tabId).catch(()=>null)) await inject('end')
+    },
+  }
+}
 async function batch(request, job) {
   const {tabId,origin,steps,timeoutMs} = request
   const target={tabId}, report=[], images=[]
   const end=Date.now()+Math.min(timeoutMs,24000)
   let deadline=end, attached=false, index=0, sent=false, documentId, url
+  const frames=frameLease(tabId,job)
   const check=()=>{
     if (job.cancel || job.channel!==port) throw Error('Cancelled')
     if (Date.now()>=deadline) throw Error('Timeout')
@@ -23,6 +57,7 @@ async function batch(request, job) {
     if (!frame?.result || documentId && documentId!==frame.documentId) throw Error('Document changed')
     documentId=frame.documentId;url=tab.url
     check()
+    if ((op==='read'||op==='locate') && await frames.see(frame,origin)) return probe(op,selector,value)
     if (frame.result.error && !frame.result.wait) throw Error(frame.result.error)
     return frame.result
   }
@@ -31,8 +66,9 @@ async function batch(request, job) {
     for (;;) {
       const pos=await probe('locate',selector)
       if (!pos.wait && prev===JSON.stringify(pos)) return pos
-      if (pos.wait && Date.now()+150>=deadline) throw Error(pos.error)
-      prev=JSON.stringify(pos);await pause(100)
+      // A hidden round also drives the page, so the last reason is given earlier than the deadline.
+      if (pos.wait && Date.now()+(frames.hidden?400:150)>=deadline) throw Error(pos.error)
+      prev=JSON.stringify(pos);await frames.wait(100)
     }
   }
   async function attach() {
@@ -144,6 +180,8 @@ async function batch(request, job) {
         }
         if (new URL(tab.url).origin!==origin) throw Error('Target changed origin')
         if (navigation) {url=undefined;documentId=undefined;result='navigation observed'}
+        // Hidden pages delay their own timers to about a second: keep drawing until what the step started can show.
+        else for (const until=Math.min(Date.now()+1500,deadline-500); frames.hidden && Date.now()<until;) await frames.wait(150)
       }
       if (s.expect) result=(s.op==='read'?result+'\n':'')+'confirmed '+(await stable(s.expect)).line
       const after=await probe('read','verify')
@@ -156,6 +194,7 @@ async function batch(request, job) {
   } catch (error) {
     throw Error('Stopped at step '+index+(sent?' (may have acted; do not replay)':'')+': '+error.message+'\nUntrusted completed steps:\n'+report.join('\n').slice(-1800))
   } finally {
+    await frames.release()
     if (attached) await chrome.debugger.detach(target).catch(()=>{})
   }
 }

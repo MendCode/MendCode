@@ -3,6 +3,9 @@ export const pageScript = String.raw`
 function pageControl(origin, op, selector, text, submit, candidate, offset=0) {
   if (location.origin !== origin) return { error: 'Page changed origin. Read again.' }
   if (!Number.isSafeInteger(offset) || offset<0) return {error:'Read offset must be a nonnegative safe integer.'}
+  const note = 'This tab is hidden; the page may not be drawn. Ask the user to bring the tab to the front.'
+  // Tells the worker to settle the page and probe again; the worker removes it.
+  const seen = result => document.hidden ? {...result,hidden:true} : result
   const state = globalThis.mendControls ??= { ids: new WeakMap(), next: 0, key: crypto.getRandomValues(new Uint32Array(2)).join('-') }
   const clean = s => (s || '').replace(/\s+/g, ' ').trim()
   const visible = e => e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
@@ -88,7 +91,7 @@ function pageControl(origin, op, selector, text, submit, candidate, offset=0) {
   }
   const page = buckets.map(b=>clean(b.join(''))).filter(Boolean).join('\n')
   const guidance = lines.length && 'Use selector ref=… from this read. Never retry an uncertain action.'
-  const snapshot = [page,...headings,guidance,...lines].filter(Boolean).join('\n')
+  const snapshot = [page,...headings,guidance,...lines,document.hidden && !lines.length && note].filter(Boolean).join('\n')
   const stamp = () => [...headings,...lines.slice(0,100),page.slice(0,3500)].join('\n').slice(0,12000)
   if (op === 'read') {
     const total = snapshot.length
@@ -100,8 +103,8 @@ function pageControl(origin, op, selector, text, submit, candidate, offset=0) {
       if (start>offset) end=start
     }
     if (split(end)) end--
-    return { url:location.href, title:document.title, text:snapshot.slice(offset,end), scroll:[scrollX,scrollY], offset,total,
-      ...(end<total ? {nextOffset:end} : {}), ...(selector==='verify' ? {stamp:stamp(),controls:lines.slice(0,6)} : {}) }
+    return seen({ url:location.href, title:document.title, text:snapshot.slice(offset,end), scroll:[scrollX,scrollY], offset,total,
+      ...(end<total ? {nextOffset:end} : {}), ...(selector==='verify' ? {stamp:stamp(),controls:lines.slice(0,6)} : {}) })
   }
   if (op === 'screen') {
     const blocked = 'iframe,object,embed,[contenteditable],'+editor
@@ -113,9 +116,14 @@ function pageControl(origin, op, selector, text, submit, candidate, offset=0) {
     if (!hit || modal && !included(hit) || disabled(hit) || sensitive(hit) || hit.closest('iframe,object,embed,input,textarea,[contenteditable],'+editor)) return {error:'Unsafe coordinate target'}
     return {x:selector,y:text}
   }
-  const fail = (reason, choices=controls) => ({ error: reason+' Read again. Untrusted controls: '+choices.slice(0,4).map(c=>c.line).join('; ').slice(0,185) })
-  const ref = selector.startsWith('ref=')
   let matches
+  const fail = (reason, choices=controls) => {
+    const missing = document.hidden && matches && !matches.length
+    // The bridge cuts errors at 300 characters: the note leaves less room for choices.
+    const list = choices.slice(0,4).map(c=>c.line).join('; ').slice(0,missing ? 90 : 185)
+    return seen({ error: reason+(missing ? ' '+note : '')+' Read again.'+(list || !missing ? ' Untrusted controls: '+list : '') })
+  }
+  const ref = selector.startsWith('ref=')
   try {
     matches = ref ? controls.filter(c=>c.ref === selector) : selector.startsWith('text=') ?
       controls.filter(c=>c.label && c.label === clean(selector.slice(5))) : controls.filter(c=>c.e.matches(selector))
@@ -125,7 +133,7 @@ function pageControl(origin, op, selector, text, submit, candidate, offset=0) {
   if (!ready.length) return { ...fail(matches.length ? 'Control disabled.' : 'No visible match.',matches.length ? matches : controls), wait:true }
   if (ready.length !== 1) return fail('Ambiguous. Nothing sent.', ready)
   const {e} = ready[0]
-  if (sensitive(e) || e.control && sensitive(e.control)) return { error:'Protected field. Nothing sent.' }
+  if (sensitive(e) || e.control && sensitive(e.control)) return seen({ error:'Protected field. Nothing sent.' })
   e.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'})
   const rect = e.getBoundingClientRect()
   const hit = document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)
@@ -134,7 +142,7 @@ function pageControl(origin, op, selector, text, submit, candidate, offset=0) {
   if (candidate && Object.keys(position).some(k=>position[k]!==candidate[k])) return fail('Control moved or changed. Nothing sent.')
   if (op==='locate' || op==='focus') {
     if (op==='focus') { e.focus(); if (document.activeElement!==e) return {error:'Could not focus control'} }
-    return position
+    return seen(position)
   }
   if (op === 'click') {
     if (typeof e.click !== 'function') return fail('Not clickable.')
@@ -166,5 +174,68 @@ function pageControl(origin, op, selector, text, submit, candidate, offset=0) {
     }
   }
   return { before:stamp(), url:location.href }
+}
+
+// Runs in the page's own world, only while an operation works on a hidden document. Nothing but the lease id
+// goes in and nothing comes out: the page can read and change everything here.
+function hiddenFrames(origin, command, lease) {
+  const key = Symbol.for('mendcode.frames')
+  let state = window[key]
+  if (command === 'end') { if (state?.lease === lease) state.stop(); return }
+  if (location.origin !== origin || !document.hidden) return
+  if (state && state.lease !== lease) {
+    if (command !== 'begin') return
+    state.stop()
+    state = undefined
+  }
+  if (!state) {
+    const request = window.requestAnimationFrame, cancel = window.cancelAnimationFrame
+    const pending = new Map()
+    let live = true
+    // Each callback also stays queued natively, so showing the tab loses none and runs none twice.
+    const frame = function (callback) {
+      if (!live || !document.hidden || typeof callback !== 'function') return request.call(this,callback)
+      const id = request.call(this,time => { if (pending.delete(id)) callback.call(window,time) })
+      pending.set(id,callback)
+      return id
+    }
+    const drop = function (id) { pending.delete(id); return cancel.call(this,id) }
+    const shown = () => { if (!document.hidden) stop() }
+    const stop = () => {
+      live = false
+      clearTimeout(expiry)
+      document.removeEventListener('visibilitychange',shown)
+      window.removeEventListener('pagehide',stop)
+      if (window.requestAnimationFrame === frame) window.requestAnimationFrame = request
+      if (window.cancelAnimationFrame === drop) window.cancelAnimationFrame = cancel
+      delete window[key]
+    }
+    const tick = () => {
+      const now = performance.now()
+      for (const id of [...pending.keys()]) {
+        if (!document.hidden) break
+        const callback = pending.get(id)
+        if (!callback) continue
+        pending.delete(id)
+        cancel.call(window,id)
+        try { callback.call(window,now) } catch {}
+      }
+    }
+    // Only for a worker that disappears before it ends the lease.
+    const expiry = setTimeout(stop,30000)
+    window.requestAnimationFrame = frame
+    window.cancelAnimationFrame = drop
+    document.addEventListener('visibilitychange',shown)
+    window.addEventListener('pagehide',stop)
+    state = window[key] = { lease, stop, tick }
+  }
+  if (command === 'tick') state.tick()
+  let animations = []
+  try { animations = document.getAnimations() } catch {}
+  for (const animation of animations) {
+    try {
+      if (animation.playState === 'running' && Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish()
+    } catch {}
+  }
 }
 `

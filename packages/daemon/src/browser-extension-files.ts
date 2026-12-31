@@ -8,7 +8,7 @@ export const manifest = String.raw`{
   "manifest_version": 3,
   "name": "MendCode",
   "description": "Lets MendCode work in its own tab group, in background tabs, on sites you allow, and (if you turn it on) organize your tabs.",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "key": "__KEY__",
   "minimum_chrome_version": "116",
   "permissions": ["tabs", "tabGroups", "scripting", "nativeMessaging", "storage", "alarms", "bookmarks", "sessions"],
@@ -117,8 +117,12 @@ async function list() {
 }
 
 const pause = ms => new Promise(resolve=>setTimeout(resolve,ms))
-async function inPage({ tabId, op, selector='', text='', submit=false, offset }, job) {
-  const end = Date.now()+3000
+async function inPage(request, job) {
+  const frames = frameLease(request.tabId,job)
+  try { return await operate(request,job,frames) } finally { await frames.release() }
+}
+async function operate({ tabId, op, selector='', text='', submit=false, offset }, job, frames) {
+  let end = Date.now()+3000
   let previous, sent, lastError, destination, candidate
   do {
     if (job.cancel || job.channel!==port) throw Error('Cancelled')
@@ -151,13 +155,16 @@ async function inPage({ tabId, op, selector='', text='', submit=false, offset },
       previous=undefined; await pause(120); continue
     }
     if (action==='read') lastError=undefined
-    if (result.wait && Date.now()<end-150) { lastError=result.error; candidate=null; await pause(150); continue }
+    if ((action==='read' || action==='locate') && await frames.see(frame,origin)) { await frames.wait(100); continue }
+    if (result.wait && Date.now()<end-150) { lastError=result.error; candidate=null; await frames.wait(150); continue }
     if (result.error) throw new Error(result.error)
-    if (action==='locate') {candidate=frame;await pause(100);continue}
+    if (action==='locate') {candidate=frame;await frames.wait(100);continue}
     if (action !== 'read') {
-      sent = { ...result, documentId:frame.documentId }
+      sent = { ...result, documentId:frame.documentId, at:Date.now() }
     } else if (sent) {
       if (sent.documentId !== frame.documentId || sent.url !== result.url) return {effect:'Navigation observed. Read again.'}
+      // Hidden pages delay their own timers to about a second: an early change may not be the one that was asked for.
+      if (frames.hidden && Date.now()<sent.at+1500) { end=Math.max(end,sent.at+2000); await frames.wait(150); continue }
       if (sent.before !== result.stamp) return {effect:'Page changed. Read to verify the result.',controls:result.controls,untrusted:true}
       if (op==='type' && !submit) return {effect:'Input accepted; verify before submitting.'}
     } else {
@@ -165,7 +172,7 @@ async function inPage({ tabId, op, selector='', text='', submit=false, offset },
       if (previous === probe) return result
       previous = probe
     }
-    await pause(150)
+    await frames.wait(150)
   } while (Date.now()<end)
   if (sent) throw Error('Sent once. No visible change confirmed. Read; do not repeat.')
   throw new Error(lastError || 'Page not ready or changing. Read again.')
