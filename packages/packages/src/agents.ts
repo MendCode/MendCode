@@ -45,6 +45,10 @@ export const BOT_LOCAL_ORIGIN = "mendcode"
 /** Built by the first file that has a `bot:` block, not at import: most installs never read one. */
 let botBlock: ReturnType<typeof makeBotBlock> | undefined
 const makeBotBlock = () => z.strictObject({
+  home: z.strictObject({
+    directory: z.string().min(1).max(4096).refine((value) => !!value.trim() && !value.includes("\0")),
+    deviceId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).optional(),
+  }).optional(),
   displayName: z.string().min(1).max(40).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u).optional(),
   shape: z.enum(BOT_SHAPES).optional(),
   color: z.enum(BOT_COLORS).optional(),
@@ -56,7 +60,7 @@ const botTeam = (value: unknown): string | undefined => {
   const team = typeof value === "string" ? value.trim() : ""
   return team && team.length <= 40 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(team) ? team : undefined
 }
-export type BotIdentity = { displayName?: string | undefined; /** The group the bot is listed in. */ team?: string | undefined; shape?: BotShape | undefined; color?: BotColor | undefined; avatar?: string | undefined; origin: string }
+export type BotIdentity = z.infer<ReturnType<typeof makeBotBlock>> & { /** The group the bot is listed in. */ team?: string | undefined }
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 

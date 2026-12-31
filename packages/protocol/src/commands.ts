@@ -85,6 +85,8 @@ export const SessionFanout = lazySchema(() => z.strictObject({ id: CommandId, cl
 /** Every command carries a client-generated id so retries after reconnect are idempotent. */
 const base = { id: CommandId, clientId: ClientId }
 
+/** The client accepts home in bot identities, including those in agent reports. */
+export const BOT_HOME_CAPABILITY = "bot-home"
 export const Hello = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("hello"),
@@ -93,10 +95,12 @@ export const Hello = lazySchema(() => z.strictObject({
   capabilities: z.array(z.string().max(64)).max(64),
 }))
 
+const expectedDeviceId = () => z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).optional()
 export const SessionCreate = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("session.create"),
-  directory: z.string().min(1).max(4096),
+  directory: z.string().min(1).max(4096).optional(),
+  expectedDeviceId: expectedDeviceId(),
   title: z.string().max(200).optional(),
   parentId: SessionId.optional(),
   agent: z.string().min(1).max(100).optional(),
@@ -113,6 +117,9 @@ export const SessionCreate = lazySchema(() => z.strictObject({
    * `choice` when given. `~` and `..` are read on the hub. Refused when sync is off or its token cannot run turns. Not sent to the hub.
    */
   hub: z.literal(true).optional(),
+}).refine((value): value is typeof value & ({ directory: string } | { directory?: undefined; hub?: undefined; parentId?: undefined; expectedDeviceId?: undefined }) => {
+  if (value.expectedDeviceId) return !!value.directory && !!value.agent && !value.hub && !value.parentId
+  return !!value.directory || !value.hub && !value.parentId
 }))
 
 /**
@@ -1876,7 +1883,7 @@ export const SessionCd = lazySchema(() => z.strictObject({ ...base, type: z.lite
  * Ack: `{ directory, names, truncated }`. Without `sessionId` the folder is the sync hub's (a relative path starts at its default folder):
  * the terminal browses the hub's folders to start a chat there.
  */
-export const SessionDirs = lazySchema(() => z.strictObject({ ...base, type: z.literal("session.dirs"), sessionId: SessionId.optional(), path: z.string().min(1).max(4096) }))
+export const SessionDirs = lazySchema(() => z.strictObject({ ...base, type: z.literal("session.dirs"), sessionId: SessionId.optional(), path: z.string().min(1).max(4096), expectedDeviceId: expectedDeviceId(), resolveOnly: z.literal(true).optional() }))
 
 export const SessionRecallSearch =z.strictObject({ ...base, type: z.literal("session.recall.search"), sessionId: SessionId, input: SessionRecallSearchInput })
 export const SessionRecallRead = lazySchema(() => z.strictObject({ ...base, type: z.literal("session.recall.read"), sessionId: SessionId, input: SessionRecallReadInput }))
@@ -2643,6 +2650,8 @@ export const COMMAND_SCHEMAS = {
 type CommandSchemas = (typeof COMMAND_SCHEMAS)[keyof typeof COMMAND_SCHEMAS]
 export const Command = lazySchema(() => z.discriminatedUnion("type", Object.values(COMMAND_SCHEMAS) as [CommandSchemas, ...CommandSchemas[]]))
 export type Command = z.infer<typeof Command>
+/** After admission, every session creation has a working directory. */
+export type ResolvedCommand = Exclude<Command, { type: "session.create" }> | (z.infer<typeof SessionCreate> & { directory: string })
 export type CommandType = Command["type"]
 
 /** Command types of an older client that the current name replaces: `packages.*` is now `profiles.*`. */

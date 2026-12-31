@@ -1597,9 +1597,15 @@ export { InteractionReport, MemorySideChatResponse } from "./interaction-http"
 const botName = lazyValue(() => z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/))
 const botDisplayName = () => z.string().min(1).max(40).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u)
 
+const botHome = lazySchema(() => z.strictObject({
+  directory: z.string().min(1).max(4096).refine((value) => !!value.trim() && !value.includes("\0")),
+  deviceId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).optional(),
+}))
+
 const botParts = lazyValue(() => {
   const state = z.enum(["working", "waiting", "idle", "problem"])
   const identity = z.strictObject({
+    home: botHome.optional(),
     displayName: botDisplayName().optional(),
     /** The group the bot is listed in; absent, it stands on its own. */
     team: botDisplayName().optional(),
@@ -1731,6 +1737,7 @@ export const BotList = lazySchema(() => z.strictObject({ ...botBase, type: z.lit
 export const BotCreate = lazySchema(() => z.strictObject({
   ...botBase,
   type: z.literal("bot.create"),
+  home: botHome.optional(),
   directory: z.string().min(1).max(4096),
   name: z.union([botName(), botDisplayName()]).optional(),
   displayName: botDisplayName().optional(),
@@ -1753,6 +1760,7 @@ export const BotDuplicate = lazySchema(() => z.strictObject({ ...botBase, type: 
 export const BotSave = lazySchema(() => z.strictObject({
   ...botBase,
   type: z.literal("bot.save"),
+  home: z.union([z.literal(""), botHome]).optional(),
   name: botName(),
   displayName: botDisplayName().optional(),
   /** Absent keeps the file's own team (a client that does not know the field never drops it); empty takes the bot out of it. */

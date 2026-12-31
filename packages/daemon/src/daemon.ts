@@ -1,5 +1,5 @@
 import { CACHE_SAMPLES_MAX, CACHE_SAMPLE_MIN_PROMPT_TOKENS, CACHE_SAMPLE_WINDOW_MS, DEFAULT_COMPACT_AT_TOKENS, cacheLifetime, fastFor, taskMode, estimateTokens, usageContext, usageTokens } from "@mendcode/protocol/wire"
-import { AGENT_CALLER_CAPABILITY } from "@mendcode/protocol"
+import { AGENT_CALLER_CAPABILITY, BOT_HOME_CAPABILITY, AgentsReport, type BotIdentity } from "@mendcode/protocol"
 import { claudeAlias, claudeCompactPolicy } from "./claude-models"
 import { recoverUsage } from "./usage-recovery"
 import { createConsole } from "./console"
@@ -214,6 +214,7 @@ import {
   type BlobRef,
   type ClientId,
   type Command,
+  type ResolvedCommand,
   type ErrorCode,
   type ForegroundState,
   type Frame,
@@ -451,7 +452,7 @@ type Connection = {
   /** The client was started by a session's own shell: it reads, and works only inside that session's authority (agent-origin.ts). */
   agent?: AgentOrigin | undefined
   /** What `hello` said of the client: its name and whether it runs inside another agent's shell (`caller:agent`). Only ever lowers the origin from `cli` to `agent`; see `connectionOrigin`. */
-  client?: { name: string; callerAgent: boolean }
+  client?: { name: string; callerAgent: boolean; botHome: boolean }
   rejected?: boolean
   /** Loopback TCP local transport: the per-start secret was presented. */
   localAuthed?: boolean
@@ -5317,22 +5318,24 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     try { return await admitted(connection, command) } finally { ended() }
   }
 
-  async function admitted(connection: Connection, command: Command) {
+  async function admitted(connection: Connection, incoming: Command) {
     if (connection.rejected) return
-    if (connection.remoteAddress && !activePeer(connection)) return rejectRemote(connection, "unauthorized", command.id)
-    if (command.type.startsWith("huddle.") && (connection.peer && (connection.peer.scope !== undefined || connection.peer.readOnly) || command.type === "huddle.post" && (connection.agent || connection.client?.callerAgent))) return reply(connection, command.id, { ok: false, code: "forbidden", message: "Huddle access is not permitted" })
+    if (connection.remoteAddress && !activePeer(connection)) return rejectRemote(connection, "unauthorized", incoming.id)
+    if (incoming.type.startsWith("huddle.") && (connection.peer && (connection.peer.scope !== undefined || connection.peer.readOnly) || incoming.type === "huddle.post" && (connection.agent || connection.client?.callerAgent))) return reply(connection, incoming.id, { ok: false, code: "forbidden", message: "Huddle access is not permitted" })
     // A device daemon's sync token syncs sessions and nothing else (docs/sync.md).
     // A run token also starts chats and runs turns, only in the folders this daemon already works in and only for the hub's own sessions.
-    if ((connection.peer?.scope === "sync" || connection.peer?.scope === "sync-run") && command.type !== "hello" && command.type !== "sync.peer") {
+    if ((connection.peer?.scope === "sync" || connection.peer?.scope === "sync-run") && incoming.type !== "hello" && incoming.type !== "sync.peer") {
+      const command = incoming
       const { SYNC_TOKEN_REFUSAL, syncRunRefusal } = await import("./sync/run-peer")
       const refusal = connection.peer.scope === "sync" ? (command.type.startsWith("pty.") ? remoteRefusal("pty_requires_full_token") : SYNC_TOKEN_REFUSAL) : syncRunRefusal({ command, sessionDirectory: (id) => store.sessionDirectory(id as SessionId), isRoot: (id) => { const info = store.sessionInfo(id as SessionId); return info !== undefined && !info.parentId }, knownFolder: (directory) => existsSync(directory) && knownProjectDirectory(directory), blobStored: (sha256, bytes) => store.blobStored(sha256, bytes, true), workflowOrigin: (workflowId) => store.workflows.originOf(workflowId), rootOf: (id) => { let at = id as SessionId; for (let depth = 0; depth < 8; depth++) { const info = store.sessionInfo(at); if (!info) return undefined; if (!info.parentId) return at; at = info.parentId as SessionId } return undefined }, held: (id) => syncGuard?.(id as SessionId, "queue.added") !== undefined, taskParent: (taskId) => tasks.get(taskId as SessionId)?.parentId, forkedFrom: (id) => store.sessionTree.forkOf(id as SessionId)?.parentId })
       if (refusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: refusal })
     }
     // A chat bot's token runs turns inside its own folder and nothing else (docs/remote.md, "Bot bridge").
     if (connection.peer?.scope === "bot") {
-      const refusal = botPeerRefusal({ command, root: connection.peer.root ? canonicalDir(connection.peer.root) : "/nonexistent", sessionDirectory: (id) => store.sessionDirectory(id as SessionId), canonical: canonicalDir })
-      if (refusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: refusal })
+      const refusal = botPeerRefusal({ command: incoming, root: connection.peer.root ?? "/nonexistent", sessionDirectory: (id) => store.sessionDirectory(id), canonical: canonicalDir })
+      if (refusal) return reply(connection, incoming.id, { ok: false, code: "forbidden", message: refusal })
     }
+    let command: ResolvedCommand = incoming.type === "session.create" ? { ...incoming, directory: incoming.directory ?? connection.directory ?? options.defaultDirectory ?? process.cwd() } : incoming
     // A prompt for a chat the hub runs is forwarded (see `handle`), so the guard that keeps a mirror from running turns here does not apply to it.
     if (syncGuard && command.type === "user.submit" && !(syncRoute && !connection.peer && syncRoute(command))) {
       const refusal = syncGuard(command.sessionId, "queue.added")
@@ -5348,6 +5351,27 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     }
     if ((connection.remoteAddress || connection.peer) && remoteExecutionCommand(command.type)) {
       return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: execution resources are managed locally" })
+    }
+    let localHome = false
+    if ((command.type === "session.create" || command.type === "session.dirs") && command.expectedDeviceId) {
+      if (!connection.peer || connection.peer.scope || connection.peer.readOnly) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a bot chat needs full device access" })
+      if ((await import("./pr-review/device")).deviceId(options.dir).id !== command.expectedDeviceId) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a different device answered; the bot's device is unavailable" })
+    }
+    if (command.type === "session.create" && incoming.type === "session.create" && (incoming.directory === undefined || command.expectedDeviceId)) {
+      const name = command.agent
+      const home = command.expectedDeviceId ? { directory: command.directory } : botsOn() && name && !command.parentId
+        ? agents.report({ directory: options.dir }).agents.find((agent) => agent.name === name && agent.source === "user" && agent.trusted && !agent.disable)?.bot?.home : undefined
+      if (home?.deviceId && home.deviceId !== (await import("./pr-review/device")).deviceId(options.dir).id) {
+        if (!syncRoute || connection.peer || connection.directory) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: the bot's device is unavailable from here" })
+        command = { ...command, directory: home.directory, hub: true, expectedDeviceId: home.deviceId }
+      } else if (home) {
+        const base = connection.directory ?? options.defaultDirectory ?? process.cwd()
+        const directory = await (await import("./sync/run-folders")).resolveFolder({ base, requested: home.directory })
+        const { access, constants } = await import("node:fs/promises")
+        if (!directory || !await access(directory, constants.R_OK | constants.X_OK).then(() => true, () => false)) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[BOT]: the usual folder is missing or inaccessible" })
+        command = { ...command, directory }
+        localHome = true
+      }
     }
     // A client a session started from its own shell never changes permissions, settings or another session's authority.
     if (connection.agent && command.type !== "hello") {
@@ -5389,7 +5413,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       if (outsideDirectory || outsideSession || parentDirectory && (canonicalDir(parentDirectory) === connection.directory) === false) {
         return send(connection, { v: PROTOCOL_VERSION, kind: "error", id: command.id, error: { code: "target_mismatch", message: `session or directory outside selected workspace${sessionDirectory && canonicalDir(sessionDirectory) !== connection.directory ? `; the session is in ${sessionDirectory}` : ""}` } })
       }
-      if (directory && command.type !== "workspace.create") command = { ...command, directory: connection.directory } as Command
+      if (directory && "directory" in command && command.type !== "workspace.create") command = { ...command, directory: connection.directory }
       if (command.type === "session.list" && !command.directory) command = { ...command, directory: connection.directory }
     }
     if (command.type === "hello") return handle(connection, command)
@@ -5411,7 +5435,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     const sameRequest = requestKey ? submitsInflight.get(requestKey) : undefined
     if (sameRequest) await sameRequest.catch(() => {})
     const span = command.type.startsWith("trace.") ? undefined : trace.start("daemon.command", { commandId: command.id, ...("sessionId" in command && command.sessionId ? { sessionId: command.sessionId } : {}), backlog: connection.backlog }, command.type)
-    const task = handle(connection, command)
+    const task = handle(connection, command, localHome)
     inflight.set(key, task)
     if (requestKey) submitsInflight.set(requestKey, task)
     try {
@@ -5556,14 +5580,24 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     }
   }
 
-  async function handle(connection: Connection, command: Command) {
+  function legacyIdentity({ home: _home, ...identity }: BotIdentity) { return identity }
+
+  function reportedAgent<T extends { bot?: BotIdentity | undefined }>(connection: Connection, agent: T) {
+    return !connection.client?.botHome && agent.bot?.home ? { ...agent, bot: legacyIdentity(agent.bot) } : agent
+  }
+
+  function reportedAgents(connection: Connection, report: AgentsReport) {
+    return connection.client?.botHome ? report : { ...report, agents: report.agents.map((agent) => reportedAgent(connection, agent)) }
+  }
+
+  async function handle(connection: Connection, command: Command, localHome = false) {
     if (command.type === "hello") {
       if (!isCompatibleVersion(command.protocolVersion)) {
         send(connection, { v: PROTOCOL_VERSION, kind: "error", id: command.id, error: { code: "protocol_version", message: "[DAEMON]: unsupported protocol version", supported: [PROTOCOL_VERSION] } })
         return connection.socket.end()
       }
       connection.clientId = command.clientId
-      connection.client = { name: command.client.name, callerAgent: command.capabilities.includes(AGENT_CALLER_CAPABILITY) }
+      connection.client = { name: command.client.name, callerAgent: command.capabilities.includes(AGENT_CALLER_CAPABILITY), botHome: command.capabilities.includes(BOT_HOME_CAPABILITY) }
       // What the client says of itself can add the agent-origin restriction, never lift the one the socket's peer earned.
       connection.agent ??= peerOrigin.declared(command.capabilities)
       connection.dialogs = !connection.remoteAddress && !connection.peer && command.capabilities.includes(DIALOGS_CAPABILITY)
@@ -5613,12 +5647,16 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       const refused = syncRefusal(command)
       if (refused) return reply(connection, command.id, { ok: false, code: "forbidden", message: refused })
     }
-    if (syncRoute && !connection.peer) {
+    if (syncRoute && !connection.peer && !localHome) {
       const forward = syncRoute(command)
       if (forward) {
         // A chat started from a session's shell is capped by that session's mode and registered as its child; the hub knows neither.
-        if (connection.agent && command.type === "session.create") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a session's shell cannot start a chat on the hub; start it from a terminal" })
+        if (command.type === "session.create" && (connection.agent || command.agent && connection.client?.callerAgent)) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a session's shell cannot start a chat on the hub; start it from a terminal" })
         const done = await forward(command)
+        if (done.ok && command.type === "session.agent.set" && done.result && !connection.client?.botHome) {
+          const report = AgentsReport.safeParse(done.result)
+          if (report.success) return reply(connection, command.id, { ok: true, result: reportedAgents(connection, report.data) })
+        }
         if (done.ok) return reply(connection, command.id, { ok: true, ...(done.result ? { result: done.result } : {}) })
         // The model list of a hub chat is the hub's (its catalog, the model and effort in force there); a hub that cannot answer leaves the local list, which still serves the picker.
         if (command.type !== "models.list") {
@@ -5787,6 +5825,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           return reply(connection, command.id, { ok: false, code: "invalid_command", message: String(error) })
         }
       case "session.create": {
+        if (!command.directory) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[BOT]: no working folder" })
         // `hub: true` is taken off when the chat is sent to the hub: here it means no hub took it (sync off, or a client that is not this machine's own).
         if (command.hub === true) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a chat on the hub needs sync on this machine (`mendcode sync`); nothing was created here" })
         if (!connection.remoteAddress && !connection.peer) void publishGraphGate(command.directory)
@@ -6132,6 +6171,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: `[SHARE]: ${redactSecrets(error instanceof Error ? error.message : "Share operation failed").text.slice(0, 500)}` }) }
       }
       case "session.dirs": {
+        // A directed bot creation checks the path, never lists a full peer's folder contents.
+        if (command.expectedDeviceId || command.resolveOnly) {
+          if (!connection.peer || connection.peer.scope || connection.peer.readOnly) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a bot chat needs full device access" })
+          const directory = await (await import("./sync/run-folders")).resolveFolder({ base: options.defaultDirectory ?? process.cwd(), requested: command.path })
+          if (!directory) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[BOT]: the usual folder is missing or inaccessible on this device" })
+          return reply(connection, command.id, { ok: true, result: { directory } })
+        }
         // Subfolder names of a folder, for `/cd` completion of a chat a device runs here (docs/sync.md): local clients and run tokens only, and a run token only inside the folders this machine already works in.
         const run = connection.peer?.scope === "sync-run"
         if (connection.remoteAddress && !run) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: listing folders is local only" })
@@ -8389,7 +8435,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           const outcome = command.generate ? await generateAgentOutcome(command, connection.signal) : undefined
           const created = await createAgentFile(options.dir, command, outcome)
           const loaded = agents.report({ directory: canonicalDir(command.directory) }).agents.find((agent) => agent.file === created.file)
-          return reply(connection, command.id, { ok: true, result: { ...created, ...(loaded ? { agent: loaded } : {}) } })
+          return reply(connection, command.id, { ok: true, result: { ...created, agent: reportedAgent(connection, loaded ?? created.agent) } })
         } catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: String(error) }) }
       }
       case "agent.debug": {
@@ -8401,7 +8447,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         try {
           const sessionId = ids("session")
           const inspected = await engine.debugAgent({ directory, sessionId, agent })
-          if (!command.tool) return reply(connection, command.id, { ok: true, result: { agent, ...inspected, callsProviders: false } })
+          if (!command.tool) return reply(connection, command.id, { ok: true, result: { agent: reportedAgent(connection, agent), ...inspected, callsProviders: false } })
           if (!inspected.tools[command.tool]) return reply(connection, command.id, { ok: false, code: "target_mismatch", message: `Tool ${command.tool} is disabled or unavailable for agent ${agent.name}` })
           store.createSession({ id: sessionId, directory, title: `Debug tool run (${agent.name})` })
           if (agent.name !== "build" && agent.name !== "plan") store.setSessionAgent(sessionId, agent.name)
@@ -8418,7 +8464,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             ask: async (request) => request.kind === "approval" ? { kind: "approve", scope: "once" } : { kind: "deny", reason: "Debug tools cannot ask interactive questions" },
             permissionMode: () => permission, setPermissionMode: () => {},
           } } })
-          return reply(connection, command.id, { ok: true, result: { agent, ...result, sessionId, tool: command.tool, input: command.params ?? {}, callsProviders: command.tool === "task" } })
+          return reply(connection, command.id, { ok: true, result: { agent: reportedAgent(connection, agent), ...result, sessionId, tool: command.tool, input: command.params ?? {}, callsProviders: command.tool === "task" } })
         } catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: String(error).slice(0, 4000) }) }
       }
       case "bot.list":
@@ -8439,6 +8485,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           return session?.model ? [session] : []
         })
         const context: import("./bot-service").BotContext = {
+          fromAgent: !!(connection.agent || connection.client?.callerAgent),
           dir: options.dir,
           agents: () => agents.report({ directory: options.dir }),
           sessions: (name) => sessionAutomation.list({ agent: name, roots: true, limit: 100 }),
@@ -8454,6 +8501,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           switch (command.type) {
             case "bot.list": {
               const report = await service.listBots(context, { fresh: command.fresh, bot: command.bot })
+              if (!connection.client?.botHome) {
+                report.bots = report.bots.map((bot) => bot.identity.home ? { ...bot, identity: legacyIdentity(bot.identity) } : bot)
+                report.external = report.external.map((bot) => bot.identity?.home ? { ...bot, identity: legacyIdentity(bot.identity) } : bot)
+              }
               if (!command.showModelFor) return reply(connection, command.id, { ok: true, result: report })
               const seen = new Map<SessionId, ReturnType<typeof modelDetails>>()
               const projects = (items: typeof report.bots[number]["projects"]) => items.map((project) => ({ ...project, sessions: project.sessions.map((session) => {
@@ -8469,14 +8520,19 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
               return reply(connection, command.id, { ok: true, result: report })
             }
             case "bot.create": {
+              if (context.fromAgent && command.home?.deviceId) throw new service.RemoteHomeRefusal()
               const outcome = command.generate ? await generateAgentOutcome(command, connection.signal) : undefined
               const created = await service.createBot({ dir: options.dir, command, ...(outcome ? { outcome } : {}), exists: (name) => context.agents().agents.some((agent) => agent.name === name), write: createAgentFile })
               const loaded = agents.report({ directory: options.dir }).agents.find((agent) => agent.file === created.file)
-              return reply(connection, command.id, { ok: true, result: { ...created, ...(loaded ? { agent: loaded } : {}) } })
+              return reply(connection, command.id, { ok: true, result: { ...created, agent: reportedAgent(connection, loaded ?? created.agent) } })
             }
-            case "bot.duplicate": return reply(connection, command.id, { ok: true, result: await service.duplicateBot(context, command) })
             case "bot.file": return reply(connection, command.id, { ok: true, result: await service.botFile(context, command) })
-            case "bot.save": return reply(connection, command.id, { ok: true, result: await service.saveBot(context, command) })
+            case "bot.duplicate":
+            case "bot.save": {
+              if (command.type === "bot.save" && context.fromAgent && command.home && command.home.deviceId) throw new service.RemoteHomeRefusal()
+              const report = command.type === "bot.save" ? await service.saveBot(context, command) : await service.duplicateBot(context, command)
+              return reply(connection, command.id, { ok: true, result: { ...report, agent: reportedAgent(connection, report.agent) } })
+            }
             case "bot.delete": return reply(connection, command.id, { ok: true, result: await service.deleteBot(context, command) })
             case "bot.draft": {
               const outcome = await generateAgentOutcome(command, connection.signal)
@@ -8486,7 +8542,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             case "bot.activity": return reply(connection, command.id, { ok: true, result: await service.botActivity(context, command) })
           }
         } catch (error) {
-          const code = command.type === "bot.list" && command.showModelFor ? "internal" : "invalid_command"
+          const code = error instanceof service.RemoteHomeRefusal ? "forbidden" : command.type === "bot.list" && command.showModelFor ? "internal" : "invalid_command"
           return reply(connection, command.id, { ok: false, code, message: error instanceof Error ? error.message : String(error) })
         }
       }
@@ -8510,7 +8566,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           const actor = target && target !== mode ? actorFor(command.sessionId) : undefined
           if (actor && target) await actor.handle({ id: command.id, clientId: command.clientId, type: "session.permission.set", sessionId: command.sessionId, mode: target })
         }
-        return reply(connection, command.id, { ok: true, result: agents.report({ directory, ...(sessionId ? { sessionId, permission: livePermission(sessionId) } : {}) }) })
+        const report = agents.report({ directory, ...(sessionId ? { sessionId, permission: livePermission(sessionId) } : {}) })
+        return reply(connection, command.id, { ok: true, result: reportedAgents(connection, report) })
       }
       case "skills.list":
       case "skills.set":
