@@ -194,7 +194,7 @@ export async function coldWorkerMain() {
   }
   try {
     const { setPriority } = await import("node:os")
-    setPriority(0, 15)
+    try { setPriority(0, 15) } catch { /* started at a lower priority already: it cannot be raised */ }
     const delay = await work(request, controller.signal)
     await finish({ delay })
   } catch (error) {

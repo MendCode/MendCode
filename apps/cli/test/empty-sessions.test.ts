@@ -8,7 +8,7 @@ afterEach(cleanTemps)
 
 const LEADER = "\x18"
 
-function client(answer: (command: CommandInput) => CommandReply = () => ({ ok: true, result: { sessionId: "ses_new" } })) {
+function client(answer: (command: CommandInput) => CommandReply = () => ({ ok: true, result: { sessionId: "ses_0000000000000NEW" } })) {
   const sent: CommandInput[] = []
   return { sent, client: { send: async (command: CommandInput) => (sent.push(command), answer(command)) } as Pick<Client, "send"> }
 }
@@ -47,7 +47,7 @@ describe("a new chat from the terminal asks for the project's empty chat", () =>
 describe("startup", () => {
   test("the terminal opens a blank chat through reuseEmpty; run, a title, a model and a resumed session do not", async () => {
     const tui = client()
-    expect(await prepareStartup(tui.client, parseStartup([]), "/project")).toEqual({ sessionId: "ses_new" as SessionId, directory: "/project" })
+    expect(await prepareStartup(tui.client, parseStartup([]), "/project")).toEqual({ sessionId: "ses_0000000000000NEW" as SessionId, directory: "/project" })
     expect(tui.sent[0]).toMatchObject({ type: "session.create", directory: "/project", title: "", reuseEmpty: true })
 
     const run = client()
