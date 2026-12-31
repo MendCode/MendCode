@@ -93,6 +93,38 @@ test('a frame cancelled with its handle as a string never runs',()=>{
   expect(seen).toEqual([])
 })
 
+test('a page that saved both native functions never enters the fallback',()=>{
+  const w=world(), seen:string[]=[]
+  const {request,cancel}=w
+  w.run('begin')
+  request(()=>seen.push('kept'))
+  cancel(request(()=>seen.push('cancelled')))
+  w.run('tick');w.run('tick')
+  expect(seen).toEqual([])
+  w.draw()
+  w.run('tick')
+  expect(seen).toEqual(['kept'])
+})
+
+test('a cancel through window.cancelAnimationFrame always wins and no callback runs twice',()=>{
+  const w=world(), seen:string[]=[]
+  w.run('begin')
+  const saved=w.window.cancelAnimationFrame
+  w.drop(w.request(()=>seen.push('saved request')))
+  w.run('end')
+  w.run('begin','b')
+  // A wrapper the page kept from an earlier operation cancels in the later one too.
+  saved(w.raf(()=>seen.push('saved wrapper')))
+  // A lease that ends in the middle of a frame leaves the rest to the native queue.
+  w.raf(()=>{seen.push('first');w.listeners.get('pagehide')?.();w.drop(later)})
+  const later=w.raf(()=>seen.push('later'))
+  w.raf(()=>seen.push('once'))
+  w.run('tick','b')
+  w.draw()
+  w.run('tick','b')
+  expect(seen).toEqual(['first','once'])
+})
+
 test('an endless frame loop gets one frame per tick and its cleanup leaves no timer or listener',()=>{
   const w=world()
   let count=0

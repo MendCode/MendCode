@@ -199,8 +199,10 @@ function hiddenFrames(origin, command, lease) {
       pending.set(id,callback)
       return id
     }
-    // Converted as the native cancel does: a handle passed as a string cancels the same callback.
-    const drop = function (id) { const handle = id>>>0; pending.delete(handle); return cancel.call(this,handle) }
+    // Converted as the native cancel does: a handle passed as a string cancels the same callback. The current
+    // lease's queue is used, as the page may have kept the wrapper of an earlier one.
+    // Limit: a native cancel saved before this cannot be seen while hidden, so that callback still runs.
+    const drop = function (id) { const handle = id>>>0; window[key]?.pending.delete(handle); return cancel.call(this,handle) }
     const shown = () => { if (!document.hidden) stop() }
     const stop = () => {
       live = false
@@ -214,7 +216,7 @@ function hiddenFrames(origin, command, lease) {
     const tick = () => {
       const now = performance.now()
       for (const id of [...pending.keys()]) {
-        if (!document.hidden) break
+        if (!live || !document.hidden) break
         const callback = pending.get(id)
         if (!callback) continue
         pending.delete(id)
@@ -229,7 +231,7 @@ function hiddenFrames(origin, command, lease) {
     window.cancelAnimationFrame = drop
     document.addEventListener('visibilitychange',shown)
     window.addEventListener('pagehide',stop)
-    state = window[key] = { lease, stop, tick }
+    state = window[key] = { lease, stop, tick, pending }
   }
   if (command === 'tick') state.tick()
   // The page can replace any of this, so its failures are reported to it and never stop the operation.

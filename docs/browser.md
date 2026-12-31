@@ -108,7 +108,7 @@ The `browser` tool above drives a headless Chromium of its own. `user_browser` w
 
 It uses background tabs of a tab group titled "MendCode", so you keep browsing and focus is never taken. It needs no Accessibility permission.
 
-A hidden tab draws no frames, so a drawer that fades in may never appear. While an operation works on a hidden tab, the extension runs the page's pending animation frames and finishes its finite animations, then gives native frames back; showing the tab does the same at once. A page with text but no controls is still read, with a note that the tab is hidden. If `click` or `type` still finds no control, the error asks you to bring the tab to the front: the extension never does that itself. An uncertain action must not be replayed.
+A hidden tab draws no frames, so a drawer that fades in may never appear. While an operation works on a hidden tab, the extension runs the page's pending animation frames and finishes its finite animations, then gives native frames back; showing the tab does the same at once. One case cannot be seen from a hidden tab: if the page cancels a frame with a `cancelAnimationFrame` it saved before the operation, that callback still runs. A page with text but no controls is still read, with a note that the tab is hidden. If `click` or `type` still finds no control, the error asks you to bring the tab to the front: the extension never does that itself. An uncertain action must not be replayed.
 
 ### Enable the extension
 
