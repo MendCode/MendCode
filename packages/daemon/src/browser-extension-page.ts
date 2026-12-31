@@ -199,7 +199,8 @@ function hiddenFrames(origin, command, lease) {
       pending.set(id,callback)
       return id
     }
-    const drop = function (id) { pending.delete(id); return cancel.call(this,id) }
+    // Converted as the native cancel does: a handle passed as a string cancels the same callback.
+    const drop = function (id) { const handle = id>>>0; pending.delete(handle); return cancel.call(this,handle) }
     const shown = () => { if (!document.hidden) stop() }
     const stop = () => {
       live = false

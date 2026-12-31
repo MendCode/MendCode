@@ -2,7 +2,14 @@
 export const batchScript = String.raw`
 const screenshots = new Map()
 // A hidden document draws no frames. One lease per operation drives them, pinned to the document an authorized probe named.
-function frameLease(tabId, job) {
+// The guard runs before every frame. batch passes its own, which also pins the address and the step's deadline.
+function frameLease(tabId, job, guard=async()=>{
+  const check=()=>{ if (job.cancel || job.channel!==port) throw Error('Cancelled') }
+  check()
+  const tab=await owned(tabId)
+  check()
+  return tab
+}) {
   const id=crypto.randomUUID()
   let documentId, origin
   // Frames are a help, never the operation: a failure here must not replace the operation's own result or error.
@@ -11,10 +18,7 @@ function frameLease(tabId, job) {
     if (!/^(No tab with id|No document with id|No frame with id|Frame with ID .* was removed|The tab was closed)/.test(error.message)) console.warn('Hidden frames '+command+' failed: '+error.message)
   })
   async function drive(command) {
-    const check=()=>{ if (job.cancel || job.channel!==port) throw Error('Cancelled') }
-    check()
-    const tab=await owned(tabId)
-    check()
+    const tab=await guard()
     if (!tab.pendingUrl && tab.status!=='loading' && new URL(tab.url).origin===origin) await inject(command)
   }
   return {
@@ -50,7 +54,9 @@ async function batch(request, job) {
   const target={tabId}, report=[], images=[]
   const end=Date.now()+Math.min(timeoutMs,24000)
   let deadline=end, attached=false, index=0, sent=false, documentId, url
-  const frames=frameLease(tabId,job)
+  const frames=frameLease(tabId,job,guard)
+  // A wait on a hidden page shrinks with the step's budget, so short steps still get several frames.
+  const share=ms=>Math.max(10,Math.min(ms,(deadline-Date.now())/4))
   const check=()=>{
     if (job.cancel || job.channel!==port) throw Error('Cancelled')
     if (Date.now()>=deadline) throw Error('Timeout')
@@ -73,13 +79,20 @@ async function batch(request, job) {
     return frame.result
   }
   async function stable(selector) {
-    let prev
-    for (;;) {
-      const pos=await probe('locate',selector)
-      if (!pos.wait && prev===JSON.stringify(pos)) return pos
-      // A hidden round also drives the page, so the last reason is given earlier than the deadline.
-      if (pos.wait && Date.now()+(frames.hidden?400:150)>=deadline) throw Error(pos.error)
-      prev=JSON.stringify(pos);await frames.wait(100)
+    let prev, miss
+    try {
+      for (;;) {
+        const pos=await probe('locate',selector)
+        miss=pos.wait && pos.error
+        if (!pos.wait && prev===JSON.stringify(pos)) return pos
+        // These rounds draw a hidden page, so they go on until its budget is nearly spent.
+        if (pos.wait && Date.now()+(frames.hidden?20:150)>=deadline) throw Error(pos.error)
+        prev=JSON.stringify(pos);await frames.wait(frames.hidden ? share(100) : 100)
+      }
+    } catch (error) {
+      // Time that runs out between two rounds must not hide why the control was not there.
+      if (miss && error.message==='Timeout') throw Error(miss)
+      throw error
     }
   }
   async function attach() {
@@ -184,7 +197,7 @@ async function batch(request, job) {
         else throw Error('Unknown step')
       }
       if (sent) {
-        await pause(150)
+        await pause(frames.hidden ? share(150) : 150)
         let tab=await owned(tabId)
         while (tab.pendingUrl || tab.status==='loading' || navigation && tab.url===url) {
           check();await pause(100);tab=await owned(tabId)
@@ -192,7 +205,7 @@ async function batch(request, job) {
         if (new URL(tab.url).origin!==origin) throw Error('Target changed origin')
         if (navigation) {url=undefined;documentId=undefined;result='navigation observed'}
         // Hidden pages delay their own timers to about a second: keep drawing until what the step started can show.
-        else for (const until=Math.min(Date.now()+1500,deadline-500); frames.hidden && Date.now()<until;) await frames.wait(150)
+        else for (const until=Date.now()+Math.min(1500,(deadline-Date.now())/2), gap=share(150); frames.hidden && Date.now()<until;) await frames.wait(gap)
       }
       if (s.expect) result=(s.op==='read'?result+'\n':'')+'confirmed '+(await stable(s.expect)).line
       const after=await probe('read','verify')

@@ -16,7 +16,8 @@ function world() {
     native.set(++next,callback)
     return next
   }
-  const cancel = (id:number) => { native.delete(id) }
+  // As natively, the handle is converted to an unsigned integer.
+  const cancel = (id:number) => { native.delete(id>>>0) }
   const reported:string[] = []
   const window:Record<string|symbol,any> = { requestAnimationFrame:request, cancelAnimationFrame:cancel,
     reportError:(error:Error)=>reported.push(error.message),
@@ -79,6 +80,17 @@ test('each frame callback runs once, cancelled ones never, nested ones on a late
   w.run('tick')
   expect(seen).toEqual(['first','last','nested','native'])
   expect(()=>w.window.requestAnimationFrame(null)).toThrow(TypeError)
+})
+
+test('a frame cancelled with its handle as a string never runs',()=>{
+  const w=world(), seen:string[]=[]
+  const parked=w.raf(()=>seen.push('parked'))
+  w.run('begin')
+  const late=w.raf(()=>seen.push('late'))
+  for (const id of [parked,late]) w.window.cancelAnimationFrame(String(id))
+  w.run('tick')
+  w.draw()
+  expect(seen).toEqual([])
 })
 
 test('an endless frame loop gets one frame per tick and its cleanup leaves no timer or listener',()=>{
@@ -199,13 +211,14 @@ function browser({hidden=true}={}) {
   let now=0
   const w=world()
   w.document.hidden=hidden
-  const log:{command:string,world?:string,documents?:string[]}[]=[]
-  const state={mounted:false,clicks:0,group:1,allowed:true}
+  const log:{command:string,selector:string,at:number,mounted:boolean,world?:string,documents?:string[]}[]=[]
+  const state={mounted:false,clicks:0,group:1,allowed:true,url:origin,onTab:()=>{}}
   const lines=()=>state.mounted ? ['ref=field textbox "Field"'] : []
   const event={addListener:()=>undefined}
   const look=(op:string,selector:string)=>{
     const flag=w.document.hidden ? {hidden:true} : {}
-    if (op==='locate') return selector==='text=Missing' ? {error:'No visible match. '+note,wait:true,...flag} : {ref:'go',...flag}
+    const missing=selector==='text=Missing' || selector==='text=Field' && !state.mounted
+    if (op==='locate') return missing ? {error:'No visible match. '+note,wait:true,...flag} : {ref:'go',...flag}
     if (op==='click') {
       state.clicks++
       const mount=()=>w.raf(()=>w.raf(()=>state.mounted=true))
@@ -216,17 +229,17 @@ function browser({hidden=true}={}) {
   }
   const chrome={runtime:{getURL:()=>'',onStartup:event,onInstalled:event},alarms:{create:()=>undefined,onAlarm:event},
     storage:{session:{get:async()=>({tabs:[7],group:state.group})},local:{get:async()=>({sites:state.allowed ? [origin] : []})}},
-    tabs:{get:async()=>({groupId:1,url:origin})},permissions:{contains:async()=>true},
+    tabs:{get:async()=>{state.onTab();return {groupId:1,url:state.url}}},permissions:{contains:async()=>true},
     scripting:{executeScript:async({target,func,args,world:main}:any)=>{
       const command:string=args[1]
-      log.push({command,world:main,documents:target.documentIds})
+      log.push({command,selector:args[2],at:now,mounted:state.mounted,world:main,documents:target.documentIds})
       if (func.name==='hiddenFrames') {w.run(command,args[2],args[0]);return [{documentId:'doc'}]}
       if (!w.document.hidden) w.draw()
       return [{documentId:'doc',result:look(command,args[2])}]
     }}}
   const worker=new Function('chrome','fetch','setTimeout','Date',background+';return {inPage,batch}')(
     chrome,()=>new Promise(()=>undefined),(f:()=>void,ms:number)=>{now+=ms;f()},{now:()=>now})
-  return {w,log,state,worker,chrome,job:{channel:null,cancel:false},elapsed:()=>now,
+  return {w,log,state,worker,chrome,job:{channel:null,cancel:false},elapsed:()=>now,advance:(ms:number)=>{now+=ms},
     main:()=>log.filter(e=>e.world==='MAIN')}
 }
 
@@ -296,19 +309,68 @@ test('a hidden batch settles under one lease, reports its steps and releases',as
   expect(b.log.at(-1)?.command).toBe('end')
 })
 
-test('a hidden batch types and confirms, and a navigation or a new document is never acted on again',async()=>{
+// A browser whose typing starts the given page work.
+function typing(input:(b:ReturnType<typeof browser>)=>void) {
   const b=browser(), run=b.chrome.scripting.executeScript
-  b.chrome.scripting.executeScript=async input=>{
-    if (input.args[1]!=='type') return run(input)
+  b.chrome.scripting.executeScript=async call=>{
+    if (call.args[1]!=='type') return run(call)
     b.state.clicks++
-    b.w.raf(()=>b.state.mounted=true)
+    input(b)
     return [{documentId:'doc',result:{before:'old',url:origin}}]
   }
-  const {report}=await b.worker.batch({origin,tabId:7,timeoutMs:12000,steps:[{op:'type',selector:'input',text:'a',expect:'input'}]},b.job)
-  expect(report).toStartWith('1 type: confirmed')
-  expect(b.state.clicks).toBe(1)
-  expect(b.log.at(-1)?.command).toBe('end')
+  return b
+}
+const typeThen=(timeoutMs?:number)=>({origin,tabId:7,timeoutMs:12000,steps:[{op:'type',selector:'input',text:'a',expect:'text=Field',timeoutMs}]})
 
+test('a hidden batch draws the frames typing scheduled before it confirms, within short deadlines too',async()=>{
+  for (const timeoutMs of [undefined,500,200]) {
+    const ran:number[]=[]
+    const b=typing(b=>{
+      const ticks=()=>b.log.filter(e=>e.command==='tick').length
+      b.w.raf(()=>{ran.push(ticks());b.w.raf(()=>{ran.push(ticks());b.state.mounted=true})})
+    })
+    const {report}=await b.worker.batch(typeThen(timeoutMs),b.job)
+    expect(report).toStartWith('1 type: confirmed')
+    expect(b.log.find(e=>e.command==='locate' && e.selector==='text=Field')?.mounted).toBe(true)
+    expect(ran).toHaveLength(2)
+    expect(ran[1]!).toBeGreaterThan(ran[0]!)
+    expect(b.elapsed()).toBeLessThan(timeoutMs ?? 4500)
+    expect([b.state.clicks,b.log.at(-1)?.command]).toEqual([1,'end'])
+  }
+})
+
+test('a hidden batch draws no frame after the page changed its address, was cancelled or ran out of time',async()=>{
+  for (const [stop,reason] of [
+    [(b:ReturnType<typeof browser>)=>{b.state.url=origin+'/next'},'Target changed'],
+    [(b:ReturnType<typeof browser>)=>{b.job.cancel=true},'Cancelled'],
+  ] as const) {
+    let later=false
+    const b=typing(b=>b.w.raf(()=>{stop(b);b.w.raf(()=>later=true)}))
+    await expect(b.worker.batch(typeThen(),b.job)).rejects.toThrow(reason)
+    expect(later).toBe(false)
+    expect(b.log.at(-1)?.command).toBe('end')
+  }
+  // The deadline passes while the tab's ownership is being checked for the next frame.
+  let asked=0
+  const b=typing(b=>{b.state.onTab=()=>{if (++asked===2) b.advance(10000)}})
+  await expect(b.worker.batch(typeThen(),b.job)).rejects.toThrow('may have acted')
+  expect(b.main().filter(e=>e.command==='tick' && e.at>=4500)).toEqual([])
+})
+
+test('a hidden batch that runs out of time keeps the reason of its last miss',async()=>{
+  const short={origin,tabId:7,timeoutMs:12000,steps:[{op:'wait',selector:'text=Missing',timeoutMs:200}]}
+  const b=browser()
+  await expect(b.worker.batch(short,b.job)).rejects.toThrow(note)
+  const c=browser(), run=c.chrome.scripting.executeScript
+  c.chrome.scripting.executeScript=async call=>{
+    const out=await run(call)
+    if (call.args[1]==='locate') c.state.onTab=()=>c.advance(10000)
+    return out
+  }
+  await expect(c.worker.batch(short,c.job)).rejects.toThrow(note)
+})
+
+test('a navigation or a new document is never acted on again',async()=>{
   const c=browser(), inject=c.chrome.scripting.executeScript
   c.chrome.scripting.executeScript=async input=>{
     const out:any=await inject(input)
