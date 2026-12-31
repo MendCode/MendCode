@@ -1,28 +1,73 @@
 // Runs in the extension's isolated world. Never put references or field contents in the DOM.
 export const pageScript = String.raw`
-function pageControl(origin, op, selector, text, submit, candidate) {
+function pageControl(origin, op, selector, text, submit, candidate, offset=0) {
   if (location.origin !== origin) return { error: 'Page changed origin. Read again.' }
+  if (!Number.isSafeInteger(offset) || offset<0) return {error:'Read offset must be a nonnegative safe integer.'}
   const state = globalThis.mendControls ??= { ids: new WeakMap(), next: 0, key: crypto.getRandomValues(new Uint32Array(2)).join('-') }
   const clean = s => (s || '').replace(/\s+/g, ' ').trim()
   const visible = e => e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
     e.getClientRects().length && !e.closest('[inert],[aria-hidden=true]') && e.offsetWidth && e.offsetHeight
   const disabled = e => e.matches(':disabled') || !!e.closest('[aria-disabled=true]') || getComputedStyle(e).pointerEvents === 'none'
+  const editor = '[role~=textbox],[role~=searchbox],[contenteditable]:not([contenteditable=false])'
+  const field = e => e.isContentEditable || e.matches('input,textarea,select,'+editor)
   const sensitive = e => e.type === 'password' || e.type === 'file' || /password|one-time-code|cc-|otp|cvc|cvv|card.?number|passcode/i.test([e.autocomplete,e.name,e.id,e.ariaLabel,e.placeholder].join(' '))
-  const role = e => e.getAttribute('role') || ({ A:'link', SELECT:'combobox', TEXTAREA:'textbox', BUTTON:'button', DIALOG:'dialog', SUMMARY:'button' })[e.tagName] ||
+  const privateText = e => field(e) || e.matches('[role~=combobox],[role~=spinbutton]')
+  const roles = e => clean(e.getAttribute('role')).split(' ')
+  const role = e => roles(e)[0] || ({ A:'link', SELECT:'combobox', TEXTAREA:'textbox', BUTTON:'button', DIALOG:'dialog', SUMMARY:'button' })[e.tagName] ||
     (['submit','reset','button','image'].includes(e.type) ? 'button' : ['checkbox','radio','range'].includes(e.type) ? e.type : e.isContentEditable || e.tagName === 'INPUT' ? 'textbox' : 'button')
-  const name = e => clean((e.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => document.getElementById(id)?.textContent).join(' ')) || clean(e.ariaLabel) ||
-    clean(e.labels?.[0]?.innerText) || clean(e.title) || clean(e.alt) || clean(e.placeholder) ||
-    (e.type === 'submit' && e.tagName === 'INPUT' ? clean(e.value) : '') ||
-    (e.matches('dialog,[role=dialog],[role=alertdialog]') ? clean(e.querySelector('h1,h2,h3,[role=heading]')?.innerText) :
-    !e.isContentEditable && !e.matches('input,textarea,select,[role=textbox]') && clean(e.innerText)) ||
-    clean(e.querySelector('svg title')?.textContent) || clean(e.querySelector('[aria-label]')?.getAttribute('aria-label')) || clean(e.querySelector('img[alt]')?.alt) || clean(e.dataset.tooltip)
-  const dialogs = [...document.querySelectorAll('dialog[open],[role=dialog],[role=alertdialog]')].filter(visible)
+  // Index only rendered, public text. A label lookup must not bypass an excluded ancestor.
+  const ranges = new Map(), parts = []
+  const dialogSelector = 'dialog[open],[role~=dialog],[role~=alertdialog]'
+  const dialogs = []
+  const visit = (e, priority=2, dialog=null, excluded=false) => {
+    if (e.nodeType===3) { if (!excluded) parts.push({priority,data:e.data}); return }
+    if (e.nodeType!==1 || e.matches('script,style,template,iframe,object,embed,option,optgroup,[hidden],[inert],[aria-hidden=true]')) return
+    const style = getComputedStyle(e)
+    const svgTitle = e.matches('svg title')
+    if (style.display==='none' && !svgTitle || style.visibility==='hidden' || style.visibility==='collapse' || style.opacity==='0' || style.contentVisibility==='hidden') return
+    if (e.matches(dialogSelector) && visible(e)) {
+      dialogs.push(e)
+      dialog=e
+      priority=0
+    } else if (e.matches('nav,aside,[role~=navigation],[role~=complementary]')) priority=3
+    else if (priority===2 && e.matches('main,article,[role~=main],[role~=article]')) priority=1
+    if (svgTitle) priority=4
+    const range = {start:parts.length,index:ranges.size,dialog}
+    if (!excluded) ranges.set(e,range)
+    // A modal inside an editor still blocks the background. Never index its contents.
+    excluded ||= privateText(e)
+    const block = !excluded && (!['inline','contents'].includes(style.display) || e.matches('br'))
+    if (block) parts.push({priority,data:' '})
+    const assigned = e.assignedNodes?.()
+    const children = assigned?.length ? assigned : e.shadowRoot ? e.shadowRoot.childNodes :
+      globalThis.chrome?.dom?.openOrClosedShadowRoot?.(e) ? [] : e.childNodes
+    for (const child of children) visit(child,priority,dialog,excluded)
+    if (block) parts.push({priority,data:' '})
+    range.end=parts.length
+    range.limit=ranges.size
+  }
+  if (document.body) visit(document.body)
   const modal = dialogs.findLast(e => e.matches(':modal,[aria-modal=true]'))
-  const root = modal || document
-  const nodes = [...root.querySelectorAll('a[href],button,input,textarea,select,summary,canvas,label,[contenteditable]:not([contenteditable=false]),[onclick],[tabindex]:not([tabindex="-1"]),[role]')]
-    .filter(e => (e.matches('a[href],button,input,textarea,select,summary,canvas,[contenteditable],[onclick],[tabindex]:not([tabindex="-1"])') || (e.control && !visible(e.control)) || /^(button|link|menuitem.*|option|tab|switch|radio|checkbox|textbox|combobox|treeitem)$/.test(e.role)) && visible(e))
+  const scope = ranges.get(modal) || {start:0,end:modal ? 0 : parts.length,index:0,limit:0}
+  const included = e => {
+    const range = ranges.get(e)
+    return range && (!modal || range.index>=scope.index && range.index<scope.limit)
+  }
+  const safeText = e => {
+    if (!included(e)) return ''
+    const {start,end} = ranges.get(e)
+    return clean(parts.slice(start,end).map(p=>p.data).join(''))
+  }
+  const descendant = (e,css) => [...e.querySelectorAll(css)].find(included)
+  const name = e => clean((e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => safeText(e.getRootNode().getElementById(id))).join(' ')) || clean(e.ariaLabel) ||
+    safeText(e.labels?.[0]) || clean(e.title) || clean(e.alt) || clean(e.placeholder) ||
+    (e.matches(dialogSelector) ? safeText(descendant(e,'h1,h2,h3,[role~=heading]')) : safeText(e)) ||
+    clean(descendant(e,'[aria-label]')?.getAttribute('aria-label')) || clean(descendant(e,'img[alt]')?.alt) || clean(e.dataset.tooltip)
+  const nodes = [...document.querySelectorAll('a[href],button,input,textarea,select,summary,canvas,label,[contenteditable]:not([contenteditable=false]),[onclick],[tabindex]:not([tabindex="-1"]),[role]')]
+    .filter(included)
+    .filter(e => (e.matches('a[href],button,input,textarea,select,summary,canvas,[contenteditable],[onclick],[tabindex]:not([tabindex="-1"])') || (e.control && !visible(e.control)) || roles(e).some(r=>/^(button|link|menuitem.*|option|tab|switch|radio|checkbox|textbox|searchbox|combobox|treeitem)$/.test(r))) && visible(e))
   const controls = nodes.map(e => {
-    const r = role(e), label = name(e), dialog = e.closest('dialog,[role=dialog],[role=alertdialog]')
+    const r = role(e), label = name(e), {dialog} = ranges.get(e)
     const signature = JSON.stringify([location.href,r,label,e.href,e.type,e.name,dialog && name(dialog)])
     let item = state.ids.get(e)
     if (item?.signature !== signature) {
@@ -34,19 +79,38 @@ function pageControl(origin, op, selector, text, submit, candidate) {
     const line = item.ref+' '+r+' '+JSON.stringify(label.slice(0,80) || '(unnamed)')+(flags.length ? ' '+flags.join(' ') : '')
     return { e, label, ref:item.ref, line, dialog }
   }).sort((a,b) => Number(!!b.dialog)-Number(!!a.dialog))
-  const lines = controls.slice(0,100).map(c => c.line)
-  const headings = dialogs.map(d => 'dialog '+JSON.stringify(name(d).slice(0,80)))
-  const page = document.querySelector('[contenteditable]:not([contenteditable=false]),[role=textbox]') ? '' : clean((modal || document.body)?.innerText).slice(0,3500)
-  const snapshot = ['Use selector ref=… from this read. Never retry an uncertain action.', ...headings, ...lines,
-    controls.length > lines.length ? 'More controls not shown' : '', page].filter(Boolean).join('\n').slice(0,12000)
-  if (op === 'read') return { url:location.href, title:document.title, text:snapshot, scroll:[scrollX,scrollY] }
+  const lines = controls.map(c => c.line)
+  const headings = dialogs.filter(included).map(d => 'dialog '+JSON.stringify(name(d).slice(0,80)))
+  const buckets = [[],[],[]]
+  for (let i=scope.start;i<scope.end;i++) {
+    const {priority,data} = parts[i]
+    if (priority!==4) buckets[Math.min(priority,2)].push(data)
+  }
+  const page = buckets.map(b=>clean(b.join(''))).filter(Boolean).join('\n')
+  const guidance = lines.length && 'Use selector ref=… from this read. Never retry an uncertain action.'
+  const snapshot = [page,...headings,guidance,...lines].filter(Boolean).join('\n')
+  const stamp = () => [...headings,...lines.slice(0,100),page.slice(0,3500)].join('\n').slice(0,12000)
+  if (op === 'read') {
+    const total = snapshot.length
+    const split = n => /[\uD800-\uDBFF]/.test(snapshot[n-1]) && /[\uDC00-\uDFFF]/.test(snapshot[n])
+    if (split(offset)) return {error:'Read offset splits a character. Use the previous continuation offset.'}
+    let end = Math.min(total,offset+(selector==='preview' ? 1500 : 3500))
+    if (end<total && end>page.length && snapshot[end]!=='\n') {
+      const start = snapshot.lastIndexOf('\n',end-1)+1
+      if (start>offset) end=start
+    }
+    if (split(end)) end--
+    return { url:location.href, title:document.title, text:snapshot.slice(offset,end), scroll:[scrollX,scrollY], offset,total,
+      ...(end<total ? {nextOffset:end} : {}), ...(selector==='verify' ? {stamp:stamp(),controls:lines.slice(0,6)} : {}) }
+  }
   if (op === 'screen') {
-    if ([...document.querySelectorAll('iframe,object,embed,input,textarea,[contenteditable],[role=textbox]')].some(e=>e.getClientRects().length && (sensitive(e) || e.matches('iframe,object,embed,[contenteditable],[role=textbox]') || !!e.value && !e.matches('[type=checkbox],[type=radio],[type=button],[type=submit]')))) return {error:'Capture blocked: private field or embedded content.'}
-    return {width:innerWidth,height:innerHeight,x:scrollX,y:scrollY,scale:devicePixelRatio,stamp:snapshot}
+    const blocked = 'iframe,object,embed,[contenteditable],'+editor
+    if ([...document.querySelectorAll('input,textarea,'+blocked)].some(e=>e.getClientRects().length && (sensitive(e) || e.matches(blocked) || !!e.value && !e.matches('[type=checkbox],[type=radio],[type=button],[type=submit]')))) return {error:'Capture blocked: private field or embedded content.'}
+    return {width:innerWidth,height:innerHeight,x:scrollX,y:scrollY,scale:devicePixelRatio,stamp:stamp()}
   }
   if (op === 'point') {
     const hit=document.elementFromPoint(selector,text)
-    if (!hit || modal && !modal.contains(hit) || disabled(hit) || sensitive(hit) || hit.closest('iframe,object,embed,input,textarea,[contenteditable],[role=textbox]')) return {error:'Unsafe coordinate target'}
+    if (!hit || modal && !included(hit) || disabled(hit) || sensitive(hit) || hit.closest('iframe,object,embed,input,textarea,[contenteditable],'+editor)) return {error:'Unsafe coordinate target'}
     return {x:selector,y:text}
   }
   const fail = (reason, choices=controls) => ({ error: reason+' Read again. Untrusted controls: '+choices.slice(0,4).map(c=>c.line).join('; ').slice(0,185) })
@@ -101,6 +165,6 @@ function pageControl(origin, op, selector, text, submit, candidate) {
       HTMLFormElement.prototype.requestSubmit.call(e.form)
     }
   }
-  return { before:snapshot, url:location.href }
+  return { before:stamp(), url:location.href }
 }
 `

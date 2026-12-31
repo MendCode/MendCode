@@ -94,10 +94,13 @@ async function batch(request, job) {
   try {
     for (const s of steps) {
       index++;sent=false;deadline=Math.min(end,Date.now()+(s.timeoutMs||4500))
-      const before=await probe('read')
+      const before=await probe('read',s.op==='read'?'preview':'verify')
       let result, navigation=false
       if (s.op==='wait') result='ready '+(await stable(s.selector)).line
-      else if (s.op==='read') result=before.text.slice(0,1500)
+      else if (s.op==='read') {
+        result=before.text || '(empty page)'
+        if (before.nextOffset!==undefined) result+='\nPage cut at offset '+before.nextOffset+' of '+before.total+'. Continue with user_browser {action:"read",tabId:'+tabId+',offset:'+before.nextOffset+'}'
+      }
       else if (s.op==='pause') {await pause(s.ms);result='paused'}
       else if (s.op==='type') {
         const p=await stable(s.selector);sent=true
@@ -142,10 +145,10 @@ async function batch(request, job) {
         if (new URL(tab.url).origin!==origin) throw Error('Target changed origin')
         if (navigation) {url=undefined;documentId=undefined;result='navigation observed'}
       }
-      if (s.expect) result='confirmed '+(await stable(s.expect)).line
-      const after=await probe('read')
+      if (s.expect) result=(s.op==='read'?result+'\n':'')+'confirmed '+(await stable(s.expect)).line
+      const after=await probe('read','verify')
       if (s.op==='scroll' && String(before.scroll)!==String(after.scroll)) result='scroll '+after.scroll
-      if (!result && before.text!==after.text) result='page changed; verify effect'
+      if (!result && before.stamp!==after.stamp) result='page changed; verify effect'
       if (!result) throw Error('Effect unconfirmed; add an expected selector')
       report.push(index+' '+s.op+': '+result)
     }

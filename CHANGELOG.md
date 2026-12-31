@@ -38,6 +38,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Changed
 
+- The browser reads long pages in parts, puts the main content first and keeps private field values and drafts out of page reads.
 - Huddle is part of the full tier, and its tool stays available after you leave the last room, even after a restart, so the prompt cache is kept.
 - Undecided memory proposals expire in every project using its own settings, even when the project stays closed, and can be restored. Automatic proposals skip temporary, missing and tool-created folders; what you ask to remember is always kept.
 - The sidebar reopens on the last All or Recent tab you chose.

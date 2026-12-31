@@ -5,7 +5,7 @@ export type UserBrowserInput =
   | { action: "allow_site"; origin: string }
   | { action: "open"; url: string }
   | { action: "tabs" }
-  | { action: "read"; tabId: number }
+  | { action: "read"; tabId: number; offset?: number }
   | { action: "batch"; tabId: number; origin: string; steps: BrowserStep[]; timeoutMs: number }
   | { action: "click"; tabId: number; selector: string }
   | { action: "type"; tabId: number; selector: string; text: string; submit?: boolean }

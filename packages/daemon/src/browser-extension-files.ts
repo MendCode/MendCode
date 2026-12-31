@@ -8,7 +8,7 @@ export const manifest = String.raw`{
   "manifest_version": 3,
   "name": "MendCode",
   "description": "Lets MendCode work in its own tab group, in background tabs, on sites you allow, and (if you turn it on) organize your tabs.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "key": "__KEY__",
   "minimum_chrome_version": "116",
   "permissions": ["tabs", "tabGroups", "scripting", "nativeMessaging", "storage", "alarms", "bookmarks", "sessions"],
@@ -117,7 +117,7 @@ async function list() {
 }
 
 const pause = ms => new Promise(resolve=>setTimeout(resolve,ms))
-async function inPage({ tabId, op, selector='', text='', submit=false }, job) {
+async function inPage({ tabId, op, selector='', text='', submit=false, offset }, job) {
   const end = Date.now()+3000
   let previous, sent, lastError, destination, candidate
   do {
@@ -129,13 +129,28 @@ async function inPage({ tabId, op, selector='', text='', submit=false }, job) {
     const origin = new URL(tab.url).origin
     const action = sent || op==='read' ? 'read' : candidate ? op : 'locate'
     if (job.cancel || job.channel!==port) throw Error('Cancelled')
-    const [frame] = await chrome.scripting.executeScript({ target:candidate && !sent ? {tabId,documentIds:[candidate.documentId]} : {tabId}, func:pageControl,
-      args:action==='read' ? [origin,action] : [origin,action,selector,text,submit,candidate?.result || null] }).catch(()=>[])
+    const args = sent ? [origin,action,'verify'] : op!=='read' ? [origin,action,selector,text,submit,candidate?.result || null] :
+      offset===undefined ? [origin,action] : [origin,action,'','',false,null,offset]
+    let frame
+    try {
+      const target = candidate && !sent ? {tabId,documentIds:[candidate.documentId]} : {tabId}
+      ;[frame] = await chrome.scripting.executeScript({target,func:pageControl,args})
+    } catch (error) {
+      if (job.cancel || job.channel!==port) throw Error('Cancelled')
+      if (/cannot access|host permission|(?:permission|access) (?:was )?(?:denied|refused)|missing permission/i.test(error?.message ?? error)) {
+        if (sent || (action!=='read' && action!=='locate')) throw Error('Browser denied page access. Action outcome unknown; do not repeat.')
+        throw Error('Browser denied page access. Check the extension site permission.')
+      }
+      if (action!=='read') throw Error('Action outcome unknown. Read the tab; do not repeat.',{cause:error})
+      lastError='Browser could not run the page reader. Read again.'
+    }
+    if (job.cancel || job.channel!==port) throw Error('Cancelled')
     const result = frame?.result
     if (!result) {
       if (action !== 'read') throw new Error('Action outcome unknown. Read the tab; do not repeat.')
-      await pause(120); continue
+      previous=undefined; await pause(120); continue
     }
+    if (action==='read') lastError=undefined
     if (result.wait && Date.now()<end-150) { lastError=result.error; candidate=null; await pause(150); continue }
     if (result.error) throw new Error(result.error)
     if (action==='locate') {candidate=frame;await pause(100);continue}
@@ -143,11 +158,12 @@ async function inPage({ tabId, op, selector='', text='', submit=false }, job) {
       sent = { ...result, documentId:frame.documentId }
     } else if (sent) {
       if (sent.documentId !== frame.documentId || sent.url !== result.url) return {effect:'Navigation observed. Read again.'}
-      if (sent.before !== result.text) return {effect:'Page changed. Read to verify the result.',controls:result.text.split('\\n').filter(line=>line.startsWith('ref=')).slice(0,6),untrusted:true}
+      if (sent.before !== result.stamp) return {effect:'Page changed. Read to verify the result.',controls:result.controls,untrusted:true}
       if (op==='type' && !submit) return {effect:'Input accepted; verify before submitting.'}
     } else {
-      if (previous === result.text) return result
-      previous = result.text
+      const probe=JSON.stringify([frame.documentId,result.url,result.text,result.offset,result.total,result.nextOffset])
+      if (previous === probe) return result
+      previous = probe
     }
     await pause(150)
   } while (Date.now()<end)

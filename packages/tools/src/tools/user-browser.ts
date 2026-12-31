@@ -15,7 +15,7 @@ export const USER_BROWSER_DESCRIPTION =
   "Work in the user's own Chrome/Arc/Brave/Edge through the MendCode extension, in a tab group called MendCode and in background tabs: the user keeps browsing and focus is never taken. " +
   "Only tabs you opened are reachable, only on sites the user allowed; cookies and passwords are never read. " +
   "Actions: status (installed? connected? allowed sites), install (writes the extension and native-host files; ASK THE USER with a question first, do not call it unprompted), allow_site (origin; the user approves it), " +
-  "open (url), tabs, read (tabId: controls and text), click (tabId, selector), type (tabId, selector, text, submit?), close (tabId). Read to verify effects; never repeat uncertain actions. " +
+  "open (url), tabs, read (tabId, offset?: main text then controls; use the returned continuation offset, restart at zero after changes), click (tabId, selector), type (tabId, selector, text, submit?), close (tabId). Read to verify effects; never repeat uncertain actions. " +
   "Organizing the user's own tabs needs the user to turn on \"Let MendCode organize my tabs\" in the extension popup (off by default; titles and URLs only, never page content): " +
   "all_tabs (every window, pinned tabs, groups, duplicates), organize_tabs (plan: groups [{title, color, tabIds, groupId?}], move [{tabId, index, windowId?}], pin, unpin, close; applied unpin, close, group, move, pin), " +
   "undo_tabs (restores the snapshot saved before the last organize or closing bookmark), bookmark_tabs (tabIds, folder like \"Reading/Docs\" under Other bookmarks, close). " +
@@ -44,6 +44,7 @@ type Args = {
   url?: string | undefined
   origin?: string | undefined
   tabId?: number | undefined
+  offset?: number | undefined
   selector?: string | undefined
   text?: string | undefined
   submit?: boolean | undefined
@@ -54,6 +55,7 @@ type Args = {
 }
 
 const tabId = z.number().int().min(0)
+const readOffset = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
 const tabList = z.array(tabId).min(1).max(2_000)
 
 const planSchema = z.lazy(() => z
@@ -150,6 +152,9 @@ export function toInput(args: Args): UserBrowserInput | string {
       return site.ok ? { action: "open", url: new URL(args.url!).toString() } : site.error
     }
     case "read":
+      if (args.tabId === undefined) return "read needs tabId from open or tabs"
+      if (args.offset !== undefined && !readOffset.safeParse(args.offset).success) return "read offset must be a nonnegative safe integer"
+      return { action: "read", tabId: args.tabId, ...(args.offset === undefined ? {} : { offset: args.offset }) }
     case "close":
       return args.tabId === undefined ? `${args.action} needs tabId from open or tabs` : { action: args.action, tabId: args.tabId }
     case "click":
@@ -190,6 +195,7 @@ export function createUserBrowserTool({ port }: { port: UserBrowserPort }) {
       url: z.string().min(1).max(4_096).optional().describe("open: absolute http or https URL"),
       origin: z.string().min(1).max(512).optional().describe("allow_site: the site, e.g. https://example.com"),
       tabId: tabId.optional().describe("read, click, type, close: id from open or tabs"),
+      offset: readOffset.optional().describe("read: zero-based UTF-16 offset from the previous part"),
       selector: z.string().min(1).max(512).optional().describe("Use ref=… from read, text=exact name or unique CSS"),
       text: z.string().max(16_384).optional().describe("type: the text"),
       submit: z.boolean().optional().describe("type: submit the form afterwards"),

@@ -124,10 +124,14 @@ Computer Use does not drive Chrome, Brave, Edge, Arc or Chromium: reading a page
 | `install` | execute | writes the files below; the model asks you with a question first |
 | `allow_site {origin}` | execute | adds the site to MendCode's list |
 | `open {url}` | execute | opens it in the MendCode group, in the background (site must be allowed) |
-| `tabs`, `read {tabId}`, `close {tabId}` | none | the group's tabs, a tab's page text (labelled untrusted), close it |
+| `tabs`, `read {tabId, offset?}`, `close {tabId}` | none | the group's tabs, a tab's page text (labelled untrusted), close it |
 | `click {tabId, selector}`, `type {tabId, selector, text, submit?}` | execute | use the `ref=…` printed by `read`, `text=exact name` or unique CSS; password, card and one-time-code fields are refused |
 
 Read before acting. References belong to a document and control; if a page replaces it, read again rather than guessing a selector. A change after a click is not proof of success: check the new page before continuing. Never repeat an uncertain action. For a single-select field, type an exact option label or value. `submit` requires a valid form.
+
+`read` shows open dialogs and main articles before menus and sidebars, then lists controls. A modal limits the read to that dialog. Field values, selected options and editable drafts stay out of the text and control names. Text in `<output>` stays readable because it shows a result the page publishes, not what someone types into a field.
+
+Each part holds up to 3,500 UTF-16 code units. Start at zero and use the exact offset printed when a part is cut, for example `user_browser {action:"read",tabId:7,offset:3500}`. A batch `read` previews up to 1,500 units; continue with a standalone `read`, not another batch. Each call reads the current page, so restart at zero after navigation or a content change. Older extensions can return the first part only. Run `install` again and reload the extension in the browser's extensions page to continue.
 
 ### Visual control and batches
 
