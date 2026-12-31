@@ -566,7 +566,7 @@ export function createNativeEngine(options: {
   defaultContextWindow?(): number | undefined
   /** Bytes of an attached blob (the daemon reads its content-addressed store). */
   readBlob?(ref: BlobRef): Promise<Uint8Array>
-  modelImage?(ref: BlobRef): Promise<{ bytes: Uint8Array; mime: string }>
+  modelImage?(ref: BlobRef): Promise<{ bytes: Uint8Array; mime: string } | undefined>
   readStoredFile?(file: string): Uint8Array | undefined
   /**
    * Stores image bytes a tool returned and registers them with the session (so blob cleaning keeps them). History keeps
@@ -1358,30 +1358,61 @@ export function createNativeEngine(options: {
   function releaseProjection(request: ModelMessage[], outgoing: ModelMessage[]) {
     return () => { for (let i = 0; i < request.length; i++) request[i] = outgoing[i]! }
   }
+  const supportsLightImages = (provider: string) => provider === "chatgpt" || provider === "openai" || provider === "anthropic"
+  function imageProvider(choice: ModelChoice | undefined, provider = options.provider.idFor?.(choice?.model) ?? options.provider.id) {
+    const model = choice?.model
+    // The router reports its fallback for an unregistered namespace, but cannot actually send there.
+    const colon = model?.indexOf(":") ?? -1
+    return model && colon > 0 && options.provider.idFor && model.slice(0, colon) !== provider ? "" : provider
+  }
   const expanding = new Map<string, Promise<RequestImage | undefined>>()
-  function requestImage(ref: BlobRef, provider?: string): Promise<RequestImage | undefined> {
-    const webp = provider === "chatgpt" || provider === "openai" || provider === "anthropic"
-    if (!webp || !options.modelImage) return expandImage(ref, false)
-    const key = `${ref.sha256}:${ref.mime}`
+  type PreparedImages = Map<string, RequestImage>
+  const imageKey = (ref: BlobRef) => `${ref.sha256}:${ref.mime}`
+  function lightCopy(ref: BlobRef): Promise<RequestImage | undefined> {
+    const key = imageKey(ref)
     const existing = expanding.get(key)
     if (existing) return existing
-    const image = expandImage(ref, true).finally(() => expanding.delete(key))
+    const image = Promise.resolve().then(() => options.modelImage?.(ref)).then(copy => {
+      if (copy?.mime === "image/webp" && copy.bytes.length && copy.bytes.length < ref.bytes) return { mime: copy.mime, base64: Buffer.from(copy.bytes.buffer, copy.bytes.byteOffset, copy.bytes.byteLength).toString("base64") }
+    }).catch(() => {
+      console.warn("Image conversion failed; using the original image")
+      return undefined
+    }).finally(() => expanding.delete(key))
     expanding.set(key, image)
     return image
   }
-  async function expandImage(ref: BlobRef, webp: boolean): Promise<RequestImage | undefined> {
-    const copy = webp ? await options.modelImage?.(ref).catch(() => undefined) : undefined
-    const bytes = copy?.bytes ?? await options.readBlob?.(ref).catch(() => undefined)
-    if (bytes) return { mime: copy?.mime ?? ref.mime, base64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64") }
+  async function requestImage(ref: BlobRef, light = false): Promise<RequestImage | undefined> {
+    const copy = light && options.modelImage ? await lightCopy(ref) : undefined
+    if (copy) return copy
+    const bytes = await options.readBlob?.(ref).catch(() => {
+      console.warn("Image read failed; treating the attachment as unavailable")
+      return undefined
+    })
+    if (bytes) return { mime: ref.mime, base64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64") }
+  }
+  async function prepareImageMessage(message: Extract<ModelMessage, { role: "user" }>, choice: () => ModelChoice | undefined, prepared?: PreparedImages) {
+    if (!message.attachments?.length || !options.modelImage || !supportsLightImages(imageProvider(choice()))) return message
+    const lightImages: number[] = []
+    for (const [at, ref] of message.attachments.entries()) {
+      if (!ref.mime.startsWith("image/")) continue
+      const copy = await lightCopy(ref)
+      if (copy) {
+        lightImages.push(at)
+        prepared?.set(imageKey(ref), copy)
+      }
+    }
+    return lightImages.length ? { ...message, lightImages } : message
   }
 
   /** Resolves attachment refs to bytes for the request only; a missing blob degrades to a text note. */
-  async function withImages(messages: ModelMessage[], provider: string): Promise<ModelMessage[]> {
+  async function withImages(messages: ModelMessage[], provider: string, prepared?: PreparedImages): Promise<ModelMessage[]> {
     if (!messages.some((m) => m.role === "user" && m.attachments?.length)) return messages
     const resolved = messages.slice()
     for (const [index, message] of messages.entries()) {
         if (message.role !== "user" || !message.attachments?.length) continue
         const images: RequestImage[] = []
+        const marks = message.lightImages
+        const light = supportsLightImages(provider) && Array.isArray(marks) && marks.every(at => Number.isInteger(at) && message.attachments?.[at]?.mime.startsWith("image/"))
         const documents: import("./provider").RequestDocument[] = []
         let missing = 0
         const texts: number[] = []
@@ -1390,7 +1421,8 @@ export function createNativeEngine(options: {
         for (const at of attachmentOrder(message.content, message.attachments)) {
           const ref = message.attachments[at]!
           if (ref.mime.startsWith("image/")) {
-            const image = await requestImage(ref, provider)
+            const marked = light && marks.includes(at)
+            const image = (marked ? prepared?.get(imageKey(ref)) : undefined) ?? await requestImage(ref, marked)
             if (image) slots.set(at, { image: images.push(image) - 1 })
             else missing++
             continue
@@ -1440,7 +1472,7 @@ export function createNativeEngine(options: {
    * answers again cuts the wait short. An answer cut after some text is continued in the same item (the partial goes
    * back as history with the continuation prompt, and whatever the model repeats of it is trimmed).
    */
-  async function callModel(input: CallInput, messages: ModelMessage[], textKind: "agent_message" | "compaction" = "agent_message", callTools: ToolSpec[] = textKind === "agent_message" ? mainToolset.specs : [], role: ModelRole = textKind === "compaction" ? "compaction" : "main", agent?: AgentProfile, compact?: { maxOutputTokens?: number; meta: Record<string, string | number | boolean>; cacheMessages?: readonly ModelMessage[]; /** Repeat the last main call's request (`messages` is then the history alone) and append `prompt` as one more user message. */ share?: { prompt: string; /** A question about the running turn, with its images: it reads the cache under that call's own key. */ aside?: readonly BlobRef[]; last: SharedPrefix }; /** A forked child's call: the parent's system prompt, tools, model, effort and cache key ahead of the child's own history. */ fork?: ForkPrefix; /** A summary written ahead, beside the session's own work: it is not the session's context. */ background?: true }, final = false) {
+  async function callModel(input: CallInput, messages: ModelMessage[], textKind: "agent_message" | "compaction" = "agent_message", callTools: ToolSpec[] = textKind === "agent_message" ? mainToolset.specs : [], role: ModelRole = textKind === "compaction" ? "compaction" : "main", agent?: AgentProfile, compact?: { maxOutputTokens?: number; meta: Record<string, string | number | boolean>; cacheMessages?: readonly ModelMessage[]; /** Repeat the last main call's request (`messages` is then the history alone) and append `prompt` as one more user message. */ share?: { prompt: string; /** A question about the running turn, with its images: it reads the cache under that call's own key. */ aside?: readonly BlobRef[]; last: SharedPrefix }; /** A forked child's call: the parent's system prompt, tools, model, effort and cache key ahead of the child's own history. */ fork?: ForkPrefix; /** A summary written ahead, beside the session's own work: it is not the session's context. */ background?: true }, final = false, prepared: PreparedImages = new Map()) {
     // A sub-agent's context is its own; the session's context size comes from its main calls only.
     // A daemon child owns its session. Inline helpers share their caller's id and must never replace its context.
     const childSession = role === "subagent" && !input.workflow && options.tasks?.isChild(input.sessionId) === true
@@ -1452,8 +1484,8 @@ export function createNativeEngine(options: {
     const override = textKind === "agent_message" ? role === "subagent" && options.tasks ? modelFor(input.sessionId, role) : input.selection?.model : textKind === "compaction" ? input.selection?.model : undefined
     const compound = options.compound?.(input.sessionId)
     const selected = override ?? modelFor(input.sessionId, role)
-    const profile = (override || options.tasks?.isChild(input.sessionId)) && agent ? (({ model: _model, variant: _variant, effort: _effort, ...rest }) => rest)(agent) : agent
-    const choice = share ? share.last.choice : fork ? fork.choice : compound?.choice ?? input.workflow?.execution.model ?? choiceFor(selected, profile)
+    const choice = share ? share.last.choice : fork ? fork.choice : compound?.choice ?? input.workflow?.execution.model ?? agentChoice(input, selected, override, agent)
+    const question = share ? await prepareImageMessage({ role: "user", content: share.prompt, ...(share.aside?.length ? { attachments: [...share.aside] } : {}) }, () => choice, prepared) : undefined
     // Another engine's model (Claude Code's `claude-opus`, an ACP agent) never goes to a provider of this one: the provider would answer with an error about a model it has never heard of.
     const elsewhere = choice ? options.foreignModel?.(choice.model) : undefined
     if (elsewhere) throw new Error(`${choice!.model} runs on ${elsewhere}, not on MendCode's own engine; send the message again to run it there, or pick another model with /model`)
@@ -1550,9 +1582,9 @@ export function createNativeEngine(options: {
         let outgoing = pruned.messages
         // Hooks see a copy of the messages (history stays the engine's) and only cost an await when a handler exists.
         if (!compound && !bareHooks && hooks?.has("context", cwd)) outgoing = (await hooks.context?.({ sessionId: input.sessionId, cwd, role: hookRole, messages: structuredClone(outgoing) })) ?? outgoing
-        if (share) outgoing = [...outgoing, { role: "user", content: share.prompt, ...(share.aside?.length ? { attachments: [...share.aside] } : {}) }, ...continued]
+        if (question) outgoing = [...outgoing, question, ...continued]
         const provider = options.provider.idFor?.(choice?.model) ?? options.provider.id
-        const request = await withImages(outgoing, provider)
+        const request = await withImages(outgoing, imageProvider(choice, provider), prepared)
         const model = choice?.model ?? options.provider.model
         const modelRef = { sessionId: input.sessionId, cwd, provider, model, role: hookRole }
         const shaped = !compound && hooks?.has("chat.params", cwd) ? await hooks.parameters?.({ ...modelRef, parameters: structuredClone(choice?.parameters ?? {}) }) : undefined
@@ -2423,7 +2455,19 @@ export function createNativeEngine(options: {
     return { ok: true, text }
   }
 
-  async function appendUser(input: TurnInput, messages: ModelMessage[], newTurn = true) {
+  function agentChoice(input: CallInput, selected: ModelChoice | undefined, override: ModelChoice | undefined, agent?: AgentProfile) {
+    const profile = (override || options.tasks?.isChild(input.sessionId)) && agent ? (({ model: _model, variant: _variant, effort: _effort, ...rest }) => rest)(agent) : agent
+    return choiceFor(selected, profile)
+  }
+
+  function turnChoice(input: TurnInput, child: boolean, agent?: AgentProfile, fork?: ForkPrefix) {
+    if (fork) return fork.choice
+    const role = child ? "subagent" : capPermission(input.permissionMode(), agent?.permission) === "plan" ? "plan" : "main"
+    const override = child && options.tasks ? modelFor(input.sessionId, role) : input.selection?.model
+    return options.compound?.(input.sessionId)?.choice ?? input.workflow?.execution.model ?? agentChoice(input, override ?? modelFor(input.sessionId, role), override, agent)
+  }
+
+  async function appendUser(input: TurnInput, messages: ModelMessage[], choice: () => ModelChoice | undefined, prepared: PreparedImages, newTurn = true) {
     const claims = new Set(messages.flatMap((message) => message.role !== "assistant" ? message.loadedInstructions ?? [] : []))
     const mentioned = options.compound?.(input.sessionId)?.critic ? { text: input.text, attachments: [], loadedInstructions: [] } : await resolveMentions(input.text, options.cwdFor(input.sessionId), input.signal, claims, instructionContext(input.sessionId).instructions)
     const mentionRefs: BlobRef[] = []
@@ -2445,7 +2489,7 @@ export function createNativeEngine(options: {
     // A new user turn ends the tool loop that needed the earlier reasoning replayed; keeping it would only grow the history.
     if (newTurn) for (const message of messages) if (message.role === "assistant") delete message.reasoning
     const attachments = [...input.attachments, ...mentionRefs]
-    messages.push({ role: "user", content, ...(attachments.length ? { attachments } : {}), ...(mentioned.loadedInstructions?.length ? { loadedInstructions: mentioned.loadedInstructions } : {}) })
+    messages.push(await prepareImageMessage({ role: "user", content, ...(attachments.length ? { attachments } : {}), ...(mentioned.loadedInstructions?.length ? { loadedInstructions: mentioned.loadedInstructions } : {}) }, choice, input.turnOptions?.noReply ? undefined : prepared))
   }
 
   /**
@@ -2535,8 +2579,9 @@ export function createNativeEngine(options: {
     return tokens
   }
 
-  async function runLoop(input: TurnInput, messages: ModelMessage[], toolset: Toolset, loop: { maxSteps: number; cap?: number; persist?: () => Promise<void>; trackContext: boolean; structured?: { retries: number }; fork?: ForkPrefix | undefined; historyEnd?: number }) {
+  async function runLoop(input: TurnInput, messages: ModelMessage[], toolset: Toolset, loop: { maxSteps: number; cap?: number; persist?: () => Promise<void>; trackContext: boolean; structured?: { retries: number }; fork?: ForkPrefix | undefined; historyEnd?: number }, prepared: PreparedImages = new Map()) {
     let boundary = loop.historyEnd ?? 0
+    const imageChoice = () => turnChoice(input, !toolset.main, toolset.agent, loop.fork)
     let counted = boundary
     let answer = ""
     /** With a required answer format: model steps that ended without a valid `StructuredOutput` call. */
@@ -2594,7 +2639,7 @@ export function createNativeEngine(options: {
         if (!queued.authority) {
           // A notice about this session's own background work: the model reads it as it is (no mentions, no inline shell), and the
           // turn keeps the message and the authority it is working under.
-          messages.push({ role: "user", content: secrets ? secrets.mask(input.sessionId, queued.text) : queued.text, ...(queued.attachments.length ? { attachments: queued.attachments } : {}) })
+          messages.push(await prepareImageMessage({ role: "user", content: secrets ? secrets.mask(input.sessionId, queued.text) : queued.text, ...(queued.attachments.length ? { attachments: queued.attachments } : {}) }, imageChoice, prepared))
           await loop.persist()
           previous = ""
           repeats = 0
@@ -2605,7 +2650,7 @@ export function createNativeEngine(options: {
         const inline = await resolveInlineShell(input, messages)
         if (!inline.ok) return { joined: any, error: inline.message }
         if (inline.text !== input.text) input = { ...input, text: inline.text }
-        await appendUser(input, messages, false)
+        await appendUser(input, messages, imageChoice, prepared, false)
         for (const message of messages) if (message.role !== "assistant") for (const claim of message.loadedInstructions ?? []) loadedInstructions.add(claim)
         await loop.persist()
         previous = ""
@@ -2641,7 +2686,7 @@ export function createNativeEngine(options: {
           retryAt = Infinity
           autoCompaction.add(input.sessionId)
           const { sessionId, turnId, signal, newItemId, emit } = input
-          const packed = await engine.compact({ sessionId, turnId, signal, newItemId, emit }, { messages, boundary })
+          const packed = await engine.compact({ sessionId, turnId, signal, newItemId, emit }, { messages, boundary, prepared })
           if (signal.aborted) return { outcome: { status: "ok" } as TurnOutcome, answer }
           if (packed.status === "ok" && packed.compacted) {
             if (packed.continueAfterCompact === false) return { outcome: packed, answer }
@@ -2676,7 +2721,7 @@ export function createNativeEngine(options: {
       let reply: Awaited<ReturnType<typeof callModel>>
       try {
         // The final, text-only step keeps the catalogue: its prompt must be the one the earlier steps cached.
-        reply = await callModel({ ...input, stepCeiling, ...(available.catalog ? { catalog: available.catalog } : {}) }, messages, "agent_message", final ? [] : available.specs, !toolset.main ? "subagent" : modeOf(input, toolset) === "plan" ? "plan" : "main", toolset.agent, loop.fork ? { meta: {}, fork: loop.fork } : undefined, final)
+        reply = await callModel({ ...input, stepCeiling, ...(available.catalog ? { catalog: available.catalog } : {}) }, messages, "agent_message", final ? [] : available.specs, !toolset.main ? "subagent" : modeOf(input, toolset) === "plan" ? "plan" : "main", toolset.agent, loop.fork ? { meta: {}, fork: loop.fork } : undefined, final, prepared)
       } catch (error) {
         if (input.signal.aborted) return { outcome: { status: "ok" } as TurnOutcome, answer }
         if (error instanceof StepTooLarge) {
@@ -2723,6 +2768,9 @@ export function createNativeEngine(options: {
       }
       // Generated images join the history after the step's tool outputs, as refs only.
       const toolImages: Array<{ tool: string; refs: BlobRef[] }> = reply.images.length ? [{ tool: "image_generation", refs: reply.images }] : []
+      const appendToolImages = async () => {
+        for (const { tool, refs } of toolImages) messages.push(await prepareImageMessage({ role: "user", content: toolImageNote(tool, refs), attachments: refs }, imageChoice, prepared))
+      }
       if (loop.structured && !input.signal.aborted && reply.toolCalls.length === 0) {
         // A plain-text answer where a structured one is required: ask again until the retries are used up.
         structuredFailures++
@@ -2750,14 +2798,14 @@ export function createNativeEngine(options: {
           : undefined
         if (review?.stop) return { outcome: { status: "ok" } as TurnOutcome, answer }
         if (review?.verdict === "revise" || review?.verdict === "stop") {
-          for (const { tool, refs } of toolImages) messages.push({ role: "user", content: toolImageNote(tool, refs), attachments: refs })
+          await appendToolImages()
           messages.push({ role: "user", content: review.verdict === "revise"
             ? `${ADVISOR_NUDGE_PREFIX} The advisor asked for changes. Address its findings, or say briefly why one does not apply, then finish.`
             : `${ADVISOR_NUDGE_PREFIX} The advisor says to stop. Do not continue the work; tell the user its concern and what you need from them.` })
           await loop.persist?.()
           continue
         }
-        for (const { tool, refs } of toolImages) messages.push({ role: "user", content: toolImageNote(tool, refs), attachments: refs })
+        await appendToolImages()
         if (toolImages.length) await loop.persist?.()
         // A prompt that joins the running turn (steered, or the after-tools policy) and arrived during this answer gets one more model call here instead of a new turn.
         if (!input.signal.aborted && !final) {
@@ -2861,7 +2909,7 @@ export function createNativeEngine(options: {
         if (note?.stop) return { outcome: { status: "ok" } as TurnOutcome, answer }
       }
       // Images follow every tool output of the step as user messages; only their refs are kept in history.
-      for (const { tool, refs } of toolImages) messages.push({ role: "user", content: toolImageNote(tool, refs), attachments: refs })
+      await appendToolImages()
       await loop.persist?.()
       if (input.signal.aborted) return { outcome: { status: "ok" } as TurnOutcome, answer }
       if (loop.structured) {
@@ -3079,7 +3127,10 @@ export function createNativeEngine(options: {
       const inherited = forked && !("refused" in forked) ? forked.messages : []
       // An @file mention pastes the file into the message: a secret in it is a marker before the model or the history see it.
       // The inherited messages go in front of it afterwards, untouched: dropping their signed reasoning (as a new turn does) would change the prefix.
-      await appendUser(input, messages)
+      const agent = settle(() => options.agents?.primary(input.sessionId, input.selection?.agent), undefined)
+      const child = options.tasks?.isChild(input.sessionId) === true || input.workflow !== undefined
+      const prepared: PreparedImages = new Map()
+      await appendUser(input, messages, () => turnChoice(input, child, agent, forkPrefixes.get(input.sessionId)), prepared)
       if (inherited.length) messages.unshift(...inherited)
       if (!compound && !input.turnOptions?.noReply && options.tasks?.isChild(input.sessionId) !== true) recallPackedTurns(input, messages)
       // Old tool output is pruned on each request's copy only (`sessionPrune`): the store keeps what is appended, so a prune made on this
@@ -3091,9 +3142,7 @@ export function createNativeEngine(options: {
       const extra = !compound && options.projectTools ? await options.projectTools(options.cwdFor(input.sessionId), input.sessionId).catch(() => []) : []
       const cwd = options.cwdFor(input.sessionId)
       // A broken agent file never blocks a turn: without agents the session runs as the default one.
-      const agent = settle(() => options.agents?.primary(input.sessionId, input.selection?.agent), undefined)
       const subagents = settle(() => options.agents?.subagents(cwd) ?? [], [])
-      const child = options.tasks?.isChild(input.sessionId) === true || input.workflow !== undefined
       const base = baseToolset(input.sessionId, child)
       const limits = options.runLimits?.(input.sessionId)
       // A prompt's own tool exclusions stack on the session's limits: they only remove tools, and the sub-agents it launches inherit them.
@@ -3134,9 +3183,10 @@ export function createNativeEngine(options: {
           historyEnd,
           fork: forkPrefixes.get(input.sessionId),
           ...(structured ? { structured: { retries: input.turnOptions!.format!.retries ?? DEFAULT_STRUCTURED_RETRIES } } : {}),
-        })
+        }, prepared)
         return outcome
       } finally {
+        prepared.clear()
         input.signal.removeEventListener("abort", abortProvider)
         providerTurnSignals.delete(input.signal)
         providerTurn.abort()
@@ -3300,7 +3350,7 @@ export function createNativeEngine(options: {
      * failure, stale history or an empty summary, nothing is replaced.
      * A `compact.before` hook may cancel it or supply the summary (no model call).
      */
-    async compact(input: Parameters<EnginePort["compact"]>[0], pending?: { messages: ModelMessage[]; boundary: number }): Promise<TurnOutcome> {
+    async compact(input: Parameters<EnginePort["compact"]>[0], pending?: { messages: ModelMessage[]; boundary: number; prepared: PreparedImages }): Promise<TurnOutcome> {
       options.reasoning?.invalidate(input.sessionId)
       const reason = autoCompaction.delete(input.sessionId) || input.idle ? "auto" : "manual"
       // A portable summary is read from the provider's prompt cache when its request repeats the last main call's (`callModel`, `share`).
@@ -3391,8 +3441,8 @@ export function createNativeEngine(options: {
           try {
             const result = await compactionDeadline(input.signal, config.timeout_ms ?? DEFAULT_COMPACTION_TIMEOUT_MS, async (signal) => {
               const projection = await checkpointContext(options.provider, request)
-              const provider = options.provider.idFor?.(active?.model) ?? options.provider.id
-              return options.provider.compact!({ ...request, ...projection, messages: await withImages(projection.messages, provider), signal })
+              const provider = imageProvider(active)
+              return options.provider.compact!({ ...request, ...projection, messages: await withImages(projection.messages, provider, pending?.prepared), signal })
             })
             if (!Array.isArray(result.output) || !result.output.length || result.output.some((item) => !item || typeof item !== "object" || Array.isArray(item))) throw new NativeCompactionError("malformed", "Native checkpoint is malformed")
             if (Buffer.byteLength(JSON.stringify(result.output)) > 4 * 1024 * 1024) throw new NativeCompactionError("oversized", "Native checkpoint exceeds 4 MiB")
@@ -3435,7 +3485,7 @@ export function createNativeEngine(options: {
           if (input.idle && sharedOff) return { status: "ok" }
           /** One summary call: the last main call's request with the prompt appended (`share`), or the compaction's own (no tools, pruned history). */
           const summarize = (share: boolean, emit: (event: EngineEvent) => void, itemMeta: Record<string, string | number | boolean>) => compactionDeadline(input.signal, config.timeout_ms ?? DEFAULT_COMPACTION_TIMEOUT_MS, (signal) =>
-            callModel({ ...input, signal, emit: (event) => { if (!signal.aborted) emit(event) } }, share ? sentHistory! : [...source, { role: "user", content: prompt }], "compaction", share ? last!.tools : [], "compaction", undefined, { meta: itemMeta, cacheMessages: messages, ...(method === "incremental" || config.max_summary_tokens ? { maxOutputTokens: summaryTokens } : {}), ...(share ? { share: { prompt: sharedPrompt, last: last! } } : {}) }))
+            callModel({ ...input, signal, emit: (event) => { if (!signal.aborted) emit(event) } }, share ? sentHistory! : [...source, { role: "user", content: prompt }], "compaction", share ? last!.tools : [], "compaction", undefined, { meta: itemMeta, cacheMessages: messages, ...(method === "incremental" || config.max_summary_tokens ? { maxOutputTokens: summaryTokens } : {}), ...(share ? { share: { prompt: sharedPrompt, last: last! } } : {}) }, false, pending?.prepared))
           // A summary the model did not finish in time is written here from the evidence instead: a compaction the context needs never
           // ends with the window still over its limit. `card`: the request's own card, closed as an error first.
           const late = (error: unknown) => error instanceof NativeCompactionError && error.kind === "timeout" && !input.idle && !input.signal.aborted
@@ -3514,7 +3564,8 @@ export function createNativeEngine(options: {
         const content = native ? summary : [summary, engineAnchor({ messages: portable, tail: selected.tail, processes: runningProcesses(input.sessionId), plan: options.plans?.pointer?.(input.sessionId) }), RESUME_GUIDANCE].filter(Boolean).join("\n\n")
         if (!native) options.plans?.anchored?.(input.sessionId)
         checkpoint.tailMessages = selected.tail.length
-        const replacement: ModelMessage[] = [{ role: "user", content: `${SUMMARY_PREFIX}\n\n${content}`, compaction: checkpoint, ...(resumeImages.length ? { attachments: resumeImages } : {}) }, ...selected.tail]
+        const resumed = await prepareImageMessage({ role: "user", content: `${SUMMARY_PREFIX}\n\n${content}`, compaction: checkpoint, ...(resumeImages.length ? { attachments: resumeImages } : {}) }, () => choiceFor(modelFor(input.sessionId, "main"), lastAgent.get(input.sessionId)), pending?.prepared)
+        const replacement: ModelMessage[] = [resumed, ...selected.tail]
         if (pending) replacement.push(...pending.messages.slice(pending.boundary))
         await options.history.replace(input.sessionId, replacement)
         deepseekTurns.delete(input.sessionId)

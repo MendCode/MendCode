@@ -32,7 +32,7 @@ test("15 PNGs: historical tool pictures and new attachments shrink once; origina
     const ids = createIdFactory()
     async function send(light: boolean) {
       const history = memoryHistory(), sessionId = ids("session")
-      await history.save(sessionId, refs.slice(0, -1).map((ref, i) => ({ role: "user", content: i % 2 ? "[image from read call]" : "old", attachments: [ref] })))
+      await history.save(sessionId, refs.slice(0, -1).map((ref, i) => ({ role: "user", content: i % 2 ? "[image from read call]" : "old", attachments: [ref], lightImages: [0] })))
       let size = 0, digest = "", images = 0
       const provider = createResponsesProvider({ id: "chatgpt", model: "test", baseUrl: "https://invalid.example", headers: async () => ({}), fetch: async (_, init) => {
         const body = String(init.body)

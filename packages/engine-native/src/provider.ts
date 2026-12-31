@@ -15,7 +15,7 @@ export type RequestDocument = { mime: "application/pdf"; base64: string; name: s
 export type RequestPart = { text: string } | { image: number } | { document: number }
 
 export type ModelMessage =
-  | { role: "user"; content: string; attachments?: BlobRef[]; images?: RequestImage[]; documents?: RequestDocument[]; layout?: RequestPart[]; loadedInstructions?: string[]; compaction?: import("./compaction-checkpoint").CompactionCheckpoint }
+  | { role: "user"; content: string; attachments?: BlobRef[]; lightImages?: number[]; images?: RequestImage[]; documents?: RequestDocument[]; layout?: RequestPart[]; loadedInstructions?: string[]; compaction?: import("./compaction-checkpoint").CompactionCheckpoint }
   | { role: "assistant"; content: string; toolCalls: ToolCall[]; reasoning?: ReasoningState }
   | { role: "tool"; callId: string; name: string; output: string; isError: boolean; loadedInstructions?: string[]; discoveredTools?: string[] }
 
