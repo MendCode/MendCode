@@ -66,6 +66,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Fixed
 
+- The side list opens with every bot of the last time, not only those that were drawn, and says it is loading until the real list arrives.
 - Fast mode reaches only GPT and Codex models, on every route, and shows Codex priority as unconfirmed until there is proof.
 - `/today` offers the brief again immediately if you cancel before the first answer, without sending it twice when two terminals open it together.
 - A sent message no longer appears twice for a moment when the chat updates before the daemon replies.

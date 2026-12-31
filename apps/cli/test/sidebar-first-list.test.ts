@@ -292,6 +292,31 @@ test("Recent, folder and active-only cold lists have a loading line", async () =
   }
 })
 
+test("a copy saved from Recent or with folded groups keeps every bot, and says it is loading until the real list answers", async () => {
+  const bots = Array.from({ length: 41 }, (_, at) => ({ name: `bot${at}`, identity: { origin: "mendcode", ...(at % 2 ? { team: "Crew" } : {}) }, description: "", file: "", state: "idle", projects: [] }))
+  const external = Array.from({ length: 72 }, (_, at) => ({ origin: "hermes", id: `h${at}`, name: `Far${at}`, state: "idle" }))
+  const full = { bots, external, problems: [] }
+  for (const view of ["recent", "folded"] as const) {
+    const dir = tempDir()
+    const h = start(dir)
+    if (view === "recent") writeFileSync(join(dir, "tui", "sidebar-tab.json"), '{"tab":"recent"}')
+    await first(h)
+    h.bots.resolve(reply(full))
+    h.typed.resolve(reply({ sessions: [] }))
+    h.projects.resolve(reply({ sessions: [chat] }))
+    await saved(dir, chat.title)
+    const rows = JSON.parse(readFileSync(file(dir), "utf8")).rows as Array<{ name?: string }>
+    expect([view, rows.filter((row) => row.name).length]).toEqual([view, 113])
+    writeFileSync(join(dir, "tui", "sidebar-tab.json"), '{"tab":"all"}')
+    const reopened = start(dir)
+    const bar = (await first(reopened)).split("\n").map((line) => line.slice(0, 37)).join("\n")
+    expect(bar).toMatch(/Bots +loading 113/)
+    reopened.bots.resolve(reply(full))
+    await Bun.sleep(0)
+    expect(reopened.text()).toMatch(/Bots +113/)
+  }
+})
+
 describe("sidebar copy", () => {
   test("one UTF-8 budget, private atomic saves, failed write recovery and unsafe or malformed misses", checkCopy)
 })

@@ -793,6 +793,8 @@ export function createSidebarBots(ctx: AppContext) {
     const list = model({ ...options, ...(faces ? { faces } : {}) })
     const botsPending = botsOn() && !input.remote && !botsGood && list.sections.includes("bots")
     const projectsPending = !(allProjects() ? othersGood : folderGood) && (list.sections.includes("projects") || list.sections.includes("sessions"))
+    // The rows of the last time stand in until the answers come: the headings say so, or a copy would pass for the whole list.
+    if (copy && (projectsPending || botsPending)) list.loading = { projects: projectsPending, bots: botsPending }
     const extension = list.extension
     if ((projectsPending || botsPending) && extension) list.extension = (section, size) => extension(section, size)?.map((line) => line.map((span) => ({ ...span, [custom]: true })))
     const drawn = renderMultiSidebar(list)
@@ -840,26 +842,28 @@ export function createSidebarBots(ctx: AppContext) {
     return { ...report, bots: report.bots.concat(bots), external: report.external.concat(external) }
   }
 
-  /** Only keyboard rows in the fresh list, never rows kept in place by a hover or a selection. */
+  /** The whole list, whatever the tab, the filter or the folded groups leave on screen; never rows kept in place by a hover or a selection. */
   function saveCopy() {
     if (!allProjects() && (!folderGood || !listsOpened())) return
     if (!write || !live() || stale || loadingOthers || loadingBots || (allProjects() && (!othersGood || othersStale)) || (botsOn() && (!botsGood || botsStale || report?.refreshing))) return
     const { hold: _hold, ...list } = drawnModel()
-    void write(sidebarBytes(visibleRows(list)))
+    void write(sidebarBytes(copiedRows({ ...list, recent: false, activeOnly: false, open: new Map() })))
   }
-  function* visibleRows(list: MultiInput): Generator<SidebarCopy["rows"][number]> {
+  function* copiedRows(list: MultiInput): Generator<SidebarCopy["rows"][number]> {
     const rows = new Map(list.sessions.map((row) => [String(row.sessionId), row]))
     const seen = new Set<string>()
+    // Every bot first: a folded team or a long list of chats must not leave one out.
+    for (const bot of list.bots?.bots ?? []) yield { name: bot.name, displayName: bot.identity.displayName, team: bot.identity.team }
+    for (const bot of list.bots?.external ?? []) {
+      const external = externalBotId(bot)
+      if (seen.has(external)) continue
+      seen.add(external)
+      yield { name: bot.name, external }
+    }
     for (const id of multiStops(list)) {
       if (seen.has(id)) continue
       seen.add(id)
-      if (isBotId(id)) {
-        const bot = list.bots?.bots.find((item) => item.name === botName(id))
-        if (bot) yield { name: bot.name, displayName: bot.identity.displayName, team: bot.identity.team }
-      } else if (isExternalBotId(id)) {
-        const bot = list.bots?.external.find((item) => externalBotId(item) === id)
-        if (bot) yield { name: bot.name, external: id }
-      } else if (id.startsWith("ses_")) {
+      if (id.startsWith("ses_")) {
         const row = rows.get(id) ?? reported(id)
         if (!row || isAway(row) || hiddenSet().has(probe.canonical(row.directory))) continue
         const host = botsOn() ? hostOfRow(id, row) : undefined

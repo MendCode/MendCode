@@ -113,6 +113,8 @@ export type MultiInput = {
   hold?: SidebarHold | undefined
   /** The last ask of a list failed and it shows what it had before: its heading says `stale` (a bot its app kept stale says so too). */
   stale?: { projects?: boolean; bots?: boolean } | undefined
+  /** The list drawn is the copy of the last time and the real one is on its way: its heading says `loading`. */
+  loading?: { projects?: boolean; bots?: boolean } | undefined
   /** How the list draws (the profile's `sidebarStyle`, see view/sidebar-quiet.ts); absent, `classic`. */
   style?: SidebarStyle | undefined
 }
@@ -518,9 +520,9 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   let tabRule: Line | undefined
   const blankBetween = () => { if (entries.length && entries.at(-1)?.line !== tabRule) entries.push({ line: [] }) }
   const nerd = !input.ascii && glyphModeOf(g) === "nerd"
-  const heading = (title: string, count: number, stale = false) => {
+  const heading = (title: string, count: number, stale = false, loading = false) => {
     const prefix = !nerd ? "" : title === "Bots" ? "\u{f06a9} " : title === "Projects" ? "\uf07b " : ""
-    push(spread([{ text: prefix + title, fg: "muted" }], [...(stale ? [{ text: "stale ", fg: "warning" as const }] : []), { text: String(count), fg: "muted" }], inner))
+    push(spread([{ text: prefix + title, fg: "muted" }], [...(stale ? [{ text: "stale ", fg: "warning" as const }] : loading ? [{ text: "loading ", fg: "muted" as const }] : []), { text: String(count), fg: "muted" }], inner))
     entries.at(-1)!.heading = title
   }
   /** `slot` names the picture for the image layer when the terminal draws images: one per row. */
@@ -848,7 +850,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       } : report
       if (input.activeOnly && !bots.bots.length && !bots.external.length) continue
       blankBetween()
-      if (!input.icons) heading("Bots", bots.bots.length + bots.external.length, input.stale?.bots === true || bots.external.some((bot) => bot.stale === true))
+      if (!input.icons) heading("Bots", bots.bots.length + bots.external.length, input.stale?.bots === true || bots.external.some((bot) => bot.stale === true), input.loading?.bots === true)
       if (!bots.bots.length && !bots.external.length && !input.icons) push([{ text: "No bots · /bot new <name>", fg: "muted" }])
       /** `inTeam`: the row hangs from its team's by the tree of the chats' families, and leaves out the team its name repeats. */
       const ownBot = (bot: BotListReport["bots"][number], inTeam?: { last: boolean }) => {
@@ -922,7 +924,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       const directories = ranked.all.filter((directory) => visible.has(directory))
       if (input.activeOnly && !directories.length) continue
       const labels = groupLabels(directories)
-      if (!input.icons) { blankBetween(); heading("Projects", ranked.shown.length + ranked.rest.length, input.stale?.projects === true) }
+      if (!input.icons) { blankBetween(); heading("Projects", ranked.shown.length + ranked.rest.length, input.stale?.projects === true, input.loading?.projects === true) }
       else blankBetween()
       if (!directories.length && !input.icons) push([{ text: "No sessions yet", fg: "muted" }])
       // An automatic count fills the height: a group that would not fit is taken back, and with it every plain one after it.

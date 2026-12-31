@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs"
 import { mkdir, open, rename, unlink } from "node:fs/promises"
 import { dirname, join } from "node:path"
 
-export const COPY_ROWS = 200
+export const COPY_ROWS = 400
 export const COPY_BYTES = 64 * 1024
 export const sidebarCopyPath = (dir: string) => join(dir, "tui", "sidebar-copy.json")
 
