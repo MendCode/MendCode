@@ -149,9 +149,9 @@ test("worktree creation reserves the last place and a failure releases it", asyn
     let release!: () => void, made = 0
     const barrier = new Promise<void>((resolve) => { release = resolve })
     const tasks = createChildTasks({ store: h.store, now: Date.now, id: () => h.ids("session") as SessionId, queueId: () => h.ids("queue"), changed() {}, wake() {}, background() {}, agent: () => true, model: () => undefined, permission: () => "full", bare() {}, async submit() {}, async cancel() {}, isolation: { refused: () => undefined, worktrees: { async create() { made++; await barrier; throw new Error("create failed") } } as never } })
-    const run = () => tasks.port.run(h.parent, { description: "Work", prompt: "go", background: true, isolation: "worktree" }, new AbortController().signal)
+    const run = () => tasks.port.run(h.parent, { description: "Work", prompt: "go", background: true, isolation: "worktree", clientRequestId: "creation-failure" }, new AbortController().signal)
     const first = run()
-    await expect(run()).rejects.toThrow("direct-child limit")
+    await expect(run()).rejects.toThrow("Task request is still being created")
     expect(made).toBe(1)
     release()
     await expect(first).rejects.toThrow("create failed")

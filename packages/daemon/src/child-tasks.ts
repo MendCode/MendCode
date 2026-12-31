@@ -85,6 +85,7 @@ export function createChildTasks(options: {
   const live = new Map<string, TaskRecord>()
   const waiters = new Map<string, Set<(task: TaskRecord) => void>>()
   const settling = new Map<string, number>()
+  const creating = new Map<string, string>()
   const parents = new Map<string, number>()
   const roots = new Map<string, number>()
   const count = (map: Map<string, number>, id: string, delta: number) => {
@@ -170,6 +171,8 @@ export function createChildTasks(options: {
       if (!store.hasSession(parentId)) throw new Error("unknown parent session")
       const requestKey = input.clientRequestId ? `orchestration.task-request:${parentId}:${createHash("sha256").update(input.clientRequestId).digest("hex")}` : undefined
       const digest = createHash("sha256").update(JSON.stringify([Object.fromEntries(Object.entries(input).sort(([a], [b]) => a.localeCompare(b))), command])).digest("hex")
+      const pending = requestKey ? creating.get(requestKey) : undefined
+      if (pending !== undefined) throw new Error(pending === digest ? "Task request is still being created; retry with the same clientRequestId" : "Conflicting clientRequestId")
       const receipt = requestKey ? store.meta.get(requestKey) : undefined
       if (receipt) {
         const accepted = JSON.parse(receipt) as { digest: string; taskId: string; generation: number }
@@ -217,6 +220,7 @@ export function createChildTasks(options: {
       if (!previous) admit(rootId)
       receipts?.spend()
       reserve(parentId, rootId, 1)
+      if (requestKey) creating.set(requestKey, digest)
       let transferred = false
       try {
       // A resumed child stays where it is; only a new one gets a worktree.
@@ -251,6 +255,7 @@ export function createChildTasks(options: {
       })
       register(task, true)
       transferred = true
+      if (requestKey) creating.delete(requestKey)
       options.changed(task)
       if (task.background) options.background(task)
       // The parent's turn stopped: its child stops too, unless it was detached meanwhile or the user stopped only the turn
@@ -279,6 +284,7 @@ export function createChildTasks(options: {
         signal.removeEventListener("abort", abort)
       }
       } finally {
+        if (requestKey) creating.delete(requestKey)
         if (!transferred) reserve(parentId, rootId, -1)
       }
     },
