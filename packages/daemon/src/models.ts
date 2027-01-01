@@ -92,10 +92,18 @@ export function foreignEngine(model: string, catalog: ModelCatalog): string | un
 }
 
 /**
- * Roles that try other roles' settings before falling back to main: `aside` (`/btw`) uses `small`, the shared
+ * Roles that try other roles' settings before falling back to main: `aside` (recaps, what's new; `/btw` reads `asideRoles`) uses `small`, the shared
  * default for cheap auxiliary calls, when the user set one.
  */
 export const ROLE_FALLBACKS: Partial<Record<ModelRole, readonly ModelRole[]>> = { aside: ["small"], dream: ["small"], memoryExtractor: ["small"], memoryAssistant: ["memoryExtractor", "small"], title: ["small"], summary: ["small"] }
+
+/** The roles as `/btw` reads them: `small` answers a side question only when no other model of this engine can (`aside`, the session's, `main`). */
+export function asideRoles(roles: ModelRoles, session: ModelChoice | undefined, catalog: ModelCatalog): ModelRoles {
+  const here = [roles.aside, session, roles.main].some((choice) => choice && !modelEngine(choice, catalog) && !choice.model.startsWith("acp:") && catalog.allows?.(choice.model) !== false)
+  if (!here || !roles.small) return roles
+  const { small: _small, ...rest } = roles
+  return rest
+}
 
 /** Calls nobody waits on: with no model of their own or `small`, they never run on a large model when a cheaper peer exists. */
 const BACKGROUND_ROLES: ReadonlySet<ModelRole> = new Set<ModelRole>(["memoryExtractor", "title", "summary", "dream"])

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import type { QuestionInfo } from "@mendcode/protocol"
-import { appHarness, cleanTemps, conversation, ids, tempDir } from "./session-ui-harness"
+import { appHarness, cleanTemps, conversation, ids, tempDir, type HarnessOptions } from "./session-ui-harness"
 import { textWidth } from "../src/view/wrap"
 
 afterEach(cleanTemps)
@@ -13,8 +13,8 @@ const OPTIONS = [
 ]
 
 /** A Claude-style pending question: the running AskUserQuestion call, then the request (a single question, or a batch). */
-function asking(options: { width?: number; height?: number; questions?: QuestionInfo[]; draft?: string } = {}) {
-  const h = appHarness({ width: options.width ?? 80, height: options.height ?? 40, dataDir: tempDir(), directory: "/work/project", mode: "balanced" })
+function asking(options: { width?: number; height?: number; questions?: QuestionInfo[]; draft?: string; reply?: HarnessOptions["reply"]; profile?: HarnessOptions["profile"] } = {}) {
+  const h = appHarness({ width: options.width ?? 80, height: options.height ?? 40, dataDir: tempDir(), directory: "/work/project", mode: "balanced", ...(options.reply ? { reply: options.reply } : {}), ...(options.profile ? { profile: options.profile } : {}) })
   h.app.applySettings({ onboarded: true })
   const chat = conversation(h.sessionId, h.app.onEvent)
   chat.exchange("Build the deck", "Making the slides first.")
@@ -210,5 +210,108 @@ describe("a question that arrives while the person is typing", () => {
     const h = await askingMidSentence(clock, "")
     expect(h.text().join("\n")).toContain("How do we make the slides?")
     expect(h.text().join("\n")).not.toContain("question waiting")
+  })
+})
+
+describe("an answer of one's own goes on with Enter", () => {
+  const colors: QuestionInfo = { header: "Colors", question: "Which colors?", options: [{ label: "Red" }, { label: "Blue" }], multiple: true }
+  const size: QuestionInfo = { header: "Size", question: "Which size?", options: [{ label: "Small" }, { label: "Large" }] }
+  const place: QuestionInfo = { header: "Place", question: "Which place?", options: [{ label: "Here" }, { label: "There" }] }
+
+  test("one multiple choice: Enter saves the text, and Enter again on that row sends it instead of taking its tick off", async () => {
+    const h = asking({ questions: [colors] })
+    await h.app.onKey("1")
+    await h.app.onKey("3")
+    await h.type("Green")
+    await h.app.onKey("\r")
+    expect(h.resolved()).toEqual([])
+    expect(h.text().join("\n")).toContain("enter send")
+    await h.app.onKey("\r")
+    expect(h.resolved()).toEqual([{ kind: "answer", text: "Red, Green", answers: [["Red", "Green"]] }])
+  })
+
+  test("a batch with multiple choices: Enter on the ticked answer goes to the next question, and space still takes the tick off", async () => {
+    const h = asking({ questions: [colors, size] })
+    await h.app.onKey("3")
+    await h.type("Green")
+    await h.app.onKey("\r")
+    expect(h.text().join("\n")).toContain("enter next")
+    await h.app.onKey(" ")
+    expect(h.text().join("\n")).toContain("[ ] Green")
+    await h.app.onKey(" ")
+    await h.app.onKey("\r")
+    expect(h.text().join("\n")).toContain("Which size?")
+    await h.app.onKey("1")
+    await h.app.onKey("\r")
+    expect(h.resolved()).toEqual([{ kind: "answer", text: "Green\nSmall", answers: [["Green"], ["Small"]] }])
+  })
+
+  test("a batch of single choices: each own answer moves on, and going back lands on it, so Enter never swaps it for the first option", async () => {
+    const h = asking({ questions: [size, place] })
+    await h.app.onKey("3")
+    await h.type("Medium")
+    await h.app.onKey("\r")
+    expect(h.text().join("\n")).toContain("Which place?")
+    await h.app.onKey("\x1b[Z")
+    expect(h.text().some((row) => row.includes("› 3. Medium"))).toBe(true)
+    await h.app.onKey("\r")
+    expect(h.text().join("\n")).toContain("Which place?")
+    await h.app.onKey("2")
+    await h.app.onKey("\r")
+    expect(h.resolved()).toEqual([{ kind: "answer", text: "Medium\nThere", answers: [["Medium"], ["There"]] }])
+  })
+})
+
+describe("images in an answer", () => {
+  const ref = { sha256: "a".repeat(64), bytes: 10, mime: "image/png" }
+  const clipboard = (command: { type: string }) => (command.type === "attachment.clipboard" ? { ok: true as const, result: { attachment: ref, name: "clipboard.png" } } : undefined)
+  const batch: QuestionInfo[] = [
+    { header: "Look", question: "Which look?", options: [{ label: "Dark" }, { label: "Light" }] },
+    { header: "Place", question: "Which place?", options: [{ label: "Here" }, { label: "There" }] },
+  ]
+
+  test("pasted on the list it opens the field, and it goes with the answer that names it", async () => {
+    const h = asking({ questions: batch, reply: clipboard })
+    await h.app.onKey("\x16")
+    expect(h.text().some((row) => row.includes("› 3. [Image #1]"))).toBe(true)
+    await h.type("like this")
+    await h.app.onKey("\r")
+    await h.app.onKey("1")
+    await h.app.onKey("\r")
+    const [answer] = h.resolved() as Array<{ answers: string[][]; attachments: unknown }>
+    expect(answer!.answers[0]![0]).toMatch(/^\[Image #1\] ?like this$/)
+    expect(answer!.attachments).toEqual([{ label: "[Image #1]", ref }])
+  })
+
+  test("the chip row setting changes nothing here: the answer still names its image", async () => {
+    const h = asking({ questions: batch, reply: clipboard, profile: { attachmentChips: "above" } })
+    await h.app.onKey("\x16")
+    expect(h.text().some((row) => row.includes("[Image #1]"))).toBe(true)
+  })
+
+  test("an image whose token was deleted does not travel, and the prompt gets none of them after", async () => {
+    const h = asking({ reply: clipboard })
+    await h.app.onKey("\x16")
+    h.app.editor.clear()
+    await h.type("words only")
+    await h.app.onKey("\r")
+    expect(h.resolved()).toEqual([{ kind: "answer", text: "words only" }])
+  })
+
+  test("a dropped image path becomes the image; any other path stays text", async () => {
+    const paste = (command: { type: string }) => (command.type === "attachment.paste" ? { ok: true as const, result: { kind: "image", attachment: ref, name: "shot.png" } } : undefined)
+    const h = asking({ reply: paste })
+    await h.app.onInput("\x1b[200~/tmp/shot.png\x1b[201~")
+    expect(h.text().some((row) => row.includes("[Image #1]"))).toBe(true)
+    const other = asking({ reply: paste })
+    await other.app.onInput("\x1b[200~/tmp/notes.md\x1b[201~")
+    expect(other.text().some((row) => row.includes("/tmp/notes.md"))).toBe(true)
+  })
+
+  test("closed choices take no image and say so", async () => {
+    const h = asking({ questions: [{ ...batch[0]!, custom: false }], reply: clipboard })
+    await h.app.onKey("\x16")
+    expect(h.sentOf("attachment.clipboard")).toEqual([])
+    expect(h.app.editor.text).toBe("")
   })
 })

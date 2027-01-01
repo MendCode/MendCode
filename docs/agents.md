@@ -4,6 +4,8 @@ Use custom agents to give a session its own instructions, model, tools and permi
 
 Run `/agent` to select a trusted primary agent; use `/tasks` to inspect child tasks.
 
+`mendcode bot show NAME` and `mendcode session inspect ID` show the model of the last recorded call and its provider. They say when it differs from the chat's current configured model; a model picked in the chat is its configuration. A new chat has no last-used model yet. Add `--json` to read these details in the result.
+
 ## How the parts relate
 
 Everything that does work runs in a **session**: one conversation with its own transcript, model, permission mode and queue.
@@ -774,6 +776,8 @@ message of yours that says "bot" or names one of them carries one line telling t
 | Personality | The body of the file. With `$VISUAL` or `$EDITOR` set, use the editor row to edit it there. |
 | Model | Choose from the catalog or use the session's model. When the bot sets no effort, the chat shows the model's default if known. |
 | Permission | `plan`, `ask`, `smart` (default), `edits` or `full`. |
+
+After **Model**, set **Folder** to open new chats there by default. Leave it empty for the current folder. If a paired computer is available, use ←→ on **Device** to choose it. A device needs a folder; `~` means home on that computer. An explicit folder wins, and existing chats stay where they are. If the device is offline or the folder is missing, no chat opens elsewhere.
 
 A live face above the rows follows the name, shape and color: the generated picture (or the bot's own image) where the terminal draws images, else a small pixel-art face of half blocks (plain ASCII with the ASCII glyph setting).
 

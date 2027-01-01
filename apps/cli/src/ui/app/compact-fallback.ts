@@ -1,4 +1,4 @@
-import { DEFAULT_COMPACT_AT_TOKENS } from "@mendcode/protocol/wire"
+import { DEFAULT_COMPACT_AT_TOKENS, findModel } from "@mendcode/protocol/wire"
 import type { AppState } from "./context"
 
 /**
@@ -7,6 +7,6 @@ import type { AppState } from "./context"
  */
 export function compactFallback(state: AppState): number {
   const model = state.effectiveModel?.model
-  const listed = model ? state.modelReport?.models?.find((candidate) => candidate.id === model)?.compactAtTokens : undefined
+  const listed = model ? findModel(state.modelReport?.models ?? [], model)?.compactAtTokens : undefined
   return listed ?? state.settingsNow.compactAtTokens ?? DEFAULT_COMPACT_AT_TOKENS
 }

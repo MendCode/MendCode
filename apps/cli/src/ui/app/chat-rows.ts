@@ -1,7 +1,7 @@
 import { createEmojiGate } from "../../emoji/gate"
 import { reviewActivityView } from "../lazy-pages"
 import { HOME_RECENT_MS, HOME_WORKING, inProject } from "../../view/project-scope"
-import { featureOn, ideSelectionKey } from "@mendcode/protocol/wire"
+import { featureOn, findModel, ideSelectionKey } from "@mendcode/protocol/wire"
 import { subagentRunOf } from "./subagent-run"
 import type { createPrompt } from "./prompt"
 import { PET_MIN_WIDTH } from "../breakpoints"
@@ -56,6 +56,7 @@ import { rowsWidth } from "../../view/logo-fonts"
 import type { HomePrompt, HomeSession } from "../../view/home"
 import type { ImagePlacement } from "../image-layer"
 import { activeTheme, type ColorName, type Line } from "../theme"
+import { marksOf } from "../../view/tool-frame"
 import type { SideCard } from "./side-card"
 import { subagentColor } from "../../view/agent-color"
 import { mendBeat, mendChatLines } from "../../view/mend-sprite"
@@ -164,6 +165,23 @@ export function createChatRows(ctx: AppContext, actions: {
     const row: Line | undefined = text ? [{ text: " ".repeat(PROMPT_MARGIN) }, { text: truncateEnd(`› ${text}`, Math.max(1, width - PROMPT_MARGIN * 2)), fg: "muted" }] : undefined
     stuck = { text: last.text, width, row }
     return row
+  }
+
+  /**
+   * The row that names the open diff being read once its header has scrolled off, and closes it: a long diff shown whole would
+   * otherwise be closed only from its ends. It takes the pinned prompt's row, or the header's own cell as that one leaves.
+   */
+  function pinnedDiff(visible: ReadonlyArray<{ itemId?: string; row?: number }>, width: number): { itemId: ItemId; row: Line } | undefined {
+    const second = visible[1]
+    if (!second?.itemId || !second.row) return undefined
+    const head = state.transcript.openDiffHeader(second.itemId as ItemId, width, second.row - 1)
+    if (!head) return undefined
+    const marks = marksOf(asciiGlyphs())
+    const action = " close"
+    const room = Math.max(1, width - PROMPT_MARGIN * 2)
+    const text = truncateEnd(`${marks.less} ${head.text.trim().split(/ {3,}/)[0]!.replace(/^[^\p{L}]+/u, "")}`, Math.max(1, room - action.length - 1))
+    const on = state.hoverStrip === "pinned"
+    return { itemId: second.itemId as ItemId, row: [{ text: " ".repeat(PROMPT_MARGIN) }, { text: `${text} `, fg: on ? "accent" : "muted" }, { text: marks.rule.repeat(Math.max(0, room - textWidth(text) - 1 - action.length)), fg: "border" }, { text: action, fg: on ? "accent" : "muted" }] }
   }
 
   /**
@@ -449,7 +467,11 @@ export function createChatRows(ctx: AppContext, actions: {
     }
     let visible = readable ? look() : []
     // The newest prompt, once it has scrolled up out of view, stays pinned under the top bar (one muted row taken from the transcript).
-    const pinned = !inlineBody && !home && !cleared && state.tuiProfile.stickyPrompt && bodyHeight > STICKY_MIN_BODY ? stickyPrompt(visible, width) : undefined
+    // The open diff the reader is inside of goes first.
+    const pins = !inlineBody && !home && !cleared && bodyHeight > STICKY_MIN_BODY
+    const diff = pins ? pinnedDiff(visible, tw) : undefined
+    const pinned = diff?.row ?? (pins && state.tuiProfile.stickyPrompt ? stickyPrompt(visible, width) : undefined)
+    state.pinnedCard = diff && { row: topbar.length, itemId: diff.itemId }
     if (pinned) {
       topbar = [...topbar, pinned]
       bodyHeight -= 1
@@ -500,9 +522,11 @@ export function createChatRows(ctx: AppContext, actions: {
     const hovered = state.hoverLink
     // The address under the pointer is underlined on every row it covers, the way a browser shows a link.
     const underHover = (lines: Line[]) => hovered ? lines.map((line) => line.some((span) => span.link === hovered) ? line.map((span) => span.link === hovered ? { ...span, underline: true } : span) : line) : lines
+    const lit = state.hoverStrip
+    const underPointer = (lines: Line[]) => lit ? lines.map((line, at) => visible[at]?.strip && visible[at].itemId === lit ? line.map((span) => (span.text.trim() ? { ...span, fg: "accent" as const } : span)) : line) : lines
     // The home is laid out as if the slash menu were closed and cut at the bottom, so the logo keeps its size and place while one types.
     const emojiBody = (lines: Line[]) => emojiGate.lines(lines)
-    const body: Line[] = inlineBody ? plainRows(inlineBody) : cleared ? plainRows(cleared) : (lifted ? lifted.rows : home ? emptyState(width, bodyHeight + popup.length).slice(0, bodyHeight) : emojiBody(underHover(linked(visible.map((l) => l.spans)))))
+    const body: Line[] = inlineBody ? plainRows(inlineBody) : cleared ? plainRows(cleared) : (lifted ? lifted.rows : home ? emptyState(width, bodyHeight + popup.length).slice(0, bodyHeight) : emojiBody(underPointer(underHover(linked(visible.map((l) => l.spans))))))
     // A transcript shorter than the body starts under the top bar after one blank row and the free rows sit between its last
     // message and the prompt; once it overflows the view follows the bottom. One with earlier history still to read is only the
     // newest part of a longer chat: it sits at the bottom, over the prompt, while the pages above it come in. That history is the
@@ -580,7 +604,7 @@ export function createChatRows(ctx: AppContext, actions: {
     // A row between turns (a turn's closing line, a note) belongs to no message: like a blank row it is not what a comment quotes or
     // what the open-path key reads as "the item in view".
     const picturesOf = (spans: Line) => { const pictures = emojiGate.pictures(spans); return pictures ? { pictures } : {} }
-    const bodyLine = (line: { text: string; spans: Line; gutter?: number; soft?: "space" | "none"; itemId?: string; kind?: string; fold?: number; copy?: BodyLine["copy"] }): BodyLine => ({ text: line.text, gutter: line.gutter ?? 0, ...picturesOf(line.spans), ...(line.itemId && line.kind !== "status" ? { itemId: line.itemId } : {}), ...(line.soft ? { soft: line.soft } : {}), ...(line.fold !== undefined && line.itemId ? { fold: { itemId: line.itemId, ordinal: line.fold } } : {}), ...(line.copy ? { copy: line.copy } : {}) })
+    const bodyLine = (line: { text: string; spans: Line; gutter?: number; soft?: "space" | "none"; itemId?: string; kind?: string; fold?: number; strip?: true; copy?: BodyLine["copy"] }): BodyLine => ({ text: line.text, gutter: line.gutter ?? 0, ...picturesOf(line.spans), ...(line.itemId && line.kind !== "status" ? { itemId: line.itemId } : {}), ...(line.soft ? { soft: line.soft } : {}), ...(line.fold !== undefined && line.itemId ? { fold: { itemId: line.itemId, ordinal: line.fold } } : {}), ...(line.strip ? { strip: true as const } : {}), ...(line.copy ? { copy: line.copy } : {}) })
     const bodyLines: Array<BodyLine | undefined> = home || cleared ? body.map(() => undefined) : [...body.slice(0, padTop).map(() => undefined), ...visible.map(bodyLine), ...body.slice(padTop + visible.length).map(() => undefined)]
     // A scrolling transcript keeps its selection in transcript rows, so a drag past the edge can scroll and still copy what left the screen.
     const scrolls = !inlineBody && !home && !cleared
@@ -1011,7 +1035,7 @@ export function createChatRows(ctx: AppContext, actions: {
     if (custom) return renderWorkingReplacement({ width, margin, line: custom[0] ?? [], interruptHint: hint })
     const waiting = localState === "waiting_approval" ? state.transcript.pendingRequests[0]?.kind : undefined
     const current = state.turnState.current
-    const modelInfo = state.modelReport?.models?.find((model) => model.id === state.effectiveModel?.model)
+    const modelInfo = findModel(state.modelReport?.models ?? [], state.effectiveModel?.model ?? "")
     const effort = state.effectiveModel?.effort ?? modelInfo?.defaultEffort
     const reasons = Boolean(modelInfo?.efforts.length) && effort !== undefined && effort !== "none"
     const quiet = quietTurn({ state: localState, ...(current ? { current } : {}), ...(state.lastEventAt !== undefined ? { lastEventAt: state.lastEventAt } : {}), now: now(), retrying: retry !== undefined, reasons })

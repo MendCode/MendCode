@@ -6,8 +6,9 @@ import { createClient } from "@mendcode/client"
 import { createFauxEngine } from "@mendcode/engine-faux"
 import { createIdFactory, type AsideThread, type SessionEvent, type SessionId } from "@mendcode/protocol"
 import { startDaemon } from "../src"
+import { asideRoles, resolveModel } from "../src/models"
 import { asideTranscript } from "../src/aside"
-import { ASIDE_BRIEF, asideOutput } from "../src/aside-session"
+import { ASIDE_BRIEF, ASIDE_READS, asideActs, asideOutput } from "../src/aside-session"
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -272,4 +273,72 @@ test("a real daemon restart restores side history while its main log stays uncha
   client = createClient({ socketPath: daemon.socketPath, name: "cleared" })
   await client.connect()
   expect(await client.send({ type: "session.aside.get", sessionId })).toMatchObject({ ok: true, result: { thread: { messages: [], busy: false } } })
+})
+
+describe("what the side chat may do", () => {
+  /** The side turns' own mode and marks, as the engine gets them. */
+  async function watched(models?: Parameters<typeof startDaemon>[0]["models"]) {
+    const turns: Array<{ sessionId: SessionId; mode: string; readOnly: boolean; text: string; permission(): string; authority: unknown }> = []
+    const dir = mkdtempSync(path.join(tmpdir(), "mendd-aside-acts-"))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const daemon = await startDaemon({
+      dir, socketPath: path.join(dir, "mendd.sock"), complete: async () => "", ...(models ? { models } : {}),
+      engine: ({ clock }) => {
+        const faux = createFauxEngine({ clock, deltaMs: 1 })
+        return { ...faux, async runTurn(input: Parameters<typeof faux.runTurn>[0]) {
+          turns.push({ sessionId: input.sessionId, mode: input.permissionMode(), readOnly: input.readOnlyRun === true, text: input.text, permission: input.permissionMode, authority: input.authority })
+          return faux.runTurn({ ...input, text: input.text.split("Side question: ").pop()! })
+        } }
+      },
+    })
+    const client = createClient({ socketPath: daemon.socketPath, name: "aside" })
+    await client.connect()
+    cleanups.push(() => daemon.stop(), () => client.close())
+    const created = await client.send({ type: "session.create", directory: dir, title: "t" })
+    const sessionId = (created.ok ? created.result?.sessionId : undefined) as SessionId
+    const mode = async (value: "ask" | "edits" | "smart" | "plan" | "full") => expect(await client.send({ type: "session.permission.set", sessionId, mode: value })).toMatchObject({ ok: true })
+    const ask = (text: string) => client.send({ type: "session.aside", sessionId, text })
+    return { client, sessionId, turns, mode, ask }
+  }
+
+  test("beside a session with full access it acts like one; in every other mode it only reads", async () => {
+    const h = await watched()
+    for (const mode of ["ask", "edits", "smart", "plan"] as const) {
+      await h.mode(mode)
+      await h.ask(mode)
+      expect(h.turns.at(-1)).toMatchObject({ mode, readOnly: true })
+    }
+    expect(h.turns[0]!.text).toContain(ASIDE_READS)
+    expect(h.turns[1]!.text).not.toContain(ASIDE_READS)
+    await h.mode("full")
+    await h.ask("now act")
+    expect(h.turns.at(-1)).toMatchObject({ mode: "full", readOnly: false, authority: { text: "now act" } })
+    expect(h.turns.at(-1)!.text).toContain(asideActs(h.sessionId))
+    await h.mode("ask")
+    await h.ask("and back")
+    expect(h.turns.at(-1)).toMatchObject({ mode: "ask", readOnly: true })
+    expect(h.turns.at(-1)!.text).toContain(ASIDE_READS)
+  })
+
+  test("full access taken from the session in the middle of an answer is taken from the side chat too", async () => {
+    const h = await watched()
+    await h.mode("full")
+    const answer = h.ask("/hang")
+    await until(() => h.turns.length === 1)
+    expect(h.turns[0]!.permission()).toBe("full")
+    await h.mode("ask")
+    await until(() => h.turns[0]!.permission() === "ask")
+    await h.client.send({ type: "session.aside.clear", sessionId: h.sessionId })
+    await answer
+  })
+})
+
+test("the side chat runs the session's model; `small` answers only when nothing else can", () => {
+  const catalog = { selectable: true, defaults: { model: "gpt-6-sol" }, list: () => [{ id: "gpt-6-sol", name: "Sol", efforts: [] }, { id: "gpt-6-luna", name: "Luna", efforts: [] }, { id: "claude-opus", name: "Opus", efforts: [], engine: "claude" as const }] }
+  const small = { model: "gpt-6-luna" }, sol = { model: "gpt-6-sol" }, opus = { model: "claude-opus" }
+  const pick = (roles: Parameters<typeof asideRoles>[0], session?: { model: string }) => resolveModel({ role: "aside", session, roles: asideRoles(roles, session, catalog), catalog }).model
+  expect(pick({ small }, sol)).toBe("gpt-6-sol")
+  expect(pick({ small, aside: small }, sol)).toBe("gpt-6-luna")
+  expect(pick({ small, main: sol }, opus)).toBe("gpt-6-sol")
+  expect(pick({ small, main: opus }, opus)).toBe("gpt-6-luna")
 })

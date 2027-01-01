@@ -44,9 +44,9 @@ async function compose(h: Bench) {
   await h.type(paste(SHOT))
   await h.type("please")
 }
-// What a send carried. Each send is its own request with its own clientRequestId, so only the content is compared.
+// What a send carried. Each send is its own request with its own clientRequestId and messageId, so only the content is compared.
 const submitted = (h: Bench) =>
-  (h.sentOf("user.submit") as Array<{ text: string; attachments: unknown[]; clientRequestId?: string }>).map(({ clientRequestId: _id, ...content }) => content)
+  (h.sentOf("user.submit") as Array<{ text: string; attachments: unknown[]; clientRequestId?: string; messageId?: string }>).map(({ clientRequestId: _id, messageId: _message, ...content }) => content)
 const CHIPS = /^look at \[Pasted Content \d+ chars\] and \[Image #1\] please$/
 const SENT = `look at ${PASTED} and [Image #1] please`
 

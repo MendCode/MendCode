@@ -123,6 +123,9 @@ export type SessionActorOptions = {
   permissionMode?: PermissionMode
   /** Read live: a settings change affects the next submission/tool boundary without recreating the actor. */
   queueMode?(): NonNullable<Settings["queue"]>["mode"]
+  /** Delivery cancelled by the host before the actor takes or joins queued messages. */
+  cancelledQueueIds?(): readonly string[]
+  onQueueRemoved?(queueId: QueueId): void
   /**
    * Whether the running turn already has the model and agent a message names (the app names both in every message): it then joins the turn
    * like one that names none. Without it, a message that names any waits for a turn of its own.
@@ -249,11 +252,14 @@ export function createSessionActor(options: SessionActorOptions) {
   const editable = (entry: QueueEntry) => (entry.shell || kindOf(entry) === "message") && entry.displayText === undefined && entry.authorityText === undefined
   /** A running native turn takes a steered message after its next tool result; anything else keeps it queued. */
   const steerable = () => Boolean(active && active.phase === "turn" && !active.cancelBy && !active.interruptReason && !paused && (options.canSteer?.() ?? true))
+  function firstNoticePlace(entry: QueueEntry) {
+    return entry.notice && (active?.handedOff || active?.cancelBy === "promotion") && queue[0]?.alone && !queue[0]?.notice ? 1 : 0
+  }
   /** Steered messages go ahead of the plain queue, in the order they were steered. */
   function placeSteered(entry: QueueEntry) {
     const from = queue.indexOf(entry)
     if (from >= 0) queue.splice(from, 1)
-    let at = 0
+    let at = firstNoticePlace(entry)
     while (queue[at]?.delivery === "steer") at++
     queue.splice(at, 0, entry)
   }
@@ -285,10 +291,13 @@ export function createSessionActor(options: SessionActorOptions) {
   }
 
   function dropShown() {
-    const shown = queue.filter((entry) => entry.unless?.())
+    if (!queue.length) return
+    const cancelled = options.cancelledQueueIds?.()
+    const shown = queue.filter((entry) => cancelled?.includes(entry.queueId) || entry.unless?.())
     if (!shown.length) return
     for (const entry of shown) queue.splice(queue.indexOf(entry), 1)
     emitQueue()
+    for (const entry of shown) if (cancelled?.includes(entry.queueId)) options.onQueueRemoved?.(entry.queueId)
   }
 
   function settleIdle() {
@@ -525,9 +534,13 @@ export function createSessionActor(options: SessionActorOptions) {
       if (turn.cancelBy || turn.interruptReason || outcome.status === "error") {
         // A message sent now (`promotion`) was put first to start alone: it keeps that place.
         let at = 0
-        while (turn.cancelBy === "promotion" && queue[at]?.alone) at++
+        const reservedHanded = turn.cancelBy === "promotion" && unread.some((each) => each.entry.alone && !each.entry.notice)
+        while (turn.cancelBy === "promotion" && queue[at]?.alone && !(reservedHanded && queue[at]?.notice)) at++
         for (const each of unread) sent.splice(sent.indexOf(each), 1)
-        queue.splice(at, 0, ...unread.map((each) => each.entry))
+        for (const each of unread) {
+          at = Math.max(at, firstNoticePlace(each.entry))
+          queue.splice(at++, 0, each.entry)
+        }
       } else for (const each of unread) showRead(each)
       emitQueue()
     }
@@ -789,6 +802,7 @@ export function createSessionActor(options: SessionActorOptions) {
         return { ok: true, result: { queueId } }
       }
       case "queue.promote": {
+        if (options.cancelledQueueIds) dropShown()
         const index = queue.findIndex((entry) => entry.queueId === command.queueId)
         const handed = index < 0 ? sent.find((each) => each.entry.queueId === command.queueId) : undefined
         if (handed && active && active.turnId === handed.turnId && !active.cancelBy && !active.interruptReason) {
@@ -799,15 +813,17 @@ export function createSessionActor(options: SessionActorOptions) {
           sent.splice(sent.indexOf(handed), 1)
           sent.unshift(handed)
           emitQueue()
-          if (!paused) cancel(active, "promotion")
+          if (!paused && !handed.entry.notice) cancel(active, "promotion")
           return { ok: true }
         }
         if (index < 0) return { ok: false, code: "target_mismatch", message: "[ACTOR]: queued message not found" }
         const [entry] = queue.splice(index, 1)
-        if (entry) queue.unshift({ ...entry, alone: true })
+        if (entry) {
+          queue.splice(firstNoticePlace(entry), 0, { ...entry, alone: true })
+        }
         held = false
         emitQueue()
-        if (active && !paused && !active.cancelBy && !active.interruptReason) {
+        if (active && !paused && !active.cancelBy && !active.interruptReason && !entry?.notice) {
           // An engine that takes the message mid-turn keeps what the turn started running; the message's own turn follows this one.
           const plain = entry && !entry.shell && !entry.compact && fits(entry, active) && !entry.notice
           if (active.handedOff) {} else if (plain && active.phase === "turn" && active.sendNow?.({ text: entry.text, attachments: entry.attachments })) active.handedOff = true
@@ -820,6 +836,7 @@ export function createSessionActor(options: SessionActorOptions) {
         if (index < 0) return { ok: false, code: "target_mismatch", message: "[ACTOR]: queued message not found" }
         queue.splice(index, 1)
         emitQueue()
+        options.onQueueRemoved?.(command.queueId)
         settleIdle()
         return { ok: true }
       }
@@ -1090,7 +1107,7 @@ export function createSessionActor(options: SessionActorOptions) {
         dropShown()
         // A steered message goes first; otherwise the policy decides, and a message marked `queue` always waits for the response.
         const steered = queue.find((candidate) => candidate.delivery === "steer")
-        // Another session's request waits for a turn of its own; the answers right behind it do not wait with it.
+        // A notice marked `queue` waits for a turn of its own; the answers right behind it do not wait with it.
         const ready = queue.findIndex((candidate) => !(candidate.notice && candidate.delivery === "queue"))
         const next = ready > 0 && !queue[ready]!.reply ? undefined : queue[ready]
         const first = steered ?? (options.queueMode?.() === "after-tools" && next?.delivery !== "queue" ? next : undefined)
@@ -1100,8 +1117,8 @@ export function createSessionActor(options: SessionActorOptions) {
         // A notice kept outside the queue joins when no message of the user's is due at this boundary (that one goes alone, first).
         // Neither a notice that rides nor an answer this session asked for changes what the turn may do.
         const context = (candidate: QueueEntry) => candidate.rides || candidate.reply
-        // An answer handed over while the tools run goes alone: it comes back to the queue if the engine drops it unread.
-        const handed = message.whileTools && entry?.reply
+        // Another session's message or answer handed over while the tools run goes alone: it comes back to the queue if the engine drops it unread.
+        const handed = message.whileTools && entry?.notice && !entry.rides
         const outside = !message.userOnly && !handed && (!entry || context(entry)) && steerable() ? options.waitingNotice?.() : undefined
         if (!entry && !outside) return message.reply(undefined)
         const itemId = entry?.messageId ?? ids("item")
@@ -1119,8 +1136,8 @@ export function createSessionActor(options: SessionActorOptions) {
         }
         const joined = outside && taken.some((each) => !each.queued) ? outside : undefined
         const authority = !entry || context(entry) ? undefined : { sourceId: itemId, text: entry.authorityText ?? entry.text, ...(entry.notice ? { synthetic: true } : {}) }
-        // The user's own message, or an answer, taken while the tools run: it shows as steering until the model reads it (`read`).
-        if (message.whileTools && entry && (!entry.notice || entry.reply) && !entry.rides && !joined && taken.length === 1) {
+        // The user's own message, or another session's, taken while the tools run: it shows as steering until the model reads it (`read`).
+        if (message.whileTools && entry && !entry.rides && !joined && taken.length === 1) {
           const queueId = entry.queueId
           queue.splice(queue.indexOf(entry), 1)
           sent.push({ entry, turnId: turn.turnId, itemId, text })
@@ -1144,7 +1161,7 @@ export function createSessionActor(options: SessionActorOptions) {
         else {
           // The engine dropped it unread: it waits in the queue again, first, for the next boundary or turn.
           sent.splice(sent.indexOf(each), 1)
-          queue.unshift(each.entry)
+          queue.splice(firstNoticePlace(each.entry), 0, each.entry)
         }
         emitQueue()
         if (!message.started) settleIdle()
@@ -1231,6 +1248,10 @@ export function createSessionActor(options: SessionActorOptions) {
     },
     compactIdle() {
       return new Promise<boolean>((reply) => post({ kind: "compact.idle", reply }))
+    },
+    /** A handed message is still pending until the engine confirms reading it. */
+    hasDelivery(queueId: QueueId) {
+      return sent.some(({ entry }) => entry.queueId === queueId) || queue.some((entry) => entry.queueId === queueId)
     },
     snapshot() {
       return {

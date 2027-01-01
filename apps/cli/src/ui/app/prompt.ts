@@ -95,7 +95,8 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
   function addAttachment(item: PendingAttachment, named: PendingAttachment = item) {
     // A chat a hub owns gets the file while the prompt is still being written; the daemon ignores any other chat.
     if ((item.kind === "image" || item.kind === "document") && !input.remote) void input.send({ type: "attachment.stage", sessionId: state.sessionId, attachment: item.ref }).catch(() => {})
-    if (state.tuiProfile.attachmentChips === "above" && !ctx.comments.composing()) {
+    // An answer to a question knows its images by their token, like a comment: the chip row is the prompt's.
+    if (state.tuiProfile.attachmentChips === "above" && !ctx.comments.composing() && state.transcript.pendingRequests[0]?.kind !== "question") {
       state.attachments = [...state.attachments, item]
       previewAdded(item)
       return
@@ -126,6 +127,12 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     const list = draft?.comments?.list ?? []
     const { texts, rest } = claimAttachments<ReplyComment | TypingComment>([...list, ...(typed ? [typed] : [])], attachmentsOf(draft?.images ?? []), draft?.comments?.places)
     const typing: TypingComment | undefined = texts[list.length]
+    if (typing?.edit) {
+      // Older drafts may already carry a separate ref for the edit. Explicit refs win.
+      const original = texts[typing.edit - 1]?.attachments ?? []
+      const shared = liveAttachments(original, typing.text).filter(file => !typing.attachments?.some(own => own.label === file.label))
+      if (shared.length) typing.attachments = [...shared, ...typing.attachments ?? []]
+    }
     const own = typing?.attachments ?? []
     if (draft?.comments && target === state.sessionId) ctx.comments.restore(texts.slice(0, list.length) as ReplyComment[], draft.comments.parked, "draft")
     if (draft && target === state.sessionId) {

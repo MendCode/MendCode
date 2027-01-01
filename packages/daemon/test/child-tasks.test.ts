@@ -1,5 +1,8 @@
+import { Database } from "bun:sqlite"
 import { afterEach, expect, test } from "bun:test"
+import { join } from "node:path"
 import { createClient } from "@mendcode/client"
+import { CHATGPT_PLAN_ROUTE, createResponsesProvider } from "@mendcode/engine-native"
 import { createIdFactory, type SessionId, type TaskRecord, type TurnId } from "@mendcode/protocol"
 import { openStore } from "@mendcode/store"
 import { answer, boot, callTool, hang, openSession, say, stop, until, type NativeHarness } from "./native-harness"
@@ -100,15 +103,68 @@ test("task request retries return the original child and reject changed prompts"
   expect((await h.client.send({ type: "task.run", sessionId: parent, input: { ...input, prompt: "changed" } })).ok).toBe(false)
 })
 
+test("a receipt that fails to save leaves no queued child and keeps no place", async () => {
+  const h = await start({ steps: [stop("done")] })
+  const parent = await openSession(h)
+  h.store.settings.set({ ...h.store.settings.get(), subagentMaxChildren: 1 })
+  const db = new Database(join(h.dir, "mendd.db"))
+  db.run("CREATE TRIGGER block_receipt BEFORE INSERT ON meta WHEN NEW.key LIKE 'orchestration.task-request:%' BEGIN SELECT RAISE(ABORT, 'blocked receipt'); END")
+  const input = { description: "One", prompt: "go", clientRequestId: "blocked" }
+  expect((await h.client.send({ type: "task.run", sessionId: parent, input })).ok).toBe(false)
+  expect(list(h, parent)).toHaveLength(0)
+  db.run("DROP TRIGGER block_receipt")
+  db.close()
+  taskOf(await h.client.send({ type: "task.run", sessionId: parent, input }))
+  expect(list(h, parent)).toHaveLength(1)
+})
+
+test("plan requests from chat, children with and without a preference, and workflow follow live settings", async () => {
+  const bodies: unknown[] = [], surveys: unknown[] = []
+  let settings = () => ({})
+  const provider = createResponsesProvider({ ...CHATGPT_PLAN_ROUTE, id: "chatgpt", model: "gpt-6-sol", headers: async () => ({}), fastSettings: () => settings(),
+    fetch: async (_, init) => {
+      const body = JSON.parse(String(init.body))
+      bodies.push(body.service_tier)
+      if (JSON.stringify(body.input).includes("survey-plan-fast")) surveys.push(body.service_tier)
+      const delta = "ok\n```TASK_RESULT\nstatus: done\nsummary: done\n```"
+      return new Response([{ type: "response.output_text.delta", delta }, { type: "response.completed", response: {} }].map(e => `data: ${JSON.stringify(e)}\n\n`).join(""))
+    } })
+  const h = await start({ provider })
+  settings = () => h.store.settings.get()
+  // Let children inherit a GPT model rather than the harness default (script-1).
+  h.store.settings.set({ models: { main: { model: "gpt-6-sol" } } })
+  const parent = await openSession(h)
+  await say(h, parent, "standard")
+  h.store.settings.set({ tier: "full", fastGpt: true })
+  await say(h, parent, "fast")
+  const child = () => h.client.send({ type: "task.run", sessionId: parent, input: { description: "Child", prompt: "check" } })
+  expect(taskOf(await child()).state).toBe("completed")
+  h.store.settings.set({ models: { main: { model: "gpt-6-sol" }, subagent: { model: "gpt-6-sol", fast: false } } })
+  expect(taskOf(await child()).state).toBe("completed")
+  expect(bodies).toEqual([undefined, "priority", "priority", "priority"])
+  const plan = { name: "research", objective: "check", tasks: [{ kind: "agent", id: "survey", title: "Survey", prompt: "survey-plan-fast", mode: "read" }] }
+  expect((await h.client.send({ type: "workflow.start", directory: h.project, plan, originSessionId: parent } as never)).ok).toBe(true)
+  await until(() => h.globals.some(e => e.type === "workflow.changed" && e.workflow.state === "completed"))
+  expect(surveys).toContain("priority")
+  expect(bodies.slice(4).every(t => t === "priority")).toBe(true)
+  h.store.settings.set({ fastGpt: false, models: { subagent: { model: "gpt-6-sol", fast: true } } })
+  expect(taskOf(await child()).state).toBe("completed")
+  expect(bodies.at(-1)).toBe("priority")
+})
+
 test("native task tool forwards an explicit configured engine/model to the child registry in full tier", async () => {
   const h = await start({ steps: [callTool("task", { description: "Check", prompt: "check", engine: "native", model: "gpt-6-sol" }), stop("child done"), stop("parent done")] })
   const parent = await openSession(h)
-  await h.client.send({ type: "settings.set", patch: { tier: "full" } })
+  await h.client.send({ type: "settings.set", patch: { tier: "full", fastGpt: true } })
   await say(h, parent, "delegate")
   const child = list(h, parent)[0]!
   expect(child.state).toBe("completed")
   expect(h.store.sessionModel(child.taskId)?.model).toBe("gpt-6-sol")
   expect(h.requests[1]!.model).toBe("gpt-6-sol")
+  const mode = "model: gpt-6-sol · fast requested, unconfirmed"
+  expect(JSON.stringify(h.requests[2]!.messages)).toContain(mode)
+  const status = await h.client.send({ type: "task.status", sessionId: parent, taskId: child.taskId })
+  expect(status.ok && status.result?.text).toContain(mode)
 })
 
 test("the task tool's effort starts the child with that effort; a differing variant or an unknown effort is refused naming the valid ones", async () => {

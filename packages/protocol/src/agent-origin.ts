@@ -45,7 +45,7 @@ export const AGENT_OPEN_COMMANDS = [
 
 /** Session work an agent-origin client may do only inside its own authority; the daemon checks each against the calling session. */
 export const AGENT_CAPPED_COMMANDS = [
-  "session.create", "session.fork", "user.submit", "commands.execute", "turn.cancel", "request.resolve",
+  "session.create", "session.fork", "session.control", "user.submit", "commands.execute", "turn.cancel", "request.resolve",
   "queue.promote", "queue.remove", "queue.reorder", "queue.edit", "queue.steer",
   "session.permission.set", "session.run.configure", "session.model.set", "session.agent.set",
   "attachment.add", "attachment.put", "attachment.paste", "attachment.upload", "attachment.stage",

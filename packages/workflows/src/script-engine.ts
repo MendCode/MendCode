@@ -4,9 +4,9 @@ import { WORKFLOW_SCRIPT_MAX_AGENTS, workflowApprovalLine, WorkflowAgentTaskSpec
 import { scriptSpecRegistry } from "./composition"
 import { captureOutput, schemaProblems } from "./outputs"
 import { workflowPlanHash } from "./definitions"
-import { addScriptTask, appendScriptLog, failScript, finishScript, pauseScriptRun, recordScriptApproval, reopenScriptTask, resetScriptHost, scriptHostIdle, scriptHostStarted, setScriptPhase } from "./run"
+import { addScriptTask, admittedTasks, appendScriptLog, discardScriptTasks, failScript, finishScript, pauseScriptRun, recordScriptApproval, reopenScriptTask, resetScriptHost, retireScriptTask, runRecordBytes, scriptHostIdle, scriptHostStarted, setScriptPhase, unretireCheck } from "./run"
 import { parseScript } from "./script-plan"
-import { emptyTaskUsage, totalTaskUsage } from "./routing"
+import { addTaskUsage, emptyTaskUsage, totalTaskUsage } from "./routing"
 
 /**
  * The script side of the workflow engine. A script run is an ordinary run whose tasks are created while a sandboxed host
@@ -84,9 +84,19 @@ type HostRuntime = { handle: ScriptHostHandle; waiters: Map<number, Waiter>; occ
  */
 type CallEntry = { kind: "agent" | "check" | "ask" | "merge"; ok: boolean; value?: unknown; text?: string; detail?: string; long?: true; truncated?: true; taskId: string; workspace?: string; diff?: WorktreeSummary; label?: string; at: number }
 /** `stdinBytes`: the call writes that many bytes to the command's stdin; the text itself stays in memory only (the replay supplies it again). */
-type SpecEntry = { spec: WorkflowTaskSpec; key: string; cwd?: string; stdinBytes?: number }
+/** `rejected`: the failure the script received, replayed once the row has gone. `phase`: the row's ("" = none). `uncredited`: dropped, in no tally. */
+type SpecEntry = { spec: WorkflowTaskSpec; key: string; phase?: string; uncredited?: boolean; cwd?: string; stdinBytes?: number; rejected?: { error: string; at: number } }
 
+/** Rows the record holds: past it, finished ones are retired. */
 export const MAX_SCRIPT_TASKS = 250
+/** Agent, check and ask calls of a whole run: what stops a script that loops forever. */
+export const MAX_SCRIPT_CALLS = 10_000
+export const MAX_RECORD_BYTES = 150 * 1024
+/** Rows retire and are admitted below the budget, leaving room for their growth and a pause reason. */
+const ADMIT_RECORD_BYTES = MAX_RECORD_BYTES - 2 * 1024
+const CANNOT_RAISE = "it cannot be raised: split the remaining work or start a new run"
+/** No hint (so: raise it) while `next`, the least higher cap, is legal. */
+export const capHint = (next: Record<string, number>) => (WorkflowScriptBudget.safeParse(next).success ? undefined : CANNOT_RAISE)
 const TEXT_LIMIT = 32_000
 const MEMO_LIMIT = 16 * 1024
 const AGENT_KEYS = new Set(["label", "phase", "schema", "mode", "worktree", "model", "effort", "engine", "agent", "retry", "timeoutMinutes", "budget", "detail", "allowedTools", "cwd"])
@@ -263,23 +273,86 @@ export function createScriptEngine(ctx: Context) {
       const task = run.tasks.find((candidate) => candidate.id === waiter.taskId)
       if (task?.state === "failed") {
         runtime.waiters.delete(id)
-        reply(runtime, id, { ok: false, error: `${waiter.kind === "ask" ? "ask" : waiter.kind}("${task.label ?? task.title}") failed: ${task.reason ?? "no reason"}` })
+        const spec = specEntry(workflowId, task.id)
+        // The row's reason may have been clipped since: a replay gets the text received the first time.
+        const error = spec?.rejected?.error ?? `${waiter.kind === "ask" ? "ask" : waiter.kind}("${task.label ?? task.title}") failed: ${task.reason ?? "no reason"}`
+        const at = spec?.rejected?.at ?? ctx.clock.now()
+        reply(runtime, id, { ok: false, error }, at)
+        // Only a received failure that reached the disk frees the row.
+        if (spec && !spec.rejected) try { writeSpec(workflowId, task.id, { ...spec, rejected: { error, at } }) } catch (problem) { unstored(workflowId, task.id, problem) }
       }
     }
   }
 
-  function capReason(run: WorkflowRun, incomingAgent = false): string | undefined {
+  /** The run goes on, by default with the row kept; said once in the script's log, without taking a `log()` call's index. */
+  function unstored(workflowId: WorkflowId, taskId: string, problem: unknown, effect = "keeps its row") {
+    const head = "workflow journal write failed"
+    if (ctx.get(workflowId)!.script!.logs.some((line) => line.startsWith(head))) return
+    const line = clip(`${head}: task ${taskId} ${effect} (${problem instanceof Error ? problem.message : String(problem)})`, 200)
+    ctx.update(workflowId, (current) => ({ ...current, updatedAt: ctx.clock.now(), script: { ...current.script!, logs: [...current.script!.logs, line].slice(-10) } }))
+  }
+
+  function writeSpec(workflowId: string, taskId: string, entry: SpecEntry) {
+    write(workflowId, `spec:${taskId}`, entry)
+    specs.set(`${workflowId}/${taskId}`, entry)
+  }
+
+  /** A retired failed call fails as it did the first time. */
+  function replayRejection(run: WorkflowRun, runtime: HostRuntime, id: number, taskId: string): boolean {
+    const rejected = run.tasks.some((task) => task.id === taskId) ? undefined : specEntry(run.workflowId, taskId)?.rejected
+    if (rejected) reply(runtime, id, { ok: false, error: rejected.error }, rejected.at)
+    return !!rejected
+  }
+
+  /** Whether the journal alone answers for this row (a long check runs again, row or not). */
+  function replayable(workflowId: string, task: WorkflowRun["tasks"][number]): boolean {
+    const spec = specEntry(workflowId, task.id)
+    if (task.state === "failed") return typeof spec?.rejected?.error === "string" && typeof spec.rejected.at === "number"
+    const entry = spec && read<CallEntry>(workflowId, `call:${spec.key}`)
+    if (entry?.taskId !== task.id || entry.kind !== (task.kind === "human" ? "ask" : task.kind) || typeof entry.at !== "number") return false
+    // A check that failed is an answer too.
+    return entry.kind === "check" ? typeof entry.ok === "boolean" && (entry.long === true || typeof entry.detail === "string") : entry.ok === true && "value" in entry
+  }
+
+  /** Of what `fit` last returned for a script run. */
+  let measured = 0
+  const overfull = (run: WorkflowRun) => (measured = runRecordBytes(run)) > ADMIT_RECORD_BYTES || run.tasks.length > MAX_SCRIPT_TASKS
+
+  /**
+   * Retires the oldest finished rows nothing waits for or refers to, successes first, until the record fits. A row changed
+   * since `before` stays for this save, so the ledger sees how it ended.
+   */
+  function fit(run: WorkflowRun, before?: WorkflowRun): WorkflowRun {
+    if (!run.script || !overfull(run)) return run
+    const held = new Set([
+      ...[...(hosts.get(run.workflowId)?.waiters.values() ?? [])].map((waiter) => waiter.taskId),
+      ...run.tasks.flatMap((task) => [...task.needs, ...(task.mapParentId ? [task.mapParentId] : [])]),
+    ])
+    let next = run
+    let over = true
+    for (const state of ["done", "failed"] as const)
+      for (const task of run.tasks) {
+        if (!over) return next
+        if (task.state === state && !held.has(task.id) && (!before || before.tasks.includes(task)) && replayable(run.workflowId, task)) over = overfull((next = retireScriptTask(next, task)))
+      }
+    return next
+  }
+
+  function capReason(run: WorkflowRun, incomingAgent = false): { reason: string; hint?: string | undefined } | undefined {
     const budget = effectiveScriptBudget(run)
-    const usage = run.tasks.length ? totalTaskUsage(run) : emptyTaskUsage()
-    if (incomingAgent && (run.script?.calls ?? 0) >= (budget.agents ?? WORKFLOW_SCRIPT_MAX_AGENTS)) {
+    const usage = totalTaskUsage(run)
+    const calls = run.script?.calls ?? 0
+    const agents = budget.agents ?? WORKFLOW_SCRIPT_MAX_AGENTS
+    if (incomingAgent && calls >= agents) {
       const declared = run.plan.script?.meta.budget?.agents !== undefined || run.script?.budget?.agents !== undefined
-      return declared ? `agent cap reached (${run.script?.calls}/${budget.agents})` : `agent cap reached (${run.script?.calls}/${budget.agents}): declare meta.budget.agents to run more than ${budget.agents} agents`
+      return { reason: declared ? `agent cap reached (${calls}/${agents})` : `agent cap reached (${calls}/${agents}): declare meta.budget.agents to run more than ${agents} agents`, hint: capHint({ agents: calls + 1 }) }
     }
-    if (incomingAgent && run.tasks.length >= MAX_SCRIPT_TASKS) return `task limit reached (${MAX_SCRIPT_TASKS})`
-    if (budget.tokens !== undefined && usage.input + usage.output >= budget.tokens) return `token cap reached (${usage.input + usage.output}/${budget.tokens})`
-    if (budget.usd !== undefined && usage.costUnknown) return "cost cap cannot be enforced: provider price is unknown"
-    if (budget.usd !== undefined && (usage.costMicros ?? 0) >= Math.round(budget.usd * 1_000_000)) return `cost cap reached ($${((usage.costMicros ?? 0) / 1_000_000).toFixed(4)}/$${budget.usd})`
-    if (JSON.stringify(run).length > 150 * 1024) return "the run record is full (150 KB)"
+    const tokens = usage.input + usage.output
+    const micros = usage.costMicros ?? 0
+    if (budget.tokens !== undefined && tokens >= budget.tokens) return { reason: `token cap reached (${tokens}/${budget.tokens})`, hint: capHint({ tokens: tokens + 1 }) }
+    if (budget.usd !== undefined && usage.costUnknown) return { reason: "cost cap cannot be enforced: provider price is unknown", hint: "a higher cap does not help: start a new run with a priced model" }
+    if (budget.usd !== undefined && micros >= Math.round(budget.usd * 1_000_000)) return { reason: `cost cap reached ($${(micros / 1_000_000).toFixed(4)}/$${budget.usd})`, hint: capHint({ usd: (micros + 1) / 1_000_000 }) }
+    if (runRecordBytes(fit(run)) > MAX_RECORD_BYTES) return { reason: "the run record is full (150 KB)", hint: CANNOT_RAISE }
     return undefined
   }
 
@@ -340,13 +413,30 @@ export function createScriptEngine(ctx: Context) {
     })
   }
 
-  function createTask(workflowId: WorkflowId, spec: WorkflowTaskSpec, key: string, extra: { mode?: "read" | "work"; label?: string; phase?: string; isolated?: boolean; lane?: string; cwd?: string; stdinBytes?: number }) {
+  /** Adds a call's task, or pauses the run leaving nothing behind. A `rerun` check was admitted before. */
+  function createTask(workflowId: WorkflowId, spec: WorkflowTaskSpec, key: string, extra: { mode?: "read" | "work"; label?: string; phase?: string; isolated?: boolean; lane?: string; cwd?: string; stdinBytes?: number }, rerun = false): boolean {
     const routed = spec.kind === "agent" ? { ...(spec.engine ? { engine: spec.engine } : {}), ...(spec.model ? { modelId: spec.model.model } : {}) } : {}
-    const entry: SpecEntry = { spec, key, ...(extra.cwd ? { cwd: extra.cwd } : {}), ...(extra.stdinBytes !== undefined ? { stdinBytes: extra.stdinBytes } : {}) }
-    write(workflowId, `spec:${spec.id}`, entry)
-    specs.set(`${workflowId}/${spec.id}`, entry)
+    const row = { id: spec.id, title: spec.title, kind: spec.kind, ...(extra.mode ? { mode: extra.mode } : {}), ...(extra.label ? { label: extra.label } : {}), ...(extra.phase ? { phase: extra.phase } : {}), ...(extra.isolated ? { isolated: true } : {}), ...(extra.lane ? { lane: extra.lane } : {}), ...routed }
+    // The tally to reverse is the one the row was credited to, whatever phase this replay names.
+    const prior = rerun ? specEntry(workflowId, spec.id) : undefined
+    const add = (run: WorkflowRun) => addScriptTask(rerun && !prior?.uncredited ? unretireCheck(run, prior?.phase ?? extra.phase) : run, row, ctx.clock.now())
+    const run = ctx.get(workflowId)!
+    const full = (reason: string) => ({ reason, hint: CANNOT_RAISE })
+    let cap = capReason(run, spec.kind === "agent")
+    if (!cap && !rerun && admittedTasks(run) >= MAX_SCRIPT_CALLS) cap = full(`call ceiling reached (${MAX_SCRIPT_CALLS} calls)`)
+    if (!cap) {
+      const grown = fit(add(run))
+      if (grown.tasks.length > MAX_SCRIPT_TASKS) cap = full(`the run record is full (${MAX_SCRIPT_TASKS} tasks still in use)`)
+      else if (runRecordBytes(grown) > ADMIT_RECORD_BYTES) cap = full("the run record is full (150 KB)")
+    }
+    if (cap) {
+      pauseForCap(workflowId, cap.reason, cap.hint)
+      return false
+    }
+    writeSpec(workflowId, spec.id, { spec, key, phase: extra.phase ?? "", ...(extra.cwd ? { cwd: extra.cwd } : {}), ...(extra.stdinBytes !== undefined ? { stdinBytes: extra.stdinBytes } : {}) })
     scriptSpecRegistry.set(workflowId, spec)
-    ctx.update(workflowId, (run) => addScriptTask(run, { id: spec.id, title: spec.title, kind: spec.kind, ...(extra.mode ? { mode: extra.mode } : {}), ...(extra.label ? { label: extra.label } : {}), ...(extra.phase ? { phase: extra.phase } : {}), ...(extra.isolated ? { isolated: true } : {}), ...(extra.lane ? { lane: extra.lane } : {}), ...routed }, ctx.clock.now()))
+    ctx.update(workflowId, add)
+    return true
   }
 
   function agentCall(workflowId: WorkflowId, runtime: HostRuntime, id: number, message: Record<string, unknown>) {
@@ -363,15 +453,9 @@ export function createScriptEngine(ctx: Context) {
       const problem = ctx.validateAgent?.(run.directory, spec.data)
       if (problem) return reply(runtime, id, { ok: false, error: problem })
     }
+    if (!journaled && replayRejection(run, runtime, id, taskId)) return
     runtime.waiters.set(id, { kind: "agent", key, taskId, detail: normalized.detail })
-    if (!existing && !journaled) {
-      const reason = capReason(run, true)
-      if (reason) {
-        runtime.waiters.delete(id)
-        return pauseForCap(workflowId, reason)
-      }
-      createTask(workflowId, spec.data, key, { mode: normalized.mode, label: normalized.label, ...(normalized.phase ? { phase: normalized.phase } : {}), isolated: normalized.isolated, ...(normalized.lane ? { lane: normalized.lane } : {}) })
-    }
+    if (!existing && !journaled && !createTask(workflowId, spec.data, key, { mode: normalized.mode, label: normalized.label, ...(normalized.phase ? { phase: normalized.phase } : {}), isolated: normalized.isolated, ...(normalized.lane ? { lane: normalized.lane } : {}) })) return void runtime.waiters.delete(id)
     deliver(workflowId)
   }
 
@@ -386,7 +470,11 @@ export function createScriptEngine(ctx: Context) {
     let cwd: string | undefined
     if (opts.in !== undefined) {
       const wanted = typeof opts.in === "string" ? opts.in : record(opts.in) ? (typeof opts.in.taskId === "string" ? opts.in.taskId : typeof opts.in.workspace === "string" ? opts.in.workspace : undefined) : undefined
-      cwd = wanted === undefined ? undefined : journal?.list(workflowId, "call:").map((row) => JSON.parse(row.payload) as CallEntry).find((entry) => entry.workspace !== undefined && (entry.taskId === wanted || entry.workspace === wanted))?.workspace
+      // By task id the journal answers with one row; only a path needs to look through them all.
+      const key = wanted === undefined ? undefined : specEntry(workflowId, wanted)?.key
+      const direct = key === undefined ? undefined : read<CallEntry>(workflowId, `call:${key}`)
+      if (direct?.taskId === wanted) cwd = direct?.workspace
+      cwd ??= wanted === undefined ? undefined : journal?.list(workflowId, "call:").map((row) => JSON.parse(row.payload) as CallEntry).find((entry) => entry.workspace !== undefined && (entry.taskId === wanted || entry.workspace === wanted))?.workspace
       if (cwd === undefined) return reply(runtime, id, { ok: false, error: "check: `in` must be the result of an agent({ worktree: true, detail: true }) call of this run" })
     }
     if (opts.stdin !== undefined && typeof opts.stdin !== "string") return reply(runtime, id, { ok: false, error: "check: stdin must be a string" })
@@ -400,21 +488,19 @@ export function createScriptEngine(ctx: Context) {
     const label = typeof opts.label === "string" ? clip(opts.label, 80) : `${clip(command, 80 - note.length)}${note}`
     const spec = WorkflowCheckTaskSpec.safeParse({ kind: "check", id: taskId, title: label, command, needs: [], ...(opts.timeoutSeconds !== undefined ? { timeoutSeconds: opts.timeoutSeconds } : {}) })
     if (!spec.success) return reply(runtime, id, { ok: false, error: `check options: ${spec.error.issues[0]?.path.join(".") || "(root)"} ${spec.error.issues[0]?.message ?? "invalid"}` })
-    runtime.waiters.set(id, { kind: "check", key, taskId, detail: false })
     const run = ctx.get(workflowId)!
     const exists = run.tasks.some((task) => task.id === taskId)
     const journaled = read<CallEntry>(workflowId, `call:${key}`)
     const stale = !!journaled && staleCheck(workflowId, journaled)
     const finished = !!journaled && !stale
+    if (!journaled && replayRejection(run, runtime, id, taskId)) return
+    runtime.waiters.set(id, { kind: "check", key, taskId, detail: false })
     if (stdin !== undefined && !finished) stdins.set(`${workflowId}/${taskId}`, stdin)
     if (!exists && !finished) {
-      const reason = capReason(run, true)
-      if (reason) {
+      if (!createTask(workflowId, spec.data, key, { label, ...(typeof opts.phase === "string" ? { phase: clip(opts.phase, 80) } : {}), ...(cwd ? { cwd } : {}), ...(stdinBytes !== undefined ? { stdinBytes } : {}) }, stale)) {
         runtime.waiters.delete(id)
-        stdins.delete(`${workflowId}/${taskId}`)
-        return pauseForCap(workflowId, reason)
+        return void stdins.delete(`${workflowId}/${taskId}`)
       }
-      createTask(workflowId, spec.data, key, { label, ...(typeof opts.phase === "string" ? { phase: clip(opts.phase, 80) } : {}), ...(cwd ? { cwd } : {}), ...(stdinBytes !== undefined ? { stdinBytes } : {}) })
     } else if (exists && stale) ctx.update(workflowId, (current) => reopenScriptTask(current, taskId, ctx.clock.now()))
     else if (exists && !finished && stdin !== undefined) ctx.update(workflowId, (current) => current) // a check that waited for its stdin (after a restart) may start now
     deliver(workflowId)
@@ -429,9 +515,11 @@ export function createScriptEngine(ctx: Context) {
     const taskId = scriptTaskId(key)
     const spec = WorkflowHumanTaskSpec.safeParse({ kind: "human", id: taskId, title: clip(firstLine(question), 80), prompt: `${question}${options ? `\nAnswer with one of: ${options.join(" | ")}` : ""}`, needs: [] })
     if (!spec.success) return reply(runtime, id, { ok: false, error: "ask: invalid question" })
-    runtime.waiters.set(id, { kind: "ask", key, taskId, detail: false })
     const run = ctx.get(workflowId)!
-    if (!run.tasks.some((task) => task.id === taskId) && !read(workflowId, `call:${key}`)) createTask(workflowId, spec.data, key, { label: spec.data.title })
+    const journaled = read(workflowId, `call:${key}`)
+    if (!journaled && replayRejection(run, runtime, id, taskId)) return
+    runtime.waiters.set(id, { kind: "ask", key, taskId, detail: false })
+    if (!run.tasks.some((task) => task.id === taskId) && !journaled && !createTask(workflowId, spec.data, key, { label: spec.data.title })) return void runtime.waiters.delete(id)
     deliver(workflowId)
   }
 
@@ -578,8 +666,8 @@ export function createScriptEngine(ctx: Context) {
     if (!ctx.host || !ctx.journal) return void failRun(workflowId, "workflow scripts cannot run in this daemon (no isolated host or journal)")
     const parsed = parseScript(run.plan.script.source)
     if (!parsed.ok) return void failRun(workflowId, `the script is no longer valid: ${parsed.problems[0]}`)
-    const reason = capReason(run)
-    if (reason) return void pauseForCap(workflowId, reason)
+    const cap = capReason(run)
+    if (cap) return void pauseForCap(workflowId, cap.reason, cap.hint)
     const runtime: HostRuntime = { handle: undefined as unknown as ScriptHostHandle, waiters: new Map(), occurrences: new Map(), timers: new Set(), intentional: false, started: ctx.clock.now() }
     hosts.set(workflowId, runtime)
     try {
@@ -703,8 +791,8 @@ export function createScriptEngine(ctx: Context) {
   function checkCaps(workflowId: WorkflowId) {
     const run = ctx.get(workflowId)
     if (!run?.script || run.state === "paused" || run.state === "stopped") return
-    const reason = capReason(run)
-    if (reason) pauseForCap(workflowId, reason)
+    const cap = capReason(run)
+    if (cap) pauseForCap(workflowId, cap.reason, cap.hint)
   }
 
   /** Raise or set the caps of a script run (the declared ones stay in the frozen plan; these replace them). */
@@ -732,12 +820,32 @@ export function createScriptEngine(ctx: Context) {
     const next = ctx.update(workflowId, (current) => {
       const kept = current.tasks.filter((task) => !["pending", "running", "needs_input"].includes(task.state))
       const { definitionId: _definitionId, revisionId: _revisionId, revision: _revision, ...rest } = current
-      return resetScriptHost({ ...rest, plan, planHash: workflowPlanHash(plan), tasks: kept, updatedAt: ctx.clock.now(), script: { ...current.script!, calls: kept.filter((task) => task.kind === "agent").length } })
+      const dropped = current.tasks.filter((task) => !kept.includes(task))
+      const spent = dropped.reduce((sum, task) => addTaskUsage(sum, task.usage ?? emptyTaskUsage()), current.retiredUsage ?? emptyTaskUsage())
+      // Retired agents stay in `calls`; dropped ones are asked again.
+      const calls = current.script!.calls - dropped.filter((task) => task.kind === "agent").length
+      return resetScriptHost(discardScriptTasks({ ...rest, plan, planHash: workflowPlanHash(plan), tasks: kept, ...(dropped.some((task) => task.usage) ? { retiredUsage: spent } : {}), updatedAt: ctx.clock.now(), script: { ...current.script!, calls } }, dropped))
     })
+    // Marked only once the run without them is saved: a save that throws leaves their rows, and their tallies.
+    if (next) forgetCredit(workflowId, run.tasks.filter((task) => ["pending", "running", "needs_input"].includes(task.state)))
     return next ? { run: next } : { error: "unknown workflow" }
   }
 
+  /** A dropped row was in no tally: nothing to reverse later. */
+  function forgetCredit(workflowId: WorkflowId, rows: WorkflowRun["tasks"]) {
+    for (const row of rows) {
+      const entry = row.kind === "check" ? specEntry(workflowId, row.id) : undefined
+      // The run without these rows is saved by now: a mark that cannot be written must not fail the change.
+      if (entry) try { writeSpec(workflowId, row.id, { ...entry, uncredited: true }) } catch (problem) {
+        // A full disk refuses the log line too.
+        try { unstored(workflowId, row.id, problem, "may be counted once less") } catch {}
+      }
+    }
+  }
+
   return {
+    forgetCredit,
+    measured: () => measured,
     isScript: (run: WorkflowRun | undefined): run is WorkflowRun & { script: NonNullable<WorkflowRun["script"]> } => !!run?.script,
     ensureHost,
     stopHost,
@@ -754,10 +862,19 @@ export function createScriptEngine(ctx: Context) {
     replaceScript,
     capReason,
     pauseForCap,
+    fit,
     /** Restarting an agent: its journaled answer goes, so the replay waits for the new one. */
     forgetCall(workflowId: WorkflowId, taskId: string) {
       const entry = specEntry(workflowId, taskId)
-      if (entry) journal?.delete?.(workflowId, `call:${entry.key}`)
+      if (!entry) return
+      journal?.delete?.(workflowId, `call:${entry.key}`)
+      const { rejected, ...rest } = entry
+      if (rejected) writeSpec(workflowId, taskId, rest)
+    },
+    /** Whether a task that is no row any more had finished. */
+    retired(workflowId: WorkflowId, taskId: string): boolean {
+      const entry = specEntry(workflowId, taskId)
+      return entry !== undefined && (entry.rejected !== undefined || read<CallEntry>(workflowId, `call:${entry.key}`)?.taskId === taskId)
     },
     /** The frozen spec of a script task (journal-backed). */
     specOf: (workflowId: string, taskId: string) => specEntry(workflowId, taskId)?.spec,

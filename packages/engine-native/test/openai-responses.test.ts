@@ -303,6 +303,33 @@ describe("OpenAI Responses adapter", () => {
       try { await body() } finally { jest.useRealTimers() }
     })
 
+    virtual("default headers and native compact both give large bodies extra time and still time out", async () => {
+      const { fetch, signals } = backend(["hang"])
+      const p = createResponsesProvider({ id: "openai", model: "m", baseUrl: "https://api.openai.com/v1", fetch, headers: async () => ({}) })
+      const input = { ...request(), messages: [{ role: "user" as const, content: "x".repeat(1024 * 1024) }] }
+      const stream = run(p.stream(input)), compact = p.compact!(input).catch(e => e)
+      await advance(IDLE_MS + 1000)
+      expect(signals.map(s => s.aborted)).toEqual([false, false])
+      await advance(20_000)
+      expect(signals.map(s => s.aborted)).toEqual([true, true])
+      expect(stream.done).toBe(true); expect(await compact).toBeInstanceOf(Error)
+    })
+
+    virtual("large uploads get time for the actual wire bytes without delaying a small neighbor", async () => {
+      const { fetch, signals } = backend(["hang"])
+      const provider = chatgpt(fetch)
+      const large = run(provider.stream({ ...request(), transformBody: async body => ({ ...body, extra: "x".repeat(10 * 1024 * 1024) }) }))
+      const small = run(provider.stream(request()))
+      await advance(HEADER_MS)
+      expect(signals).toHaveLength(2)
+      expect(small.done).toBe(true)
+      expect(large.done).toBe(false)
+      await advance(IDLE_MS)
+      expect(large.done).toBe(false)
+      await advance(60_000)
+      expect(large.error).toBeInstanceOf(RetryableProviderError)
+    })
+
     virtual("a request with no response headers is abandoned at 10 s, closed, and marked for an immediate retry", async () => {
       const { fetch, signals } = backend(["hang"])
       const call = run(chatgpt(fetch).stream(request()))
@@ -542,6 +569,54 @@ describe("OpenAI Responses adapter", () => {
     ])
     expect("prompt_cache_key" in calls[1]!.body).toBe(false)
     expect(calls[0]!.headers.authorization).toBe("Bearer t")
+  })
+
+  const badRequest = { error: { message: "Bad Request", type: null, code: null, param: null }, status: 400 }
+  test("empty 400 replays exact transformed bytes without repeating the hook", async () => {
+    let hooks = 0
+    const { p, calls } = provider(() => Response.json(badRequest, { status: 400 }))
+    await expect(collect(p.stream({ ...request(), transformBody: async body => ({ ...body, serial: ++hooks }) }))).rejects.toThrow()
+    expect(hooks).toBe(1); expect(calls).toHaveLength(2); expect(calls[0]).toEqual(calls[1])
+  })
+
+  test("empty 400 budget survives a 503 engine retry", async () => {
+    let posts = 0
+    const { p } = provider(() => ++posts === 2 ? new Response("offline", { status: 503 }) : Response.json(badRequest, { status: 400 }))
+    const ids = createIdFactory()
+    const engine = createNativeEngine({ provider: p, history: memoryHistory(), tools: [], system: () => "sys", cwdFor: () => "/repo", compactionPrompt: "summary", retries: 2, sleep: async () => {} })
+    await engine.runTurn({ sessionId: ids("session"), turnId: ids("turn"), text: "go", signal: new AbortController().signal, attachments: [], permissionMode: () => "ask", setPermissionMode() {}, newItemId: () => ids("item"), emit() {}, ask: async () => ({ kind: "deny" }) }).catch(() => {})
+    expect(posts).toBe(3)
+  })
+  test("the exact empty 400 retries once on a fresh Bun connection with the same search format", async () => {
+    const ports: number[] = [], bodies: string[] = []
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req, server) {
+      ports.push(server.requestIP(req)!.port)
+      bodies.push(await req.text())
+      if (ports.length === 1) return Response.json(badRequest, { status: 400 })
+      return new Response(sse([{ type: "response.completed", response: {} }]))
+    } })
+    try {
+      const p = createResponsesProvider({ id: "chatgpt", model: "test", baseUrl: server.url.origin, clientToolSearch: true, headers: async () => ({}) })
+      await collect(p.stream({ ...request(), tools: [{ name: "tool_search", description: "find", parameters: {} }] }))
+      expect(ports).toHaveLength(2)
+      expect(ports[0]).not.toBe(ports[1])
+      expect(bodies[1]).toBe(bodies[0])
+    } finally { await server.stop(true) }
+  })
+
+  test("a repeated empty 400 stops at two posts; typed, incomplete or different 400s stop at one", async () => {
+    for (const [body, count] of [[badRequest, 2], ...[{ type: "invalid_request_error" }, { code: "invalid_image" }, { param: "input" }, { message: "other" }, { param: undefined }, { extra: true }].map(change => [{ ...badRequest, error: { ...badRequest.error, ...change } }, 1])] as const) {
+      const calls: RequestInit[] = []
+      const p = createResponsesProvider({ id: "openai", model: "test", baseUrl: "https://invalid.example", clientToolSearch: true, headers: async () => ({}), fetch: async (_, init) => {
+        calls.push(init)
+        return Response.json(body, { status: 400 })
+      } })
+      const error = await collect(p.stream({ ...request(), tools: [{ name: "tool_search", description: "find", parameters: {} }] })).catch(e => e)
+      expect(error).toBeInstanceOf(Error)
+      expect(error).not.toBeInstanceOf(RetryableProviderError)
+      expect(calls).toHaveLength(Number(count))
+      if (count === 2) expect(calls[1]!.body).toBe(calls[0]!.body)
+    }
   })
 
   test("429 and 5xx are retryable with Retry-After; 4xx is a hard error", async () => {

@@ -163,10 +163,24 @@ const ATTACHMENTS = new Set<string>(["attachment.add", "attachment.put", "attach
  * more authority than it has, or delete, archive or rename a session it did not start. A caller whose session is unknown
  * counts as `ask`.
  */
-export function createAgentGate(input: { modeOf(sessionId: SessionId): PermissionMode | undefined; /** Keeps which session started a child, so the link outlives the daemon. */ launchers?: { get(child: string): string | undefined; set(child: string, launcher: string): void } }) {
+export function createAgentGate(input: {
+  modeOf(sessionId: SessionId): PermissionMode | undefined
+  /** Keeps which session started a child, so the link outlives the daemon. */
+  launchers?: { get(child: string): string | undefined; set(child: string, launcher: string): void }
+  startedBy?(child: SessionId): string | undefined
+}) {
   /** Sessions started by agent-origin clients, with the session that started each ("" when unknown). The known launchers are also kept in `input.launchers`; one started by a caller whose session is unknown is not. */
   const created = new Map<string, string>()
   const launcherFor = (target: string): string | undefined => created.get(target) ?? input.launchers?.get(target)
+  function descendant(caller: string, target: string) {
+    for (let depth = 0; depth < 32; depth++) {
+      const parent = launcherFor(target) ?? input.startedBy?.(target as SessionId)
+      if (!parent) return false
+      if (parent === caller) return true
+      target = parent
+    }
+    return false
+  }
   const ceiling = (origin: AgentOrigin): PermissionMode => (origin.sessionId ? input.modeOf(origin.sessionId as SessionId) : undefined) ?? "ask"
   const mine = (origin: AgentOrigin, target: string) => target === origin.sessionId || launcherFor(target) === (origin.sessionId ?? "")
   const within = (origin: AgentOrigin, target: string) => mine(origin, target) || permissionRank(input.modeOf(target as SessionId) ?? "full") <= permissionRank(ceiling(origin))
@@ -194,6 +208,12 @@ export function createAgentGate(input: { modeOf(sessionId: SessionId): Permissio
       const target = "sessionId" in command && typeof command.sessionId === "string" ? command.sessionId : ATTACHMENTS.has(command.type) ? origin.sessionId : undefined
       if (!target) return refuse(`${command.type} without a session`)
       const level = ceiling(origin)
+      if (command.type === "session.control") {
+        if (command.action !== "stop") return `[DAEMON]: Ask the user to ${command.action} this chat; only the user can do that.`
+        const mode = input.modeOf(target as SessionId)
+        if (!origin.sessionId || !mode || !descendant(origin.sessionId, target)) return `[DAEMON]: Ask the user to stop ${target}; this chat did not open it.`
+        return permissionRank(mode) > permissionRank(level) ? `[DAEMON]: Ask the user to stop ${target}; it has more authority than this chat (${level}).` : undefined
+      }
       if (command.type === "request.resolve" && command.decision.kind !== "deny") return refuse(`${command.type} (${command.decision.kind}): a session cannot answer an approval, a question or a plan review on the user's behalf`)
       if (command.type === "session.permission.set" && permissionRank(command.mode) > permissionRank(level)) return refuse(`session.permission.set ${command.mode}: above the calling session's own mode (${level})`)
       if (command.type === "session.delete" || command.type === "session.archive" || command.type === "session.rename") return mine(origin, target) ? undefined : refuse(`${command.type} on a session the caller did not start`)

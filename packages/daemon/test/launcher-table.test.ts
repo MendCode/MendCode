@@ -35,7 +35,7 @@ const TOOLS: Record<string, Decision> = {
   create_goal: { kind: "same-turn", why: "a goal continues the same session; its synthetic turns restore the prompt's exclusions" },
   customize_ui: { kind: "gated", why: "writes the user's interface files behind an approval card" },
   diagnostics: inert(), edit: inert(), get_goal: inert(), glob: inert(), graph_callers: excluded(), graph_file_api: excluded(), graph_find: excluded(), graph_impact: excluded(), graph_map: excluded(),
-  grep: inert(), image_gen: inert(), loop: { kind: "inherits", why: "a loop made in a limited turn is stamped; its runs, reports and audits hold the stamp" },
+  grep: inert(), huddle: excluded(), image_gen: inert(), loop: { kind: "inherits", why: "a loop made in a limited turn is stamped; its runs, reports and audits hold the stamp" },
   ls: inert(), lsp: inert(), memory: excluded(), memory_graph: excluded(),
   mendcode_extend: { kind: "gated", why: "writes extensions behind an approval card; an extension runs only in a trusted project" },
   mendcode_settings: { kind: "gated", why: "keys only a local terminal sets are answered there (SETTINGS_PROPOSAL_LOCAL)" },

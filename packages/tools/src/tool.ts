@@ -14,7 +14,7 @@ export type QuestionPrompt = { title: string; detail: string; options?: Question
 
 export type ToolContext = {
   /** Decrypted application-owned files, without ever writing a plaintext temporary copy. */
-  readStoredFile?: ((file: string) => Uint8Array | undefined) | undefined
+  readStoredFile?: ((file: string) => Uint8Array | Promise<Uint8Array> | undefined) | undefined
   /** Absolute project root; relative paths resolve against it. */
   cwd: string
   /** The session whose turn runs this call, for tools that record where their result came from (memory). */
@@ -268,7 +268,7 @@ export type PeerPort = {
   /** `mode`: auto and queue never interrupt; steer joins the target's running turn after its next tool result (queued where the engine cannot). `clientRequestId` makes a retry return the first answer. */
   tell(target: string, text: string, options?: { mode?: "auto" | "queue" | "steer"; clientRequestId?: string; /** Allows a session of another project; set only by tools that ask the user for each such message. */ elsewhere?: boolean }): Promise<{ ok: true; waiting: boolean } | { ok: false; message: string }>
   /** A session's figures as text (this one for `self`): time per turn, day and hour, usage per model, tools, sub-agents, approval waits. Same project only. */
-  stats?(target: string): { ok: true; output: string } | { ok: false; message: string }
+  stats?(target: string): Promise<{ ok: true; output: string } | { ok: false; message: string }>
   /**
    * One page of a session's conversation by its exact id, of any project of this daemon: user and assistant messages, a line per tool
    * call, no tool output or reasoning. `cursor` is the `next` of the previous page; `next` is absent on the last page.
@@ -312,7 +312,7 @@ export type ThreadPort = {
   /** Brings what a fork of this session did since it branched into this session, as context for its next turn. Only a fork of this very session. */
   mergeBack(input: { sessionId: string }): ThreadResult
   /** Figures of a session (this one without an id): time per turn, day and hour, usage per model, tools, sub-agents, approvals. No message text. */
-  stats(input: { sessionId?: string | undefined }): ThreadResult
+  stats(input: { sessionId?: string | undefined }): ThreadResult | Promise<ThreadResult>
   /** Set for a bot's turn while `experimental.thread_tools` is off: only list, stats, read, search and notes work, so the tool offers a bot its own recall and nothing else. */
   recallOnly?: boolean
   /** A bot's own saved notes (everywhere and every project) that mention `query`, or its newest notes; absent for a session that is not a bot's. */

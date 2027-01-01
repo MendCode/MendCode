@@ -33,6 +33,16 @@ describe("a daemon older than this client", () => {
     expect(daemon.sent).toEqual([])
   })
 
+  test("a daemon of the same build that somebody started at low priority is replaced once idle, and only named while it works", async () => {
+    const slowed = () => true
+    const idle = fakeDaemon({ buildId: "dev-same" })
+    expect(await stopIfStale(idle, "dev-same", { slowed })).toBe("stopped")
+    expect(idle.sent).toEqual(["daemon.status", "daemon.shutdown"])
+    const busy = fakeDaemon({ buildId: "dev-same", status: { ...IDLE, activeTurns: 1 } })
+    expect(await stopIfStale(busy, "dev-same", { slowed })).toBe("slowed")
+    expect(busy.sent).toEqual(["daemon.status"])
+  })
+
   test("an idle older daemon is stopped", async () => {
     const daemon = fakeDaemon({ buildId: "dev-old" })
     expect(await stopIfStale(daemon, "dev-new")).toBe("stopped")

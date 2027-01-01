@@ -340,6 +340,12 @@ While it waits, `daemon status --json` shows `drain` (`waiting`, `asking` for th
 
 An idle daemon restarts without waiting, and a daemon older than this wait restarts as before.
 
+### A daemon at low priority
+
+A process passes its priority to what it starts. A daemon started from a script run with `nice` or `taskpolicy`, or with `&` in zsh, would be slow for every terminal. At start the daemon leaves macOS's background mode by itself; a `nice` value stays, because the system lets only an administrator raise it.
+
+When it stays low, `daemon status` shows `Priority: low (nice 15)` (`priority` in `--json`) and the daemon log says so. `daemon restart` run at a lower priority than the running daemon refuses before stopping anything, also with `--force`: run it from a normal shell. The next terminal opened normally replaces a slowed daemon once it is idle.
+
 ### Check work killed by a stop
 
 Whatever a stop still kills is recorded per session, by command line (for Claude Code from the call that started the task).

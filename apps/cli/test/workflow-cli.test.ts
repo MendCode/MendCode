@@ -204,6 +204,8 @@ describe("workflow formatting", () => {
   test("rows show state, progress and name", () => {
     expect(workflowRows([])).toBe("no workflows\n")
     expect(workflowRows([summary(), summary({ workflowId: "wfl_2", state: "needs_input", name: "other" })])).toBe(`${WFL}  running      1/2 tasks  ship it  working=1 blocked=0\nwfl_2  needs_input  1/2 tasks  other  working=1 blocked=0\n`)
+    expect(workflowRows([summary({ script: { counts: { pending: 0, running: 1, done: 601, failed: 0 }, omitted: 600 } })])).toContain("601/602 tasks")
+    expect(workflowText(run({ script: { host: "running", calls: 1, logCount: 0, logs: [], starts: 1, retired: { phases: [{ title: "Steps", done: 300, failed: 2 }], other: { done: 50, failed: 0 } } } }))).toContain("tasks 351/354:")
     expect(workflowRows([summary({ tasks: [{ id: "ask", state: "needs_input" }, { id: "failed", state: "failed" }] })])).toContain("working=0 blocked=2")
   })
 

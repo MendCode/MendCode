@@ -100,7 +100,38 @@ test("a restored answer with limits of its own is never read with the others: it
   expect(manual.last().input).toMatchObject({ text: "limited", turnOptions })
 })
 
-test("another session's request still waits for a turn of its own, and holds back no answer behind it", async () => {
+test("another session's message joins after the next tool, in order and never with the user's authority; after-response keeps it waiting", async () => {
+  const h = setup("after-tools")
+  await h.submit("start")
+  await h.actor.notify("[message from session a]")
+  await h.actor.notify("[message from session b]")
+  const input = h.manual.last().input
+  expect(await input.takeQueued?.({ userOnly: true })).toBeUndefined()
+  expect(await input.takeQueued?.()).toMatchObject({ text: "[message from session a]", authority: { synthetic: true } })
+  h.setMode("after-response")
+  expect(await input.takeQueued?.()).toBeUndefined()
+  expect(h.actor.snapshot().queue).toHaveLength(1)
+})
+
+test("another session's message handed over while tools run is not lost when the engine drops it unread", async () => {
+  const h = setup("after-tools")
+  await h.submit("start")
+  const id = await h.actor.notify("[message from session a]")
+  const input = h.manual.last().input
+  const shown = () => h.h.events.filter((e) => e.type === "item.completed" && "text" in e && e.text === "[message from session a]").length
+  const taken = await input.takeQueued?.({ whileTools: true })
+  expect(taken).toMatchObject({ text: "[message from session a]", authority: { synthetic: true } })
+  expect(shown()).toBe(0)
+  taken!.read!(false)
+  await flush()
+  expect(h.actor.snapshot().queue).toEqual([id!])
+  ;(await input.takeQueued?.({ whileTools: true }))!.read!(true)
+  await flush()
+  expect(shown()).toBe(1)
+  expect(h.actor.snapshot().queue).toEqual([])
+})
+
+test("a notice marked to wait still gets a turn of its own, and holds back no answer behind it", async () => {
   const h = setup("after-tools")
   await h.submit("start")
   const request = await h.actor.notify("[message from session a]", undefined, false, "queue")

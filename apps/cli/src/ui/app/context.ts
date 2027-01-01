@@ -457,6 +457,8 @@ export type AppState = {
   /** The companion next to the prompt; its module loads only once a pet is chosen (an unset pet costs nothing). */
   pet: PetSlot | undefined
   sessions: SessionSummary[]
+  /** The folder whose successful reply `sessions` came from, even if empty; undefined before one, or for a list of every project. */
+  sessionsFolder?: string | undefined
   /** The newest sessions of every project as listed at attach (`loadAgentSessions`): the home's Completed reads them with `sessions`. */
   homeRecent: SessionSummary[]
   renameFromChat: boolean
@@ -702,9 +704,14 @@ export type AppState = {
   contextHover?: boolean
   /** The web address under the mouse pointer in the transcript: its rows draw underlined, and a click opens it. */
   hoverLink?: string | undefined
+  /** The transcript's full-width control under the pointer (a diff's "N more lines"): its item, or `pinned` for the row over the transcript. */
+  hoverStrip?: string | undefined
+  /** The row over the transcript that names the open diff being read: a click closes that card. */
+  pinnedCard?: { row: number; itemId: import("@mendcode/protocol").ItemId } | undefined
   contextArea?: { from: number; to: number } | undefined
   sidebarFocus?: boolean
   sidebarSelected?: string | undefined
+  /** Not yet restored when undefined; false is All, true is Recent. Search has its own state. */
   sidebarRecent?: boolean
   /** Where the wheel put the left list's window, and the window the last frame drew (view/sidebar-window.ts); memory only. */
   sidebarScroll?: import("../../view/sidebar-window").SidebarScroll | undefined

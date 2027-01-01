@@ -137,7 +137,11 @@ export function createChatgptModelCatalog(options: {
     if (!response.ok) throw new Error(`the subscription backend answered ${response.status}`)
     const body = await response.json() as { models?: unknown }
     // A model the API route does not serve (`supported_in_api: false`) is not offered there.
-    const models = Array.isArray(body.models) ? body.models.filter((entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null && !(plan && entry.supported_in_api === false)).map((entry) => Object.fromEntries(KEPT.filter((key) => key in entry).map((key) => [key, entry[key]]))) : []
+    const models = Array.isArray(body.models) ? body.models.filter((entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null && !(plan && entry.supported_in_api === false)).map((entry) => {
+      const model = Object.fromEntries(KEPT.filter((key) => key in entry).map((key) => [key, entry[key]]))
+      if (plan && Array.isArray(entry.service_tiers)) model.priority = entry.service_tiers.some(t => (t?.id ?? t) === "priority")
+      return model
+    }) : []
     // An answer with no usable model is a broken answer, not an account without models: the last list stays.
     if (!parseCodexModels({ models }).length) throw new Error("the subscription backend listed no models")
     const etag = response.headers.get("etag") ?? undefined
@@ -158,14 +162,29 @@ export function createChatgptModelCatalog(options: {
   const retryWait = () => Math.min(CHATGPT_MODELS_RETRY_CAP_MS, CHATGPT_MODELS_RETRY_MS * 2 ** Math.max(0, failures - 1))
   const due = () => options.signedIn() && stale(read()) && now() - failedAt >= retryWait()
 
+  // Shared by all plan providers, including short-lived auxiliary calls. Never persist refusals.
+  let refused: Set<string> | undefined
+  function allowsPriority(id: string, saved = read()) {
+    if (refused?.has(id)) return false
+    if (!saved || saved.clientVersion !== PLAN_VERSION || stale(saved)) return true
+    const row = saved.models.find(m => m.slug === id)
+    return row?.priority !== false || saved.identity !== createHash("sha256").update(options.planAccount?.() ?? "").digest("hex")
+  }
   return {
+    allowsPriority: (id: string) => allowsPriority(id),
+    refusePriority(id: string) {
+      if (refused?.has(id)) return false
+      ;(refused ??= new Set()).add(id)
+      return true
+    },
     /** The saved list, or the engine default alone when none was ever fetched; a stale list is refreshed in the background. */
-    list(): ModelInfo[] {
+    list(plan = false): ModelInfo[] {
       if (due()) void refresh()
       const saved = read()
       const models = saved ? parseCodexModels({ models: saved.models }) : []
       // The engine default stays choosable, as with the list Codex kept: a session that names it is never left without its model.
-      return models.some((model) => model.id === NATIVE_DEFAULTS.model) ? models : [...models, ...FALLBACK]
+      const list = models.some((model) => model.id === NATIVE_DEFAULTS.model) ? models : [...models, ...FALLBACK]
+      return plan ? list.map(model => allowsPriority(model.id, saved) ? model : { ...model, noPriority: true as const }) : list
     },
     /** For a listing that must be whole: waits (up to 5 s) only when no list was ever saved and a login exists. */
     async settle(): Promise<void> {

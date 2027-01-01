@@ -140,7 +140,7 @@ export function imageAttachmentContext(messages: readonly ModelMessage[]): strin
 }
 
 /** The newest distinct images of the compacted turns that the retained tail does not already carry. */
-export function resumeImageRefs(head: readonly ModelMessage[], tail: readonly ModelMessage[]): BlobRef[] {
+export function resumeImageRefs(head: readonly ModelMessage[], tail: readonly ModelMessage[], readSize?: (sha: string, original: number) => number): BlobRef[] {
   const inTail = new Set(tail.flatMap((message) => message.role === "user" ? (message.attachments ?? []).map((ref) => ref.sha256) : []))
   const seen = new Set<string>()
   const picked: BlobRef[] = []
@@ -150,8 +150,10 @@ export function resumeImageRefs(head: readonly ModelMessage[], tail: readonly Mo
     for (const ref of (message.attachments ?? []).toReversed()) {
       if (!isImage(ref) || inTail.has(ref.sha256) || seen.has(ref.sha256)) continue
       seen.add(ref.sha256)
-      if (bytes + ref.bytes > RESUME_IMAGE_MAX_BYTES) continue
-      bytes += ref.bytes
+      let size: number
+      try { size = readSize?.(ref.sha256, ref.bytes) ?? ref.bytes } catch { continue }
+      if (!Number.isSafeInteger(size) || size < 0 || bytes + size > RESUME_IMAGE_MAX_BYTES) continue
+      bytes += size
       picked.push(ref)
       if (picked.length === RESUME_IMAGE_MAX_ITEMS) return picked.toReversed()
     }

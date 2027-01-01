@@ -17,7 +17,7 @@ import { DEFAULT_FOOTER, DEFAULT_AREA, FOOTER_SEGMENT_TIER, featureOn, areaFor, 
 import { contextIsEngineWindow, contextLimit } from "../../view/context-meter"
 import type { McpStatusReport } from "@mendcode/protocol"
 import { fastMark, footerParts, quotaText, type FooterInput } from "../../view/footer"
-import { externalEngine, fastApplies } from "../../view/fast-mode"
+import { externalEngine, fastState } from "../../view/fast-mode"
 import { footerQuotaStyle, footerRowBudget, footerRowsOf, renderFooterRows, rowsWithContent } from "../../view/footer-rows"
 import { footerPackNamed, packPlaces, renderFooterPack, type PackFacts, type PackGlyphs } from "../../view/footer-pack"
 import type { FooterPackFile } from "@mendcode/protocol/wire"
@@ -449,7 +449,7 @@ export function createChrome(ctx: AppContext, actions: {
       ...(state.transcript.sessionCost !== undefined ? { spentMicros: state.transcript.sessionCost } : {}),
       ...(state.effectiveModel?.effort ? { effort: state.effectiveModel.effort } : {}),
       // Priority processing is a setting of the daemon's own providers: the mark shows when this model is served by one, and says `n/a` when it is not.
-      ...((state.modelReport?.session?.fast ?? state.settingsNow.serviceTier === "fast") ? (fastApplies(state.effectiveModel?.model ?? model, state.modelReport) ? { fast: true } : { fastIgnored: true }) : {}),
+      ...fastFlags(model),
       ...(state.tuiProfile.vimMode ? { vim: ctx.vim.label } : {}),      ...(update ? { update } : {}),
       ...(state.todayUsage ? { today: state.todayUsage } : {}),
       ...(warm ? { warm } : {}),
@@ -636,6 +636,18 @@ export function createChrome(ctx: AppContext, actions: {
   const packGlyphs = (): PackGlyphs => (state.tuiProfile.accessible || state.accessible || state.tuiProfile.footerPackSymbols === "text" ? "text" : asciiMarks() ? "ascii" : state.glyphMode)
 
   /** What the pack can say this frame. With the status line in the prompt's border, what it already says (folder, branch, model, effort, context) is left out. */
+  function fastPending(id: string | undefined) {
+    const engine = externalEngine(id, state.modelReport)
+    if (engine === "codex") return true
+    if (engine && engine !== "native") return false
+    const last = state.transcript.recentCalls.at(-1)
+    return !last || last.model !== id || last.tiers?.[0] !== "priority" || last.tiers[1] !== "priority"
+  }
+  function fastFlags(id: string | undefined) {
+    const on = fastState(id, state.modelReport, state.settingsNow)
+    return on === undefined ? {} : on ? { fast: true as const, fastPending: fastPending(id) } : { fastIgnored: true as const }
+  }
+
   function packFacts(pack: FooterPackFile): PackFacts {
     const usage = usageInForce(state)
     const border = statusInBorder()
@@ -645,7 +657,7 @@ export function createChrome(ctx: AppContext, actions: {
     const botSeen = state.transcript.permissionMode === "plan" ? undefined : botAccent(state, requestFrame)
     const profile = state.tuiProfile
     const directory = shownFolder()
-    const fastOn = state.modelReport?.session?.fast ?? state.settingsNow.serviceTier === "fast"
+    const fastOn = fastState(id, state.modelReport, state.settingsNow)
     const hints: Line = []
     if (profile.showCommandHint) hints.push({ text: "ctrl-p commands", fg: "muted" })
     if (profile.showAgentHint) hints.push(...(hints.length ? [{ text: "  " }] : []), { text: "/agents", fg: "muted" })
@@ -661,7 +673,7 @@ export function createChrome(ctx: AppContext, actions: {
       ...(!border && packPlaces(pack, "git") ? (() => { const git = packGitState(); return git ? { git } : {} })() : {}),
       ...(state.diffTotals ? { diff: state.diffTotals } : {}),
       ...(!border && profile.showModel && id ? { model: modelLabel(id, state.modelReport) } : {}),
-      ...(!border && profile.showModel && id && fastOn ? { fast: { mark: fastMark(profile.footerIcons === "none" ? {} : { icons: { mode: profile.footerIcons, ...(packGlyphs() === "ascii" || packGlyphs() === "text" ? { ascii: true } : {}) } }), applies: fastApplies(state.effectiveModel?.model ?? id, state.modelReport) } } : {}),
+      ...(!border && profile.showModel && id && fastOn !== undefined ? { fast: { mark: fastMark({ fastPending: fastOn && fastPending(id), ...(profile.footerIcons === "none" ? {} : { icons: { mode: profile.footerIcons, ...(packGlyphs() === "ascii" || packGlyphs() === "text" ? { ascii: true } : {}) } }) }), applies: fastOn } } : {}),
       ...(!border && profile.showEffort && state.effectiveModel?.effort ? { effort: state.effectiveModel.effort } : {}),
       ...(featureOn(state.settingsNow, "jev") && !externalEngine(state.effectiveModel?.model ?? id, state.modelReport) ? { adaptive: true } : {}),
       ...(!border && usage?.contextTokens !== undefined && threshold > 0 ? { context: { tokens: usage.contextTokens, limit: threshold, ...(usage.contextApprox ? { approx: true } : {}), ...aheadOf() } } : {}),

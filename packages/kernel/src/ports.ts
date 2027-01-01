@@ -28,6 +28,8 @@ export type TaskPort = {
   nests?(sessionId: SessionId): boolean
   /** Whether this session may only read: a shell command that is not on the read-only list is refused, in every permission mode (`/btw`). */
   readOnly?(sessionId: SessionId): boolean
+  /** Whether the user talks to this child session directly (`/btw` beside a session with full access): their own question may choose which app the computer tools drive. */
+  personal?(sessionId: SessionId): boolean
   /** The parent of a child launched with `fork: true`, whose first turn starts from that parent's context. */
   forkOf?(sessionId: SessionId): SessionId | undefined
 }
@@ -86,7 +88,7 @@ export type EngineEvent =
   | { type: "item.started"; itemId: ItemId; kind: ItemKind; meta?: Record<string, string | number | boolean> }
   | { type: "item.delta"; itemId: ItemId; text: string; input?: import("@mendcode/protocol").ToolInputProgress }
   | { type: "item.completed"; itemId: ItemId; status: ItemStatus; text?: string; toolInput?: string; blob?: BlobRef; attachments?: BlobRef[]; render?: RenderNode; meta?: Record<string, string | number | boolean> }
-  | { type: "usage"; provider: string; model: string; input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number; costMicros?: number; profile?: import("@mendcode/protocol").RequestProfile; thinkingDropped?: true; cacheTtl?: "1h"; context?: number; contextWindow?: number; contextApprox?: true; partial?: true; compactAt?: number }
+  | { type: "usage"; provider: string; model: string; input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number; costMicros?: number; profile?: import("@mendcode/protocol").RequestProfile; thinkingDropped?: true; cacheTtl?: "1h"; tiers?: [string | null, string | null]; context?: number; contextWindow?: number; contextApprox?: true; partial?: true; compactAt?: number }
   /**
    * Output tokens the provider has reported so far for the turn that no `usage` has recorded yet (a call still streaming, or every call of an
    * engine that records one usage at the end). Shown live and never stored; the `usage` that records them replaces it. Never an estimate:

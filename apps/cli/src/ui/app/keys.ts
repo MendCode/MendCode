@@ -1,4 +1,5 @@
 import { foldForPage } from "./caps-pages"
+import { FOLD_CARD } from "../../view/tool-frame"
 import { scopeToggleHit } from "../lazy-pages"
 import type { createSession } from "./session"
 import { modelWithEffort } from "../../view/model-label"
@@ -40,7 +41,7 @@ import { createOptionKeys } from "./option-keys"
 import { createBlockCopy } from "./block-copy"
 import { footerShowsModel } from "../../view/tui-profile"
 import { fileInSlot, panelWanted, sideChatWide } from "./file-slot"
-import { HANDED_OVER, queuePolicy, takeableQueue, userQueue } from "./queue-policy"
+import { HANDED_OVER, queuePolicy, sendNowQueue, takeableQueue, userQueue } from "./queue-policy"
 import { fastStep, wheelStep } from "./page-wheel"
 
 /** The arrows of a terminal in application-cursor mode, as the list reads them. */
@@ -159,7 +160,7 @@ export function createKeys(ctx: AppContext, actions: {
 }) {
   const { input, state, now, editor, say, fail, requestFrame, drafts, random, leader } = ctx
   let suspendArmedAt = -Infinity
-  const details = createDetails(ctx, { chatWidth: () => actions.transcriptWidth() })
+  const details = createDetails(ctx, { chatWidth: () => actions.transcriptWidth(), openFile: (path) => actions.fileOpen.openFile(path) })
   const blockCopy = createBlockCopy(ctx, { chatWidth: () => actions.transcriptWidth() })
   const mouseSelection = createMouseSelection(ctx, { by: (rows) => actions.scrollTranscript(rows), width: () => actions.transcriptWidth(), offset: () => ctx.view.get(state.sessionId).offset, fold: details.click, card: (itemId) => actions.openAgentCard(itemId), openPath: (text, at) => actions.fileOpen.clickPath(text, at), openUrl: (url) => {
     // A loopback address in a chat the hub runs is the hub's own: forward its port first (docs/sync.md, "Ports of a hub chat").
@@ -717,6 +718,7 @@ export function createKeys(ctx: AppContext, actions: {
       if (index < state.mentionResults.length) return completeMention(index)
     }
     if (click && state.page === "chat") {
+      if (state.pinnedCard?.row === click.row && click.col >= 0) return details.click(state.pinnedCard.itemId, FOLD_CARD)
       const hit = state.requestArea?.hits.find((candidate) => click.row === state.requestArea!.top + candidate.row && (candidate.from === undefined || click.col >= candidate.from && click.col < candidate.to!))
       if (state.requestArea && hit) return state.requestArea.kind === "approval" ? pickApproval(hit.index) : pickQuestion(hit.index)
       const chip = state.sendChipArea
@@ -992,7 +994,13 @@ export function createKeys(ctx: AppContext, actions: {
   async function runButton(id: string) {
     const token = buttonToken(id)
     if (token === "sidebar.all" || token === "sidebar.recent") {
-      state.sidebarRecent = token === "sidebar.recent"
+      const recent = token === "sidebar.recent"
+      state.sidebarRecent = recent
+      if (state.sidebarBots) state.sidebarBots.saveTab(recent)
+      else if (input.dataDir) {
+        const { writeSidebarTab } = await import("./sidebar-tab")
+        if (state.sidebarRecent === recent) writeSidebarTab(input.dataDir, recent)
+      }
       state.sidebarScroll = undefined
       if (state.sidebarFocus) state.sidebarSelected = id
       return requestFrame()
@@ -1187,10 +1195,10 @@ export function createKeys(ctx: AppContext, actions: {
 
   /** Ctrl+S and the ` ↗ SEND ` chip: the first queued message goes now. */
   async function promoteQueued() {
-    const first = userQueue(state.transcript.queue)[0]
+    const first = sendNowQueue(state.transcript.queue, state.transcript.activeTurn !== undefined)
     // Nothing queued but a turn paused by a usage limit: the key continues it (Resume at reset).
     if (!first) {
-      if (await actions.limitKey()) requestFrame()
+      if (!userQueue(state.transcript.queue).length && await actions.limitKey()) requestFrame()
       return
     }
     const reply = await input.send({ type: "queue.promote", sessionId: state.sessionId, queueId: first.queueId })

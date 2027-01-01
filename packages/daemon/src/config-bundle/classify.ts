@@ -29,6 +29,7 @@ const AUTH_NAMES = ["providers.json", "environment.enc", "keys", "secrets.key", 
 
 /** Runtime state, caches, history and logs. */
 const OPERATIONAL_NAMES = [
+  "claude-cold",
   "mendd.db", "mendd.db-wal", "mendd.db-shm", "mendd.lock", "mendd.sock", "mendd.endpoint", "daemon-restart","blobs", "session-transcripts", "tool-output", "logs", "budget",
   "codegraph", "lsp", "fetch", "generated_images", "asides", "reviews", "Trash", ".Trash", "trash", "voice", "computer", "computer-native", "desktop", "quota-probe",
   "pets-cache", "models-dev-cache.json", "models.dev.json", "pr-watch.json", "project-rest.json", "model-resolutions.json", "acp-models.json", "mcp-pending-budget.json",
@@ -118,6 +119,7 @@ export function classifyEntry(relative: string, probe?: () => { head: Uint8Array
 
 /** Settings a bundle carries and an import applies through `settings.set`: preferences that grant nothing. */
 export const PORTABLE_SETTINGS: ReadonlySet<string> = new Set([
+  "coldAfterDays",
   "theme", "view", "pet", "reducedMotion", "compactAtTokens", "modelContext", "defaultContextWindow", "idleCompactAtTokens", "compactNoticePercent", "cacheLifetimeMinutes", "promptCacheTtl",
   "claudeCacheTtl", "claudeContext", "handoffTokenCap", "disabledSkills", "agentMentions", "memoryMaintenance", "memoryEnabled", "memoryUse", "memoryGenerate", "memoryMaxPromptTokens",
   "memoryMaxEntries", "memoryProjectMaxEntries", "memoryPolicies", "memoryGlobalCompactionMaxEntries", "memoryPendingDays", "memoryReviewEveryTurns", "memoryReviewIdleMinutes", "memoryReviewDailyCap", "dreamConsolidationPolicy", "retentionDays", "worktreeBranch",
@@ -132,7 +134,7 @@ export const PORTABLE_SETTINGS: ReadonlySet<string> = new Set([
  */
 export const APPROVAL_SETTINGS: ReadonlySet<string> = new Set([
   "models", "defaultPermission", "syncRunPermission", "permission", "permissionAllow", "permissionReviewerRole", "smartSandboxTrust", "engineSafetyPrompts", "sandbox", "tools", "threadMcp",
-  "tier", "remoteEngines", "features", "experimental", "workflows", "advisor", "budgets", "serviceTier", "allowedHttpHookUrls", "disabledExtensions", "disabledProfiles", "disabledProfileResources",
+  "tier", "remoteEngines", "features", "experimental", "workflows", "advisor", "budgets", "serviceTier", "fastGpt", "allowedHttpHookUrls", "disabledExtensions", "disabledProfiles", "disabledProfileResources",
   "subagentDepth", "subagentMaxChildren", "subagentMaxDescendants", "disabled_models", "enabled_providers", "agent", "default_agent", "defaultAgent", "web",
   "memoryRequireApproval", "evolution", "evolutionWorkflows", "share", "image_generation", "voice", "provider", "instructions", "skills", "dreamMaxTokens",
 ])

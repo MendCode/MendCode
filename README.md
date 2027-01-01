@@ -502,6 +502,7 @@ Generated from [tier-data.ts](packages/protocol/src/tier-data.ts), including eve
 | [Computer control](docs/computer.md) (`computer`) | — | Opt-in | Opt-in | /tier computer on (macOS; off until then) |
 | [Headless browser](docs/browser.md) (`browser`) | — | — | Opt-in | MENDCODE_BROWSER=1 |
 | [Your own browser (MendCode extension)](docs/browser.md) (`browser_extension`) | — | — | Included | /tier browser_extension on\|off (macOS, Linux) |
+| [Huddle](docs/tiers.md) (`huddle`) | — | — | Included | /tier huddle on\|off |
 | [Code Mode](docs/code-mode.md) (`code_mode`) | — | — | Opt-in | experimental.code_mode |
 | [Snip stale output](docs/compaction.md) (`snip`) | — | — | Opt-in | experimental.snip |
 | [Worktree tool](docs/worktrees.md) (`worktree_tool`) | — | — | Opt-in | experimental.worktree_tool |

@@ -228,6 +228,7 @@ async function* readStream(input: { response: Response; watchdog: Watchdog; prog
   const sources = input.sonar ? perplexitySources() : undefined
   const signed = providerId === "zenmux" ? zenmuxReasoningStream(input.model) : undefined
   let deepseek = ""
+  let clean = true
   const runaway = (why: string) => new RetryableProviderError(`[PROVIDER]: ${providerId} ${why}, stream abandoned`)
   const onChunk = (bytes: number) => {
     watchdog.touch()
@@ -264,6 +265,7 @@ async function* readStream(input: { response: Response; watchdog: Watchdog; prog
     try {
       chunk = JSON.parse(data) as Chunk
     } catch {
+      clean = false
       continue
     }
     if (chunk.error) {
@@ -324,5 +326,6 @@ async function* readStream(input: { response: Response; watchdog: Watchdog; prog
     yield* end()
     return
   }
-  if (!signal.aborted) throw new RetryableProviderError(`[PROVIDER]: ${providerId} stream ended without completion`)
+  if (signal.aborted) return
+  throw RetryableProviderError.incomplete(providerId, clean && calls.size === 0)
 }

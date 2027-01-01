@@ -1,9 +1,13 @@
 import { createHash } from "node:crypto"
 import type { Database } from "bun:sqlite"
-import { askingLine, type LedgerCategory, type LedgerEntry, type LedgerPage, type LedgerQuery, type LedgerScope, type Loop, type WorkflowRetention, type WorkflowRun } from "@mendcode/protocol"
+import { askingLine, workflowTaskTotals, type LedgerCategory, type LedgerEntry, type LedgerPage, type LedgerQuery, type LedgerScope, type Loop, type WorkflowRetention, type WorkflowRun } from "@mendcode/protocol"
 
 export const LEDGER_RUN_LIMIT = 50
 export const LEDGER_ENTRY_LIMIT = 512
+/** A workflow's hard ceiling: a run of 256 tasks needs about 815 (plan, 3 per task, 6 verification rounds, override, receipt). */
+export const WORKFLOW_ENTRY_CEILING = 1_024
+/** The newest events a script run keeps however many results it holds: without them its history ends up empty. */
+const SCRIPT_EVENTS_KEPT = 256
 const MAX_DATA_BYTES = 64 * 1024
 type Draft = Omit<LedgerEntry, "sequence">
 type Head = { sequence: number; truncated: number; historical: number }
@@ -72,7 +76,7 @@ export function createAutomationLedger(db: Database) {
     return drop.size
   }
 
-  function record(scope: LedgerScope, owner: string, drafts: Array<{ key: string; entry: Draft }>, historical = true, retention?: { policy: WorkflowRetention; now: number }) {
+  function record(scope: LedgerScope, owner: string, drafts: Array<{ key: string; entry: Draft }>, historical = true, retention?: { policy: WorkflowRetention; now: number }, capped = false) {
     db.query("INSERT OR IGNORE INTO automation_ledger_heads(scope, owner, historical) VALUES (?, ?, ?)").run(scope, owner, historical ? 1 : 0)
     for (const { key, entry } of drafts) append(scope, owner, key, entry)
     const droppedByPlan = retention ? enforceRetention(scope, owner, retention.policy, retention.now) : 0
@@ -82,13 +86,21 @@ export function createAutomationLedger(db: Database) {
     for (const { run } of db.query<{ run: number }, [string, string]>("SELECT DISTINCT run FROM automation_ledger WHERE scope = ? AND owner = ?").all(scope, owner)) {
       const count = db.query<{ n: number }, [string, string, number]>("SELECT COUNT(*) AS n FROM automation_ledger WHERE scope = ? AND owner = ? AND run = ?").get(scope, owner, run)!.n
       if (count <= LEDGER_ENTRY_LIMIT) continue
-      // Protect the latest artifact/receipt for each key, including failed gates and overrides.
-      droppedEntries += db.query(`DELETE FROM automation_ledger WHERE scope = ? AND owner = ? AND sequence IN (
-        SELECT sequence FROM automation_ledger AS old WHERE scope = ? AND owner = ? AND run = ?
-        AND (category = 'event' OR sequence < (SELECT MAX(sequence) FROM automation_ledger AS newer
-          WHERE newer.scope = old.scope AND newer.owner = old.owner AND newer.run = old.run AND newer.evidence_key = old.evidence_key))
+      // Events before this one may go: any of them, except a script run's newest.
+      const before = !capped ? Number.MAX_SAFE_INTEGER : (db.query<{ sequence: number }, [string, string, number, number]>("SELECT sequence FROM automation_ledger WHERE scope = ? AND owner = ? AND run = ? AND category = 'event' ORDER BY sequence DESC LIMIT 1 OFFSET ?").get(scope, owner, run, SCRIPT_EVENTS_KEPT - 1)?.sequence ?? 0)
+      // Protect the latest artifact/receipt for each key, including failed gates and overrides. One pass finds them all.
+      const dropped = db.query(`DELETE FROM automation_ledger WHERE scope = ? AND owner = ? AND sequence IN (
+        SELECT sequence FROM automation_ledger WHERE scope = ? AND owner = ? AND run = ?
+        AND CASE category WHEN 'event' THEN sequence < ? ELSE sequence NOT IN (SELECT MAX(sequence) FROM automation_ledger WHERE scope = ? AND owner = ? AND run = ? GROUP BY evidence_key) END
         ORDER BY sequence LIMIT ?
-      )`).run(scope, owner, scope, owner, run, count - LEDGER_ENTRY_LIMIT).changes
+      )`).run(scope, owner, scope, owner, run, before, scope, owner, run, count - LEDGER_ENTRY_LIMIT).changes
+      droppedEntries += dropped
+      // A long script run has a latest result per call it ever made: past the ceiling the oldest results and outputs go too.
+      const excess = count - dropped - WORKFLOW_ENTRY_CEILING
+      if (capped && excess > 0) droppedEntries += db.query(`DELETE FROM automation_ledger WHERE scope = ? AND owner = ? AND sequence IN (
+        SELECT sequence FROM automation_ledger WHERE scope = ? AND owner = ? AND run = ?
+        AND (evidence_key GLOB 'task-result:*' OR evidence_key GLOB 'task-output:*') ORDER BY sequence LIMIT ?
+      )`).run(scope, owner, scope, owner, run, excess).changes
     }
     if (droppedRuns + droppedEntries + droppedByPlan) db.query("UPDATE automation_ledger_heads SET truncated = 1 WHERE scope = ? AND owner = ?").run(scope, owner)
   }
@@ -120,14 +132,20 @@ export function createAutomationLedger(db: Database) {
     }
     if (run.override) add("artifact", "override", "User acceptance", run.override.reason, { ...run.override }, { at: run.override.at })
     const last = run.verifications.at(-1)
-    if (!before || before.state !== run.state || before.tasks.filter((task) => task.state === "done").length !== run.tasks.filter((task) => task.state === "done").length || before.verifications.length !== run.verifications.length || JSON.stringify(before.override) !== JSON.stringify(run.override)) {
+    const { done, total } = workflowTaskTotals(run)
+    if (!before || before.state !== run.state || workflowTaskTotals(before).done !== done || before.verifications.length !== run.verifications.length || JSON.stringify(before.override) !== JSON.stringify(run.override)) {
       add("receipt", "completion", run.name, run.reason ?? run.state, {
-        state: run.state, planHash: run.planHash, done: run.tasks.filter((task) => task.state === "done").length, total: run.tasks.length,
+        state: run.state, planHash: run.planHash, done, total,
         verification: last ? { round: last.round, at: last.at, accepted: last.accepted, criteria: last.criteria } : undefined, override: run.override, verified: !run.override && last?.accepted === true,
         startedAt: run.startedAt, endedAt: run.endedAt,
       })
     }
-    record("workflow", run.workflowId, drafts, historical, run.plan.retention ? { policy: run.plan.retention, now: run.updatedAt } : undefined)
+    record("workflow", run.workflowId, drafts, historical, run.plan.retention ? { policy: run.plan.retention, now: run.updatedAt } : undefined, !!run.script)
+    // A task gone from the run is never written again: its marks go, so they do not pile up with the calls.
+    const kept = new Set(run.tasks.map((task) => task.id))
+    for (const { id } of before?.tasks.filter((task) => !kept.has(task.id)) ?? []) {
+      db.query("DELETE FROM automation_ledger_seen WHERE scope = 'workflow' AND owner = ?1 AND run = 0 AND (evidence_key = 'task-state:' || ?2 OR (evidence_key >= 'task-result:' || ?2 || ':' AND evidence_key < 'task-result:' || ?2 || ';') OR (evidence_key >= 'task-output:' || ?2 || ':' AND evidence_key < 'task-output:' || ?2 || ';'))").run(run.workflowId, id)
+    }
   }
 
   function loop(loop: Loop, before?: Loop, historical = true) {

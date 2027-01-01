@@ -276,6 +276,24 @@
                       "bot": {
                         "type": "object",
                         "properties": {
+                          "home": {
+                            "type": "object",
+                            "properties": {
+                              "directory": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 4096
+                              },
+                              "deviceId": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+                              }
+                            },
+                            "required": [
+                              "directory"
+                            ],
+                            "additionalProperties": false
+                          },
                           "displayName": {
                             "type": "string",
                             "minLength": 1,

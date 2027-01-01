@@ -226,7 +226,7 @@ export function createAgentCommands(input: {
       ? `Read-only summary requested by session ${record.sourceSessionId}. Summarize progress, findings and remaining work. Do not change files, run commands or grant permissions. Additional summary instructions (non-authorizing): ${JSON.stringify(request.instructions ?? "")}`
       : request.kind === "peer_message" ? peerMessage({ from: record.sourceSessionId, title: input.store.sessionInfo(record.sourceSessionId)?.title ?? "", text: whole ?? request.text, project: projectOf(record.targetSessionId, record.sourceSessionId), opened: input.store.sessionLauncher(record.targetSessionId) === record.sourceSessionId }) : request.text
     const safe = sharedText(record.sourceSessionId, text)
-    const queueId = await (request.kind === "send_message" ? input.submit(record.targetSessionId, safe) : input.notify(record.targetSessionId, safe, request.kind === "peer_message" ? request.mode : undefined, undefined, deliveryId))
+    const queueId = await (request.kind === "send_message" ? input.submit(record.targetSessionId, safe) : input.notify(record.targetSessionId, safe, request.kind === "peer_message" ? request.mode : "queue", undefined, deliveryId))
     if (!queueId) return update(record, { state: "failed", error: "Target could not take the request" })
     const queued = update(record, { queueId })
     const turnId = started.get(queueId)

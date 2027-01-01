@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import type { CommandReply } from "@mendcode/client"
 import { cleanTemps, ids, NOW, tempDir } from "./session-ui-harness"
+import { FILES, paste } from "./inline-attachments-helpers"
 import { parseCommentMessage, locateQuote } from "../src/view/reply-comments"
 import { ALT_L, ALT_Q, ANSWER, chat, chipsShown, CODE, CODEX, comment, COMMENT_HINT, CTRL_C, daemon, dragOver, ENTER, ESC, has, key, mouse, OPUS, prompt, scene, screen, sentComments, SIZES, submitted, tag, typeText, WARN } from "./reply-comments-helpers"
 
@@ -454,6 +455,102 @@ describe("the lifecycle", () => {
 })
 
 describe("drafts and sessions", () => {
+  test("A to B to A keeps nine images in the edit and the prompt's own image in its note", async () => {
+    const shared = daemon()
+    const s = await scene({ width: 160, height: 40 }, { harness: { tuiControl: true }, reply: command => {
+      if (command.type === "attachment.paste") return { ok: true, result: FILES[String(command.path)] } as CommandReply
+      return shared.reply(command)
+    } })
+    await s.h.app.start()
+    const switchTo = async (sessionID: typeof s.h.sessionId) => {
+      await s.h.app.onGlobal({ type: "tui.control.request", directory: s.directory, requestID: ids("command"), request: { path: "/tui/select-session", body: { sessionID } }, gseq: 0, at: NOW } as never)
+      expect(s.h.app.sessionId).toBe(sessionID)
+    }
+    await typeText(s, "the prompt ")
+    await typeText(s, paste("/shots/two.png"))
+    await dragOver(s, OPUS)
+    await key(s, ALT_Q)
+    await typeText(s, "original ")
+    for (let i = 0; i < 9; i++) await typeText(s, paste("/shots/one.png"))
+    await key(s, ENTER)
+    await key(s, ALT_L)
+    await key(s, "e")
+    await typeText(s, "edited")
+    const words = prompt(s).trim()
+    expect(words.match(/\[Image #/g)).toHaveLength(9)
+    await switchTo(ids("session"))
+    expect(prompt(s)).toBe("")
+    await switchTo(s.h.sessionId)
+    expect(prompt(s).trim()).toBe(words)
+    await key(s, ENTER)
+    expect(prompt(s).trim()).toBe("the prompt [Image #1]")
+    await key(s, ENTER)
+    const sent = s.h.sentOf("user.submit").at(-1) as { text: string; attachments: { label: string; at: number }[] }
+    expect(sent.attachments).toHaveLength(10)
+    for (const { label, at } of sent.attachments) {
+      expect(sent.text.slice(at - label.length, at)).toBe(label)
+      const section = label === "[Image #1]" ? "note" : "comment"
+      expect(at).toBeGreaterThan(sent.text.lastIndexOf(section === "note" ? "<note>" : "<comment n="))
+      expect(at).toBeLessThan(sent.text.lastIndexOf(`</${section}>`))
+    }
+    const saved = s.h.sentOf("draft.set").find(c => c.type === "draft.set" && c.text.includes("edited"))
+    expect(saved?.type === "draft.set" && saved.attachments).toHaveLength(10)
+  })
+
+  test("opening the diff keeps the unfinished comment and its image", async () => {
+    const shared = daemon()
+    const s = await scene({ width: 120, height: 40 }, { reply: command => {
+      if (command.type === "changes.query") return { ok: true, result: { files: [], additions: 0, deletions: 0 } }
+      if (command.type === "attachment.paste") return { ok: true, result: FILES[String(command.path)] } as CommandReply
+      return shared.reply(command)
+    } })
+    await dragOver(s, OPUS)
+    await key(s, ALT_Q)
+    await typeText(s, "check ")
+    await typeText(s, paste("/shots/one.png"))
+    const words = prompt(s)
+    expect(words).toContain("[Image #1]")
+    await key(s, "\x18")
+    await key(s, "d")
+    expect(s.h.app.page).toBe("changes")
+    await key(s, ESC)
+    expect(prompt(s)).toBe(words)
+    await s.h.app.saveDrafts()
+    const back = await scene(s.size, { reply: shared.reply, sessionId: s.h.sessionId, replay: s.log })
+    await key(back, ENTER)
+    await key(back, ENTER)
+    expect(back.h.sentOf("user.submit").at(-1)).toMatchObject({ attachments: [{ mime: "image/png" }] })
+  })
+
+  for (const editing of [false, true]) test(`switching chats keeps a half-typed ${editing ? "edit" : "comment"} separate from the prompt`, async () => {
+    const shared = daemon()
+    const s = await scene({ width: 120, height: 40 }, { reply: shared.reply, harness: { tuiControl: true } })
+    await s.h.app.start()
+    await typeText(s, "the prompt")
+    if (editing) {
+      await comment(s, OPUS, "original")
+      await key(s, ALT_L)
+      await key(s, "e")
+    } else {
+      await dragOver(s, OPUS)
+      await key(s, ALT_Q)
+    }
+    await typeText(s, "unfinished")
+    const words = prompt(s)
+    expect(words).toContain("unfinished")
+    const other = ids("session")
+    await s.h.app.onGlobal({ type: "tui.control.request", directory: s.directory, requestID: ids("command"), request: { path: "/tui/select-session", body: { sessionID: other } }, gseq: 0, at: NOW } as never)
+    expect(s.h.app.sessionId).toBe(other)
+    expect(prompt(s)).toBe("")
+    expect(shared.drafts.get(s.h.sessionId)).toContain("unfinished")
+    const back = await scene(s.size, { reply: shared.reply, sessionId: s.h.sessionId, replay: s.log })
+    expect(prompt(back)).toBe(words)
+    await key(back, ENTER)
+    expect(prompt(back)).toBe("the prompt")
+    await key(back, ENTER)
+    expect(sentComments(back)?.comments.map(c => [c.quote, c.text])).toEqual([[OPUS, words]])
+  })
+
   test("a restart brings the chips, the parked state and the typed text back, with their marks", async () => {
     const shared = daemon()
     const dataDir = tempDir()

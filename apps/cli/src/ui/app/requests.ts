@@ -11,7 +11,12 @@ import type { AppContext } from "./context"
 import { questionFieldWidth, singleQuestion, type QuestionDraft, type QuestionField } from "../../view/question-batch"
 import { textWidth } from "../../view/wrap"
 import { fieldRow } from "../../view/editor"
-import type { QuestionInfo } from "@mendcode/protocol"
+import { pastedPaths } from "../../view/attachments"
+import type { QuestionInfo, RequestId } from "@mendcode/protocol"
+
+/** The protocol's limit of images in one answer. */
+const MAX_ANSWER_IMAGES = 16
+const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i
 
 export function createRequests(ctx: AppContext, actions: {
   secretTail: ReturnType<typeof createSecrets>["secretTail"]
@@ -195,7 +200,11 @@ export function createRequests(ctx: AppContext, actions: {
     const draft = questionDraft(request)
     const count = questions.length + (singleQuestion(questions) ? 0 : 1)
     draft.tab = (index + count) % count
-    draft.choice = 0
+    // Back on an answered single choice, the answer is the highlighted row: Enter keeps it instead of picking the first option.
+    const question = questions[draft.tab]
+    const answer = question && !question.multiple ? draft.answers[draft.tab]?.[0] : undefined
+    const at = question && answer !== undefined ? question.options.findIndex((option) => option.label === answer) : 0
+    draft.choice = at < 0 ? question!.options.length : at
     draft.scroll = 0
     leaveField(draft)
     if (freeText(questions[draft.tab])) {
@@ -211,7 +220,14 @@ export function createRequests(ctx: AppContext, actions: {
     const answers = questionsOf(request).map((_, index) => [...(draft.answers[index] ?? [])])
     leaveField(draft)
     const text = answers.map((answer) => answer.join(", ")).join("\n")
-    const reply = await input.send({ type: "request.resolve", sessionId: state.sessionId, requestId: request.requestId as import("@mendcode/protocol").RequestId, decision: request.questions?.length ? { kind: "answer", text, answers } : { kind: "answer", text } })
+    // The images whose token is still in an answer go with it; the rest of the prompt's attachments stay with the prompt.
+    const images = state.attachments.flatMap((item) => (item.kind === "image" && item.label && text.includes(item.label) ? [{ label: item.label, ref: item.ref }] : []))
+    if (images.length > MAX_ANSWER_IMAGES) {
+      say(`${MAX_ANSWER_IMAGES} images is the most in one answer`, "warning")
+      return requestFrame()
+    }
+    const reply = await input.send({ type: "request.resolve", sessionId: state.sessionId, requestId: request.requestId as RequestId, decision: { kind: "answer", text, ...(request.questions?.length ? { answers } : {}), ...(images.length ? { attachments: images } : {}) } })
+    if (reply.ok && images.length) state.attachments = state.attachments.filter((item) => !images.some((image) => image.label === item.label))
     report(reply)
     requestFrame()
   }
@@ -242,6 +258,21 @@ export function createRequests(ctx: AppContext, actions: {
     return requestFrame()
   }
 
+  /** Whether the highlighted row is the answer of one's own and it is already part of the answer: Enter goes on from it. */
+  const onOwnAnswer = (draft: QuestionDraft, question: QuestionInfo) => {
+    const own = draft.custom[draft.tab]
+    return draft.choice === question.options.length && !!own && draft.answers[draft.tab]?.includes(own) === true
+  }
+
+  /** Opens the field with what was typed in it before; false when the question takes only its options. */
+  function openField(draft: QuestionDraft, question: QuestionInfo | undefined): boolean {
+    if (!question || question.custom === false) return false
+    if (!draft.editing) editor.replaceAll(draft.custom[draft.tab] ?? "")
+    draft.editing = true
+    draft.choice = question.options.length
+    return true
+  }
+
   const isUp = (key: string) => key === "\x1b[A" || key === "\x1bOA"
   const isDown = (key: string) => key === "\x1b[B" || key === "\x1bOB"
   const isText = (key: string) => !/^[\x00-\x1f\x7f]/.test(key)
@@ -259,6 +290,12 @@ export function createRequests(ctx: AppContext, actions: {
     const draft = questionDraft(request)
     const question = questions[draft.tab]
     const custom = question ? question.options.length : -1
+    if (state.bindings.inline.get(key) === "image.paste") {
+      // The paste itself is the app's, as in the prompt; here it only needs a field to land in.
+      if (openField(draft, question)) return false
+      say(question ? "this question only takes its options" : "go back to a question to add an image", "warning")
+      return true
+    }
     if (draft.editing) {
       if (key === "\x1b") { leaveField(draft); requestFrame(); return true }
       if (key === "\r") { await answerQuestion(editor.text.trim()); return true }
@@ -288,7 +325,7 @@ export function createRequests(ctx: AppContext, actions: {
     }
     if (key === "\x03" || key === "\x1b") {
       leaveField(draft)
-      report(await input.send({ type: "request.resolve", sessionId: state.sessionId, requestId: request.requestId as import("@mendcode/protocol").RequestId, decision: { kind: "deny" } }))
+      report(await input.send({ type: "request.resolve", sessionId: state.sessionId, requestId: request.requestId as RequestId, decision: { kind: "deny" } }))
       return true
     }
     const backwards = key === "\x1b[Z" || key === "\x1b[D" || key === "\x1bOD"
@@ -317,6 +354,16 @@ export function createRequests(ctx: AppContext, actions: {
       await sendAnswers(request)
       return true
     }
+    if (key === "\r" && onOwnAnswer(draft, question)) {
+      if (singleQuestion(questions)) await sendAnswers(request)
+      else selectQuestionTab(draft.tab + 1)
+      return true
+    }
+    if (key === " " && question.multiple && draft.choice === custom && draft.custom[draft.tab] && !onOwnAnswer(draft, question)) {
+      draft.answers[draft.tab] = [...(draft.answers[draft.tab] ?? []), draft.custom[draft.tab]!]
+      requestFrame()
+      return true
+    }
     if (key === "\r" || key === " " && question.multiple) { await pickQuestion(draft.choice); return true }
     if (key === " " || key === "\x7f" || key === "\b") return true
     if (question.custom !== false && isText(key)) {
@@ -335,10 +382,9 @@ export function createRequests(ctx: AppContext, actions: {
     if (!request || request.kind !== "question") return false
     const draft = questionDraft(request)
     const question = questionsOf(request)[draft.tab]
-    if (question && question.custom !== false) {
-      if (!draft.editing) editor.replaceAll(draft.custom[draft.tab] ?? "")
-      draft.editing = true
-      draft.choice = question.options.length
+    if (openField(draft, question)) {
+      // Dropped image files go in as images, like in the prompt; any other path stays the text it is.
+      if (pastedPaths(text)?.every((file) => IMAGE_FILE.test(file))) return false
       editor.insert(text.replace(/\r\n?/g, "\n"))
       requestFrame()
     }

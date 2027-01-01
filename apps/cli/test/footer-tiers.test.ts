@@ -151,17 +151,17 @@ describe("the footer by tier in the app", () => {
   })
 
   test("balanced: one calm line of model, effort, fast, engine, then the loop and the forecast", async () => {
-    expect((await scene({ mode: "balanced", width: 160 })).below()).toEqual(["   GPT-6-Luna · high · fast · chatgpt │ ↻ 1 loop │ ~12 turns to compact"])
-    expect((await scene({ mode: "balanced", width: 100 })).below()).toEqual(["   GPT-6-Luna · high · fast · chatgpt │ ↻ 1 loop │ ~12 turns to compact"])
+    expect((await scene({ mode: "balanced", width: 160 })).below()).toEqual(["   GPT-6-Luna · high · fast? · chatgpt │ ↻ 1 loop │ ~12 turns to compact"])
+    expect((await scene({ mode: "balanced", width: 100 })).below()).toEqual(["   GPT-6-Luna · high · fast? · chatgpt │ ↻ 1 loop │ ~12 turns to compact"])
     // At 60 the forecast gives way first; quota, graph and cache are not balanced segments, so they never show here.
-    expect((await scene({ mode: "balanced", width: 60 })).below()).toEqual(["   GPT-6-Luna · high · fast · chatgpt │ ↻ 1 loop"])
+    expect((await scene({ mode: "balanced", width: 60 })).below()).toEqual(["   GPT-6-Luna · high · fast? · chatgpt │ ↻ 1 loop"])
   })
 
   test("full: the footer is the line preset until the user chooses one: directory, model, effort, cache, quotas and graph on one row, the loop at the right", async () => {
     const wide = await scene({ mode: "full", width: 160 })
     const rows = wide.below()
     expect(rows).toHaveLength(1)
-    expect(rows[0]).toStartWith("   ~/Code/MendCodeV2 · GPT-6-Luna fast · high:JEV · cache 85% · codex 7d 92% left  claude 7d 39% left 5h 89% left · GRAPH 2,594 files · indexed")
+    expect(rows[0]).toStartWith("   ~/Code/MendCodeV2 · GPT-6-Luna fast? · high:JEV · cache 85% · codex 7d 92% left  claude 7d 39% left 5h 89% left · GRAPH 2,594 files · indexed")
     expect(rows[0]).toEndWith("↻ 1 loop")
     // The context is the prompt's own figure: the footer does not repeat it.
     expect(rows[0]).not.toContain("context")
@@ -170,9 +170,9 @@ describe("the footer by tier in the app", () => {
   })
 
   test("full: narrow widths compact the counts, then drop the lowest ranks, and keep the directory and model", async () => {
-    expect((await scene({ mode: "full", width: 120 })).below()).toEqual(["   ~/Code/MendCodeV2 · GPT-6-Luna fast · high:JEV · cache 85% · codex 7d 92% left  claude 7d 39% left 5h 89%  ↻ 1 loop"])
-    expect((await scene({ mode: "full", width: 50 })).below()).toEqual(["   ~/Code/MendCodeV2 · GPT-6-Luna fast  ↻ 1 loop"])
-    expect((await scene({ mode: "full", width: 80, height: 24 })).below()).toEqual(["   ~/Code/MendCodeV2 · GPT-6-Luna fast                                ↻ 1 loop"])
+    expect((await scene({ mode: "full", width: 120 })).below()).toEqual(["   ~/Code/MendCodeV2 · GPT-6-Luna fast? · high:JEV · cache 85% · codex 7d 92% left  claude 7d 39% left 5h 8…  ↻ 1 loop"])
+    expect((await scene({ mode: "full", width: 50 })).below()).toEqual(["   ~/Code/MendCodeV2 · GPT-6-Luna fas…  ↻ 1 loop"])
+    expect((await scene({ mode: "full", width: 80, height: 24 })).below()).toEqual(["   ~/Code/MendCodeV2 · GPT-6-Luna fast?                               ↻ 1 loop"])
   })
 
   test("full: a provider with no reading and a graph not counted yet leave nothing in the row", async () => {
@@ -192,17 +192,17 @@ describe("the footer by tier in the app", () => {
   test("full: `rows` brings back the five-row footer", async () => {
     const rows = (await scene({ mode: "full", width: 160, profile: { footerRows: FOOTER_PRESETS.rows!.rows.map((row) => [...row]) } })).below()
     expect(rows).toHaveLength(5)
-    expect(rows[1]).toBe("   GPT-6-Luna fast · high:JEV · context 21% · cache 85% · in 106K out 1,200 cr 90K")
+    expect(rows[1]).toBe("   GPT-6-Luna fast? · high:JEV · context 21% · cache 85% · in 106K out 1,200 cr 90K")
     expect(rows[2]).toStartWith("   CODEX 7d ")
   })
 
   test("full: what the user chose wins: their rows, `/footer preset classic` (the single row) and a `/footer` list", async () => {
     const chosen = (await scene({ mode: "full", width: 160, profile: { footerRows: [["model", "context"]] } })).below()
     expect(chosen).toHaveLength(1)
-    expect(chosen[0]).toStartWith("   GPT-6-Luna fast · context 21%")
+    expect(chosen[0]).toStartWith("   GPT-6-Luna fast? · context 21%")
     const classic = (await scene({ mode: "full", width: 160, profile: { footerDefaultRows: false } })).below()
     expect(classic).toEqual([
-      "   GPT-6-Luna · high · fast · chatgpt │ ↻ 1 loop │ ~12 turns to compact",
+      "   GPT-6-Luna · high · fast? · chatgpt │ ↻ 1 loop │ ~12 turns to compact",
       "   GRAPH 2,594 files · indexed │ cache 85% │ codex 7d █░░░░░░░ 8% resets 5d9h  claude 7d █████░░░ 61% resets 1d23h 5h █░░░░░░░ 11% resets 2h",
     ])
     const listed = (await scene({ mode: "full", width: 160, settings: { footer: ["state", "context"] } })).below()
@@ -218,10 +218,10 @@ describe("the footer by tier in the app", () => {
 
   test("ASCII glyphs: a plain bar between groups and no arrow before the loop", async () => {
     const rows = (await scene({ mode: "balanced", width: 100, profile: { glyphs: "ascii" } })).below()
-    expect(rows).toEqual(["   GPT-6-Luna - high - fast - chatgpt | 1 loop | ~12 turns to compact"])
+    expect(rows).toEqual(["   GPT-6-Luna - high - fast? - chatgpt | 1 loop | ~12 turns to compact"])
   })
 
   test("showEffort off hides the effort; the tier never forces it back", async () => {
-    expect((await scene({ mode: "balanced", width: 100, profile: { showEffort: false } })).below()).toEqual(["   GPT-6-Luna · fast · chatgpt │ ↻ 1 loop │ ~12 turns to compact"])
+    expect((await scene({ mode: "balanced", width: 100, profile: { showEffort: false } })).below()).toEqual(["   GPT-6-Luna · fast? · chatgpt │ ↻ 1 loop │ ~12 turns to compact"])
   })
 })

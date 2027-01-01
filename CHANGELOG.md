@@ -13,6 +13,11 @@ Ideas can be thought through in a chat before anything is built.
 
 ### New
 
+- Answers to the agent's questions take images: paste one or drop the file, in your own answer or straight on the list of options.
+- `/fast all on` requests priority for supported GPT chats, sub-agents and workflows without changing Claude. `/fast all off` restores each chat’s choice. Task results show the model and fast mode, and `/fast status` compares the requested tier with what the provider reported.
+- `/fast` now requests priority with Sign in with ChatGPT. `⚡?` means unconfirmed. If OpenAI rejects the tier, the call retries without it and the model stays on standard speed until restart.
+- Set `coldAfterDays` to 1–365 to pack idle chats without losing messages or image quality. Packing is off by default. MendCode restores packed chats when you reopen them. Check `/storage` or `mendcode storage` to see how much space they use before and after packing.
+- Bots can remember their usual folder and device for new chats, and say when that destination is unavailable instead of opening the chat elsewhere.
 - Think an idea through in any chat before it is built. Say "I want to think through an idea" and a Blueprint opens at the right with what is decided, what is left and what was dropped. Nothing is built until you press Make a plan or Build. `/blueprints` lists the project's ([Blueprints](docs/blueprints.md)).
 - When your computer cannot keep up with the work of your chats, MendCode keeps it usable without stopping anyone: heavy commands give way to your other programs, each agent is told to run heavy work one at a time, and a line above the prompt says what is short and what uses the most. `/tier load_watch off` turns it off ([load watch](docs/host-load.md)).
 - A session's goal has a row of its own over the prompt: its name, time and tokens, or why it stopped, with pause, edit and cancel. A click or `/goal` opens the whole objective there, and chats with a goal have `◎` in the session list. `goalPlacement` moves it to the footer or hides it.
@@ -27,6 +32,15 @@ Ideas can be thought through in a chat before anything is built.
 
 ### Changed
 
+- Diffs are no longer cut in the full view. In balanced a click on "Show N more lines", a row as wide as the chat, opens the whole diff, and in minimal a click on the change's row does. While you read a long one its file name stays at the top, and a click there closes it. Choose how much shows in `/customize` > Look > Diff length.
+- `/btw` runs the model of your session and sees more of it. Beside a session with full access it can do what that session can: files, commands, the computer, the browser, memory and other sessions. In any other mode it only reads, as before. Set the `aside` role in `/model roles` to keep a cheaper model ([/btw](docs/btw.md)).
+- The sidebar shows your last known chats as soon as it opens and refreshes them immediately, even while you type or move the mouse. It also reopens on the last All or Recent tab you chose, even if you quit while searching.
+- Automatic memory keeps supported, lasting facts, skips task progress and repeated rules, and asks before replacing a contradictory memory.
+- Undecided memory proposals expire in every project using its own settings, even when the project stays closed, and can be restored. Automatic proposals skip temporary, missing and tool-created folders; what you ask to remember is always kept.
+- New images are sent in a smaller format when possible, without changing the ones already sent or losing the prompt cache of earlier conversations.
+- The browser reads long pages in parts, puts the main content first and keeps private field values and drafts out of page reads.
+- Huddle is part of the full tier, and its tool stays available after you leave the last room, even after a restart, so the prompt cache is kept.
+- Bot show and session inspect show the last model used and warn when it differs from the chat's configured model.
 - **Recent**, in the session list, also shows the chats you wrote in during the last 24 hours, so it is no longer empty after a restart. Chats you only visit stay there for a day instead of an hour ([sidebar](docs/sidebar.md)).
 - The limit of 256 sub-agents a chat can start begins again each time you write in it, so long chats can keep starting them. It still stops agents that go on starting others by themselves ([sub-agents](docs/agents.md#sub-agents)).
 - When a background sub-agent of a Claude chat ends, the chat shows one row at that moment among the tool calls, as it already did for MendCode's own: how it ended, its title, the model, a line of its answer and how long it ran. A click opens it, and older chats show it too.
@@ -35,6 +49,35 @@ Ideas can be thought through in a chat before anything is built.
 
 ### Fixed
 
+- Workflow runtime limits now count active time only, excluding pauses, blocks, queues and daemon downtime; pause and stop reasons distinguish agents from users.
+- Long script workflows now continue past 250 tasks while preserving progress, spending limits and active time across restarts.
+- The browser extension opens and fills forms that appear with an animation while its tab stays in the background, without taking focus. When a control still cannot be found there, the error says why and what to do. Run `install` again and reload the extension once ([your own browser](docs/browser.md#your-own-browser-extension)).
+- In a question from the agent, Enter on your own answer sends it or goes to the next question. Before, it took the answer's tick off and you had to move to another option. Going back to an answered question keeps your answer highlighted.
+- A session list no longer brings back chats deleted, archived or renamed while it was being put together.
+- A packed image always opens, also after an update of MendCode changes how images are rebuilt.
+- A message from another chat no longer waits for the whole response when the queue says `After tools`: the agent reads it after its next tool, without your authority. If the response stops before reading it, it goes back to the queue.
+- A chat whose bot names one version of a Claude model shows its effort and context again instead of `n/a`, and its effort can be changed with the keys.
+- The list in `/workflows` no longer jumps while agents work: a run changes place only when one starts or ends, and the chosen row stays in its columns with Nerd Font symbols.
+- Switching to another chat shows it as it is now from the first moment: no old messages, answered approvals, blank screen or the other chat's model while it loads. The chat you leave stays on screen until then, and choosing several chats in a row ends on the last one.
+- A message that arrives while a chat with images is being compacted is kept, and a compaction you cancel no longer replaces the conversation.
+- An extension that edits a tool's schema before a request no longer stops the turn on Anthropic and Chat Completions models.
+- Asking twice for the same sub-agent while its worktree is being made no longer starts two of them.
+- On a large data directory, lists of chats and bots, a chat's inspection, its tree and its sub-agents no longer hold every open terminal while they are put together: the daemon answers others every few milliseconds meanwhile.
+- `/usage`, `mendcode storage`, the waste report and the figures of a long chat are read by a short-lived process of their own on a large database: they held the daemon for up to 14 seconds.
+- A daemon started by a command run at low priority (`nice`, `taskpolicy`, `&` in zsh) no longer stays slow for every terminal unnoticed: it leaves macOS's background mode at start, `daemon status` and its log say a priority it could not restore, `daemon restart` refuses to replace a normal daemon from such a command, and the next terminal opened normally replaces a slowed one once it is idle.
+- The side list opens with every bot of the last time, not only those that were drawn, and says it is loading until the real list arrives.
+- "The daemon is slow to answer" no longer blames the computer's memory: it names the process and says whether it is busy or runs at low priority.
+- Every line of the daemon's log carries its date and time.
+- `/today` offers the brief again immediately if you cancel before the first answer, without sending it twice when two terminals open it together.
+- A sent message no longer appears twice for a moment when the chat updates before the daemon replies.
+- Recent keeps Today and other home-folder chats after you switch conversations, even when a message's timestamp is a few seconds ahead.
+- Fast mode reaches only GPT and Codex models, on every route, and shows Codex priority as unconfirmed until there is proof.
+- A chat can stop the chats it opened, and their children, from the command line. For any other chat it says to ask you.
+- Bot chats run on the model configured for the bot.
+
+- Send now prioritizes your message, and background notices no longer interrupt its answer.
+- Stopping a chat reaches its background grandchildren and cancels sub-agents still waiting to start, without stopping other chats.
+- Switching chats or opening the diff keeps an unfinished comment or edit on its passage, along with the prompt you had typed.
 - With the queue on **After tools**, an answer from another chat is read after the next tool, together with the others that wait, instead of when the whole task ends. It gives the agent no more permissions, and another chat's request still waits for its own turn ([messages between chats](docs/peers.md)).
 - Commenting on an answer no longer turns the replies to English: only your own words decide the language, not MendCode's notices or the quoted text.
 - A question from a chat that another chat started says its text once, explains each option, names the chat that asks and takes an answer of your own.
@@ -210,6 +253,7 @@ The session list, memory and long chats get most of this release. Chats can be t
 - Quick replies can see images attached to queued messages when the quick model supports vision.
 - Claude Code no longer reports a missing answer for a dedicated compaction turn.
 - Sub-agents launched together appear sooner, and long replies with diagrams and single-line display equations stream more smoothly.
+- The browser extension keeps answering requests when it starts and reconnects at the same time.
 - A Hermes bot with only a pending delegation no longer shows as working.
 - Moving between chats no longer fails while no chat is open.
 - With Claude Code, the summary written while you work is also used when it runs several tools at once, so the turn no longer stops to compact in those cases.

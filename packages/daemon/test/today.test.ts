@@ -298,7 +298,7 @@ describe("the Today chat", () => {
       clock: jumpClock(NOW),
       extraTools: [todayTool],
       dreamEligible: () => true,
-      extractMemory: async () => { extracted++; return [{ scope: "project", text: `The deploy script number ${extracted} needs the staging flag`, category: "commands" }, { scope: "project", text: `Preference number ${extracted} about commit style`, category: "preferences" }] },
+      extractMemory: async () => { extracted++; return [{ scope: "project", text: `The deploy script number ${extracted} needs the staging flag`, category: "commands", quote: extracted === 1 ? "first" : "third" }, { scope: "project", text: `Preference number ${extracted} about commit style`, category: "preferences", quote: extracted === 1 ? "second" : "fourth" }] },
       steps: [stop("one"), stop("two"), () => callTool("today", { action: "rule", decision: "accept", project }), () => callTool("today", { action: "rule", decision: "decline", project, category: "preferences" }), stop("rules saved"), stop("three"), stop("four")],
     })
     all.push(h)

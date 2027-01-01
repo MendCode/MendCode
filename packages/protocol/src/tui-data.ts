@@ -116,6 +116,7 @@ export const TUI_DEFAULTS: Readonly<Record<string, unknown>> = {
   "codeMapCard": "auto",
   "toolDensity": "calm",
   "diffView": "unified",
+  "diffLength": "auto",
   "diffContext": 3,
   "diffLineRows": 4,
   "toolRail": TOOL_RAIL_DEFAULT,
@@ -331,6 +332,12 @@ export const TUI_ENUMS: Readonly<Record<string, readonly string[]>> = {
     "calm",
     "standard",
     "dense"
+  ],
+  "diffLength": [
+    "auto",
+    "16",
+    "40",
+    "full"
   ],
   "diffView": [
     "unified",

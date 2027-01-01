@@ -15,7 +15,7 @@ export type RequestDocument = { mime: "application/pdf"; base64: string; name: s
 export type RequestPart = { text: string } | { image: number } | { document: number }
 
 export type ModelMessage =
-  | { role: "user"; content: string; attachments?: BlobRef[]; images?: RequestImage[]; documents?: RequestDocument[]; layout?: RequestPart[]; loadedInstructions?: string[]; compaction?: import("./compaction-checkpoint").CompactionCheckpoint }
+  | { role: "user"; content: string; attachments?: BlobRef[]; lightImages?: number[]; images?: RequestImage[]; documents?: RequestDocument[]; layout?: RequestPart[]; loadedInstructions?: string[]; compaction?: import("./compaction-checkpoint").CompactionCheckpoint }
   | { role: "assistant"; content: string; toolCalls: ToolCall[]; reasoning?: ReasoningState }
   | { role: "tool"; callId: string; name: string; output: string; isError: boolean; loadedInstructions?: string[]; discoveredTools?: string[] }
 
@@ -27,7 +27,7 @@ export type ReasoningState = { provider: string; model: string; blocks: unknown[
 
 export type ToolSpec ={ name: string; description: string; parameters: Record<string, unknown> }
 
-export type ModelUsage = { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number; costMicros?: number; thinkingDropped?: true; /** The answered request carried `ttl: "1h"` on its cache breakpoints. */ cacheTtl?: "1h" }
+export type ModelUsage = { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number; costMicros?: number; tiers?: [string | null, string | null]; thinkingDropped?: true; /** The answered request carried `ttl: "1h"` on its cache breakpoints. */ cacheTtl?: "1h" }
 
 /** Tools the provider runs on its side (no local execution, no approval); their results reach the model directly. */
 export type HostedTool = "web_search" | "image_generation"
@@ -90,6 +90,12 @@ export type ModelRequest = {
   fetch?: import("./provider-http").Fetch
   /** Auxiliary/subagent calls are agent-initiated even when their last message has role user. */
   initiator?: "user" | "agent"
+  retryAttempt?: number
+  /** Shared across attempts of this logical call, never sent on the wire. */
+  badRequestRetry?: { used: boolean }
+  /** Only the engine owns the transient, expanded attachment projection. */
+  releaseAttachments?(): void
+  onProviderWait?(kind: "pause", delayMs: number): void
   /**
    * Opt-in: lets the caller (the engine's request hook) replace the provider's request body right before it is
    * sent. Return `undefined` to keep it. Only adapters that build a JSON body call it (the Responses adapter does).
@@ -131,12 +137,21 @@ export interface ModelProvider {
  * or unfinished stream). Both are retried until the user cancels.
  */
 export class RetryableProviderError extends Error {
+  hostUnreachable?: boolean
+  /** Display only: a clean EOF before completion still uses transient retry policy. */
+  incompleteStream?: boolean
+  static incomplete(providerId: string, clean: boolean) {
+    const failure = new RetryableProviderError(`[PROVIDER]: ${providerId} stream ended without completion`)
+    if (clean) failure.incompleteStream = true
+    return failure
+  }
   constructor(
     message: string,
     readonly retryAfterMs?: number,
     readonly kind: "network" | "transient" = "transient",
     /** The first retry of the call starts without a backoff wait: a deadline already spent its time waiting for this host. */
     readonly immediate = false,
+    readonly providerPause = false,
   ) {
     super(message)
     this.name = "RetryableProviderError"
