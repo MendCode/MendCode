@@ -4932,7 +4932,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   armRetentionSchedule()
   armMemoryTidy()
   armWorktreeStartPass()
-  // Images pasted and never sent leave a file no row owns; the first idle step after start removes week-old ones.
+  // Images pasted and never sent leave a file no row owns; the idle steps after start remove week-old ones.
   // One of the 256 folders per step: a store of thousands of files read at once held every terminal for a third of a second.
   let strayShard = 0
   // Each step does one small piece (a few milliseconds on a large store, docs/performance.md) and the next follows soon after:
