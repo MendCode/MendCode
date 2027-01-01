@@ -4941,11 +4941,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     watch: () => loopWatch.begin("idle.prune"),
     busy: () => [...actors.values()].some(actorWorking) || liveJobs() > 0 || engineJobs() > 0,
     step: () => {
-      if (strayShard < 256) { store.removeStrayBlobs(undefined, strayShard++); return { complete: false } }
       if (!store.pruneSettledEvents(5).complete) return { complete: false }
       if (!store.sealSettledTurns(5).complete) return { complete: false }
       // Global events from before each one was kept only until the next (a data folder from an older build).
-      return store.pruneGlobalEvents(100)
+      if (!store.pruneGlobalEvents(100).complete) return { complete: false }
+      // Last: its 256 steps would hold back a session that settles soon after start.
+      if (strayShard < 256) store.removeStrayBlobs(undefined, strayShard++)
+      return { complete: strayShard >= 256 }
     },
     warn: error => logLine("warn", `[DAEMON]: pruning settled session snapshots failed: ${error instanceof Error ? error.message : String(error)}`),
   })
