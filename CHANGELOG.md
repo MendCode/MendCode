@@ -44,6 +44,8 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Fixed
 
+- Claude's background sub-agents are no longer cut between two messages of a chat with a bot when its notices and yours name the model or effort differently.
+- Sub-agents that ended with their Claude Code process no longer stay listed as running, with nothing to open, in the terminal and in the app.
 - The pull request reviewer closes a fixed finding that never got a thread on GitHub, and checks again the ones in files the pull request no longer changes. Before, they kept the review red for good.
 - The reviewer also checks earlier findings again on a pull request stacked on another one, so a fix closes them there too.
 - Shell commands in Claude chats no longer crash or print "job table full or recursion limit exceeded" after the MendCode service was started from inside a chat.
