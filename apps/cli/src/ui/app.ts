@@ -1604,6 +1604,8 @@ export function createApp(input: AppInput) {
     onConnection(state: typeof appState.connection) {
       const back = state === "connected" && appState.connection !== "connected"
       appState.connection = state
+      // Its end may pass while the link is down: the daemon says it again on connecting if it still holds.
+      if (state !== "connected") appState.hostLoad = undefined
       // A watch belongs to the connection, so a reconnect asks again.
       if (back && appState.statusLoaded) watchStatus()
       if (back) void tuiControl.register()

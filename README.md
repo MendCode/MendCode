@@ -559,6 +559,7 @@ Generated from [tier-data.ts](packages/protocol/src/tier-data.ts), including eve
 | [Cache countdown (footer)](docs/layout.md) (`cache_countdown`) | — | — | Opt-in | /footer +warm |
 | [One tree: sessions sharing a checkout](docs/one-tree.md) (`one_tree`) | — | Included | Included | /tier one_tree off |
 | [Overlap notes: calls at the same time in one repository](docs/overlap.md) (`overlap_notes`) | — | Included | Included | /tier overlap_notes off |
+| [Load watch: an overloaded computer](docs/host-load.md) (`load_watch`) | Included | Included | Included | /tier load_watch off |
 | [Syntax check after every edit](docs/syntax-check.md) (`syntax_check`) | Included | Included | Included | /tier syntax_check off |
 | [Advisor model](docs/advisor.md) (`advisor`) | — | Opt-in | Opt-in | /advisor &lt;model&gt; |
 | [Visible plan (todo and its guidance)](docs/layout.md) (`visible_plan`) | — | Included | Included | /tier visible_plan off |
