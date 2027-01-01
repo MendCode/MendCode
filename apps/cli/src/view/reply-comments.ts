@@ -1,4 +1,5 @@
 import type { BlobRef } from "@mendcode/protocol"
+import { redactSecrets } from "@mendcode/protocol/wire"
 import { liveAttachments, type PendingAttachment, type Span } from "./attachments"
 
 /**
@@ -216,7 +217,7 @@ export function layoutCommentDraft({ comments, draft, parked, lastItemId, typing
   const kept = blocks.length
   const type = () => { if (typed) blocks[kept] = entryText(DRAFT_ENTRY, FORMAT_TAGS, kept + 1, { ...typed, text: words }) }
   type()
-  const open = `<${TAG} count="${blocks.length}" draft="1"${parked ? ' parked="1"' : ""}${typed ? pastesAttribute(typing!, words) : ""}${filesAttribute([...comments, ...(typed ? [{ text: words, attachments: typing!.attachments }] : [])])}>`
+  const open = `<${TAG} count="${blocks.length}" draft="1"${parked ? ' parked="1"' : ""}${typed ? pastesAttribute(typing!, words) : ""}>`
   const close = `</${TAG}>`
   const wrapped = () => [open, ...blocks.map((block) => block.text), close].join("\n").length + "\n<note>\n\n</note>".length
   let fixed = wrapped()
@@ -228,7 +229,11 @@ export function layoutCommentDraft({ comments, draft, parked, lastItemId, typing
     fixed = wrapped()
   }
   const body = joined(blocks, open.length + 1)
-  const assemble = (room: number) => [open, body.text, ...(draft.trim() ? ["<note>", escapeTags(draft.slice(0, room)), "</note>"] : []), close].join("\n")
+  // Added once the typed words are settled, so it never cuts them; left out where it would push the closing tag past the limit.
+  const files = filesLine([...comments, ...(typed ? [{ text: words, attachments: typing!.attachments }] : [])])
+  const end = files && fixed + files.length < most ? [files, close] : [close]
+  if (end.length > 1) fixed += files.length + 1
+  const assemble = (room: number) => [open, body.text, ...(draft.trim() ? ["<note>", escapeTags(draft.slice(0, room)), "</note>"] : []), ...end].join("\n")
   let room = Math.max(0, limit - fixed)
   let out = assemble(room)
   cut ||= room < draft.length
@@ -256,15 +261,24 @@ function pastesIn(draft: string, words: string): Span[] {
   return spans.every(({ from, to }, index) => from >= (spans[index - 1]?.to ?? 0) && from < to && to <= words.length) ? spans : []
 }
 
-/** A file that goes by its path has no stored copy for the draft's attachments: what it is rides in the envelope, with its entry's index. */
-function filesAttribute(entries: ReadonlyArray<{ text: string; attachments?: readonly PendingAttachment[] | undefined }>): string {
-  const files = entries.flatMap(({ text, attachments = [] }, index) => liveAttachments(attachments, text).flatMap((item) => item.kind === "file" ? [[index, item.name, item.path, item.size, item.type, item.label]] : []))
-  return files.length ? ` files="${encodeURIComponent(JSON.stringify(files))}"` : ""
+/** The most of a draft that the line about its files may take. */
+export const MAX_DRAFT_FILE_DATA = 16_384
+
+/**
+ * A file that goes by its path has no stored copy for the draft's attachments: what it is rides in the envelope, with its entry's index,
+ * on a last line of its own so a preview of the draft's start does not spend itself on it. Encoded, a secret in a name or a path would
+ * pass the draft's masking: such a file is left out.
+ */
+function filesLine(entries: ReadonlyArray<{ text: string; attachments?: readonly PendingAttachment[] | undefined }>): string {
+  const clear = (value: string) => redactSecrets(value).text === value
+  const files = entries.flatMap(({ text, attachments = [] }, index) => liveAttachments(attachments, text).flatMap((item) => item.kind === "file" && clear(item.name) && clear(item.path) ? [[index, item.name, item.path, item.size, item.type, item.label]] : []))
+  const line = files.length ? `<files>${encodeURIComponent(JSON.stringify(files))}</files>` : ""
+  return line.length <= MAX_DRAFT_FILE_DATA ? line : ""
 }
 
-/** The files of that attribute, by entry. One that cannot be read is left out: its token stays, and the restore says it did not come back. */
+/** The files of that line, by entry. One that is not there or cannot be read is left out: its token stays, and the restore says it did not come back. */
 function filesIn(draft: string): PendingAttachment[][] {
-  const found = /^<mendcode_comments [^<>\n]* files="([^"<>\n]+)"/.exec(draft)
+  const found = /\n<files>([^<>\n]+)<\/files>\n<\/mendcode_comments>\s*$/.exec(draft)
   const entries: PendingAttachment[][] = []
   if (!found) return entries
   try {

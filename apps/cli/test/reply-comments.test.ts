@@ -1,7 +1,7 @@
 import { claimAttachments } from "../src/view/attachments"
 import { chipPastes, layoutPastes, pasteLabel, type PendingPaste } from "../src/view/paste-placeholders"
 import { describe, expect, test } from "bun:test"
-import { buildCommentDraft, buildCommentMessage, cutQuote, escapeTags, fenceFor, locateQuote, MAX_QUOTE_CHARS, parseCommentDraft, parseCommentMessage, replyUnits, type ReplyComment } from "../src/view/reply-comments"
+import { buildCommentDraft, buildCommentMessage, cutQuote, escapeTags, fenceFor, locateQuote, MAX_QUOTE_CHARS, parseCommentDraft, parseCommentMessage, readablePreview, replyUnits, type ReplyComment } from "../src/view/reply-comments"
 
 const comment = (id: number, quote: string, text: string, itemId = "item_a"): ReplyComment => ({ id, quote, text, itemId })
 
@@ -154,4 +154,29 @@ test("a file that says which comment it goes with has the token there before one
   const { texts, rest } = claimAttachments([{ text: "one [Image #1]" }], files, [undefined, 0])
   expect(texts[0]!.attachments).toEqual([files[1]!])
   expect(rest).toEqual([files[0]!])
+})
+
+const byPath = (path: string, name = "k.bin") => ({ kind: "file" as const, name, path, size: 1, type: "binary", label: `[File: ${name} · 1 B]` })
+const draftWith = (...attachments: ReturnType<typeof byPath>[]) => buildCommentDraft({ comments: [{ id: 1, quote: "q", text: ["hola", ...attachments.map((file) => file.label)].join(" "), attachments }], draft: "", parked: false, limit: 65_536 })
+
+test("a secret in a file's path or name is never written into the draft, encoded or not", () => {
+  const secret = `ghp_${"a1".repeat(18)}`
+  const plain = byPath("/d/plain.bin", "plain.bin")
+  const draft = draftWith(byPath(`/d/${secret}/k.bin`), byPath("/d/n.bin", secret), plain)
+  expect(decodeURIComponent(draft.replace(`[File: ${secret} · 1 B]`, ""))).not.toContain(secret)
+  expect(parseCommentDraft(draft)!.comments[0]!.attachments).toEqual([plain])
+})
+
+test("the files a draft carries do not take the room of its one-line preview", () => {
+  const draft = draftWith(byPath(`/d/${"deep/".repeat(40)}k.bin`))
+  expect(readablePreview(draft.replace(/\s+/g, " ").trim().slice(0, 160))).toBe("1 comment · hola [File: k.bin · 1 B]")
+})
+
+test("files whose paths would not fit are left out, and the draft stays whole", () => {
+  const files = Array.from({ length: 32 }, (_, n) => byPath(`/d/${"ñ".repeat(900)}/${n}.bin`, `${n}.bin`))
+  const draft = draftWith(...files)
+  expect(draft.length).toBeLessThan(16_384)
+  const back = parseCommentDraft(draft.slice(0, 65_536))!
+  expect(back.comments[0]!.text).toContain("[File: 31.bin · 1 B]")
+  expect(back.comments[0]!.attachments).toBeUndefined()
 })

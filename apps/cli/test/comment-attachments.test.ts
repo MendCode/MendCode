@@ -608,6 +608,18 @@ describe("attachments in a comment", () => {
     expect(lastSent(again).text.match(/\[attached file: board\.excalidraw/g)).toHaveLength(2)
   })
 
+  test("a file whose path holds a secret is not kept in a comment's draft, and the restore names it", async () => {
+    const path = `/d/ghp_${"a1".repeat(18)}/k.bin`
+    const { reply } = files((command) => command.type === "attachment.paste" ? { ok: true, result: { kind: "file", name: "k.bin", path, size: 1, type: "binary" } } as CommandReply : undefined)
+    const s = await open({}, reply)
+    await begin(s, OPUS, "see ")
+    await attach(s, path)
+    await Bun.sleep(450)
+    const again = await restart(s, reply)
+    expect(prompt(again)).toContain("[File: k.bin · 1 B]")
+    expect(has(screen(again.h), "B] did not come back")).toBe(true)
+  })
+
   test("in numbered decisions a file stays with the first one that has its token; naming it in another sends one file", async () => {
     const s = await open()
     await key(s, ALT_Q)
