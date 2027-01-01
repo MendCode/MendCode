@@ -17,9 +17,9 @@ The session list, memory and long chats get most of this release. Chats can be t
 
 - Same code as v0.0.23-beta.2.
 
-## v0.0.23-beta.2 - 2026-12-22
+## v0.0.23-beta.2 - 2027-01-01
 
-Long messages are sent instead of refused, chat titles are short, and messages between chats arrive whole. Taps and swipes work in phone terminals that report only presses and drags, and a terminal opened from Kitty no longer shows image codes as text.
+Ideas can be thought through in a chat before anything is built, and your computer stays usable while many chats work. Switching chats shows the right one at once, diffs open whole, answers and comments take images, and script workflows continue past 250 steps. Long messages are sent instead of refused, and bots remember their folder and device.
 
 ### New
 
