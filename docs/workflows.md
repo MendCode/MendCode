@@ -192,7 +192,7 @@ Export returns text and pagination metadata, creates no file and uses `format: j
 - Artifacts preserve frozen plans/hashes, task attempts/results, gates, audit judgments, verification rounds and overrides.
 - Receipts distinguish verified completion from manual acceptance and missing verification.
 
-The ledger is stored separately and atomically with the run, capped at 512 entries. The newest artifact/receipt per key is protected during trimming.
+The ledger is stored separately and atomically with the run, capped at 512 entries. The newest artifact/receipt per key is protected during trimming, up to 1,024 entries: past that, in script runs only, its oldest task results and outputs go too and the ledger is marked truncated.
 
 Pages also fit the protocol byte budget. Oversized individual data retains an explicit byte count and SHA-256 digest.
 
@@ -340,7 +340,7 @@ Checks and completion verification use a plan's shared worktree. Task-isolated o
 
 Plan token/cost/call/child caps are aggregate; task caps are narrower. Usage and child reservations accumulate across retries and children.
 
-Task runtime limits apply per attempt. A plan runtime limit and `maxRuntimeMinutes` cap the whole run. Zero is a real limit.
+Task runtime limits apply per attempt. A plan runtime limit and `maxRuntimeMinutes` cap the run's active time (not paused, blocked, queued or without a daemon). Zero is a real limit.
 
 Reported token/cost exhaustion cancels the owned turn and blocks dependent work. An unknown price fails closed for a cost cap.
 
@@ -643,11 +643,30 @@ The test checks that the result matches an uninterrupted run, finished calls ran
 | Concurrent agents | 16 (`maxConcurrent`) | also bounded by the workflow permission and the single-writer rule for non-worktree `work` agents |
 | Agent calls per run | 200 hard limit; 10 without a declared `meta.budget.agents` | declaring `agents` is mandatory above 10 |
 | `tokens`, `usd` | none | live accounting from the tasks' recorded usage; `usd` needs a known price: with an unpriced model the run pauses ("cost cap cannot be enforced") rather than spending blind |
-| `minutes` | none | counted from the start of the run |
+| `minutes` | none | active time of the run (see below), not time since it started |
 | Script size, arguments | 48 KiB, 8 KiB | |
-| Run record | 160 KiB, 250 task rows | a finished call keeps only a 120-character result clip in its row (its execution record is dropped); the full answer stays in the journal |
+| Run record | 160 KiB, 256 task rows | 160 KiB is the storage limit; a script run pauses at 150 KiB (to fit under the limit, error and log text may be shortened). It works with 250 rows and retires finished ones past that; a finished call keeps only a 120-character result clip in its row (its execution record is dropped); the full answer stays in the journal |
+| Calls per script run | 10,000 | every `agent()`, `check()` and `ask()` task the run ever made; fixed |
 
 A cap never kills the run. It moves to `paused` with the reason: "agent cap reached (40/40); raise it with `workflow budget` and resume".
+
+The reason offers `workflow budget` only when a higher cap exists. At 200 agents, 1440 minutes, 1,000,000,000 tokens, USD 1,000,000, the call ceiling or a full record it says "it cannot be raised: split the remaining work or start a new run". With an unpriced model under a `usd` cap, start a new run with a priced one.
+
+#### Long runs
+
+A script may make far more calls than its record has rows. When the rows or the 150 KiB run out, the oldest finished rows nothing waits for leave the record: successful ones first, then failed ones whose error the script already received.
+
+Their tokens and cost still count against the caps, and their phase and total progress stay. The journal keeps their answers, so a replay does not repeat them (long check output is the exception above), and a later `check(..., { in })` or `merge` still finds their worktree.
+
+A retired task is not listed any more and cannot be retried: start a new run to run it again. Running, waiting and pending tasks always stay, so about 250 calls can be in flight at once; past that the run pauses as full.
+
+The 10,000-call ceiling stops a script that loops forever, which retiring rows would otherwise let run without end. Resuming does not buy more calls.
+
+A run an older version paused with "task limit reached (250)" goes on after a plain `resume`.
+
+Minutes (`minutes` here, `maxRuntimeMinutes` and `budget.maxRuntimeMs` of a plan) count only the time the run is active: not while it is paused, blocked or queued, nor while no daemon runs. Raising a cap keeps what was already used. After a restart the run's last stored change counts as its last sign of life, so work done after that change and before the daemon stopped is not counted. A run stored by an older version has no record of its active time: it is estimated as the time any of its tasks was running (overlaps once; a task put back to pending is left out), never more than the time from its start to its last change. A plan's cap still stops the run, and per-task timeouts are unchanged.
+
+A pause or stop says who asked: "paused by the user" from the user's surfaces, "paused by an agent" from the `workflow_control` tool (with a reason, "paused by an agent: <reason>").
 
 Running agents are cancelled and go back to pending; the host stops.
 

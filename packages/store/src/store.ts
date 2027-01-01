@@ -43,6 +43,7 @@ import {
   Settings,
   CompactionPatch,
   WorkflowRun,
+  workflowSessionIds,
   type BlobRef,
   type ItemId,
   type MemoryEntry,
@@ -340,11 +341,6 @@ const FINISHED_LOOP_STATES = new Set(["stopped", "completed"])
 const FINISHED_WORKFLOW_STATES = ["completed", "failed", "stopped"] as const
 const FINISHED_WORKFLOW_SQL = FINISHED_WORKFLOW_STATES.map((state) => `'${state}'`).join(", ")
 const MAX_FINISHED_WORKFLOWS = 50
-
-/** The root, task and auditor sessions a workflow run owns. */
-function workflowSessionIds(run: WorkflowRun): string[] {
-  return [run.rootSessionId, ...run.tasks.flatMap((task) => (task.sessionId ? [task.sessionId] : [])), ...run.verifications.flatMap((verification) => (verification.audit ? [verification.audit.sessionId] : []))]
-}
 
 function localDay(at: number) {
   const date = new Date(at)
