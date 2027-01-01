@@ -83,6 +83,8 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   expect(inputs.has("apps/cli/src/ui/app/ports.ts")).toBe(false)
   expect(inputs.has("apps/cli/src/view/ports.ts")).toBe(false)
   expect(inputs.has("packages/store/src/sync-state.ts")).toBe(false)
+  // The count of chats and sub-agents loads with the first `usage.query`.
+  for (const file of ["packages/store/src/usage-launched.ts", "packages/daemon/src/usage-launched.ts"]) expect(inputs.has(file), file).toBe(false)
   // A daemon replacing another (`--after-pid`, a terminal switching to a new build) loads its wait only then.
   expect(inputs.has("packages/program/src/handover.ts")).toBe(false)
   // Domain mode (off by default): the gateway package loads only for `gateway …`, device pairing for `remote login|logout`

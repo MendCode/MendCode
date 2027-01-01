@@ -415,6 +415,25 @@ export const UsageInsights = lazySchema(() => z.strictObject({
 }))
 export type UsageInsights = z.infer<typeof UsageInsights>
 
+/**
+ * What was opened in the range (local days), in the report's scope; every token here is already in `days`, never to be added.
+ * `chats`: sessions without a parent created in it, by who opened them (`person` from the terminal or a command, `agents` by another
+ * agent, `automatic` by MendCode, `unknown` before that was recorded). `subagents.mendcode`: child sessions created in it, and the
+ * tokens child sessions used in it (`harnesses[].subagents`). `subagents.claude`: Claude Code's own agents that ended in it, each
+ * once; absent when there were none. `partial` says it leaves some out (agents inside another agent or a Workflow call); `tokens` is
+ * absent because Claude Code does not report what each one spent. `deleted`: sessions with usage in the range that no longer exist,
+ * in the global scope only (a deleted session's folder is not kept).
+ */
+export const UsageLaunched = lazySchema(() => z.strictObject({
+  chats: z.strictObject({ person: Count, agents: Count, automatic: Count, unknown: Count }),
+  subagents: z.strictObject({
+    mendcode: z.strictObject({ count: Count, tokens: Count }),
+    claude: z.strictObject({ count: Count, tokens: Count.optional(), partial: z.boolean().optional() }).optional(),
+  }),
+  deleted: Count.optional(),
+}))
+export type UsageLaunched = z.infer<typeof UsageLaunched>
+
 export const UsageReport = lazySchema(() => z.strictObject({
   from: z.string(),
   to: z.string(),
@@ -435,6 +454,8 @@ export const UsageReport = lazySchema(() => z.strictObject({
   auxiliaryDays: z.array(UsageAuxiliaryDay).optional(),
   /** Turn usage by harness, adding up to `days`; absent from older daemons and when there was none. */
   harnesses: z.array(UsageHarness).max(40).optional(),
+  /** What was opened in the range: chats and sub-agents. Absent from older daemons. */
+  launched: UsageLaunched.optional(),
   /** Absent from older daemons, and when no login identity is readable. */
   profile: UsageProfile.optional(),
   /** Absent from older daemons. */
@@ -1555,6 +1576,8 @@ const botParts = lazyValue(() => {
   const state = z.enum(["working", "waiting", "idle", "problem"])
   const identity = z.strictObject({
     displayName: botDisplayName().optional(),
+    /** The group the bot is listed in; absent, it stands on its own. */
+    team: botDisplayName().optional(),
     shape: z.enum(BOT_SHAPES).optional(),
     color: z.enum(BOT_COLORS).optional(),
     avatar: z.string().min(1).max(4096).optional(),
@@ -1697,7 +1720,7 @@ export const BotDuplicate = lazySchema(() => z.strictObject({ ...botBase, type: 
 /**
  * The bot form's save (`/bot new`, the bot page's Edit). `create` makes `~/.mendcode/agents/<name>.md` (a taken name is refused);
  * otherwise it rewrites that bot in place, keeping every frontmatter key the form has no field for. The form is a whole snapshot:
- * a `shape`, `color`, `avatar` or `model` left out is removed, and `description` left out is kept (the plain one on create).
+ * a `shape`, `color`, `avatar` or `model` left out is removed; `description` (the plain one on create) and `team` left out are kept.
  * The result must still parse as this bot or nothing is written. Ack: `AgentCreateReport`.
  */
 export const BotSave = lazySchema(() => z.strictObject({
@@ -1705,6 +1728,8 @@ export const BotSave = lazySchema(() => z.strictObject({
   type: z.literal("bot.save"),
   name: botName(),
   displayName: botDisplayName().optional(),
+  /** Absent keeps the file's own team (a client that does not know the field never drops it); empty takes the bot out of it. */
+  team: z.union([z.literal(""), botDisplayName()]).optional(),
   create: z.boolean(),
   description: z.string().trim().min(1).max(300).optional(),
   /** The personality: the markdown body of the agent file. */

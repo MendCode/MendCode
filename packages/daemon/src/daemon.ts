@@ -316,7 +316,7 @@ import { createActivityThrottle } from "./session-activity"
 import { createLiveTokens } from "./live-tokens"
 import { createUsageToday, localDay } from "./usage-today"
 import type { WastePrice } from "./usage-waste"
-import { createUsageQuery, createUsageWaste, usageProject } from "./usage"
+import { createUsageQuery, createUsageWaste, usageProject, usageScope } from "./usage"
 import { createReleaseControl, type ReleaseOptions } from "./release-control"
 import { createUsageWeather, type UsageWeatherService } from "./usage-weather"
 import { createIdeBridge, type IdeAdapter } from "./ide"
@@ -8076,11 +8076,15 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       case "usage.query": {
         if (command.from > command.to) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: usage range is reversed" })
         const profile = options.usageProfile ? await options.usageProfile().catch(() => ({})) : {}
-        const { usageBreakdown } = await import("./usage-breakdown")
+        const [{ usageBreakdown }, { usageLaunched }] = await Promise.all([import("./usage-breakdown"), import("./usage-launched")])
+        const visible = usageScope(store, command, options.defaultDirectory)
+        const report = createUsageQuery(store, options.defaultDirectory, usageBreakdown)(command, localDay(clock.now()), visible)
+        const launched = await usageLaunched({ store, from: command.from, to: command.to, ...(visible.kind === "global" ? {} : { directories: visible.directories }), harnesses: report.harnesses })
         return reply(connection, command.id, {
           ok: true,
           result: {
-            ...createUsageQuery(store, options.defaultDirectory, usageBreakdown)(command, localDay(clock.now())),
+            ...report,
+            launched,
             quotas: store.latestQuota(),
             ...(Object.keys(profile).length ? { profile } : {}),
           },
