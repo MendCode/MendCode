@@ -44,6 +44,8 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Fixed
 
+- The right panel no longer jumps: a card that is empty for a moment keeps its rows, so the galaxy's Focus card does not come in under it and leave again. Extensions also stop starting again when Claude Code updates its own marketplace copies.
+- A chat that asks another one is warned of an answer it has not read also when a long earlier answer ends with almost the same text.
 - Claude's background sub-agents are no longer cut between two messages of a chat with a bot when its notices and yours name the model or effort differently.
 - Sub-agents that ended with their Claude Code process no longer stay listed as running, with nothing to open, in the terminal and in the app.
 - The pull request reviewer closes a fixed finding that never got a thread on GitHub, and checks again the ones in files the pull request no longer changes. Before, they kept the review red for good.
