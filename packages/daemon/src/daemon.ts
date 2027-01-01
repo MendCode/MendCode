@@ -4935,23 +4935,28 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   // Images pasted and never sent leave a file no row owns; the idle steps after start remove week-old ones.
   // One of the 256 folders per step: a store of thousands of files read at once held every terminal for a third of a second.
   let strayShard = 0
+  // Settled rows are all tidied until the next wake, so the sweep's steps do not ask the store about them again.
+  let settledTidy = false
   // Each step does one small piece (a few milliseconds on a large store, docs/performance.md) and the next follows soon after:
   // the same work as fewer, larger steps, without holding a thread the terminal may share for 100 ms at a time.
   const idleSettledPrune = createIdleDeltaFold({ clock, delayMs: SETTLED_PRUNE_DELAY_MS, onWake: true, againMs: IDLE_STEP_AGAIN_MS, typing,
     watch: () => loopWatch.begin("idle.prune"),
     busy: () => [...actors.values()].some(actorWorking) || liveJobs() > 0 || engineJobs() > 0,
     step: () => {
-      if (!store.pruneSettledEvents(5).complete) return { complete: false }
-      if (!store.sealSettledTurns(5).complete) return { complete: false }
-      // Global events from before each one was kept only until the next (a data folder from an older build).
-      if (!store.pruneGlobalEvents(100).complete) return { complete: false }
+      if (!settledTidy) {
+        if (!store.pruneSettledEvents(5).complete) return { complete: false }
+        if (!store.sealSettledTurns(5).complete) return { complete: false }
+        // Global events from before each one was kept only until the next (a data folder from an older build).
+        if (!store.pruneGlobalEvents(100).complete) return { complete: false }
+        settledTidy = true
+      }
       // Last: its 256 steps would hold back a session that settles soon after start.
       if (strayShard < 256) store.removeStrayBlobs(undefined, strayShard++)
       return { complete: strayShard >= 256 }
     },
     warn: error => logLine("warn", `[DAEMON]: pruning settled session snapshots failed: ${error instanceof Error ? error.message : String(error)}`),
   })
-  wakeSettledPrune = idleSettledPrune.wake
+  wakeSettledPrune = () => { settledTidy = false; idleSettledPrune.wake() }
   // Once at start too: history settled before this daemon ran (an upgrade, a crash mid-step) seals without waiting for a turn.
   idleSettledPrune.wake()
   idleGc.started(engine.warm ? (between) => engine.warm!(between) : undefined)
