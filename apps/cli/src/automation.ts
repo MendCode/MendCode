@@ -1127,7 +1127,7 @@ const oneLine = (text: string) => text.replace(/\s+/g, " ").trim()
 
 export function workflowRows(workflows: WorkflowSummary[]) {
   if (workflows.length === 0) return "no workflows\n"
-  return workflows.map((w) => `${w.workflowId}  ${w.state.padEnd(11)}  ${w.tasks.filter((task) => task.state === "done").length}/${w.tasks.length} tasks  ${oneLine(w.name)}  working=${w.tasks.filter((task) => task.state === "running").length} blocked=${w.tasks.filter((task) => task.state === "failed" || task.state === "needs_input").length}`).join("\n") + "\n"
+  return workflows.map((w) => `${w.workflowId}  ${w.state.padEnd(11)}  ${w.script?.counts?.done ?? w.tasks.filter((task) => task.state === "done").length}/${w.tasks.length + (w.script?.omitted ?? 0)} tasks  ${oneLine(w.name)}  working=${w.tasks.filter((task) => task.state === "running").length} blocked=${w.tasks.filter((task) => task.state === "failed" || task.state === "needs_input").length}`).join("\n") + "\n"
 }
 
 /** Tasks that wait on a request, with the session where the user can answer. */
@@ -1151,7 +1151,10 @@ export function workflowText(run: WorkflowRun) {
   const lines = [`${run.workflowId}  ${run.state}  ${run.permission}  ${run.name}`, `objective: ${oneLine(run.objective)}`]
   if (run.reason) lines.push(`reason: ${oneLine(run.reason)}`)
   if (run.revisionId) lines.push(`definition_id: ${run.definitionId}`, `revision_id: ${run.revisionId} (#${run.revision})`, `plan_hash: ${run.planHash}`)
-  lines.push(`tasks ${run.tasks.filter((task) => task.state === "done").length}/${run.tasks.length}:`)
+  // Finished tasks of a long script leave the record and stay in its tallies.
+  const retired = run.script?.retired
+  const tallies = retired ? [...retired.phases, retired.other] : []
+  lines.push(`tasks ${tallies.reduce((sum, tally) => sum + tally.done, run.tasks.filter((task) => task.state === "done").length)}/${tallies.reduce((sum, tally) => sum + tally.done + tally.failed, run.tasks.length)}:`)
   for (const task of run.tasks) {
     const kind = task.kind === "check" ? "check" : `agent/${task.mode ?? "work"}`
     lines.push(`  ${TASK_MARK[task.state]} ${task.id}  ${task.state.padEnd(11)}  ${kind}  ${task.title}${task.attempt > 1 ? `  (attempt ${task.attempt})` : ""}${task.sessionId ? `  ${task.sessionId}` : ""}`)

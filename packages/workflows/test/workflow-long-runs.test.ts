@@ -368,6 +368,34 @@ describe("a long script run", () => {
     expect(summarizeWorkflow(last.get(run)).script!.phases[1]).toMatchObject({ completed: 260, total: 260 })
   }, 15_000)
 
+  test("an edit that was saved is not reported as failed when a full disk refuses what follows it", async () => {
+    const long = { checkOutput: () => "y".repeat(3_000), responder: () => "HOLD" }
+    const source = (note: string) => wf(`${checks("3")}await agent("hold")\nreturn "${note}"`)
+    let armed = false
+    let refused = 0
+    const rows = new (class extends Map<string, string> {
+      override set(key: string, payload: string) {
+        if (armed && payload.includes('"uncredited":true')) { refused++; throw new Error("disk full") }
+        return super.set(key, payload)
+      }
+    })()
+    const saved = new (class extends Map<WorkflowId, WorkflowRun> {
+      override set(id: WorkflowId, run: WorkflowRun) {
+        if (refused) throw new Error("disk full")
+        return super.set(id, run)
+      }
+    })()
+    const h = scriptHarness({ ...long, rows, saved, checkExit: () => new Promise<number>(() => {}) })
+    const run = h.start(source("one"))
+    await until(h, run, (now) => now.tasks.some((task) => task.kind === "check" && task.state === "running"))
+    h.service.control(run.workflowId, "pause")
+    armed = true
+    const edited = h.service.script.update(run.workflowId, source("two"))
+    expect(refused).toBe(1)
+    expect("run" in edited).toBe(true)
+    expect(h.get(run).plan.script!.source).toContain("two")
+  }, 15_000)
+
   test("a long check whose stored spec has no phase, as older versions wrote it, is not counted twice", async () => {
     const long = { checkOutput: () => "y".repeat(3_000), responder: () => "HOLD" }
     const h = scriptHarness(long)

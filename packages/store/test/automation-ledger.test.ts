@@ -43,6 +43,15 @@ test("workflow events and artifact attempts are immutable, deduplicated, paginat
   store.close()
 })
 
+test("only a script run's oldest results go past the ceiling: a fixed plan keeps the newest of each", () => {
+  const store = openStore({ dir: dir() })
+  const run = workflow()
+  store.workflows.save(run)
+  for (let n = 0; n < 1_100; n++) store.workflows.save({ ...run, tasks: [{ ...run.tasks[0]!, id: `t${n}`, state: "done", result: "ok" }], updatedAt: 2 + n })
+  expect(store.automationLedger.page("workflow", run.workflowId).retained).toBeGreaterThan(1_100)
+  store.close()
+}, 15_000)
+
 test("loop evidence retains 50 runs beyond the 20-run projection, and unknown cost stays unknown", () => {
   const store = openStore({ dir: dir() })
   let saved = loop()

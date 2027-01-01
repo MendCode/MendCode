@@ -832,7 +832,10 @@ export function createScriptEngine(ctx: Context) {
     for (const row of rows) {
       const entry = row.kind === "check" ? specEntry(workflowId, row.id) : undefined
       // The run without these rows is saved by now: a mark that cannot be written must not fail the change.
-      if (entry) try { writeSpec(workflowId, row.id, { ...entry, uncredited: true }) } catch (problem) { unstored(workflowId, row.id, problem, "may be counted once less") }
+      if (entry) try { writeSpec(workflowId, row.id, { ...entry, uncredited: true }) } catch (problem) {
+        // A full disk refuses the log line too.
+        try { unstored(workflowId, row.id, problem, "may be counted once less") } catch {}
+      }
     }
   }
 
