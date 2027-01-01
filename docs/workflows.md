@@ -192,7 +192,7 @@ Export returns text and pagination metadata, creates no file and uses `format: j
 - Artifacts preserve frozen plans/hashes, task attempts/results, gates, audit judgments, verification rounds and overrides.
 - Receipts distinguish verified completion from manual acceptance and missing verification.
 
-The ledger is stored separately and atomically with the run, capped at 512 entries. The newest artifact/receipt per key is protected during trimming, up to 1,024 entries: past that, in script runs only, its oldest task results and outputs go too and the ledger is marked truncated.
+The ledger is stored separately and atomically with the run, capped at 512 entries. The newest artifact/receipt per key is protected during trimming, up to 1,024 entries: past that, in script runs only, its oldest task results and outputs go too and the ledger is marked truncated. Events go first; a script run always keeps its newest 256.
 
 Pages also fit the protocol byte budget. Oversized individual data retains an explicit byte count and SHA-256 digest.
 

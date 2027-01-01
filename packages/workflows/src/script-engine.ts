@@ -470,7 +470,11 @@ export function createScriptEngine(ctx: Context) {
     let cwd: string | undefined
     if (opts.in !== undefined) {
       const wanted = typeof opts.in === "string" ? opts.in : record(opts.in) ? (typeof opts.in.taskId === "string" ? opts.in.taskId : typeof opts.in.workspace === "string" ? opts.in.workspace : undefined) : undefined
-      cwd = wanted === undefined ? undefined : journal?.list(workflowId, "call:").map((row) => JSON.parse(row.payload) as CallEntry).find((entry) => entry.workspace !== undefined && (entry.taskId === wanted || entry.workspace === wanted))?.workspace
+      // By task id the journal answers with one row; only a path needs to look through them all.
+      const key = wanted === undefined ? undefined : specEntry(workflowId, wanted)?.key
+      const direct = key === undefined ? undefined : read<CallEntry>(workflowId, `call:${key}`)
+      if (direct?.taskId === wanted) cwd = direct?.workspace
+      cwd ??= wanted === undefined ? undefined : journal?.list(workflowId, "call:").map((row) => JSON.parse(row.payload) as CallEntry).find((entry) => entry.workspace !== undefined && (entry.taskId === wanted || entry.workspace === wanted))?.workspace
       if (cwd === undefined) return reply(runtime, id, { ok: false, error: "check: `in` must be the result of an agent({ worktree: true, detail: true }) call of this run" })
     }
     if (opts.stdin !== undefined && typeof opts.stdin !== "string") return reply(runtime, id, { ok: false, error: "check: stdin must be a string" })

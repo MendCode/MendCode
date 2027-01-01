@@ -6,6 +6,8 @@ export const LEDGER_RUN_LIMIT = 50
 export const LEDGER_ENTRY_LIMIT = 512
 /** A workflow's hard ceiling: a run of 256 tasks needs about 815 (plan, 3 per task, 6 verification rounds, override, receipt). */
 export const WORKFLOW_ENTRY_CEILING = 1_024
+/** The newest events a script run keeps however many results it holds: without them its history ends up empty. */
+const SCRIPT_EVENTS_KEPT = 256
 const MAX_DATA_BYTES = 64 * 1024
 type Draft = Omit<LedgerEntry, "sequence">
 type Head = { sequence: number; truncated: number; historical: number }
@@ -84,12 +86,14 @@ export function createAutomationLedger(db: Database) {
     for (const { run } of db.query<{ run: number }, [string, string]>("SELECT DISTINCT run FROM automation_ledger WHERE scope = ? AND owner = ?").all(scope, owner)) {
       const count = db.query<{ n: number }, [string, string, number]>("SELECT COUNT(*) AS n FROM automation_ledger WHERE scope = ? AND owner = ? AND run = ?").get(scope, owner, run)!.n
       if (count <= LEDGER_ENTRY_LIMIT) continue
+      // Events before this one may go: any of them, except a script run's newest.
+      const before = !capped ? Number.MAX_SAFE_INTEGER : (db.query<{ sequence: number }, [string, string, number, number]>("SELECT sequence FROM automation_ledger WHERE scope = ? AND owner = ? AND run = ? AND category = 'event' ORDER BY sequence DESC LIMIT 1 OFFSET ?").get(scope, owner, run, SCRIPT_EVENTS_KEPT - 1)?.sequence ?? 0)
       // Protect the latest artifact/receipt for each key, including failed gates and overrides. One pass finds them all.
       const dropped = db.query(`DELETE FROM automation_ledger WHERE scope = ? AND owner = ? AND sequence IN (
         SELECT sequence FROM automation_ledger WHERE scope = ? AND owner = ? AND run = ?
-        AND (category = 'event' OR sequence NOT IN (SELECT MAX(sequence) FROM automation_ledger WHERE scope = ? AND owner = ? AND run = ? GROUP BY evidence_key))
+        AND CASE category WHEN 'event' THEN sequence < ? ELSE sequence NOT IN (SELECT MAX(sequence) FROM automation_ledger WHERE scope = ? AND owner = ? AND run = ? GROUP BY evidence_key) END
         ORDER BY sequence LIMIT ?
-      )`).run(scope, owner, scope, owner, run, scope, owner, run, count - LEDGER_ENTRY_LIMIT).changes
+      )`).run(scope, owner, scope, owner, run, before, scope, owner, run, count - LEDGER_ENTRY_LIMIT).changes
       droppedEntries += dropped
       // A long script run has a latest result per call it ever made: past the ceiling the oldest results and outputs go too.
       const excess = count - dropped - WORKFLOW_ENTRY_CEILING

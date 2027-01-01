@@ -151,7 +151,7 @@ describe("sessions of a long script run's retired tasks", () => {
         last = next
       }
     }
-    const page = (category?: "artifact" | "receipt") => d.store.automationLedger.page("workflow", id, category, { limit: 100 })
+    const page = (category?: "artifact" | "receipt" | "event") => d.store.automationLedger.page("workflow", id, category, { limit: 100 })
     const db = new Database(path.join(d.dir, "mendd.db"))
     cleanups.push(() => db.close())
     const marks = () => db.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM automation_ledger_seen WHERE owner = ?").get(id)!.n
@@ -165,6 +165,9 @@ describe("sessions of a long script run's retired tasks", () => {
     expect(marks()).toBe(seen)
     expect(page().truncated).toBe(true)
     expect(page("receipt").retained).toBeGreaterThan(0)
+    // The newest events stay, the last call's among them: the history does not end up empty.
+    expect(page("event").retained).toBe(256)
+    expect(page("event").entries[0]!.taskId).toBe("n1299")
     expect(d.store.automationLedger.page("workflow", id, "artifact", { limit: 100, before: 10 }).entries.map((entry) => entry.kind)).toContain("plan")
     // A dropped result is not written again by a save that still holds its row.
     const newest = page().latestSequence
