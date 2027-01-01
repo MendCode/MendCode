@@ -316,6 +316,50 @@ test("overlap notes: a Bash or edit call starts on PreToolUse and ends on PostTo
   h.engine.stop()
 })
 
+test("a chat that only thinks an idea through: every call is checked, also one an allow rule lets through unasked, and it starts and ends with a process of its own", async () => {
+  const hook = (id: string, callback: string, tool_name: string) => ({ type: "control_request", request_id: id, request: { subtype: "hook_callback", callback_id: callback, input: { hook_event_name: "PreToolUse", cwd: "/repo", tool_use_id: id, tool_name, tool_input: { command: "touch a", file_path: "/repo/a.ts" } } } })
+  const thinking = fakeClaude({ onUser(api) {
+    for (const name of ["Read", "Bash", "Edit", "mcp__github__create_issue", "Agent", "ToolSearch", "AskUserQuestion", "mcp__mendcode__blueprint"]) api.push(hook(name, "mendcode-strict-read", name))
+    api.push(hook("overlap", "mendcode-overlap", "Edit"))
+    setTimeout(() => api.push(result()), 8)
+  } })
+  const before = fakeClaude({ onUser(api) { api.push(result()) } }), after = fakeClaude({ onUser(api) { api.push(result()) } })
+  const h = engineWith([before, thinking, after], { ownTools: "mcp__mendcode__", overlap: { begin: async () => undefined } } as never)
+  const sessionId = ids("session")
+  await h.engine.runTurn(turnInput({ sessionId }).input)
+  await h.engine.runTurn({ ...turnInput({ sessionId, mode: () => "plan" }).input, readOnlyRun: true, strictReadOnly: true })
+  await h.engine.runTurn(turnInput({ sessionId }).input)
+  expect(h.spawned).toHaveLength(3)
+  expect(thinking.written[0].request.hooks.PreToolUse).toContainEqual({ matcher: ".*", hookCallbackIds: ["mendcode-strict-read"] })
+  // Any other process hears only of the calls no other hook covers, so an ordinary turn does not wait for it on each read, shell or edit.
+  for (const fake of [before, after]) {
+    const matcher = new RegExp(fake.written[0].request.hooks.PreToolUse.find((entry: { hookCallbackIds: string[] }) => entry.hookCallbackIds.includes("mendcode-strict-read")).matcher)
+    expect(["Read", "Grep", "Bash", "Edit", "TodoWrite", "ToolSearch", "mcp__mendcode__blueprint", "Agent", "Skill", "mcp__github__create_issue", "ReadMcpResource"].filter((name) => matcher.test(name))).toEqual(["Agent", "Skill", "mcp__github__create_issue", "ReadMcpResource"])
+  }
+  const denied = thinking.written.filter((message) => message.type === "control_response" && message.response.response?.hookSpecificOutput?.permissionDecision === "deny").map((message) => message.response.request_id)
+  expect(denied).toEqual(["Bash", "Edit", "mcp__github__create_issue", "Agent", "overlap"])
+  h.engine.stop()
+})
+
+test("a process kept alive by background work still refuses every tool that changes something once its chat only thinks", async () => {
+  const names = ["Read", "Bash", "Agent", "mcp__github__create_issue"]
+  let turns = 0
+  const kept = fakeClaude({ onUser(api) {
+    if (++turns === 1) api.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", task_type: "local_bash", description: "Run dashboard dev server" }] })
+    // Claude Code asks only the hooks whose matcher fits, as registered when the process started.
+    for (const tool_name of names) for (const { matcher, hookCallbackIds } of kept.written[0].request.hooks.PreToolUse) if (new RegExp(`^(?:${matcher})$`).test(tool_name)) api.push({ type: "control_request", request_id: `${turns}-${tool_name}`, request: { subtype: "hook_callback", callback_id: hookCallbackIds[0], input: { hook_event_name: "PreToolUse", cwd: "/repo", tool_use_id: `${turns}-${tool_name}`, tool_name, tool_input: {} } } })
+    setTimeout(() => api.push(result()), 8)
+  } })
+  const h = engineWith([kept], { ownTools: "mcp__mendcode__" } as never)
+  const sessionId = ids("session")
+  await h.engine.runTurn(turnInput({ sessionId }).input)
+  await h.engine.runTurn({ ...turnInput({ sessionId, mode: () => "plan" }).input, readOnlyRun: true, strictReadOnly: true })
+  expect(h.spawned).toHaveLength(1)
+  const denied = kept.written.filter((message) => message.type === "control_response" && message.response.response?.hookSpecificOutput?.permissionDecision === "deny").map((message) => message.response.request_id)
+  expect(denied).toEqual(["2-Bash", "2-Agent", "2-mcp__github__create_issue"])
+  h.engine.stop()
+})
+
 test("overlap notes: a failed edit, a sub-agent's too, ends with its error result, so the next try does not race it", async () => {
   const hook = (id: string, toolUseId: string) => ({ type: "control_request", request_id: id, request: { subtype: "hook_callback", callback_id: "mendcode-overlap", input: { cwd: "/repo", hook_event_name: "PreToolUse", tool_use_id: toolUseId, tool_name: "Edit", tool_input: { file_path: "/repo/a.ts" } } } })
   const failed = (toolUseId: string, parent?: string) => ({ type: "user", ...(parent ? { parent_tool_use_id: parent } : {}), message: { content: [{ type: "tool_result", tool_use_id: toolUseId, is_error: true, content: "old text not found" }] } })

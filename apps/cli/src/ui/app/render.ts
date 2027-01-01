@@ -1,3 +1,4 @@
+import { blueprintSheet, blueprintShown } from "./blueprint-slot"
 import { psCard } from "../../view/ps-card"
 import { inProject } from "../../view/project-scope"
 import { renderEnvironmentPage } from "../lazy-pages"
@@ -226,6 +227,7 @@ export function createRender(ctx: AppContext, actions: {
       const bottomPanel = right.bottom ? (room: number) => {
         const sheetHeight = Math.min(Math.floor(height * .55), room)
         if (sheetHeight < 3) return []
+        if (blueprintShown(state)) return actions.rightRows(chatCols, blueprintSheet(state, sheetHeight))
         return state.tuiProfile.rightSidebar && state.tuiProfile.panelNarrow === "sheet" ? actions.rightRows(chatCols, sheetHeight) : []
       } : undefined
       // `/btw`, open or being typed, is a card in the prompt's place (ui/app/side-card.ts); in the panel it is drawn with the panel.
@@ -233,6 +235,7 @@ export function createRender(ctx: AppContext, actions: {
       const sideCard = actions.asideCard() ? (room: { width: number; maxRows: number; lead: string }) => card("btw", renderSideCard(chat, { ...room, now: now(), style: markdownStyleFor({ profile: state.tuiProfile, mode: state.mode }), ...(typedSide ? { typed: typedSide } : {}) }))! : undefined
       const laid = chatRows(chatCols, height, undefined, bottomPanel, current && !cornerInChat ? toastView(true, chatCols)[0] : undefined, sideCard)
       const { rows, cursor, placements } = laid
+      state.blueprintSheet = right.bottom && laid.panel && blueprintShown(state) ? { left: chatOffset, width: chatCols, ...laid.panel } : undefined
       state.sideSheet = laid.sideCard && chat.open ? { ...laid.sideCard, left: chatOffset + PROMPT_MARGIN, width: chatCols - PROMPT_MARGIN * 2 } : undefined
       const bottom = Math.max(0, Math.min(cursor.row, laid.promptFirst ?? cursor.row) - 1)
       const asideCard = state.palette ? undefined : state.fetchFacts ? card("Fetch", renderFetchCard({ facts: state.fetchFacts, width: chatCols, bottom })) : undefined

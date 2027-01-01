@@ -21,6 +21,10 @@ The session list, memory and long chats get most of this release. Chats can be t
 
 Long messages are sent instead of refused, chat titles are short, and messages between chats arrive whole. Taps and swipes work in phone terminals that report only presses and drags, and a terminal opened from Kitty no longer shows image codes as text.
 
+### New
+
+- Think an idea through in any chat before it is built. Say "I want to think through an idea" and a Blueprint opens at the right with what is decided, what is left and what was dropped. Nothing is built until you press Make a plan or Build. `/blueprints` lists the project's ([Blueprints](docs/blueprints.md)).
+
 ### Changed
 
 - When a background sub-agent of a Claude chat ends, the chat shows one row at that moment among the tool calls, as it already did for MendCode's own: how it ended, its title, the model, a line of its answer and how long it ran. A click opens it, and older chats show it too.

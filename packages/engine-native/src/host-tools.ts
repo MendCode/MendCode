@@ -19,7 +19,7 @@ export const hostable = (name: string) => !HARNESS_OWN.has(name) && !name.starts
 /**
  * The lent tools another harness lists with their schemas from the start, as a native session always lists the graph's lookups: behind
  * Claude Code's tool search a model asked "who calls X" searched for the tool first, or grepped. `remember` too: without it in view the
- * model saved a fact for later into a CLAUDE.md. Every other lent tool stays one tool search away.
+ * model saved a fact for later into a CLAUDE.md. `blueprint` is only there while a draft is open, and every turn of it may write. Every other lent tool stays one tool search away.
  */
-const ALWAYS_LOADED: ReadonlySet<string> = new Set([...GRAPH_CORE, "remember"])
+const ALWAYS_LOADED: ReadonlySet<string> = new Set([...GRAPH_CORE, "remember", "blueprint"])
 export const hostAlwaysLoaded = (name: string) => ALWAYS_LOADED.has(name)
