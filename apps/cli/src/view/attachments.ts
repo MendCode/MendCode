@@ -127,7 +127,8 @@ export function claimAttachments<T extends { text: string }, A extends { label?:
     const live = liveAttachments([...here].sort((a, b) => Number(placed.get(a) === undefined) - Number(placed.get(b) === undefined)), item.text)
     const own = here.filter((attachment) => live.includes(attachment))
     rest = rest.filter((attachment) => !own.includes(attachment))
-    return own.length ? { ...item, attachments: own } : item
+    // A saved draft's comment may hold files of its own already (those that go by their path).
+    return own.length ? { ...item, attachments: [...((item as { attachments?: A[] }).attachments ?? []), ...own] } : item
   })
   return { texts: claimed, rest }
 }
@@ -154,9 +155,9 @@ export const refOf = (item: PendingAttachment & { kind: "image" | "document" }):
 /** The media refs a saved draft keeps for the prompt as it is now (a text file or folder is not part of a draft). */
 export const draftRefs = (pending: readonly PendingAttachment[], text: string): BlobRef[] => liveAttachments(pending, text).flatMap((item) => (item.kind === "image" || item.kind === "document" ? [refOf(item)] : []))
 
-/** The files a restored text names that a draft does not keep (one that goes by its path has no stored copy), as a notice; undefined when there are none. */
-export function notRestored(text: string): string | undefined {
-  const [first, ...others] = new Set(text.match(/\[File: [^\[\]\n]+ · [\d.]+ (?:B|KB|MB|GB)(?: #\d+)?\]/g))
+/** The files a restored text names that did not come back with it (`held`: the tokens of those that did), as a notice; undefined when there are none. */
+export function notRestored(text: string, held: readonly string[] = []): string | undefined {
+  const [first, ...others] = new Set(text.match(/\[File: [^\[\]\n]+ · [\d.]+ (?:B|KB|MB|GB)(?: #\d+)?\]/g)?.filter((token) => !held.includes(token)))
   return first && `${first}${others.length ? ` and ${others.length} more` : ""} did not come back with the draft · attach it again`
 }
 

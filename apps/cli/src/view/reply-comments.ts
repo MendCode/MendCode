@@ -1,5 +1,5 @@
 import type { BlobRef } from "@mendcode/protocol"
-import type { PendingAttachment, Span } from "./attachments"
+import { liveAttachments, type PendingAttachment, type Span } from "./attachments"
 
 /**
  * Comments on passages of the assistant's answer: the pure model behind the chips. A comment is a quoted passage plus the user's
@@ -216,7 +216,7 @@ export function layoutCommentDraft({ comments, draft, parked, lastItemId, typing
   const kept = blocks.length
   const type = () => { if (typed) blocks[kept] = entryText(DRAFT_ENTRY, FORMAT_TAGS, kept + 1, { ...typed, text: words }) }
   type()
-  const open = `<${TAG} count="${blocks.length}" draft="1"${parked ? ' parked="1"' : ""}${typed ? pastesAttribute(typing!, words) : ""}>`
+  const open = `<${TAG} count="${blocks.length}" draft="1"${parked ? ' parked="1"' : ""}${typed ? pastesAttribute(typing!, words) : ""}${filesAttribute([...comments, ...(typed ? [{ text: words, attachments: typing!.attachments }] : [])])}>`
   const close = `</${TAG}>`
   const wrapped = () => [open, ...blocks.map((block) => block.text), close].join("\n").length + "\n<note>\n\n</note>".length
   let fixed = wrapped()
@@ -254,6 +254,25 @@ function pastesIn(draft: string, words: string): Span[] {
   if (found?.[1] !== hashOf(words)) return []
   const spans = found[2]!.split(",").map((pair) => { const [from, to] = pair.split("-").map(Number); return { from: from!, to: to! } })
   return spans.every(({ from, to }, index) => from >= (spans[index - 1]?.to ?? 0) && from < to && to <= words.length) ? spans : []
+}
+
+/** A file that goes by its path has no stored copy for the draft's attachments: what it is rides in the envelope, with its entry's index. */
+function filesAttribute(entries: ReadonlyArray<{ text: string; attachments?: readonly PendingAttachment[] | undefined }>): string {
+  const files = entries.flatMap(({ text, attachments = [] }, index) => liveAttachments(attachments, text).flatMap((item) => item.kind === "file" ? [[index, item.name, item.path, item.size, item.type, item.label]] : []))
+  return files.length ? ` files="${encodeURIComponent(JSON.stringify(files))}"` : ""
+}
+
+/** The files of that attribute, by entry. One that cannot be read is left out: its token stays, and the restore says it did not come back. */
+function filesIn(draft: string): PendingAttachment[][] {
+  const found = /^<mendcode_comments [^<>\n]* files="([^"<>\n]+)"/.exec(draft)
+  const entries: PendingAttachment[][] = []
+  if (!found) return entries
+  try {
+    for (const [index, name, path, size, type, label] of JSON.parse(decodeURIComponent(found[1]!))) {
+      if (Number.isInteger(index) && index >= 0 && typeof name === "string" && typeof path === "string" && typeof size === "number" && typeof type === "string" && typeof label === "string") (entries[index] ??= []).push({ kind: "file", name, path, size, type, label })
+    }
+  } catch {}
+  return entries
 }
 
 /**
@@ -343,8 +362,10 @@ export function parseCommentDraft(text: string): CommentDraft | undefined {
   const typed = parsed.comments.find(isTyping)
   const edit = typed && typed.of.length > TYPING_OF.length ? Number(typed.of.slice(TYPING_OF.length + 1)) : undefined
   const pastes = typed ? pastesIn(text, typed.text) : []
-  const typing = typed ? { quote: typed.quote, text: typed.text, ...(pastes.length ? { pastes } : {}), ...(typed.item ? { itemId: typed.item } : {}), ...(edit !== undefined && Number.isInteger(edit) ? { edit } : {}) } : undefined
-  const comments = parsed.comments.filter((comment) => !isTyping(comment)).map((comment, index) => replyComment(comment, index, comment.item))
+  const files = filesIn(text)
+  const held = (comment: ParsedComment) => { const own = files[parsed.comments.indexOf(comment)]; return own ? { attachments: own } : {} }
+  const typing = typed ? { quote: typed.quote, text: typed.text, ...held(typed), ...(pastes.length ? { pastes } : {}), ...(typed.item ? { itemId: typed.item } : {}), ...(edit !== undefined && Number.isInteger(edit) ? { edit } : {}) } : undefined
+  const comments = parsed.comments.filter((comment) => !isTyping(comment)).map((comment, index) => ({ ...replyComment(comment, index, comment.item), ...held(comment) }))
   return { comments, draft: parsed.note, parked: parsed.parked === true, ...(typing ? { typing } : {}) }
 }
 

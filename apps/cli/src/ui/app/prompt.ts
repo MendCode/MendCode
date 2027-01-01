@@ -120,6 +120,9 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     return saved ? [saved.draft, ...saved.comments.map((comment) => comment.text), saved.typing?.text ?? ""].filter(Boolean).join("\n") : text
   }
 
+  /** The tokens of the files a saved draft's comments carry themselves. */
+  const heldBy = (saved: CommentDraft | undefined): string[] => saved ? [...saved.comments, saved.typing].flatMap((comment) => (comment?.attachments ?? []).flatMap((item) => item.label ?? [])) : []
+
   /** Nothing typed, attached or commented: the only screen a saved draft goes back into. */
   const nothingHere = () => editor.isEmpty() && !state.attachments.length && !ctx.comments.composing() && !ctx.comments.store.count
 
@@ -153,7 +156,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     if (draft && target === state.sessionId) {
       const saved = parseCommentDraft(draft.text)
       const words = wordsOf(draft.text, saved)
-      const missing = notRestored(words)
+      const missing = notRestored(words, heldBy(saved))
       if (nothingHere()) {
         // As it was, the cursor at the end, with no notice: it is simply the session's prompt.
         place(draft, saved, "draft")
@@ -211,7 +214,7 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
     await input.send({ type: "draft.set", sessionId, text: "" })
     state.unsent = state.unsent.filter((item) => item.sessionId !== sessionId)
     state.notice = ""
-    const missing = notRestored(wordsOf(draft.text, saved))
+    const missing = notRestored(wordsOf(draft.text, saved), heldBy(free ? saved : undefined))
     if (missing) return say(missing, "warning")
     say(hadPrompt ? "draft restored · the prompt you had is in /stash" : "draft restored", "success", { quiet: !hadPrompt })
   }

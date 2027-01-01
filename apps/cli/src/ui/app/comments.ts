@@ -582,7 +582,7 @@ export function createComments(ctx: AppContext, actions: {
     const { text: typed, spans } = layoutPastes(editor.text, livePastes(state.pastes, editor.text))
     if (composing.decide) return { ...base, draft: [aside, typed].filter((part) => part.trim() !== "").join("\n\n") }
     const edit = composing.editId === undefined ? -1 : store.list.findIndex((comment) => comment.id === composing.editId)
-    return { ...base, draft: aside, typing: { quote: composing.quote, text: typed, pastes: spans, itemId: composing.itemId, ...(edit >= 0 ? { edit: edit + 1 } : {}) } }
+    return { ...base, draft: aside, typing: { quote: composing.quote, text: typed, pastes: spans, attachments: state.attachments, itemId: composing.itemId,...(edit >= 0 ? { edit: edit + 1 } : {}) } }
   }
 
   /**

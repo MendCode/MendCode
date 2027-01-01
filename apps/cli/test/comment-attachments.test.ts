@@ -579,7 +579,8 @@ describe("attachments in a comment", () => {
   })
 
   for (const [what, inComment] of [["a comment", true], ["the prompt", false]] as const) {
-    test(`a file that goes by its path and cannot come back to ${what} after a restart is named, not lost in silence`, async () => {
+    // A comment's draft carries its path; the prompt's draft has nowhere to, so it is named.
+    test(`a file that goes by its path ${inComment ? "comes back to" : "and cannot come back to"} ${what} after a restart${inComment ? "" : " is named, not lost in silence"}`, async () => {
       const { reply } = files()
       const s = await open({}, reply)
       if (inComment) await begin(s, OPUS, "see ")
@@ -587,9 +588,25 @@ describe("attachments in a comment", () => {
       await Bun.sleep(450)
       const again = await restart(s, reply)
       expect(prompt(again)).toContain("[File: board.excalidraw")
-      expect(has(screen(again.h), "attach it again")).toBe(true)
+      expect(has(screen(again.h), "attach it again")).toBe(!inComment)
     })
   }
+
+  test("a file that goes by its path comes back to its comments after a restart, the saved one and the one being typed", async () => {
+    const { reply } = files()
+    const s = await open({}, reply)
+    await begin(s, OPUS, "see ")
+    await attach(s, "/docs/board.excalidraw")
+    await key(s, ENTER)
+    await begin(s, CODEX, "and ")
+    await attach(s, "/docs/board.excalidraw")
+    await Bun.sleep(450)
+    const again = await restart(s, reply)
+    expect(has(screen(again.h), "attach it again")).toBe(false)
+    await key(again, ENTER)
+    await key(again, ENTER)
+    expect(lastSent(again).text.match(/\[attached file: board\.excalidraw/g)).toHaveLength(2)
+  })
 
   test("in numbered decisions a file stays with the first one that has its token; naming it in another sends one file", async () => {
     const s = await open()
