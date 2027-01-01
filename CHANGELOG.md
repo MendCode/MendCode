@@ -69,6 +69,8 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Fixed
 
+- Workflow runtime limits now count active time only, excluding pauses, blocks, queues and daemon downtime; pause and stop reasons distinguish agents from users.
+- Long script workflows now continue past 250 tasks while preserving progress, spending limits and active time across restarts.
 - The browser extension opens and fills forms that appear with an animation while its tab stays in the background, without taking focus. When a control still cannot be found there, the error says why and what to do. Run `install` again and reload the extension once ([your own browser](docs/browser.md#your-own-browser-extension)).
 - A message from another chat no longer waits for the whole response when the queue says `After tools`: the agent reads it after its next tool, without your authority. If the response stops before reading it, it goes back to the queue.
 - A chat whose bot names one version of a Claude model shows its effort and context again instead of `n/a`, and its effort can be changed with the keys.

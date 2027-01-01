@@ -22,9 +22,10 @@ test("a packed picture keeps its light copy through trimming, stays packed, and 
   const light = await first.modelImage(ref, modelWebp)
   first.close()
   const file = join(dir, "blobs", ref.sha256.slice(0, 2), ref.sha256)
-  utimesSync(file, 1, 1)
   const store = openStore({ dir })
   try {
+    // Opening reads each file's header, which Linux records as a use; a picture used in the last hour is not packed.
+    utimesSync(file, 1, 1)
     store.settings.set({ coldAfterDays: 3 })
     const prepared = store.packBlob(ref.sha256)
     expect(prepared).toBeDefined()
