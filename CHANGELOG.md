@@ -23,6 +23,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### New
 
+- A session's goal has a row of its own over the prompt: its name, time and tokens, or why it stopped, with pause, edit and cancel. A click or `/goal` opens the whole objective there, and chats with a goal have `◎` in the session list. `goalPlacement` moves it to the footer or hides it.
 - When your computer cannot keep up with the work of your chats, MendCode keeps it usable without stopping anyone: heavy commands give way to your other programs, each agent is told to run heavy work one at a time, and a line above the prompt says what is short and what uses the most. `/tier load_watch off` turns it off ([load watch](docs/host-load.md)).
 - Think an idea through in any chat before it is built. Say "I want to think through an idea" and a Blueprint opens at the right with what is decided, what is left and what was dropped. Nothing is built until you press Make a plan or Build. `/blueprints` lists the project's ([Blueprints](docs/blueprints.md)).
 
@@ -43,6 +44,8 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Fixed
 
+- The pull request reviewer closes a fixed finding that never got a thread on GitHub, and checks again the ones in files the pull request no longer changes. Before, they kept the review red for good.
+- The reviewer also checks earlier findings again on a pull request stacked on another one, so a fix closes them there too.
 - Shell commands in Claude chats no longer crash or print "job table full or recursion limit exceeded" after the MendCode service was started from inside a chat.
 - Claude Code's own sub-agents can list, read and search your other chats when you send them to review one. Writing to a chat, opening one or stopping it stays with the main agent ([sub-agents](docs/agents.md#sub-agents)).
 - Your chats stay in the sidebar however many others arrive or change while the list loads, and a list with many unsent drafts no longer fails to load.

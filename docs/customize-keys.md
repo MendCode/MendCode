@@ -212,6 +212,7 @@ Type one of these commands to open its row or toggle it. Where a command takes a
 
 | Key | Row label or detail |
 |---|---|
+| `goalPlacement` | Status: Goal |
 | `activityPlacement` | Status: Activity status |
 | `showActivity` | Activity text |
 | `activityParts` | Activity parts |

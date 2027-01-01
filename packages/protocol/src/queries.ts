@@ -61,6 +61,8 @@ export const SessionSummary = lazySchema(() => z.strictObject({
   paused: z.boolean().optional(),
   /** How many of its sub-agents work right now (as `session.activity` carries it); omitted at none. */
   agents: z.number().int().nonnegative().max(99).optional(),
+  /** The session's unfinished goal (docs/goals.md): `working` goes on by itself, `waiting` stopped and needs the user; omitted without one. */
+  goal: z.enum(["working", "waiting"]).optional(),
   /** True while the running turn compacts the conversation; omitted otherwise. */
   compacting: z.boolean().optional(),
   parentId: SessionId.optional(),

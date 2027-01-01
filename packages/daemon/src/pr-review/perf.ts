@@ -71,7 +71,7 @@ const COSTLY = /^(apps|packages|features)\/|^(package\.json|bun\.lock|pnpm-lock\
 export const canAffectCost = (file: string) => COSTLY.test(file) && !TEST_OR_DOC.test(file)
 
 /** The files the whole PR changes (merge base to head), whatever range this review looks at. */
-async function pullRequestFiles({ git, directory, base, head }: { git: GitRun; directory: string; base: string; head: string }): Promise<{ files: string[]; from: string } | undefined> {
+export async function pullRequestFiles({ git, directory, base, head }: { git: GitRun; directory: string; base: string; head: string }): Promise<{ files: string[]; from: string } | undefined> {
   const merged = await git(["merge-base", base, head], directory)
   const from = merged.code === 0 && /^[0-9a-f]{40}$/.test(merged.out.trim()) ? merged.out.trim() : base
   const listed = await git(["diff", "--name-only", "--no-renames", from, head, "--"], directory)
@@ -219,10 +219,10 @@ const runBun = ({ argv, directory, env, timeoutMs, signal }: { argv: string[]; d
   let out = ""
   let err = ""
   let timedOut = false
-  const stop = () => { try { if (child.pid) process.kill(-child.pid, "SIGKILL") } catch { /* already gone */ } }
-  const timer = setTimeout(() => { timedOut = true; stop() }, timeoutMs)
-  signal?.addEventListener("abort", stop, { once: true })
+  const stop = () => { try { if (child.pid) process.kill(-child.pid, "SIGKILL") } catch { /* already gone, or Windows, which has no groups */ child.kill("SIGKILL") } }
   let leftover: ReturnType<typeof setTimeout> | undefined
+  const timer = setTimeout(() => { timedOut = true; stop(); /* Whatever becomes of it, the next measurement does not wait for it. */ leftover ??= setTimeout(() => finish(null), 5_000) }, timeoutMs)
+  signal?.addEventListener("abort", stop, { once: true })
   const ended = () => { clearTimeout(timer); clearTimeout(leftover); signal?.removeEventListener("abort", stop) }
   const finish = (code: number | null) => { ended(); stop(); child.stdout.destroy(); child.stderr.destroy(); resolve({ code, out, err, timedOut }) }
   child.stdout.on("data", (chunk: Buffer) => { if (out.length < OUTPUT_LIMIT) out += chunk.toString() })
@@ -230,7 +230,7 @@ const runBun = ({ argv, directory, env, timeoutMs, signal }: { argv: string[]; d
   child.on("error", (error) => { ended(); resolve({ code: null, out, err: error.message, timedOut }) })
   child.on("close", finish)
   // `close` waits for everyone who holds the output: a process that left the group could hold it for ever, and every later measurement with it.
-  child.on("exit", (code) => { leftover = setTimeout(() => finish(code), 2_000) })
+  child.on("exit", (code) => { clearTimeout(leftover); leftover = setTimeout(() => finish(code), 2_000) })
 })
 
 // ── What the review does with the outcome ───────────────────────────────────────────────────────────────────────────────

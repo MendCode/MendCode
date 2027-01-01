@@ -446,6 +446,8 @@ export type AppState = {
   /** `/goal`'s card: the summary, or a question (replace the goal, resume it) that `y` answers; esc closes it. */
   goalPrompt: GoalPrompt | undefined
   /** The screen cells of the `/goal` card's buttons while it is open. */
+  /** The goal's row over the prompt as drawn, for clicks; `open` while it shows what `/goal` asks for. */
+  goalArea?: { top: number; hits: import("../../view/goal").GoalLineHit[]; open: boolean } | undefined
   goalButtons?: import("../../view/rewind-card").RewindCardView["buttons"]
   /** Set while the prompt edits the goal's objective: Enter saves it, Esc drops the edit. `draft` is what the prompt held before. */
   editingGoal: { draft: string } | undefined

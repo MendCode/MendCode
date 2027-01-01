@@ -517,6 +517,8 @@ export const SessionActivity = lazySchema(() => z.strictObject({
   paused: z.boolean().optional(),
   /** How many of its sub-agents work right now (child sessions in a turn, an engine's own agent calls, background ones too); omitted at none. */
   agents: z.number().int().nonnegative().max(99).optional(),
+  /** The session's unfinished goal, as `session.list` carries it; null says it has none; omitted by older daemons. */
+  goal: z.enum(["working", "waiting"]).nullable().optional(),
   /** True while the running turn compacts the conversation; omitted otherwise. */
   compacting: z.boolean().optional(),
   /** True while a shell or edit call of the session runs at the same time as another one in its repository (overlap notes); omitted otherwise. */
