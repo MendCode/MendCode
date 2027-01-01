@@ -26,6 +26,18 @@ function occurrences(text: string, label: string): number[] {
   return starts
 }
 
+/** The refs of a text that `by` characters were put in front of (negative: taken off): each place moves with its token. One that no longer fits is left to its label. */
+export function shiftPlaced<T extends PlacedRef>(refs: readonly T[], by: number): T[] {
+  return refs.map((ref) => {
+    if (ref.at === undefined || by === 0) return ref
+    const { at, ...rest } = ref
+    return at + by >= (ref.label?.length ?? 0) ? { ...ref, at: at + by } : rest as T
+  })
+}
+
+/** The refs of `text` as they stand in what is shown of it: the message alone, without what was put in front for the model. */
+export const placedInShown = <T extends PlacedRef>(refs: readonly T[], text: string, shown: string): T[] => text.endsWith(shown) ? shiftPlaced(refs, shown.length - text.length) : [...refs]
+
 /**
  * Where each placed ref stands in `text`: its own hint when the label is still there, else the first free occurrence of the label. The
  * hints go first, whatever the order of the refs: one that only names its label never takes the place of one that says where it is.
@@ -56,18 +68,6 @@ export function followPlaced<T extends PlacedRef>(refs: readonly T[], from: stri
     return start === undefined ? rest as T : { ...ref, at: start + ref.label.length }
   })
 }
-
-/** The refs of a text that `by` characters were put in front of (negative: taken off): each place moves with its token. One that no longer fits is left to its label. */
-export function shiftPlaced<T extends PlacedRef>(refs: readonly T[], by: number): T[] {
-  return refs.map((ref) => {
-    if (ref.at === undefined || by === 0) return ref
-    const { at, ...rest } = ref
-    return at + by >= (ref.label?.length ?? 0) ? { ...ref, at: at + by } : rest as T
-  })
-}
-
-/** The refs of `text` as they stand in what is shown of it: the message alone, without what was put in front for the model. */
-export const placedInShown = <T extends PlacedRef>(refs: readonly T[], text: string, shown: string): T[] => text.endsWith(shown) ? shiftPlaced(refs, shown.length - text.length) : [...refs]
 
 /**
  * The message as an ordered list: the text up to and including each token, then the attachment it names, and so on. An attachment

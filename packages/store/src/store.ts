@@ -767,7 +767,6 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       values.push(...empty.params)
     }
     if (options.ids) { where.push("id IN (SELECT value FROM json_each(?))"); values.push(JSON.stringify(options.ids)) }
-    if (options.except?.length) { where.push("id NOT IN (SELECT value FROM json_each(?))"); values.push(JSON.stringify(options.except)) }
     if (options.onlyArchived) where.push("archived_at IS NOT NULL")
     else if (!options.archived) where.push("archived_at IS NULL")
     if (options.roots !== false) where.push("parent_id IS NULL")

@@ -98,7 +98,6 @@ test("a draft over its limit keeps its closing tags and the comment being typed,
   expect(parseCommentDraft(cut)!.typing!.text.length).toBeGreaterThan(4000)
 })
 
-
 /** The comment being typed, from the editor's text to the saved draft and back into chips, as a restart does it. */
 function roundTrip(text: string, pastes: PendingPaste[], change = (draft: string) => draft, limit = 65_536) {
   const { text: words, spans } = layoutPastes(text, pastes)

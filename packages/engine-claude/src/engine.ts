@@ -231,11 +231,16 @@ const SUBAGENT_TOOLS_HOOK = "mendcode-subagent-tools"
 /** MendCode's tools only the main agent uses: the advisor, workflows, sub-agents of its own (threads, loops) and the user-facing ones. */
 const MAIN_AGENT_TOOLS = "mcp__mendcode__(advisor|workflow_.*|threads|loop|sidebar|remember|worktree|packages|pr_watch|session_meta)|mcp__mendcode_threads__.*"
 
-/** A `PreToolUse` answer: a call one of Claude Code's sub-agents makes (it carries `agent_id`) is refused, the main agent's goes on. */
+/** What a sub-agent may still do with `threads`: look, under the same approvals as the chat it works for. */
+const THREAD_READS = new Set<unknown>(["list", "stats", "read", "search"])
+
+/** A `PreToolUse` answer: a call one of Claude Code's sub-agents makes (it carries `agent_id`) is refused, the main agent's goes on. Reading other chats is not refused. */
 export function subagentToolAnswer(input: unknown) {
-  const hook = (input ?? {}) as { agent_id?: unknown; tool_name?: unknown }
+  const hook = (input ?? {}) as { agent_id?: unknown; tool_name?: unknown; tool_input?: { action?: unknown } }
   if (typeof hook.agent_id !== "string" || !hook.agent_id) return {}
-  return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `${String(hook.tool_name)} is for the main agent only; a sub-agent does its task with its other tools and reports back.` } }
+  const threads = hook.tool_name === "mcp__mendcode__threads"
+  if (threads && THREAD_READS.has(hook.tool_input?.action)) return {}
+  return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `${String(hook.tool_name)} is for the main agent only${threads ? `, except action=${[...THREAD_READS].join(", ")}` : ""}; a sub-agent does its task with its other tools and reports back.` } }
 }
 
 /** What a `PostToolUse` call wrote and printed, from Claude Code's hook input. */

@@ -229,7 +229,7 @@ Children inherit the caller's effective permission, lowered by their profile's c
 
 Their tools follow the profile's allow/deny lists and exclude main-only controls: no `advisor`, no `workflow_*` tools, no `loop` or `threads`, on every engine.
 
-A child on Claude Code, Codex or an ACP agent is lent the same reduced set of MendCode's tools, and Claude Code's own sub-agents are refused them.
+A child on Claude Code, Codex or an ACP agent is lent the same reduced set of MendCode's tools, and Claude Code's own sub-agents are refused them, except that they can list, read and search your other chats with the approvals of the chat they work for.
 
 A child gets `task` (or, on another engine, the thread bridge) only while its depth is below `subagentDepth`, so with the default `subagentDepth` of 1 it never starts sub-agents of its own; a workflow's agent only when the limit is above 1.
 

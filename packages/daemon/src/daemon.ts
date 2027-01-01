@@ -132,7 +132,7 @@ import { createSessionBackground } from "./session-background"
 import { createAgentRegistry } from "./agents"
 import { createAgentFile } from "./agent-create"
 import { generateAgentContent } from "./agent-generate"
-import { readEventsWindow } from "./events-window"
+import { readEventsWindow, withAgentTitle } from "./events-window"
 import { createSecretsService } from "./secrets"
 import { createEngineHooks, createExtensions, createPromptFiles, forgetSessionEntries, type DaemonExtensions, type PromptFiles } from "./extensions"
 import { foreignCall, OVERLAP_TOOLS } from "./overlap-tools"
@@ -2547,6 +2547,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       }
     }
     for (const observe of sessionObservers) observe(event)
+    event = withAgentTitle(store, event)
     publishServerEvent(event)
     for (const connection of connections) {
       const cursor = connection.subscriptions.get(event.sessionId)
@@ -4753,7 +4754,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     connection.subscriptions.set(sessionId, afterSeq)
     for (let cursor = afterSeq; ; ) {
       const page = store.readExactAfter(sessionId, cursor, REPLAY_PAGE)
-      for (const event of page) send(connection, { v: PROTOCOL_VERSION, kind: "event", body: event })
+      for (const event of page) send(connection, { v: PROTOCOL_VERSION, kind: "event", body: withAgentTitle(store, event) })
       if (page.length === 0) break
       cursor = page[page.length - 1]!.seq
       connection.subscriptions.set(sessionId, cursor)
@@ -7674,7 +7675,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         places?.sweep()
         const away = places?.later() ?? []
         if (command.ranked) {
-          if (!command.find?.trim() || command.ids || command.state !== undefined || command.active !== undefined) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: ranked goes with find, and not with ids, state or active" })
+          if (!command.find || command.ids || command.state !== undefined || command.active !== undefined) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: ranked goes with find, and not with ids, state or active" })
           return reply(connection, command.id, { ok: true, result: { sessions: [], ranked: sessionAutomation.rank(command, away).slice(0, 5_000) } })
         }
         const listed = sessionAutomation.list(command, {

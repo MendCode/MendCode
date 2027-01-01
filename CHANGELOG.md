@@ -23,6 +23,8 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Changed
 
+- When a background sub-agent of a Claude chat ends, the chat shows one row at that moment among the tool calls, as it already did for MendCode's own: how it ended, its title, the model, a line of its answer and how long it ran. A click opens it, and older chats show it too.
+- The performance runs of the pull request reviewer use only the processor time your other work leaves free, run one at a time, and never run on battery.
 - The limit of 256 sub-agents a chat can start begins again each time you write in it, so long chats can keep starting them. It still stops agents that go on starting others by themselves ([sub-agents](docs/agents.md#sub-agents)).
 - **Recent**, in the session list, also shows the chats you wrote in during the last 24 hours, so it is no longer empty after a restart. Chats you only visit stay there for a day instead of an hour ([sidebar](docs/sidebar.md)).
 - Text typed or pasted in the prompt can be up to 4 MB, up from 64 KB. What does not fit in the message goes as a text attachment that the model reads whole; the chat shows its beginning and a label.
@@ -36,6 +38,10 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Fixed
 
+- Claude Code's own sub-agents can list, read and search your other chats when you send them to review one. Writing to a chat, opening one or stopping it stays with the main agent ([sub-agents](docs/agents.md#sub-agents)).
+- Your chats stay in the sidebar however many others arrive or change while the list loads, and a list with many unsent drafts no longer fails to load.
+- **Go to** finds a chat by a single letter or by any number of words, puts first the folder that has the name you typed, takes the new title of a chat renamed while it is open, and no longer offers projects you hid. `/sessions` and the folder picker of a bot's chat ignore accents too.
+- The sidebar stays quick with a long history, however many projects or chats of one bot it has.
 - With the queue on **After tools**, an answer from another chat is read after the next tool, together with the others that wait, instead of when the whole task ends. It gives the agent no more permissions, and another chat's request still waits for its own turn ([messages between chats](docs/peers.md)).
 - Commenting on an answer no longer turns the replies to English: only your own words decide the language, not MendCode's notices or the quoted text.
 - A question from a chat that another chat started says its text once, explains each option, names the chat that asks and takes an answer of your own.
