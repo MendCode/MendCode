@@ -46,6 +46,14 @@ describe("fast service tier (/fast)", () => {
       expect(calls).toBe(errors.length)
     }
   })
+  test("plan: a 400 without an error that only echoes the request keeps priority", async () => {
+    let calls = 0
+    const warnings: string[] = []
+    const provider = createResponsesProvider({ ...CHATGPT_PLAN_ROUTE, id: "chatgpt", model: "gpt-a", headers: async () => ({}), tierRejected: model => warnings.push(model),
+      fetch: async () => { calls++; return Response.json({ message: "Invalid input", request: { service_tier: "priority" } }, { status: 400 }) } })
+    await expect(drain(provider.stream({ ...request(), fast: true }))).rejects.toThrow("400")
+    expect([calls, warnings]).toEqual([1, []])
+  })
   test("plan: a refused explicit tier is retried without it and does not turn fast off", async () => {
     const tiers: unknown[] = [], warnings: string[] = []
     const provider = createResponsesProvider({ ...CHATGPT_PLAN_ROUTE, id: "chatgpt", model: "gpt-a", headers: async () => ({}), tierRejected: model => warnings.push(model),
