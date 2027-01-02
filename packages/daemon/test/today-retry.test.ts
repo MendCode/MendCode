@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import type { SessionId } from "@mendcode/protocol"
 import { boot, callTool, hang, jumpClock, probe, say, stop, until, type NativeHarness, type Step } from "./native-harness"
-import { createToday, emptyTodayPrefs, TODAY_KICKOFF } from "../src/today"
+import { answerIn, createToday, emptyTodayPrefs, TODAY_KICKOFF } from "../src/today"
 
 const NOW = new Date(2026, 5, 10, 12).getTime()
 const all: NativeHarness[] = []
@@ -95,6 +95,27 @@ test("a brief answered late in a long turn is not asked again when that turn is 
   await h.client.send({ type: "turn.cancel", sessionId: first.sessionId, turnId: turns()[0]!.turnId as never })
   await until(() => turns()[0]?.status === "cancelled")
   expect(await open()).toEqual(held)
+})
+
+test("a brief cancelled after an empty message is asked again", async () => {
+  const empty: Step = [{ type: "text", delta: "  " }, ...callTool("probe", {}, "call-empty")]
+  const { h, first, open, granted } = await setup([empty, hang])
+  const turns = () => h.store.turns.list(first.sessionId)
+  await h.client.send({ type: "user.submit", sessionId: first.sessionId, text: first.kickoff!, attachments: [] })
+  await until(() => h.requests.length > 1)
+  await h.client.send({ type: "turn.cancel", sessionId: first.sessionId, turnId: turns()[0]!.turnId as never })
+  await until(() => turns()[0]?.status === "cancelled")
+  expect(await open()).toEqual(granted)
+})
+
+test("only text of the turn's own agent counts as an answer", () => {
+  const seen = (...events: object[]) => (events as Parameters<ReturnType<typeof answerIn>>[0][]).some(answerIn("t"))
+  const started = (meta?: object) => ({ type: "item.started", turnId: "t", itemId: "i", kind: "agent_message", ...(meta ? { meta } : {}) })
+  expect(seen(started())).toBe(false)
+  expect(seen(started(), { type: "item.completed", itemId: "i", text: "" })).toBe(false)
+  expect(seen(started({ agentParent: "p" }), { type: "item.completed", itemId: "i", text: "done" })).toBe(false)
+  expect(seen(started(), { type: "item.delta", itemId: "i", text: "Brief" })).toBe(true)
+  expect(seen(started(), { type: "item.completed", itemId: "i", text: "Brief" })).toBe(true)
 })
 
 test("a completed retry blocks another brief even after a later cancellation", async () => {

@@ -48,6 +48,46 @@ test("a native bot automatically compacts on native with Claude main", async () 
   expect(calls).toEqual(["native:turn", "native:needs", "native:compact"])
 })
 
+test("an automatic compaction keeps the model its turn ran with when another engine's model is picked meanwhile", async () => {
+  const dir = realpathSync(mkdtempSync(path.join(process.cwd(), "bot-auto-test-")))
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  mkdirSync(path.join(dir, "agents"))
+  writeFileSync(path.join(dir, "agents", "helper.md"), "---\ndescription: Helps\nmode: primary\nmodel: gpt-6-luna\n---\nHelp.")
+  const catalog: ModelCatalog = { selectable: true, defaults: { model: "claude-opus" }, list: () => [{ id: "gpt-6-luna", name: "Luna", efforts: [] }, { id: "codex:gpt-6-luna", name: "Codex Luna", engine: "codex" as const, efforts: [] }, ...CLAUDE_MODELS] }
+  const calls: string[] = []
+  let needed = true
+  let change = async () => {}
+  const daemon = await startDaemon({
+    dir, socketPath: path.join(dir, "d.sock"), log: () => {}, info: { engine: "native" }, models: catalog,
+    engine: ({ store }) => {
+      const recording = (name: string): EnginePort => ({
+        runTurn: async () => {
+          calls.push(`${name}:turn`)
+          await change()
+          return { status: "ok" }
+        },
+        needsCompaction: () => { calls.push(`${name}:needs`); const answer = needed; needed = false; return answer },
+        compact: async () => { calls.push(`${name}:compact`); return { status: "ok", compacted: true } },
+      })
+      const engineOf = (id: SessionId, override?: ModelChoice) => modelEngine(override ?? resolveModel({ role: "main", session: store.sessionModel(id), roles: store.settings.get().models ?? {}, catalog }), catalog)
+      const inner = createEngineRouter({ primary: recording("native"), claude: async () => recording("claude"), usesClaude: (id, override) => engineOf(id, override) === "claude" })
+      return withCodexEngine({ base: inner, usesCodex: (id, override) => engineOf(id, override) === "codex", create: async () => ({ ...recording("codex"), stop: () => {} }) })
+    },
+  })
+  cleanups.push(() => daemon.stop())
+  const client = createClient({ socketPath: daemon.socketPath, name: "local", reconnect: false })
+  await client.connect()
+  cleanups.push(() => client.close())
+  const created = await client.send({ type: "session.create", directory: dir, agent: "helper" })
+  if (!created.ok) throw new Error(created.error.message)
+  const sessionId = created.result!.sessionId as SessionId
+  change = async () => { expect(await client.send({ type: "session.model.set", sessionId, choice: { model: "codex:gpt-6-luna" } })).toMatchObject({ ok: true }) }
+  expect(await client.send({ type: "user.submit", sessionId, text: "hello", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => daemon.store.turns.list(sessionId).at(-1)?.status === "completed")
+  expect(daemon.store.readAfter(sessionId, 0, 100)).toContainEqual(expect.objectContaining({ type: "compaction.updated", reason: "auto", state: "packed" }))
+  expect(calls).toEqual(["native:turn", "native:needs", "native:compact"])
+})
+
 test("an empty automatic compaction retries on the same engine after importing history", async () => {
   const dir = realpathSync(mkdtempSync(path.join(process.cwd(), "compact-retry-test-")))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))

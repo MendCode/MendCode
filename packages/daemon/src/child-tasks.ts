@@ -6,6 +6,7 @@ import { featureOn, taskMode } from "@mendcode/protocol/wire"
 import { markRunBudgets, RUN_BUDGET, runBudget } from "./run-budget"
 import { worktreeFooter, type TaskWorktrees } from "./task-worktree"
 import type { ToolLimits } from "./tool-inheritance"
+import { stderrLog } from "./logging"
 
 const ACTIVE = new Set(["queued", "running", "needs_input"])
 /** History is bounded, but an older child still running or awaiting input must remain reachable. */
@@ -32,6 +33,18 @@ function editedFiles(toolInput: string | undefined): string[] {
 type Tally = { input: number; output: number; costMicros: number; priced: boolean; files: string[]; tools: Map<string, string>; /** Tool calls over all its generations. */ calls: number }
 const tallyOf = (task: TaskRecord): Tally => ({ calls: task.stats?.calls ?? 0, input: task.stats?.input ?? 0, output: task.stats?.output ?? 0, costMicros: task.stats?.costMicros ?? 0, priced: !task.stats || task.stats.costMicros !== undefined || task.stats.input + task.stats.output === 0, files: [...(task.stats?.files ?? [])], tools: new Map() })
 const statsOf = (tally: Tally): NonNullable<TaskRecord["stats"]> => ({ input: tally.input, output: tally.output, ...(tally.calls ? { calls: tally.calls } : {}), ...(tally.priced && tally.costMicros ? { costMicros: tally.costMicros } : {}), files: tally.files })
+
+const MISSING = "[the beginning of an earlier instruction is missing]"
+const CUT = `${MISSING}\n\u2026`
+
+/** A waiting instruction and the new one as one entry of at most `limit` characters: past it the oldest words go, and it says so. */
+export function joinInstructions(old: string, next: string, limit: number): { text: string; cut: boolean } {
+  if (old.length + next.length + 2 <= limit) return { text: `${old}\n\n${next}`, cut: false }
+  const room = limit - next.length - 2 - CUT.length
+  if (room > 0) return { text: `${CUT}${old.slice(-room)}\n\n${next}`, cut: true }
+  // None of the old words fit: the mark alone still says there were some.
+  return { text: MISSING.length + next.length + 2 <= limit ? `${MISSING}\n\n${next}` : next, cut: true }
+}
 
 export function createChildTasks(options: {
   store: Store
@@ -357,7 +370,7 @@ export function createChildTasks(options: {
       if (!task.worktree || !worktrees) return void change(live.get(task.taskId)!, patch)
       // An isolated child ends once its changes are on its branch, so whoever waits on it (a foreground parent, the owner wake) reads where they are.
       settling.set(task.taskId, task.generation)
-      void worktrees.settle(live.get(task.taskId)!).catch((error) => { console.error("Failed to settle child worktree:", error); return undefined }).then((worktree) => {
+      void worktrees.settle(live.get(task.taskId)!).catch((error) => { stderrLog("error", `[TASK]: failed to settle a child worktree: ${error instanceof Error ? error.stack ?? error.message : String(error)}`); return undefined }).then((worktree) => {
         if (settling.get(task.taskId) === task.generation) settling.delete(task.taskId)
         const current = live.get(task.taskId)
         if (!current || current.generation !== task.generation) return
