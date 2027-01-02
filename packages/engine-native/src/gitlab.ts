@@ -1,4 +1,5 @@
 import type { ProviderModel } from "@mendcode/protocol"
+import { classifyConnectionError } from "./connection-error"
 import { createChatCompletionsProvider } from "./openai-compatible"
 import { createResponsesProvider } from "./openai-responses"
 import { RetryableProviderError, type ModelProvider } from "./provider"
@@ -144,7 +145,7 @@ export function createGitLabProvider(input: { provider: ResolvedProvider; fetch?
         const failure = upstreamError ?? error
         let message = failure instanceof Error ? failure.message : "[PROVIDER]: GitLab generation failed"
         for (const secret of secrets) if (secret) message = message.split(secret).join("[redacted]")
-        if (failure instanceof RetryableProviderError) throw new RetryableProviderError(message, failure.retryAfterMs, failure.kind)
+        if (failure instanceof RetryableProviderError) throw classifyConnectionError(failure, message)
         throw new Error(message)
       }
     },

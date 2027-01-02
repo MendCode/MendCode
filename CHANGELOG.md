@@ -91,6 +91,10 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 - Automatic compaction uses the model of the response that just ran, also after you approve a plan.
 - Stopping a chat after a restart also removes the tasks its sub-agents still had queued.
 - Switching chats while you comment in a sub-agent's thread keeps what you had written in the main chat.
+- The finished row of a sub-agent no longer goes missing when older messages load.
+- The Sessions tab of `/usage` scrolls to its last row in short terminals.
+- A provider that refuses or times out one connection no longer shows your computer as offline.
+- Coming back to a chat right after leaving it keeps the text that was still being saved.
 
 ## v0.0.23-beta.1 - 2026-12-22
 

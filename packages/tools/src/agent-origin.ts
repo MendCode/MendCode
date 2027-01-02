@@ -45,8 +45,8 @@ export function agentShellLaunch({ shell, policy, environment }: { shell: string
 
 // ---- the processes a session started ---------------------------------------------------------------------------
 
-/** What a tracked process runs, for the watch on commands that hang (`quiet-commands.ts`): unset for one that may wait for input (`shell_session`). */
-type Runs = "command" | "engine"
+/** What a tracked process runs. A "session" (`shell_session`) may wait for input, so the watch on hung commands (`quiet-commands.ts`) leaves it alone. */
+type Runs = "command" | "engine" | "session"
 type Tracked = { sessionId?: string | undefined; exited: boolean; runs?: Runs }
 const MAX_EXITED = 4096
 
