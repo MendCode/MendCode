@@ -551,6 +551,28 @@ describe("drafts and sessions", () => {
     expect(sentComments(back)?.comments.map(c => [c.quote, c.text])).toEqual([[OPUS, words]])
   })
 
+  test("switching chats while commenting in a sub-agent's thread keeps the conversation's draft", async () => {
+    const shared = daemon()
+    const s = await scene({ width: 120, height: 40 }, { reply: shared.reply, harness: { tuiControl: true } })
+    await s.h.app.start()
+    await typeText(s, "the main prompt")
+    s.talk.emit({ type: "turn.started", turnId: "turn_a", queueId: "queue_a" })
+    s.talk.emit({ type: "item.started", turnId: "turn_a", itemId: "item_agent", kind: "tool_call", meta: { tool: "agent Read a.txt", subagent: true, agent: "general-purpose", background: false } })
+    s.talk.emit({ type: "item.started", turnId: "turn_a", itemId: "item_said", kind: "agent_message", meta: { agentParent: "item_agent" } })
+    s.talk.emit({ type: "item.completed", turnId: "turn_a", itemId: "item_said", status: "ok", text: "The file holds three lines." })
+    s.h.app.render()
+    const rows = s.h.text()
+    const row = rows.findIndex((line) => line.includes("agent Read a.txt")), col = rows[row]!.indexOf("agent Read")
+    await s.h.type(`\x1b[<0;${col + 1};${row + 1}M\x1b[<0;${col + 1};${row + 1}m`)
+    s.h.app.render()
+    await dragOver(s, "The file holds three lines.")
+    await key(s, ALT_Q)
+    await typeText(s, "a remark")
+    expect(prompt(s)).toBe("a remark")
+    await s.h.app.onGlobal({ type: "tui.control.request", directory: s.directory, requestID: ids("command"), request: { path: "/tui/select-session", body: { sessionID: ids("session") } }, gseq: 0, at: NOW } as never)
+    expect(shared.drafts.get(s.h.sessionId)).toContain("the main prompt")
+  })
+
   test("a restart brings the chips, the parked state and the typed text back, with their marks", async () => {
     const shared = daemon()
     const dataDir = tempDir()

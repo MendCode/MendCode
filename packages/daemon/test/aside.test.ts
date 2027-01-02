@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { remoteTokens } from "../src/remote"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -278,15 +279,15 @@ test("a real daemon restart restores side history while its main log stays uncha
 describe("what the side chat may do", () => {
   /** The side turns' own mode and marks, as the engine gets them. */
   async function watched(models?: Parameters<typeof startDaemon>[0]["models"]) {
-    const turns: Array<{ sessionId: SessionId; mode: string; readOnly: boolean; text: string; permission(): string; authority: unknown }> = []
+    const turns: Array<{ sessionId: SessionId; mode: string; readOnly: boolean; text: string; permission(): string; authority: unknown; excluded: readonly string[] }> = []
     const dir = mkdtempSync(path.join(tmpdir(), "mendd-aside-acts-"))
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
     const daemon = await startDaemon({
-      dir, socketPath: path.join(dir, "mendd.sock"), complete: async () => "", ...(models ? { models } : {}),
+      dir, socketPath: path.join(dir, "mendd.sock"), listen: "127.0.0.1:0", log: () => {}, info: { engine: "native", model: "faux" }, complete: async () => "", ...(models ? { models } : {}),
       engine: ({ clock }) => {
         const faux = createFauxEngine({ clock, deltaMs: 1 })
         return { ...faux, async runTurn(input: Parameters<typeof faux.runTurn>[0]) {
-          turns.push({ sessionId: input.sessionId, mode: input.permissionMode(), readOnly: input.readOnlyRun === true, text: input.text, permission: input.permissionMode, authority: input.authority })
+          turns.push({ sessionId: input.sessionId, mode: input.permissionMode(), readOnly: input.readOnlyRun === true, text: input.text, permission: input.permissionMode, authority: input.authority, excluded: input.turnOptions?.excludeTools ?? [] })
           return faux.runTurn({ ...input, text: input.text.split("Side question: ").pop()! })
         } }
       },
@@ -298,7 +299,14 @@ describe("what the side chat may do", () => {
     const sessionId = (created.ok ? created.result?.sessionId : undefined) as SessionId
     const mode = async (value: "ask" | "edits" | "smart" | "plan" | "full") => expect(await client.send({ type: "session.permission.set", sessionId, mode: value })).toMatchObject({ ok: true })
     const ask = (text: string) => client.send({ type: "session.aside", sessionId, text })
-    return { client, sessionId, turns, mode, ask }
+    const remote = async () => {
+      const token = remoteTokens(dir).create({ name: "phone", readOnly: false }).token
+      const peer = createClient({ name: "peer", remote: { hostname: "127.0.0.1", port: daemon.remotePort!, token } })
+      await peer.connect()
+      cleanups.push(() => peer.close())
+      return peer
+    }
+    return { client, sessionId, turns, mode, ask, remote }
   }
 
   test("beside a session with full access it acts like one; in every other mode it only reads", async () => {
@@ -320,13 +328,24 @@ describe("what the side chat may do", () => {
     expect(h.turns.at(-1)!.text).toContain(ASIDE_READS)
   })
 
+  test("a side question from another device holds the limits of its prompts", async () => {
+    const h = await watched()
+    await h.mode("full")
+    const peer = await h.remote()
+    expect(await peer.send({ type: "session.aside", sessionId: h.sessionId, text: "look around" })).toMatchObject({ ok: true })
+    expect(h.turns.at(-1)!.excluded).toEqual(expect.arrayContaining(["memory", "memory_graph", "webfetch", "graph_*", "threads", "huddle"]))
+    await h.ask("and here")
+    expect(h.turns.at(-1)!.excluded).toEqual([])
+  })
+
   test("full access taken from the session in the middle of an answer is taken from the side chat too", async () => {
     const h = await watched()
     await h.mode("full")
     const answer = h.ask("/hang")
     await until(() => h.turns.length === 1)
     expect(h.turns[0]!.permission()).toBe("full")
-    await h.mode("ask")
+    // `edits` would still approve every write of the answer under way, so it drops to `ask`.
+    await h.mode("edits")
     await until(() => h.turns[0]!.permission() === "ask")
     await h.client.send({ type: "session.aside.clear", sessionId: h.sessionId })
     await answer
@@ -341,4 +360,6 @@ test("the side chat runs the session's model; `small` answers only when nothing 
   expect(pick({ small, aside: small }, sol)).toBe("gpt-6-luna")
   expect(pick({ small, main: sol }, opus)).toBe("gpt-6-sol")
   expect(pick({ small, main: opus }, opus)).toBe("gpt-6-luna")
+  // Neither the session nor `main` names a model: the session runs the catalog's default, and so does its side chat.
+  expect(pick({ small })).toBe("gpt-6-sol")
 })

@@ -1661,8 +1661,8 @@ export function createApp(input: AppInput) {
     },
     /** Raw stdin chunk: split into keys and handled in order. */
     onInput(data: string) {
-      if (showsHeldRequest()) return Promise.resolve()
-      return onInput(data, (key) => this.onKey(key))
+      // The read still goes through the tokenizer: dropping it would lose a paste's start and turn its end into keys.
+      return onInput(data, showsHeldRequest() ? undefined : (key) => this.onKey(key))
     },
     onKey(key: string) {
       if (showsHeldRequest()) return Promise.resolve()

@@ -396,6 +396,8 @@ export async function prepareStartup(client: Pick<Client, "send">, options: Star
     const created = await request(client, { type: "session.create", ...(useHome ? {} : { directory }), title: title ?? "", ...(selected.agent ? { agent: selected.agent } : {}), ...(selected.model ? { choice: selected.model } : {}), ...(options.kind === "tui" ? { reuseEmpty: true } : {}) })
     if (!isSessionId(created.sessionId)) throw new Error("the session was not created")
     if (useHome) {
+      // `--file` paths were typed where the command ran, not in the bot's folder.
+      options.files = options.files.map((file) => path.resolve(directory, file))
       const { session } = await request(client, { type: "session.get", sessionId: created.sessionId })
       if (!session || typeof session !== "object" || !("directory" in session) || typeof session.directory !== "string") throw new Error("the chat has no folder")
       directory = session.directory

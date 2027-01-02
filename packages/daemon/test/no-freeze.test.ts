@@ -79,6 +79,33 @@ test("a paced list is the same list, and others run while it is put together", a
   expect(rests).toBeGreaterThan(50)
 })
 
+test("a chat that leaves a page already read does not make the next page skip one", async () => {
+  const { dir, store, automation } = boot()
+  for (let n = 0; n < 600; n++) store.createSession({ id: sid(n), directory: dir, title: `Chat ${n}` })
+  const all = store.listSessions({ limit: 500 }).map((chat) => chat.sessionId)
+  let rests = 0
+  const paced = await automation.listPaced({ limit: 600 }, { away: [], children: () => [] }, async () => { if (++rests === 50) store.deleteSession(all[0]!) })
+  expect(new Set(paced.map((chat) => chat.sessionId).filter((id) => id !== all[0])).size).toBe(599)
+})
+
+test("a row read again for what happened meanwhile still passes the list's filters", async () => {
+  const { dir, store, automation } = boot()
+  const id = sid(1)
+  store.createSession({ id, directory: dir, title: "Asking" })
+  const db = new Database(path.join(dir, "mendd.db"))
+  cleanups.push(() => db.close())
+  const insert = db.query("INSERT INTO events(session_id, seq, type, at, payload) VALUES (?, ?, ?, 1, ?)")
+  insert.run(id, 100, "server.request", JSON.stringify({ type: "server.request", sessionId: id, requestId: "req_1", kind: "question" }))
+  db.query("UPDATE sessions SET last_seq = 100 WHERE id = ?").run(id)
+  const options = { state: "waiting" as const }
+  const paced = await automation.listPaced(options)
+  expect(paced.map((chat) => chat.sessionId)).toEqual([id])
+  expect(automation.reread(paced, options, new Set([id])).map((chat) => chat.sessionId)).toEqual([id])
+  insert.run(id, 101, "server.request.resolved", JSON.stringify({ type: "server.request.resolved", sessionId: id, requestId: "req_1" }))
+  db.query("UPDATE sessions SET last_seq = 101 WHERE id = ?").run(id)
+  expect(automation.reread(paced, options, new Set([id]))).toEqual([])
+})
+
 test("a chat too long for one answer is cut from its largest part, oldest first, without measuring it again for every entry", () => {
   const { dir, store, automation } = boot()
   const id = sid(1)

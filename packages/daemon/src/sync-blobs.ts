@@ -50,6 +50,8 @@ export function createBlobStaging(store: Reader & Pick<Store, "putBlob">) {
   const staging = new Map<string, { bytes: number; mime: string; chunks: Buffer[]; received: number }>()
   const fail = (code: ConstructorParameters<typeof ProjectRestError>[0], message: string): never => { throw new ProjectRestError(code, message) }
   const stored = (sha256: string, bytes: number) => store.blobStored(sha256, bytes, true)
+  // The one body being read in parts, verified once; dropped with its last part.
+  let sending: { sha256: string; body: Buffer } | undefined
   return {
     stored,
     events: (events: readonly SessionEvent[]) => syncEvents(store, events),
@@ -57,17 +59,20 @@ export function createBlobStaging(store: Reader & Pick<Store, "putBlob">) {
       const { sha256, offset } = request
       const metadata = info(sha256)
       if (!metadata) return undefined
-      if (!transferable(store, { sha256, ...metadata })) return undefined
-      const body = available(store, sha256)
-      if (!body) return undefined
-      const digest = createHash("sha256").update(body).digest("hex")
-      if (digest !== sha256 || body.length !== metadata.bytes) {
-        console.warn(`[STORE]: blob ${sha256.slice(0, 12)} omitted from sync: original SHA or size unavailable`)
-        return undefined
+      let body = sending?.sha256 === sha256 && sending.body.length === metadata.bytes && store.hasBlob(sha256) ? sending.body : undefined
+      if (!body) {
+        if (!transferable(store, { sha256, ...metadata })) return undefined
+        body = available(store, sha256)
+        if (!body) return undefined
+        if (createHash("sha256").update(body).digest("hex") !== sha256 || body.length !== metadata.bytes) {
+          console.warn(`[STORE]: blob ${sha256.slice(0, 12)} omitted from sync: original SHA or size unavailable`)
+          return undefined
+        }
       }
       const { blobPart } = await import("./blob-reads")
       const part = blobPart(body, offset, MAX_SYNC_BLOB_CHUNK_BYTES)
-      return part ? { sha256: digest, mime: metadata.mime, ...part } : null
+      sending = part && offset + MAX_SYNC_BLOB_CHUNK_BYTES < body.length ? { sha256, body } : undefined
+      return part ? { sha256, mime: metadata.mime, ...part } : null
     },
     put(request: Put) {
       const chunk = Buffer.from(request.data, "base64")

@@ -280,11 +280,16 @@ export function niceOf(pid = 0) {
   try { return Math.max(0, os.getPriority(pid)) } catch { return 0 }
 }
 
+/** The daemon that holds `dir`, only when its process is confirmed to be one: a stale lock or a reused pid is not. */
+export function lockedDaemon(dir: string) {
+  const owner = inspectLockOwner({ dir })
+  return owner.state === "daemon" ? { pid: owner.pid, nice: niceOf(owner.pid) } : undefined
+}
+
 /** The `nice` of the daemon that holds `dir`, when it runs slower than this process: another one started from here would not. */
 export function slowedDaemon(dir: string) {
-  const owner = inspectLockOwner({ dir })
-  const nice = owner.state === "daemon" ? niceOf(owner.pid) : 0
-  return nice > niceOf() ? { pid: owner.state === "none" ? 0 : owner.pid, nice } : undefined
+  const daemon = lockedDaemon(dir)
+  return daemon && daemon.nice > niceOf() ? daemon : undefined
 }
 
 /**
@@ -304,6 +309,8 @@ export async function stopIfStale(client: Shutdownable, expectedBuildId: string,
   if (!same && replaced()) return "busy"
   const status = await client.send({ type: "daemon.status" })
   if (status.ok && daemonInUse(status.result)) return same ? "slowed" : "busy"
+  // Priority alone never costs a remote listener: one started here would not have the command line's `--listen`.
+  if (same && status.ok && status.result?.listener) return "slowed"
   const reply = await client.send({ type: "daemon.shutdown" })
   if (reply.ok) {
     const pid = Number(status.ok ? status.result?.pid : undefined)

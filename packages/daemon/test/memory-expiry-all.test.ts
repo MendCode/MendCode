@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { accessSync, constants, mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { createClient } from "@mendcode/client"
@@ -138,9 +138,13 @@ test("a memory asked for in a temporary or missing folder is kept, and manual sa
   expect(changes).toEqual([`added:${asked.memoryId}`, `added:${saved[0]!.memoryId}`])
 })
 
-test("tool-created checkout parents exclude a full clone", () => {
-  // The checkout itself may be under a temporary root, which Dream excludes first.
-  const root = process.platform === "darwin" ? "/Users/Shared" : "/dev/shm"
+// The checkout itself may be under a temporary root, which Dream excludes first; the fixture needs a writable place outside them.
+const root = process.platform === "darwin" ? "/Users/Shared" : "/dev/shm"
+function writable() {
+  try { accessSync(root, constants.W_OK); return !tmpdir().startsWith(root) } catch { return false }
+}
+
+test.skipIf(!writable())("tool-created checkout parents exclude a full clone", () => {
   const home = mkdtempSync(path.join(root, "expiry-"))
   cleanup.push(() => rmSync(home, { recursive: true, force: true }))
   const clone = path.join(home, "worktrees", "acme")
