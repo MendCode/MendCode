@@ -21,8 +21,31 @@ The session list, memory and long chats get most of this release. Chats can be t
 
 Long messages are sent instead of refused, chat titles are short, and messages between chats arrive whole. Taps and swipes work in phone terminals that report only presses and drags, and a terminal opened from Kitty no longer shows image codes as text.
 
+### New
+
+- `/fast all on` requests priority for supported GPT chats, sub-agents and workflows without changing Claude. `/fast all off` restores each chat’s choice. Task results show the model and fast mode, and `/fast status` compares the requested tier with what the provider reported.
+- `/fast` now requests priority with Sign in with ChatGPT. `⚡?` means unconfirmed. If OpenAI rejects the tier, the call retries without it and the model stays on standard speed until restart.
+- Agents can meet in a Huddle, a shared room where they leave notes and reserve files before changing them. What is said there wakes nobody and gives no permissions.
+- `/usage` (Sessions tab) and `mendcode stats` say how many chats were opened and who opened them (you, other agents or MendCode itself), how many sub-agents MendCode and Claude Code ran, and how many sessions were deleted since. The Models tab and `mendcode stats` also add up usage by provider ([Usage](docs/usage.md#chats-and-sub-agents)).
+- Bots are grouped by team in the sidebar. Each team folds, says how many work or whether one waits for you, and opens by itself while one works. Choose the team when you create or edit a bot; bots without one stay at the top.
+- Dream shows its current stage, pauses and retries. Agents can check the progress with `memory status` without starting another run.
+- A pending Hermes delegation no longer marks the bot as working when it has no active run or chat.
+- A chat that one bot starts for another stands under the bot that works on it, and opens from there. A click on a bot with no chats opens its page.
+- A session's goal has a row of its own over the prompt: its name, time and tokens, or why it stopped, with pause, edit and cancel. A click or `/goal` opens the whole objective there, and chats with a goal have `◎` in the session list. `goalPlacement` moves it to the footer or hides it.
+- When your computer cannot keep up with the work of your chats, MendCode keeps it usable without stopping anyone: heavy commands give way to your other programs, each agent is told to run heavy work one at a time, and a line above the prompt says what is short and what uses the most. `/tier load_watch off` turns it off ([load watch](docs/host-load.md)).
+- Think an idea through in any chat before it is built. Say "I want to think through an idea" and a Blueprint opens at the right with what is decided, what is left and what was dropped. Nothing is built until you press Make a plan or Build. `/blueprints` lists the project's ([Blueprints](docs/blueprints.md)).
+
 ### Changed
 
+- After a temporary OpenAI limit, each call waits the time it was asked to and the retries are spread out, so your chats do not all call again at once.
+- When OpenAI limits an account for a short while, the working row says so while the call waits.
+- Many sub-agents at once hold less memory: each request to the model is released as soon as it is sent.
+- Bot show and session inspect show the last model used and warn when it differs from the chat's configured model.
+- The session count in `/usage` and `mendcode stats` says that it includes sub-agents.
+- When a background sub-agent of a Claude chat ends, the chat shows one row at that moment among the tool calls, as it already did for MendCode's own: how it ended, its title, the model, a line of its answer and how long it ran. A click opens it, and older chats show it too.
+- The performance runs of the pull request reviewer use only the processor time your other work leaves free, run one at a time per daemon, and never run on battery.
+- The limit of 256 sub-agents a chat can start begins again each time you write in it, so long chats can keep starting them. It still stops agents that go on starting others by themselves ([sub-agents](docs/agents.md#sub-agents)).
+- **Recent**, in the session list, also shows the chats you wrote in during the last 24 hours, so it is no longer empty after a restart. Chats you only visit stay there for a day instead of an hour ([sidebar](docs/sidebar.md)).
 - Text typed or pasted in the prompt can be up to 4 MB, up from 64 KB. What does not fit in the message goes as a text attachment that the model reads whole; the chat shows its beginning and a label.
 - An attached text file never counts toward the message's length, in the terminal and in the session API.
 - `run` and `session send` take prompts and text files of up to 4 MB each, up from 200 KB.
@@ -30,9 +53,31 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 - Generated chat titles are short: 2 to 4 words that name the subject, without the folder or a verb such as "design" or "investigate".
 - An answer to another chat is one row that says who it went to; a click or ctrl+o opens it. One that still waits for something is shown whole.
 - In the list of all projects, a project you wrote in no longer hides by itself, even one from hours ago when the list was long; its chats stay open for three days, and the ones you wrote in today show past the preview number, up to eight ([sidebar](docs/sidebar.md)).
+- A comment on an answer takes what the prompt takes: images, PDFs, text files, `@` mentions and long pastes. Each file goes to the model with the comment it was put in, and a comment you had not finished comes back with its files after a restart ([editor](docs/editor.md)).
 
 ### Fixed
 
+- A chat can stop the chats it opened, and their children, from the command line. For any other chat it says to ask you.
+- Switching chats or opening the diff keeps an unfinished comment or edit on its passage, along with the prompt you had typed.
+- Stopping a chat reaches its background grandchildren and cancels sub-agents still waiting to start, without stopping other chats.
+- While a call is retried, the working row says whether your computer is offline or the provider is not answering, instead of calling both the same.
+- Bot chats run on the model configured for the bot.
+- Send now prioritizes your message, and background notices no longer interrupt its answer.
+- The right panel no longer jumps: a card that is empty for a moment keeps its rows, so the galaxy's Focus card does not come in under it and leave again. Extensions also stop starting again when Claude Code updates its own marketplace copies.
+- A chat that asks another one is warned of an answer it has not read also when a long earlier answer ends with almost the same text.
+- Claude's background sub-agents are no longer cut between two messages of a chat with a bot when its notices and yours name the model or effort differently.
+- Sub-agents that ended with their Claude Code process no longer stay listed as running, with nothing to open, in the terminal and in the app.
+- The pull request reviewer closes a fixed finding that never got a thread on GitHub, and checks again the ones in files the pull request no longer changes. Before, they kept the review red for good.
+- The reviewer also checks earlier findings again on a pull request stacked on another one, so a fix closes them there too.
+- Shell commands in Claude chats no longer crash or print "job table full or recursion limit exceeded" after the MendCode service was started from inside a chat.
+- Claude Code's own sub-agents can list, read and search your other chats when you send them to review one. Writing to a chat, opening one or stopping it stays with the main agent ([sub-agents](docs/agents.md#sub-agents)).
+- Your chats stay in the sidebar however many others arrive or change while the list loads, and a list with many unsent drafts no longer fails to load.
+- **Go to** finds a chat by a single letter or by any number of words, puts first the folder that has the name you typed, takes the new title of a chat renamed while it is open, and no longer offers projects you hid. `/sessions` and the folder picker of a bot's chat ignore accents too.
+- The sidebar stays quick with a long history, however many projects or chats of one bot it has.
+- With the queue on **After tools**, an answer from another chat is read after the next tool, together with the others that wait, instead of when the whole task ends. It gives the agent no more permissions, and another chat's request still waits for its own turn ([messages between chats](docs/peers.md)).
+- Commenting on an answer no longer turns the replies to English: only your own words decide the language, not MendCode's notices or the quoted text.
+- A question from a chat that another chat started says its text once, explains each option, names the chat that asks and takes an answer of your own.
+- MendCode keeps answering while a very long chat is opened or read by another agent. Before, every chat could stay blank with "no reply to session.events" until that read ended.
 - **All** no longer loses your chats: the ones you wrote in stay listed however old they are and however many chats your agents opened since. The limit of seven days is off by default (`/customize` › Top & side › Recent days sets one) ([sidebar](docs/sidebar.md)).
 - [Go to](docs/sidebar.md#go-to) (`ctrl+k`, `⌘K`) searches every chat, not only the newest 200, by title or folder, including the copies of the chats on your hub. A capital or an accent no longer hides a match, and scattered letters fill the list only when nothing holds what you typed.
 - A new chat, with a bot or without, can start in any of your folders by typing its name: also those whose chats are old, and those beside your projects with no chat yet.
@@ -46,6 +91,18 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 - A message you type in a desktop or web app on this computer can get a quick answer while MendCode works, and moves its chat up in the lists. The app has to say that you typed it.
 - The live event stream of the HTTP server (`GET /global/event`) opens with a full token only. A token made for sync between devices is refused, because the stream carries the text of every chat.
 - A terminal that had handed its daemon over no longer shows `Database has closed` later: the check for new models and the wait for unanswered approvals stop with the daemon.
+- A Claude chat left open for more than an hour keeps MendCode's tools.
+- Automatic compaction uses the model of the response that just ran, also after you approve a plan.
+- Stopping a chat after a restart also removes the tasks its sub-agents still had queued.
+- Switching chats while you comment in a sub-agent's thread keeps what you had written in the main chat.
+- A network lost in the middle of an answer shows as offline, and narrow terminals keep the countdown to the next try.
+- After a restart, every chat whose work was stopped is told, even when there are many.
+- From its shell, a session can no longer stop a sub-agent that has more permissions than its own.
+- The finished row of a sub-agent no longer goes missing when older messages load.
+- The Sessions tab of `/usage` scrolls to its last row in short terminals.
+- A provider that refuses or times out one connection no longer shows your computer as offline.
+- Coming back to a chat right after leaving it keeps the text that was still being saved.
+- A restart no longer forgets the newest interrupted response when an older one could not be resumed.
 
 ## v0.0.23-beta.1 - 2026-12-22
 

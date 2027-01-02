@@ -40,6 +40,7 @@ export type ResolvedProvider = {
   parameters?: import("@mendcode/protocol").ModelChoice["parameters"]
   /** The `/fast` toggle, read per request; only the OpenAI Responses wire (`type: "openai"`) sends it. */
   serviceTier?(): "priority" | undefined
+  fastSettings?(): import("@mendcode/protocol").Settings
   timeout?: number | false
   chunkTimeout?: number | false
   models: ProviderModel[]
@@ -120,6 +121,7 @@ async function adapterFor(input: { provider: ResolvedProvider; fetch?: Fetch; id
       },
       routingHeader: false,
       ...(provider.serviceTier ? { serviceTier: provider.serviceTier } : {}),
+      ...(provider.fastSettings ? { fastSettings: provider.fastSettings } : {}),
       // Web search runs on OpenAI's side; image generation needs models and an organization this adapter cannot assume.
       hostedTools: ["web_search"],
       authHint: "rejected the API key (check it with providers.set)",

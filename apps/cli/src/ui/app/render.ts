@@ -1,3 +1,4 @@
+import { blueprintSheet, blueprintShown } from "./blueprint-slot"
 import { psCard } from "../../view/ps-card"
 import { inProject } from "../../view/project-scope"
 import { renderEnvironmentPage } from "../lazy-pages"
@@ -25,7 +26,7 @@ import { renderReasoningPage } from "../lazy-pages"
 import { renderReleasePage } from "../lazy-pages"
 import { renderTsmPage } from "../lazy-pages"
 import { renderInfoCard, renderRewindCard } from "../../view/rewind-card"
-import { goalPromptCard } from "../../view/goal"
+import { goalPromptCard, uncoveredHits } from "../../view/goal"
 import { returnPromptCard } from "../../view/return-card"
 import { fit } from "../../view/deck"
 import { paneChildren } from "./session-children"
@@ -226,6 +227,7 @@ export function createRender(ctx: AppContext, actions: {
       const bottomPanel = right.bottom ? (room: number) => {
         const sheetHeight = Math.min(Math.floor(height * .55), room)
         if (sheetHeight < 3) return []
+        if (blueprintShown(state)) return actions.rightRows(chatCols, blueprintSheet(state, sheetHeight))
         return state.tuiProfile.rightSidebar && state.tuiProfile.panelNarrow === "sheet" ? actions.rightRows(chatCols, sheetHeight) : []
       } : undefined
       // `/btw`, open or being typed, is a card in the prompt's place (ui/app/side-card.ts); in the panel it is drawn with the panel.
@@ -233,13 +235,14 @@ export function createRender(ctx: AppContext, actions: {
       const sideCard = actions.asideCard() ? (room: { width: number; maxRows: number; lead: string }) => card("btw", renderSideCard(chat, { ...room, now: now(), style: markdownStyleFor({ profile: state.tuiProfile, mode: state.mode }), ...(typedSide ? { typed: typedSide } : {}) }))! : undefined
       const laid = chatRows(chatCols, height, undefined, bottomPanel, current && !cornerInChat ? toastView(true, chatCols)[0] : undefined, sideCard)
       const { rows, cursor, placements } = laid
+      state.blueprintSheet = right.bottom && laid.panel && blueprintShown(state) ? { left: chatOffset, width: chatCols, ...laid.panel } : undefined
       state.sideSheet = laid.sideCard && chat.open ? { ...laid.sideCard, left: chatOffset + PROMPT_MARGIN, width: chatCols - PROMPT_MARGIN * 2 } : undefined
       const bottom = Math.max(0, Math.min(cursor.row, laid.promptFirst ?? cursor.row) - 1)
       const asideCard = state.palette ? undefined : state.fetchFacts ? card("Fetch", renderFetchCard({ facts: state.fetchFacts, width: chatCols, bottom })) : undefined
       const withAside = asideCard ? overlayLines(rows, asideCard.rows, { row: asideCard.top, col: asideCard.left }, chatCols) : rows
       const rewind = state.palette || asideCard || !state.rewindCard ? undefined : card("Rewind", renderRewindCard({ card: state.rewindCard, width: chatCols, bottom }))
       const withRewind = rewind ? overlayLines(withAside, rewind.rows, { row: rewind.top, col: rewind.left }, chatCols) : withAside
-      const goalView = state.palette || asideCard || rewind || !state.goalPrompt ? undefined : card("Goal", renderInfoCard({ card: goalPromptCard(state.goalPrompt, state.transcript.goal, now()), width: chatCols, bottom, plain: g.goal === "@" || state.accessible || state.mode === "minimal" }))
+      const goalView = state.palette || asideCard || rewind || !state.goalPrompt || state.goalPrompt.kind === "summary" && state.goalArea?.open ? undefined : card("Goal", renderInfoCard({ card: goalPromptCard(state.goalPrompt, state.transcript.goal, now()), width: chatCols, bottom, plain: g.goal === "@" || state.accessible || state.mode === "minimal" }))
       state.goalButtons = goalView?.buttons
       const withGoal = goalView ? overlayLines(withRewind, goalView.rows, { row: goalView.top, col: goalView.left }, chatCols) : withRewind
       const returnView = state.palette || asideCard || rewind || goalView || !state.returnPrompt ? undefined : card("Return", renderInfoCard({ card: returnPromptCard(state.returnPrompt), width: chatCols, bottom }))
@@ -253,6 +256,8 @@ export function createRender(ctx: AppContext, actions: {
       const withQuick = quick ? overlayLines(withPs, quick.rows, { row: quick.top, col: quick.left }, chatCols) : withPs
       const preview = state.palette || modal || asideCard || rewind || goalView || returnView || psView || quick || toast.length || state.transcript.pendingRequests.length ? undefined : imagePreview(chatCols, Math.min(laid.body.end, (state.selectionMap?.promptTop ?? cursor.row) - 1))
       const withPreview = preview ? overlayLines(withQuick, preview.rows, { row: preview.top, col: preview.left }, chatCols) : withQuick
+      // A card drawn over the goal's row takes its clicks with it.
+      for (const over of [asideCard, rewind, goalView, returnView, psView, quick, preview]) if (over && state.goalArea) state.goalArea = { ...state.goalArea, hits: uncoveredHits(state.goalArea.hits, state.goalArea.top, { top: over.top, left: over.left, height: over.rows.length, width: Math.max(...over.rows.map((row) => lineWidthOf(row))) }) }
       const withRight = rightRows ? withPreview.map((row, i) => [...fit(row, chatCols), { text: " " }, ...fit(rightRows[i] ?? [], right.right)]) : withPreview
       const withSidebar = sidebarOn ? attachSidebar(withRight, sidebarRows(height), width - leftWidth, sessionsSide, sidebarCells(width)) : withRight
       // An image under the palette, a card or a toast would cover them: it shows only on a clear prompt.

@@ -41,6 +41,7 @@ import { preload } from "../lazy-pages"
 import { labelString, sessionLabel } from "../../view/session-label"
 import { fileInSlot, sideChatWide, sideInPanel } from "./file-slot"
 import { keepLast } from "./frame-memo"
+import { blueprintShown, type createBlueprintSlot } from "./blueprint-slot"
 import type { createFileOpen } from "./file-open"
 
 /** A pulse at least this frequent carries the panel's animation frames (the spinner's 125 ms against the galaxy's 100 ms). */
@@ -52,7 +53,7 @@ const GALAXY_TYPES: ReadonlySet<string> = new Set(["orbit", "focus", "recent", "
  * `look` puts a change on screen: showing or hiding is the user's everywhere (saved in the profile); presets, an added card and the
  * width stay this session's own (session-look.ts). `/panel edit` and `/panel reset` edit the panel's file, every terminal's default.
  */
-export function createRightSidebar(ctx: AppContext, slotContext: (width: number, height: number) => SlotContext, fileOpen: ReturnType<typeof createFileOpen>, openNode: (node: OrbitNode) => Promise<void>, sessionLook: (patch: Partial<TuiProfile>, panel?: PanelChoice | null) => void, sideAct: (action: SideAction) => void) {
+export function createRightSidebar(ctx: AppContext, slotContext: (width: number, height: number) => SlotContext, fileOpen: ReturnType<typeof createFileOpen>, blueprints: ReturnType<typeof createBlueprintSlot>, openNode: (node: OrbitNode) => Promise<void>, sessionLook: (patch: Partial<TuiProfile>, panel?: PanelChoice | null) => void, sideAct: (action: SideAction) => void) {
   const { input, state, now, requestFrame, fail } = ctx
   /** Whether the panel shows is the user's, in every session (saved in the profile); only its cards and width are the session's own. */
   function look(patch: Partial<TuiProfile>, panel?: PanelChoice | null) {
@@ -165,6 +166,24 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
   /** A frame drew the panel's cards since the last tick; a tick that finds none stops. */
   let panelDrawn = false
   let orbitHeight = 12
+  /** The rows each card under the galaxy last needed, kept a while after it needs fewer (see `steady`). */
+  let held: { key: string; cards: Array<{ rows: number; last: number; /** When the card last changed while needing fewer. */ since: number }> } = { key: "", cards: [] }
+  /**
+   * A card that is empty for a moment (an extension that starts again, a link that drops) must not move the bar: its rows stay taken
+   * for a minute, or what stands below it would move up and back down when it fills.
+   */
+  const steady = (cards: Line[][], width: number, key: string) => {
+    if (key !== held.key) held = { key, cards: [] }
+    return cards.flatMap((card, index) => {
+      let kept = held.cards[index]
+      if (kept && card.length < kept.rows && card.length !== kept.last) Object.assign(kept, { last: card.length, since: now() })
+      else if (!kept || card.length >= kept.rows || now() - kept.since > 60_000) kept = held.cards[index] = { rows: card.length, last: card.length, since: 0 }
+      return card.length < kept.rows ? [...card, ...Array.from({ length: kept.rows - card.length }, () => fit([], width))] : card
+    })
+  }
+  /** The layout as text, written again only when the list is replaced: this is asked on every frame. */
+  let written: { widgets: SidebarWidget[]; text: string } | undefined
+  const layoutKey = (widgets: SidebarWidget[]) => (written?.widgets === widgets ? written : (written = { widgets, text: JSON.stringify(widgets) })).text
   const ascii = () => asciiChrome(state)
   const orbitAllowed = () => featureOn(state.settingsNow, "panel_orbit") && (state.settingsNow.tier !== undefined || state.mode === "full")
   const snapshot = () => {
@@ -183,8 +202,9 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
   }
 
   function layout(width: number) {
+    if (state.page === "chat") blueprints.watch()
     const chat = sideChat(ctx)
-    const wanted = chat.open && sideInPanel(state, width) || fileInSlot(state) || state.tuiProfile.rightSidebar && state.tuiProfile.sidebarWidgets.length > 0
+    const wanted = chat.open && sideInPanel(state, width) || fileInSlot(state) || blueprintShown(state) || state.tuiProfile.rightSidebar && state.tuiProfile.sidebarWidgets.length > 0
     if (!wanted) return { right: 0, bottom: false }
     const bar = rightBarCells({ columns: width, setting: state.tuiProfile.sidebarWidth, collapsed: state.rightBarCollapsed, wide: sideChatWide(state) })
     state.rightBarCollapsed = bar.collapsed
@@ -609,7 +629,7 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
   function rightRows(width: number, height: number): Line[] {
     // An open file has the slot (or, while the panel has it, a tab above the panel names the file and switches back).
     if (fileInSlot(state)) return fileOpen.slotRows(width, height)
-    const rows = panelRows(width, height)
+    const rows = blueprintShown(state) ? blueprints.rows(width, height) : panelRows(width, height)
     return state.fileViewer && !state.fileViewer.page ? [fileOpen.tabRow(width), ...rows.slice(1)] : rows
   }
 
@@ -634,14 +654,15 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
     // The galaxy first in the bar keeps its own layout (sphere, then Focus, Recent and Top); the cards after it are drawn under those.
     if (widgets[0]?.type === "orbit" && widgets.slice(1).every((widget) => widget.type !== "orbit" && widget.type !== "sidechat")) {
       const inner = width - 2
-      const extra = widgets.slice(1).flatMap(cardPanel)
+      const extra = steady(widgets.slice(1).map(cardPanel), width, `${state.sessionId}:${width}x${height}:${layoutKey(widgets)}`)
       // The galaxy takes the width it has (a card, its rule and a four-row legend around it); what is left of a tall bar goes to cards about the same graph.
       // The disc's rows plus the one status row under it and the card's two.
       const sphereRows = Math.min(36, Math.round((inner - 5) / Math.max(1.5, Math.min(3, cellAspect ?? 2))) + 3)
       // The cards the user added come before the galaxy's own detail cards when the bar cannot hold both.
-      const below = height - 1 - (sphereRows + 2) - extra.length
+      const room = extra.length
+      const below = height - 1 - (sphereRows + 2) - room
       const split = !!orbit && below >= 5
-      orbitHeight = split ? sphereRows : Math.min(36, Math.max(extra.length ? 3 : 1, height - 2 - extra.length))
+      orbitHeight = split ? sphereRows : Math.min(36, Math.max(room ? 3 : 1, height - 2 - room))
       const header = fit(text(`galaxy${inCode() ? " · code" : ""} · /panel${state.rightFocus ? " · focused · esc back" : focusHint(" · ")}`, "muted"), width)
       const body = widgetBody(widgets[0]!, inner)
       const graph = inCode() ? codeGraph ?? emptyGraph : snapshot().graph
@@ -945,6 +966,11 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
       return true
     }
     const currentLayout = layout(input.screen.size.width)
+    if (state.page === "chat" && blueprintShown(state) && !fileInSlot(state)) {
+      const { width, height } = input.screen.size
+      const area = currentLayout.right ? { left: width - currentLayout.right, top: 0, width: currentLayout.right, height } : { ...(state.blueprintSheet ?? { left: 0, top: 0, width: 0, height: 0 }) }
+      if (!state.palette && blueprints.key(key, area)) return true
+    }
     const sheet = state.page === "chat" && sideChat(ctx).open ? state.sideSheet : undefined
     const press = sheet ? mouseEvent(key) : undefined
     const wheel = sheet ? /^\x1b\[<(64|65);(\d+);(\d+)M$/.exec(key) : undefined

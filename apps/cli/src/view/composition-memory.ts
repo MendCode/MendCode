@@ -52,7 +52,7 @@ export function createCompositionMemory() {
       const all = [...pending]
       for (const pasted of [...pastes].sort((a, b) => b.length - a.length)) {
         for (let at = result.indexOf(pasted); at >= 0; at = result.indexOf(pasted)) {
-          const label = pasteLabel(pasted.length, all)
+          const label = pasteLabel(pasted.length, all, result)
           all.push({ label, text: pasted })
           result = result.slice(0, at) + label + result.slice(at + pasted.length)
         }

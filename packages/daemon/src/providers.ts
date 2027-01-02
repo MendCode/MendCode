@@ -493,7 +493,7 @@ export function createProviderService(options: { dir: string; env?: Env; fetch?:
     models: provider.models,
     ...(provider.parameters ? { parameters: provider.parameters } : {}),
     // `/fast` applies to OpenAI's own host only; other "openai"-typed endpoints may reject the field.
-    ...(provider.id === "openai" && provider.type === "openai" ? { serviceTier: () => options.settings?.().serviceTier === "fast" ? "priority" as const : undefined } : {}),
+    ...(provider.id === "openai" && provider.type === "openai" && options.settings ? { fastSettings: options.settings } : {}),
     ...(provider.timeout !== undefined ? { timeout: provider.timeout } : {}),
     ...(provider.chunkTimeout !== undefined ? { chunkTimeout: provider.chunkTimeout } : {}),
     ...(provider.compaction ? { compaction: provider.compaction } : {}),
