@@ -603,3 +603,14 @@ test("the sliced fingerprint of a history is the fingerprint of the whole array"
   expect(await historyFingerprint(messages)).toBe(fingerprint(messages))
   expect(await historyFingerprint([])).toBe(fingerprint([]))
 })
+
+test("a native compaction waiting out a provider pause says so and does not spend its deadline on it", async () => {
+  const h = fixture({ strategy: "native", tail_turns: 0, timeout_ms: 60 }, {}, { compact: async (request) => {
+    request.onProviderWait?.("pause", 200)
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    return { output: [{ type: "compaction", encrypted_content: "opaque-private-state" }] }
+  } })
+  await h.history.save(h.sessionId, [...conversation])
+  expect(await h.engine.compact(h.input)).toMatchObject({ compacted: true })
+  expect(h.events).toContainEqual(expect.objectContaining({ type: "retrying", delayMs: 200 }))
+})

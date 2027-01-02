@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -6,6 +6,7 @@ import path from "node:path"
 import { createIdFactory, UsageLaunched, type SessionId } from "@mendcode/protocol"
 import { openStore } from "@mendcode/store"
 import { createSyncState } from "@mendcode/store/sync-state"
+import { createUsageLaunched } from "../../store/src/usage-launched"
 import { usageLaunched } from "../src/usage-launched"
 import { createUsageQuery } from "../src/usage"
 import { usageBreakdown } from "../src/usage-breakdown"
@@ -126,4 +127,19 @@ test("Claude Code's agents count once each, however often they were started agai
   expect((await f.query()).subagents.claude).toEqual(expected)
   expect((await f.query({ to: "2026-10-21" })).subagents.claude?.count).toBe(3)
   expect((await f.query({ from: "2026-10-22", to: "2026-10-22" })).subagents.claude).toBeUndefined()
+})
+
+test("a large unsealed session is scanned in batches that let the daemon breathe", async () => {
+  const f = fixture()
+  const id = f.session({ claude: true })
+  f.agentTurn(id, Array.from({ length: 1_000 }, (_, i) => `agent-${i}`))
+  const db = new Database(path.join(f.dir, "mendd.db"))
+  let now = 0
+  const clock = spyOn(performance, "now").mockImplementation(() => now += 10)
+  try {
+    let pauses = 0
+    const count = await createUsageLaunched(db).claudeAgents({ from: local(`${DAY}T00:00:00`), to: local(`${DAY}T23:59:00`) }, async () => { pauses++ })
+    expect(count).toBe(1_000)
+    expect(pauses).toBeGreaterThan(3)
+  } finally { clock.mockRestore(); db.close() }
 })

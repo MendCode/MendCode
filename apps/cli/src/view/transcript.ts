@@ -19,7 +19,7 @@ import { goalCardRows, goalCardTitle, type GoalCard } from "./goal"
 import { limitCardLine, limitCardRows, type LimitCard, type UsageLimitView } from "./usage-limit"
 import { hasSecretMarker, maskSecretMarkers } from "./secret-markers"
 import { graftTraceRender } from "./graft-map"
-import { DIFF_OPEN_ROWS, FOLD_CARD, FOLD_PAGE, isCompactTool, isFileEdit, parseToolTitle, SPINNER_FRAMES, splitDiffAt, TOOL_PAGE_LINES, type ToolLevel } from "./tool-card"
+import { DIFF_OPEN_ROWS, FOLD_CARD, FOLD_PAGE, growsByPage, isCompactTool, isFileEdit, parseToolTitle, SPINNER_FRAMES, splitDiffAt, TOOL_PAGE_LINES, type ToolLevel } from "./tool-card"
 import { countsOf } from "./tool-summary"
 import { DEFAULT_IMAGE_ROOM, generatedImageCaps, IMAGE_TOOLS, imageWaitConfig, type ImageRoom } from "./image-wait"
 import { callArgs, type CallArgs } from "./tool-data"
@@ -841,6 +841,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
   }
 
   /** A call the minimal view keeps on a row of its own, out of the runs it folds, so that a click has a diff to open. */
+  const grows = (block: Block) => growsByPage({ title: block.title, text: block.text, status: block.status, written: block.args?.written?.lines.length ? block.args.written : undefined })
   const opensFromRow = (block: Block) => block.status === "ok" && isFileEdit(block.title)
 
   /** Which turn-status row a status block is. */
@@ -2770,6 +2771,11 @@ export function createTranscript(options: { /** Where the slash command a sent m
       invalidateCounts()
     },
     get concealed() { return conceal },
+    /** Whether a click on the card's page strip adds rows under it. */
+    growsByPage(itemId: ItemId): boolean {
+      const block = byItem.get(itemId)
+      return block?.kind === "tool_call" && grows(block)
+    },
     /** The row naming the file whose diff row `row` of an open card belongs to, for the row pinned while that one is scrolled off; undefined for any other block. */
     openDiffHeader(itemId: ItemId, width: number, row: number): ViewLine | undefined {
       const block = byItem.get(itemId)
@@ -2836,7 +2842,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
             toolOpen.set(block.itemId, true)
             revealedCards.set(block.itemId, own)
           }
-          toolPage.set(block.itemId, Math.floor(Math.max(0, lines.findIndex(has)) / (isFileEdit(block.title) ? DIFF_OPEN_ROWS : TOOL_PAGE_LINES)))
+          toolPage.set(block.itemId, Math.floor(Math.max(0, lines.findIndex(has)) / (grows(block) ? DIFF_OPEN_ROWS : TOOL_PAGE_LINES)))
           cache.delete(block.itemId)
           invalidateCounts()
         }

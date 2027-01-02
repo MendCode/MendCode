@@ -43,3 +43,21 @@ for (const id of ["openai", "chatgpt"] as const) {
     expect(r.bodies).toHaveLength(1)
   })
 }
+
+test("an explicit fast tier follows the same family rule as priority", async () => {
+  const r = route("openai")
+  await r.call("claude-opus", { service_tier: "fast" })
+  await r.call("codex-mini", { service_tier: "fast" })
+  expect(r.tiers()).toEqual([undefined, "priority"])
+})
+
+test("a 400 that only echoes service_tier while naming another parameter keeps priority on", async () => {
+  const bodies: string[] = []
+  const provider = createApiProvider({ provider: { id: "openai", type: "openai", baseUrl: "https://proxy.invalid/v1", apiKey: () => "fixture", keyRequired: true, models: [{ id: "gpt-test" }], fastSettings: () => ({ fastGpt: true }) }, fetch: async (_url: unknown, init: RequestInit) => {
+    bodies.push(String(init.body))
+    return Response.json({ error: { param: "input", message: "Invalid input" }, request: { service_tier: "priority" } }, { status: 400 })
+  } })
+  const stream = provider.stream({ model: "gpt-test", system: "test", messages: [{ role: "user", content: "hi" }], tools: [], signal: new AbortController().signal, cacheKey: "stable" })
+  await expect((async () => { for await (const event of stream) void event })()).rejects.toThrow("400")
+  expect(bodies).toHaveLength(1)
+})

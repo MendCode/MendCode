@@ -16,11 +16,11 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-async function boot(extra: Partial<DaemonOptions> = {}) {
+async function boot(extra: Partial<DaemonOptions> = {}, wrap: (engine: ReturnType<typeof createFauxEngine>) => ReturnType<typeof createFauxEngine> = (engine) => engine) {
   const dir = mkdtempSync(path.join(tmpdir(), "mendd-threads-"))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   let portFor: ((sessionId: SessionId) => ThreadPort) | undefined
-  const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), engine: ({ clock, threads }) => ((portFor = threads), createFauxEngine({ clock, deltaMs: 1 })), ...extra })
+  const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), engine: ({ clock, threads }) => ((portFor = threads), wrap(createFauxEngine({ clock, deltaMs: 1 }))), ...extra })
   const events: SessionEvent[] = []
   const client = createClient({ socketPath: daemon.socketPath, name: "threads", onEvent: (event) => void events.push(event) })
   await client.connect()
@@ -481,5 +481,57 @@ describe("threads list, compact", () => {
     // It stays that answer however many turns the far session runs after it.
     await say(away, "another unrelated question")
     expect(text(await port(me).wait({ sessionId: away, elsewhere: true, timeoutSeconds: 5 }))).not.toContain("another unrelated question")
+  })
+
+  test("a message read inside a running turn takes that turn's answer, and wait does not sit on it", async () => {
+    let atTool = () => {}
+    const tool = new Promise<void>((resolve) => { atTool = resolve })
+    const { client, create, say, of, port } = await boot({}, (engine) => ({
+      ...engine,
+      async runTurn(turn) {
+        if (turn.text !== "long work") return engine.runTurn(turn)
+        await tool
+        const taken = await turn.takeQueued?.({ whileTools: true })
+        taken?.read?.(true)
+        return engine.runTurn({ ...turn, text: "port 4100" })
+      },
+    }))
+    expect((await client.send({ type: "settings.set", patch: { queue: { mode: "after-tools" } } })).ok).toBe(true)
+    const me = await create("/work/app", "me")
+    const away = await create("/work/other", "far away")
+    await client.send({ type: "user.submit", sessionId: away, text: "long work", attachments: [] })
+    await until(() => of(away).some((event) => event.type === "turn.started"))
+    expect((await port(me).message({ sessionId: away, text: "which port?", elsewhere: true })).ok).toBe(true)
+    atTool()
+    await until(() => of(away).some((event) => event.type === "turn.completed"))
+    await say(away, "unrelated private question")
+    const read = text(await port(me).wait({ sessionId: away, elsewhere: true, timeoutSeconds: 1 }))
+    expect(read).toContain("port 4100")
+    expect(read).not.toContain("still running")
+    expect(read).not.toContain("unrelated private question")
+  })
+
+  test("interrupt does not stop a session with more authority than the caller", async () => {
+    let release = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const { client, create, of, port } = await boot({}, (engine) => ({
+      ...engine,
+      async runTurn(turn) {
+        if (turn.text === "long work") await Promise.race([held, new Promise((resolve) => turn.signal.addEventListener("abort", resolve))])
+        return engine.runTurn(turn)
+      },
+    }))
+    const me = await create("/work/app", "me")
+    const above = await create("/work/app", "above")
+    expect((await client.send({ type: "session.permission.set", sessionId: above, mode: "full" })).ok).toBe(true)
+    await client.send({ type: "user.submit", sessionId: above, text: "long work", attachments: [] })
+    await until(() => of(above).some((event) => event.type === "turn.started"))
+    expect(text(await port(me).interrupt({ sessionId: above }))).toContain("more authority")
+    expect(of(above).some((event) => event.type === "turn.cancelled")).toBe(false)
+    // The same call from a session with as much authority stops it.
+    expect((await client.send({ type: "session.permission.set", sessionId: me, mode: "full" })).ok).toBe(true)
+    expect((await port(me).interrupt({ sessionId: above })).ok).toBe(true)
+    await until(() => of(above).some((event) => event.type === "turn.cancelled"))
+    release()
   })
 })

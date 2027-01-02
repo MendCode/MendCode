@@ -18,6 +18,25 @@ function pageControl(origin, op, selector, text, submit, candidate, offset=0) {
   const roles = e => clean(e.getAttribute('role')).split(' ')
   const role = e => roles(e)[0] || ({ A:'link', SELECT:'combobox', TEXTAREA:'textbox', BUTTON:'button', DIALOG:'dialog', SUMMARY:'button' })[e.tagName] ||
     (['submit','reset','button','image'].includes(e.type) ? 'button' : ['checkbox','radio','range'].includes(e.type) ? e.type : e.isContentEditable || e.tagName === 'INPUT' ? 'textbox' : 'button')
+  // A picked option of a custom list is that field's value, as a native selected option is.
+  const option = e => roles(e).includes('option')
+  const picked = e => option(e) && (e.getAttribute('aria-selected')==='true' || e.getAttribute('aria-checked')==='true')
+  const shadowOf = e => e.shadowRoot || globalThis.chrome?.dom?.openOrClosedShadowRoot?.(e)
+  // Pixels cross shadow boundaries, open or closed: so does this.
+  const deep = (root, found=[]) => {
+    for (const e of root.querySelectorAll('*')) {
+      found.push(e)
+      const shadow = shadowOf(e)
+      if (shadow) deep(shadow,found)
+    }
+    return found
+  }
+  const placed = e => {
+    state.hits ??= new WeakMap()
+    if (!state.hits.has(e)) state.hits.set(e,++state.next)
+    const r = e.getBoundingClientRect()
+    return state.hits.get(e)+':'+[r.left,r.top,r.width,r.height].map(Math.round).join()
+  }
   // Index only rendered, public text. A label lookup must not bypass an excluded ancestor.
   const ranges = new Map(), parts = []
   const dialogSelector = 'dialog[open],[role~=dialog],[role~=alertdialog]'
@@ -38,7 +57,7 @@ function pageControl(origin, op, selector, text, submit, candidate, offset=0) {
     const range = {start:parts.length,index:ranges.size,dialog}
     if (!excluded) ranges.set(e,range)
     // A modal inside an editor still blocks the background. Never index its contents.
-    excluded ||= privateText(e)
+    excluded ||= privateText(e) || picked(e)
     const block = !excluded && (!['inline','contents'].includes(style.display) || e.matches('br'))
     if (block) parts.push({priority,data:' '})
     const assigned = e.assignedNodes?.()
@@ -67,10 +86,11 @@ function pageControl(origin, op, selector, text, submit, candidate, offset=0) {
     (e.matches(dialogSelector) ? safeText(descendant(e,'h1,h2,h3,[role~=heading]')) : safeText(e)) ||
     clean(descendant(e,'[aria-label]')?.getAttribute('aria-label')) || clean(descendant(e,'img[alt]')?.alt) || clean(e.dataset.tooltip)
   const nodes = [...document.querySelectorAll('a[href],button,input,textarea,select,summary,canvas,label,[contenteditable]:not([contenteditable=false]),[onclick],[tabindex]:not([tabindex="-1"]),[role]')]
-    .filter(included)
+    .filter(e => included(e))
     .filter(e => (e.matches('a[href],button,input,textarea,select,summary,canvas,[contenteditable],[onclick],[tabindex]:not([tabindex="-1"])') || (e.control && !visible(e.control)) || roles(e).some(r=>/^(button|link|menuitem.*|option|tab|switch|radio|checkbox|textbox|searchbox|combobox|treeitem)$/.test(r))) && visible(e))
   const controls = nodes.map(e => {
-    const r = role(e), label = name(e), {dialog} = ranges.get(e)
+    // A picked option can still be pressed, but says neither its value nor that it is the picked one.
+    const r = role(e), label = picked(e) ? '' : name(e), {dialog} = ranges.get(e)
     const signature = JSON.stringify([location.href,r,label,e.href,e.type,e.name,dialog && name(dialog)])
     let item = state.ids.get(e)
     if (item?.signature !== signature) {
@@ -78,7 +98,7 @@ function pageControl(origin, op, selector, text, submit, candidate, offset=0) {
       state.ids.set(e,item)
     }
     const flags = [disabled(e) && 'disabled',e.readOnly && 'readonly',sensitive(e) && 'protected',(e.checked || e.control?.checked) && 'checked',e.open && 'open',
-      ...['pressed','expanded','selected','checked','invalid'].map(k => e.hasAttribute('aria-'+k) && k+'='+e.getAttribute('aria-'+k))].filter(Boolean)
+      ...['pressed','expanded','selected','checked','invalid'].map(k => !(option(e) && (k==='selected' || k==='checked')) && e.hasAttribute('aria-'+k) && k+'='+e.getAttribute('aria-'+k))].filter(Boolean)
     const line = item.ref+' '+r+' '+JSON.stringify(label.slice(0,80) || '(unnamed)')+(flags.length ? ' '+flags.join(' ') : '')
     return { e, label, ref:item.ref, line, dialog }
   }).sort((a,b) => Number(!!b.dialog)-Number(!!a.dialog))
@@ -108,13 +128,20 @@ function pageControl(origin, op, selector, text, submit, candidate, offset=0) {
   }
   if (op === 'screen') {
     const blocked = 'iframe,object,embed,[contenteditable],'+editor
-    if ([...document.querySelectorAll('input,textarea,'+blocked)].some(e=>e.getClientRects().length && (sensitive(e) || e.matches(blocked) || !!e.value && !e.matches('[type=checkbox],[type=radio],[type=button],[type=submit]')))) return {error:'Capture blocked: private field or embedded content.'}
-    return {width:innerWidth,height:innerHeight,x:scrollX,y:scrollY,scale:devicePixelRatio,stamp:stamp()}
+    const all = deep(document)
+    if (all.filter(e=>e.matches('input,textarea,'+blocked)).some(e=>e.getClientRects().length && (sensitive(e) || e.matches(blocked) || !!e.value && !e.matches('[type=checkbox],[type=radio],[type=button],[type=submit]')))) return {error:'Capture blocked: private field or embedded content.'}
+    return {width:innerWidth,height:innerHeight,x:scrollX,y:scrollY,scale:devicePixelRatio,stamp:stamp(),layout:all.filter(e=>e.getClientRects().length).map(placed)}
   }
   if (op === 'point') {
-    const hit=document.elementFromPoint(selector,text)
-    if (!hit || modal && !included(hit) || disabled(hit) || sensitive(hit) || hit.closest('iframe,object,embed,input,textarea,[contenteditable],'+editor)) return {error:'Unsafe coordinate target'}
-    return {x:selector,y:text}
+    let hit=document.elementFromPoint(selector,text)
+    const path=hit ? [hit] : []
+    for (let root; hit && (root=shadowOf(hit));) {
+      const inner=root.elementFromPoint(selector,text)
+      if (!inner || path.includes(inner)) break
+      path.push(hit=inner)
+    }
+    if (!hit || modal && !included(path[0]) || path.some(e=>disabled(e) || sensitive(e) || e.closest('iframe,object,embed,input,textarea,[contenteditable],'+editor))) return {error:'Unsafe coordinate target'}
+    return {x:selector,y:text,target:placed(hit)}
   }
   let matches
   const fail = (reason, choices=controls) => {

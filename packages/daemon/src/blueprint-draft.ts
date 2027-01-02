@@ -118,9 +118,23 @@ export function readBlueprint(directory: string, relative: string): Blueprint | 
 export function listBlueprints(directory: string): Blueprint[] {
   let names: string[]
   try { names = readdirSync(inside(directory, BLUEPRINT_ROOT)) } catch { return [] }
-  return names.filter((name) => NAME.test(name)).flatMap((name) => {
-    try { return readBlueprint(directory, `${BLUEPRINT_ROOT}/${name}`) ?? [] } catch { return [] }
-  }).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_LISTED)
+  // Ordered by the file's time first, so only what is returned is read.
+  const newest = names.filter((name) => NAME.test(name)).flatMap((name) => {
+    // A plain file among the folders throws here.
+    try {
+      const info = lstatSync(path.join(directory, BLUEPRINT_ROOT, name, FILE), { throwIfNoEntry: false })
+      return info?.isFile() ? [{ name, at: info.mtimeMs }] : []
+    } catch { return [] }
+  }).sort((a, b) => b.at - a.at)
+  const listed: Blueprint[] = []
+  for (const { name } of newest) {
+    if (listed.length === MAX_LISTED) break
+    try {
+      const read = readBlueprint(directory, `${BLUEPRINT_ROOT}/${name}`)
+      if (read) listed.push(read)
+    } catch { /* not one that can be read */ }
+  }
+  return listed
 }
 
 /** Writes a draft whole; without `path` it gets a folder of its own named after its title. Returns where it is. */

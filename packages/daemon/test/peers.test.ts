@@ -5,11 +5,11 @@ import path from "node:path"
 import { createClient } from "@mendcode/client"
 import { createFauxEngine } from "@mendcode/engine-faux"
 import type { SessionEvent, SessionId } from "@mendcode/protocol"
-import { runTool, type PeerPort } from "@mendcode/tools"
+import { runTool, type PeerPort, type ThreadPort } from "@mendcode/tools"
 import { startDaemon } from "../src"
 import { sessionsTool, tellTool } from "../src/peer-tools"
 import { threadsTool } from "../src/thread-tool"
-import { answersFrom, carriesAnswer, createPeers, fitAnswer, MAX_WAITING_PER_SESSION, peerMessage, peerReply } from "../src/peers"
+import { answersFrom, askedBy, carriesAnswer, createPeers, fitAnswer, MAX_WAITING_PER_SESSION, peerMessage, peerReply } from "../src/peers"
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -20,7 +20,8 @@ async function boot(wrap: (engine: ReturnType<typeof createFauxEngine>) => Retur
   const dir = mkdtempSync(path.join(tmpdir(), "mendd-peers-"))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   let portFor: ((sessionId: SessionId) => PeerPort) | undefined
-  const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), engine: ({ clock, peers }) => ((portFor = peers), wrap(createFauxEngine({ clock, deltaMs: 1 }))) })
+  let threadsFor: ((sessionId: SessionId) => ThreadPort) | undefined
+  const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), engine: ({ clock, peers, threads }) => ((portFor = peers), (threadsFor = threads), wrap(createFauxEngine({ clock, deltaMs: 1 }))) })
   const events: SessionEvent[] = []
   const client = createClient({ socketPath: daemon.socketPath, name: "peers", onEvent: (event) => void events.push(event) })
   await client.connect()
@@ -32,7 +33,7 @@ async function boot(wrap: (engine: ReturnType<typeof createFauxEngine>) => Retur
     return sessionId
   }
   const of = (sessionId: SessionId) => events.filter((event) => event.sessionId === sessionId)
-  return { client, create, of, daemon, port: (sessionId: SessionId) => portFor!(sessionId) }
+  return { client, create, of, daemon, port: (sessionId: SessionId) => portFor!(sessionId), threads: (sessionId: SessionId) => threadsFor!(sessionId) }
 }
 
 async function until(check: () => boolean, ms = 5_000) {
@@ -177,6 +178,156 @@ describe("peers", () => {
     expect(notices(of(a))[0]).toContain("port 4100")
   })
 
+  test("a chat writes while the turn owes another one an answer: it waits for its own turn, and each gets its own text", async () => {
+    let atTool = () => {}
+    const tool = new Promise<void>((resolve) => { atTool = resolve })
+    const joined: Array<string | undefined> = []
+    const { client, create, of, port } = await boot((engine) => ({
+      ...engine,
+      async runTurn(turn) {
+        if (!turn.text.includes("build it")) return engine.runTurn(turn)
+        await tool
+        for (let n = 0; n < 2; n++) {
+          const taken = await turn.takeQueued?.({ whileTools: true })
+          taken?.read?.(true)
+          joined.push(taken?.text)
+        }
+        return engine.runTurn({ ...turn, text: "built on port 4100" })
+      },
+    }))
+    expect((await client.send({ type: "settings.set", patch: { queue: { mode: "after-tools" } } })).ok).toBe(true)
+    const a = await create("/work/app", "api")
+    const c = await create("/work/app", "docs")
+    const b = await create("/work/app", "ui")
+    await port(a).tell(b, "build it")
+    await until(() => of(b).some((event) => event.type === "turn.started"))
+    await port(c).tell(b, "which host?")
+    await port(a).tell(b, "and test it")
+    atTool()
+    await until(() => completed(of(b)) === 2)
+    await until(() => notices(of(a)).length === 2 && notices(of(c)).length === 1)
+    // C stays first in the queue and A's own follow-up behind it is read.
+    expect(joined[0]).toContain("and test it")
+    expect(joined[1]).toBeUndefined()
+    for (const notice of notices(of(a))) expect(notice).toContain("built on port 4100")
+    expect(notices(of(c))[0]).toContain("which host?")
+    expect(notices(of(c))[0]).not.toContain("4100")
+  })
+
+  test("another chat's message held back does not hold the person's behind it", async () => {
+    let atTool = () => {}
+    const tool = new Promise<void>((resolve) => { atTool = resolve })
+    const joined: Array<string | undefined> = []
+    const { client, create, of, port } = await boot((engine) => ({
+      ...engine,
+      async runTurn(turn) {
+        if (!turn.text.includes("build it")) return engine.runTurn(turn)
+        await tool
+        const taken = await turn.takeQueued?.({ whileTools: true })
+        taken?.read?.(true)
+        joined.push(taken?.text)
+        return engine.runTurn({ ...turn, text: "built" })
+      },
+    }))
+    expect((await client.send({ type: "settings.set", patch: { queue: { mode: "after-tools" } } })).ok).toBe(true)
+    const a = await create("/work/app", "api")
+    const c = await create("/work/app", "docs")
+    const b = await create("/work/app", "ui")
+    await port(a).tell(b, "build it")
+    await until(() => of(b).some((event) => event.type === "turn.started"))
+    await port(c).tell(b, "which host?")
+    await client.send({ type: "user.submit", sessionId: b, text: "use port 4100", attachments: [] })
+    atTool()
+    await until(() => completed(of(b)) === 2 && notices(of(c)).length === 1)
+    expect(joined).toEqual(["use port 4100"])
+    expect(notices(of(c))[0]).toContain("which host?")
+  })
+
+  test("a message read in the person's turn gets nothing written before it was read", async () => {
+    let atTool = () => {}
+    const tool = new Promise<void>((resolve) => { atTool = resolve })
+    const { client, create, of, port } = await boot((engine) => ({
+      ...engine,
+      async runTurn(turn) {
+        if (turn.text !== "long work") return engine.runTurn(turn)
+        const itemId = turn.newItemId()
+        turn.emit({ type: "item.started", itemId, kind: "agent_message" })
+        turn.emit({ type: "item.completed", itemId, status: "ok", text: "for the person only" })
+        await tool
+        ;(await turn.takeQueued?.({ whileTools: true }))?.read?.(true)
+        return { status: "ok" as const }
+      },
+    }))
+    expect((await client.send({ type: "settings.set", patch: { queue: { mode: "after-tools" } } })).ok).toBe(true)
+    const a = await create("/work/app", "api")
+    const b = await create("/work/app", "ui")
+    await client.send({ type: "user.submit", sessionId: b, text: "long work", attachments: [] })
+    await until(() => of(b).some((event) => event.type === "turn.started"))
+    await port(a).tell(b, "which port?")
+    atTool()
+    await until(() => notices(of(a)).length > 0)
+    expect(notices(of(a))[0]).toContain("(no answer text)")
+    expect(notices(of(a))[0]).not.toContain("for the person only")
+  })
+
+  test("a message from another machine gets nothing written before it was read", async () => {
+    const replies: string[] = []
+    let queued = 0
+    const peers = createPeers({ clock: { now: () => 0 } as never, sessions: () => [], info: () => ({ title: "t", directory: "/work/app" }), state: () => "idle", authority: () => "ask", notify: async () => `que_${++queued}` as never })
+    const to = "ses_worker" as SessionId
+    const base = { sessionId: to, seq: 1, at: 0 }
+    const see = (event: object) => peers.observe({ ...base, ...event } as never)
+    see({ type: "turn.started", turnId: "trn_1", queueId: "que_0" })
+    see({ type: "item.started", turnId: "trn_1", itemId: "itm_1", kind: "agent_message" })
+    see({ type: "item.completed", itemId: "itm_1", status: "ok", text: "for the person only" })
+    await peers.receive({ from: "ses_far", title: "hub", permission: "full", machine: "hub", to, text: "which port?" }, (reply) => void replies.push(reply.answer))
+    see({ type: "item.started", turnId: "trn_1", itemId: "itm_2", kind: "user_message", meta: { notice: true } })
+    see({ type: "item.completed", itemId: "itm_2", status: "ok", text: "which port?" })
+    see({ type: "queue.changed", queue: [] })
+    see({ type: "turn.completed", turnId: "trn_1" })
+    expect(replies).toEqual([""])
+  })
+
+  test("only a message or a summary request asks for an answer, from this machine or another", () => {
+    const from = "ses_asker" as SessionId
+    expect(askedBy(peerMessage({ from, title: "api", text: "hi" }))).toBe(from)
+    expect(askedBy(peerMessage({ from, title: "api", text: "hi", machine: "laptop" }))).toBe(from)
+    expect(askedBy(`Read-only summary requested by session ${from}. Summarize.`)).toBe(from)
+    expect(askedBy(peerReply({ to: from, title: "api", answer: "done", ended: "completed" }))).toBeUndefined()
+    expect(askedBy("A background task ended.")).toBeUndefined()
+  })
+
+  test("sending the same text again while it is being answered leaves threads wait able to finish", async () => {
+    let atTool = () => {}, release = () => {}, taken = false
+    const tool = new Promise<void>((resolve) => { atTool = resolve })
+    const end = new Promise<void>((resolve) => { release = resolve })
+    const { client, create, of, threads } = await boot((engine) => ({
+      ...engine,
+      async runTurn(turn) {
+        if (turn.text !== "long work") return engine.runTurn(turn)
+        await tool
+        ;(await turn.takeQueued?.({ whileTools: true }))?.read?.(true)
+        taken = true
+        await end
+        return engine.runTurn({ ...turn, text: "port 4100" })
+      },
+    }))
+    expect((await client.send({ type: "settings.set", patch: { queue: { mode: "after-tools" } } })).ok).toBe(true)
+    const a = await create("/work/app", "api")
+    const b = await create("/work/app", "ui")
+    await client.send({ type: "user.submit", sessionId: b, text: "long work", attachments: [] })
+    await until(() => of(b).some((event) => event.type === "turn.started"))
+    expect((await threads(a).message({ sessionId: b, text: "which port?" })).ok).toBe(true)
+    atTool()
+    await until(() => taken)
+    expect((await threads(a).message({ sessionId: b, text: "which port?" })).ok).toBe(true)
+    release()
+    await until(() => completed(of(b)) === 1)
+    const waited = await threads(a).wait({ sessionId: b, timeoutSeconds: 2 })
+    expect(waited.ok && waited.output).toContain("port 4100")
+    expect(waited.ok && waited.output).not.toContain("still running")
+  }, 15_000)
+
   test("a target turn that is cancelled still answers the sender with how it ended", async () => {
     const { client, create, of, port } = await boot()
     const a = await create("/work/app", "api")
@@ -238,6 +389,35 @@ describe("peers", () => {
     const answers = await Promise.all(burst)
     expect(answers.filter((answer) => answer.ok)).toHaveLength(MAX_WAITING_PER_SESSION)
     expect(answers.filter((answer) => !answer.ok).every((answer) => !answer.ok && answer.message.includes("already waiting"))).toBe(true)
+  })
+
+  test("a message from another machine read inside a running turn is answered when that turn ends, and frees its place", async () => {
+    const target = "ses_target" as SessionId
+    let next = 0
+    const peers = createPeers({
+      clock: { now: () => 0 } as never,
+      sessions: () => [],
+      info: (sessionId) => (sessionId === target ? { title: "t", directory: "/work/app" } : undefined),
+      state: () => "running" as never,
+      authority: () => "ask",
+      notify: async () => `que_${++next}` as never,
+    })
+    const observe = (event: object) => peers.observe({ sessionId: target, turnId: "turn_1", ...event } as never)
+    observe({ type: "turn.started", queueId: "que_0" })
+    const replies: string[] = []
+    for (let index = 0; index < MAX_WAITING_PER_SESSION; index++) {
+      await peers.receive({ from: `ses_hub${index}`, title: "hub", permission: "full", machine: "hub", to: target, text: "hello" }, (reply) => replies.push(reply.answer))
+    }
+    observe({ type: "item.started", itemId: "before", kind: "agent_message" })
+    observe({ type: "item.completed", itemId: "before", text: "said before reading" })
+    observe({ type: "item.started", itemId: "read", kind: "user_message", meta: { notice: true } })
+    observe({ type: "item.completed", itemId: "read", text: "hello" })
+    observe({ type: "queue.changed", queue: Array.from({ length: MAX_WAITING_PER_SESSION - 2 }, (_, index) => ({ queueId: `que_${index + 3}` })) })
+    observe({ type: "item.started", itemId: "after", kind: "agent_message" })
+    observe({ type: "item.completed", itemId: "after", text: "answer to both" })
+    observe({ type: "turn.completed" })
+    expect(replies).toEqual(["answer to both", "answer to both"])
+    expect(await peers.receive({ from: "ses_late", title: "hub", permission: "full", machine: "hub", to: target, text: "again" }, () => {})).toEqual({ ok: true })
   })
 
   /** Two chats of one project, the first writing to the second; `unread` is the answer that waits in its queue. */
