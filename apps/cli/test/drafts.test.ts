@@ -107,6 +107,45 @@ describe("draft sync", () => {
     expect(held.get(b)).toBe("old b\n\ntyped in b")
   })
 
+  test("text typed while a chat opened and then erased or sent does not take the old draft with it", async () => {
+    const a = ids("session"), b = ids("session")
+    const held = new Map<string, string>([[a, "old a"]])
+    const drafts = holding(held)
+    drafts.opening(a)
+    drafts.changed(a, { text: "sent at once", images: [] })
+    drafts.flush()
+    drafts.changed(a, { text: "", images: [] })
+    drafts.opening(b)
+    await drafts.settled()
+    expect(held.get(a)).toBe("old a")
+  })
+
+  test("a restore from an earlier visit leaves the newer opening of the same chat alone", async () => {
+    const a = ids("session"), b = ids("session")
+    const held = new Map<string, string>([[a, "old a"]])
+    const drafts = holding(held)
+    drafts.opening(a)
+    const first = drafts.restore(a)
+    drafts.opening(b)
+    drafts.opening(a)
+    expect(await first).toBeUndefined()
+    // Still opening: the empty prompt does not take the draft away.
+    drafts.changed(a, { text: "", images: [] })
+    drafts.flush()
+    expect(held.get(a)).toBe("old a")
+    expect((await drafts.restore(a))?.text).toBe("old a")
+  })
+
+  test("saving everything while a chat is still opening does not keep its own draft from coming back", async () => {
+    const a = ids("session")
+    const held = new Map<string, string>([[a, "old a"]])
+    const drafts = holding(held)
+    drafts.opening(a)
+    const first = drafts.restore(a)
+    await drafts.settled()
+    expect((await first)?.text).toBe("old a")
+  })
+
   test("a left chat's draft with comments is still a draft with comments, each file where it was", async () => {
     const a = ids("session"), b = ids("session")
     const ref = (label: string): BlobRef => ({ sha256: "a".repeat(64), mime: "image/png", size: 1, label })

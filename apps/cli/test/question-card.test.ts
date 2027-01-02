@@ -14,7 +14,7 @@ const OPTIONS = [
 
 /** A Claude-style pending question: the running AskUserQuestion call, then the request (a single question, or a batch). */
 function asking(options: { width?: number; height?: number; questions?: QuestionInfo[]; draft?: string; reply?: HarnessOptions["reply"]; profile?: HarnessOptions["profile"] } = {}) {
-  const h = appHarness({ width: options.width ?? 80, height: options.height ?? 40, dataDir: tempDir(), directory: "/work/project", mode: "balanced", ...(options.reply ? { reply: options.reply } : {}), ...(options.profile ? { profile: options.profile } : {}) })
+  const h = appHarness({ width: options.width ?? 80, height: options.height ?? 40, dataDir: tempDir(), directory: "/work/project", mode: "balanced", tuiControl: true, ...(options.reply ? { reply: options.reply } : {}), ...(options.profile ? { profile: options.profile } : {}) })
   h.app.applySettings({ onboarded: true })
   const chat = conversation(h.sessionId, h.app.onEvent)
   chat.exchange("Build the deck", "Making the slides first.")
@@ -376,13 +376,13 @@ describe("text set aside by a question", () => {
 
 describe("a draft and a half answer across chats", () => {
   const ref = { sha256: "a".repeat(64), bytes: 10, mime: "image/png" }
-  function twoChats() {
+  function twoChats({ questions }: { questions?: QuestionInfo[] } = {}) {
     const other = ids("session")
     const drafts = new Map<string, { text: string; attachments: unknown[] }>()
     const row = (sessionId: string, title: string) => ({ sessionId, title, directory: "/work/project", createdAt: Date.now(), updatedAt: Date.now(), lastHumanAt: Date.now(), lastSeq: 0, state: "idle", queued: 0 })
     let here = ""
     const slow: { wait?: Promise<void> } = {}
-    const h = asking({ width: 120, draft: "half a thought", profile: { sidebar: "shown" }, reply: (command) => {
+    const h = asking({ width: 120, ...(questions ? { questions } : { draft: "half a thought" }), profile: { sidebar: "shown" }, reply: (command) => {
       const c = command as { type: string; sessionId?: string; text?: string; attachments?: unknown[] }
       const ok = (result: unknown) => ({ ok: true, result }) as never
       if (c.type === "session.list") return ok({ sessions: [row(here, "Deck chat"), row(other, "Other chat")] })
@@ -413,7 +413,7 @@ describe("a draft and a half answer across chats", () => {
     }
     // The daemon replays the open question when its chat is read again.
     const reask = (options: typeof OPTIONS = OPTIONS) => { h.chat.emit({ type: "server.request", requestId: h.requestId, turnId: h.turnId, kind: "question", title: "Images", detail: "How do we make the slides?", ...(options.length ? { options } : {}) }); h.app.render() }
-    return { ...h, slow, settle, click, away, back, reask, other, here: () => here }
+    return { ...h, drafts, slow, settle, click, away, back, reask, other, here: () => here }
   }
 
   test("a draft that arrives after the card is drawn is set aside, not dropped by the answer", async () => {
@@ -464,6 +464,87 @@ describe("a draft and a half answer across chats", () => {
     h.chat.emit({ type: "server.request.resolved", requestId: h.requestId, resolution: "answered" })
     await h.settle()
     expect(h.app.editor.text).toBe("half a thought")
+  })
+
+  test("an answer already saved on another tab keeps its image across chats", async () => {
+    const questions: QuestionInfo[] = [
+      { header: "Look", question: "Which look?", options: [{ label: "Dark" }, { label: "Light" }] },
+      { header: "Place", question: "Which place?", options: [{ label: "Here" }, { label: "There" }] },
+    ]
+    const h = twoChats({ questions })
+    await h.settle()
+    await h.app.onKey("\x16")
+    await h.type("like this")
+    await h.app.onKey("\r")
+    await h.away()
+    await h.back()
+    h.chat.emit({ type: "server.request", requestId: h.requestId, turnId: h.turnId, kind: "question", title: "Images", detail: "Two questions", questions })
+    h.app.render()
+    await h.app.onKey("1")
+    await h.app.onKey("\r")
+    const [answer] = h.resolved() as Array<{ attachments: unknown }>
+    expect(answer!.attachments).toEqual([{ label: "[Image #1]", ref }])
+  })
+
+  test("an image pasted in another chat does not join the answer with the same number", async () => {
+    const questions: QuestionInfo[] = [
+      { header: "Look", question: "Which look?", options: [{ label: "Dark" }, { label: "Light" }] },
+      { header: "Place", question: "Which place?", options: [{ label: "Here" }, { label: "There" }] },
+    ]
+    const h = twoChats({ questions })
+    await h.settle()
+    await h.app.onKey("\x16")
+    await h.type("like this")
+    await h.app.onKey("\r")
+    await h.settle()
+    await h.away()
+    await h.app.onKey("\x16")
+    await h.settle()
+    expect(h.app.editor.text).toContain("[Image #1]")
+    // Not by typing /sessions, which would send B's prompt: as another program selects a chat.
+    await h.app.start()
+    await h.app.onGlobal({ type: "tui.control.request", directory: "/work/project", requestID: ids("command"), request: { path: "/tui/publish", body: { type: "tui.session.select", properties: { sessionID: h.here() } } }, gseq: 0, at: Date.now() } as never)
+    await h.settle()
+    h.chat.emit({ type: "server.request", requestId: h.requestId, turnId: h.turnId, kind: "question", title: "Images", detail: "Two questions", questions })
+    h.app.render()
+    await h.app.onKey("1")
+    await h.app.onKey("\r")
+    const [answer] = h.resolved() as Array<{ attachments: unknown }>
+    expect(answer!.attachments).toEqual([{ label: "[Image #1]", ref }])
+    h.chat.emit({ type: "server.request.resolved", requestId: h.requestId, resolution: "answered" })
+    await h.settle()
+    await h.away()
+    expect(h.app.editor.text).toContain("[Image #1]")
+    await h.app.onKey("\r")
+    await h.settle()
+    expect((h.sentOf("user.submit")[0] as { attachments: unknown[] }).attachments).toHaveLength(1)
+  })
+
+  test("sending an answer leaves the prompt its own image of the same number", async () => {
+    const mine = { ...ref, sha256: "b".repeat(64) }
+    const h = twoChats()
+    await h.settle()
+    await h.away()
+    const there = conversation(h.other, h.app.onEvent), theirs = ids("request")
+    there.emit({ type: "server.request", requestId: theirs, turnId: ids("turn"), kind: "question", title: "Other", detail: "Which one?", options: OPTIONS })
+    h.app.render()
+    there.emit({ type: "server.request.resolved", requestId: theirs, resolution: "answered" })
+    h.app.render()
+    // The draft of this chat, with its own first image, is read only after the answer has one too.
+    let arrive!: () => void
+    h.slow.wait = new Promise<void>((resolve) => { arrive = resolve })
+    h.drafts.set(h.here(), { text: "look [Image #1]", attachments: [{ ...mine, label: "[Image #1]" }] })
+    await h.back()
+    h.reask([])
+    await h.app.onKey("\x16")
+    arrive()
+    await h.settle()
+    await h.app.onKey("\r")
+    h.chat.emit({ type: "server.request.resolved", requestId: h.requestId, resolution: "answered" })
+    await h.settle()
+    await h.app.onKey("\r")
+    await h.settle()
+    expect((h.sentOf("user.submit")[0] as { attachments: unknown[] }).attachments).toMatchObject([mine])
   })
 
   test("a half answer keeps its image while another chat is open", async () => {
