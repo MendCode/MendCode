@@ -40,6 +40,7 @@ export type ResolvedProvider = {
   parameters?: import("@mendcode/protocol").ModelChoice["parameters"]
   /** The `/fast` toggle, read per request; only the OpenAI Responses wire (`type: "openai"`) sends it. */
   serviceTier?(): "priority" | undefined
+  fastSettings?(): import("@mendcode/protocol").Settings
   timeout?: number | false
   chunkTimeout?: number | false
   models: ProviderModel[]
@@ -120,6 +121,7 @@ async function adapterFor(input: { provider: ResolvedProvider; fetch?: Fetch; id
       },
       routingHeader: false,
       ...(provider.serviceTier ? { serviceTier: provider.serviceTier } : {}),
+      ...(provider.fastSettings ? { fastSettings: provider.fastSettings } : {}),
       // Web search runs on OpenAI's side; image generation needs models and an organization this adapter cannot assume.
       hostedTools: ["web_search"],
       authHint: "rejected the API key (check it with providers.set)",
@@ -170,10 +172,11 @@ export function createApiProvider(input: { provider: ResolvedProvider; fetch?: F
         cache.set(name, adapter)
       }
       const resolved = await adapter
+      const { signal } = request
       const controller = new AbortController()
       const abort = () => controller.abort()
-      request.signal.addEventListener("abort", abort, { once: true })
-      if (request.signal.aborted) abort()
+      signal.addEventListener("abort", abort, { once: true })
+      if (signal.aborted) abort()
       let expired = false
       const timeout = provider.timeout ?? 300_000
       const timer = timeout === false ? undefined : setTimeout(() => { expired = true; controller.abort() }, timeout)
@@ -183,18 +186,21 @@ export function createApiProvider(input: { provider: ResolvedProvider; fetch?: F
       // Provider-native variants may lower the output cap, but cannot raise the model's limit.
       for (const key of ["max_tokens", "max_output_tokens", "max_completion_tokens"]) if (limit && typeof parameters[key] === "number") parameters[key] = Math.min(parameters[key], limit)
       try {
-        for await (const event of resolved.stream({ ...request, parameters, ...(limit ? { maxOutputTokens: Math.min(request.maxOutputTokens ?? limit, limit) } : {}), ...(metadata?.tool_call === false ? { tools: [], hostedTools: [] } : {}), signal: controller.signal })) {
+        const events = resolved.stream({ ...request, parameters, ...(limit ? { maxOutputTokens: Math.min(request.maxOutputTokens ?? limit, limit) } : {}), ...(metadata?.tool_call === false ? { tools: [], hostedTools: [] } : {}), signal: controller.signal })
+        // This frame lives as long as the answer streams; it must not keep the history the adapter lets go of.
+        request = { system: "", messages: [], tools: [], signal }
+        for await (const event of events) {
           if (event.type !== "usage" || event.usage.costMicros !== undefined || !metadata?.cost) { yield event; continue }
           const cost = event.usage.input + event.usage.cacheRead > 200_000 ? metadata.cost.context_over_200k ?? metadata.cost : metadata.cost
           yield { ...event, usage: { ...event.usage, costMicros: Math.round(event.usage.input * cost.input + event.usage.output * cost.output + event.usage.cacheRead * (cost.cache_read ?? cost.input) + event.usage.cacheWrite * (cost.cache_write ?? cost.input)) } }
         }
-        if (expired && !request.signal.aborted) throw new RetryableProviderError(`[PROVIDER]: ${provider.id} request timed out after ${timeout}ms`)
+        if (expired && !signal.aborted) throw new RetryableProviderError(`[PROVIDER]: ${provider.id} request timed out after ${timeout}ms`)
       } catch (error) {
-        if (expired && !request.signal.aborted) throw new RetryableProviderError(`[PROVIDER]: ${provider.id} request timed out after ${timeout}ms`)
+        if (expired && !signal.aborted) throw new RetryableProviderError(`[PROVIDER]: ${provider.id} request timed out after ${timeout}ms`)
         throw error
       } finally {
         clearTimeout(timer)
-        request.signal.removeEventListener("abort", abort)
+        signal.removeEventListener("abort", abort)
       }
     },
   }

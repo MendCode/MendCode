@@ -7,7 +7,7 @@ import { createClient } from "@mendcode/client"
 import { createFauxEngine } from "@mendcode/engine-faux"
 import type { DaemonStatusReport, SessionId } from "@mendcode/protocol"
 import { startDaemon } from "../src"
-import { createRestartDrain, openToolCalls, recordHeld, recordLost, takeHeld, takeLost, turnWork } from "../src/restart-drain"
+import { createRestartDrain, openToolCalls, recordHeld, recordLost, takeHeld, forgetLost, readLost, turnWork } from "../src/restart-drain"
 import { boot as bootNative, callTool, openSession, stop, until } from "./native-harness"
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -136,10 +136,29 @@ describe("the work a restart would kill", () => {
     const values = new Map<string, string>()
     const meta = { get: (key: string) => values.get(key), set: (key: string, value: string) => void values.set(key, value.slice(0, 500)) }
     recordLost(meta, [{ sessionId: "ses_a", title: "a", items: ["shell: bun run test", ...Array.from({ length: 7 }, (_, i) => `background task: ${"x".repeat(200)} ${i}`)] }, { sessionId: "ses_b", title: "b", items: ["background task: tail -f log"] }])
-    const lost = takeLost(meta)
+    const lost = readLost(meta)
     expect(lost.get("ses_a")?.[0]).toBe("shell: bun run test")
     expect(lost.get("ses_b")).toEqual(["background task: tail -f log"])
-    expect(takeLost(meta).size).toBe(0)
+    // A later stop keeps what no session was told; a told one is forgotten.
+    recordLost(meta, [{ sessionId: "ses_c", title: "c", items: ["shell: make"] }])
+    expect([...readLost(meta).keys()].sort()).toEqual(["ses_a", "ses_b", "ses_c"])
+    for (const id of ["ses_a", "ses_b", "ses_c"]) forgetLost(meta, id)
+    expect(readLost(meta).size).toBe(0)
+  })
+
+  test("more sessions than one meta row holds are all kept, and any that never fit leave no row behind", () => {
+    const values = new Map<string, string>()
+    const meta = { get: (key: string) => values.get(key), set: (key: string, value: string) => void values.set(key, value.slice(0, 500)) }
+    const record = (from: number, count: number) => recordLost(meta, Array.from({ length: count }, (_, i) => ({ sessionId: `ses_${String(from + i).padStart(16, "0")}`, title: "t", items: ["shell: make"] })))
+    for (const from of [0, 20, 40]) expect(record(from, 20)).toEqual([])
+    expect(readLost(meta).size).toBe(60)
+    const dropped = record(60, 400)
+    const kept = readLost(meta)
+    expect(dropped.length).toBeGreaterThan(0)
+    expect(kept.size + dropped.length).toBe(460)
+    expect([...values].filter(([key, value]) => key.startsWith("restart.lost:") && value).length).toBe(kept.size)
+    for (const id of kept.keys()) forgetLost(meta, id)
+    expect(readLost(meta).size).toBe(0)
   })
 })
 

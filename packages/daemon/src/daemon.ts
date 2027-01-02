@@ -1,5 +1,5 @@
-import { CACHE_SAMPLES_MAX, CACHE_SAMPLE_MIN_PROMPT_TOKENS, CACHE_SAMPLE_WINDOW_MS, DEFAULT_COMPACT_AT_TOKENS, cacheLifetime, claudeFastModel, estimateTokens, usageContext, usageTokens } from "@mendcode/protocol/wire"
-import { AGENT_CALLER_CAPABILITY } from "@mendcode/protocol"
+import { CACHE_SAMPLES_MAX, CACHE_SAMPLE_MIN_PROMPT_TOKENS, CACHE_SAMPLE_WINDOW_MS, DEFAULT_COMPACT_AT_TOKENS, cacheLifetime, fastFor, taskMode, estimateTokens, usageContext, usageTokens } from "@mendcode/protocol/wire"
+import { AGENT_CALLER_CAPABILITY, BOT_HOME_CAPABILITY, AgentsReport, startedQueueIds, MAX_INLINE_TEXT, type BotIdentity } from "@mendcode/protocol"
 import { claudeAlias, claudeCompactPolicy } from "./claude-models"
 import { recoverUsage } from "./usage-recovery"
 import { createConsole } from "./console"
@@ -72,7 +72,7 @@ import { createSessionRecall, SessionRecallError } from "./session-recall"
 import type { ComputerOptions } from "./computer"
 import type { BrowserOptions } from "./browser"
 import { createLazyComputerControl, createLazyBrowserControl } from "./lazy-controls"
-import { keepResetCredits, parseRemoteAddress, replaceSecretMarkers } from "@mendcode/protocol/wire"
+import { keepResetCredits, parseRemoteAddress, replaceSecretMarkers, followPlaced, shiftPlaced } from "@mendcode/protocol/wire"
 import { botPeerRefusal } from "./bot-peer"
 import { remoteBackoff, remoteTokens, tailscaleAddress, validateRemoteListener, type RemoteListenerOptions } from "./remote"
 import { isLoopbackHost, isReadOnlyCommand } from "@mendcode/protocol/wire"
@@ -83,6 +83,7 @@ import type { PtyDriver } from "./pty-native"
 import { createWorkspaces, WorkspaceError } from "./workspaces"
 import { existsSync, readFileSync, rmSync } from "node:fs"
 import { addTodayPast, readTodayPast } from "./today-past"
+import { blueprintKey, blueprintRequest, readOpenDraft, type OpenDraft } from "./blueprint-request"
 import { randomBytes, timingSafeEqual } from "node:crypto"
 import { defaultLocalTransport, localEndpointPath, removeLocalEndpoint, writeLocalEndpoint, type LocalTransport } from "@mendcode/client/local-endpoint"
 import { homedir } from "node:os"
@@ -123,16 +124,17 @@ import { normalizeQuotaRefresh, type QuotaRefreshProvider } from "@mendcode/prot
 import { capPermission, declaredRoots, memoryNoticeMeta, memoryNoticeText, restatesRequest, saysItLasts, structuredValidator } from "@mendcode/engine-native"
 import { clearRepeats, expiredPending, memoryMaintenance } from "./memory-maintenance"
 import { closestLinks } from "./memory-links"
-import { closestMemories, coveredBy, findDuplicate, findNearDuplicate, projectNamedIn, similarFirst } from "./memory-duplicates"
+import { closestMemories, CONFLICT_REASON, coveredBy, findContradiction, findDuplicate, findNearDuplicate, normalizeMemoryText, projectNamedIn, quoteSupports, similarFirst } from "./memory-duplicates"
 import type { createMemoryExtraction, ExtractedMemory } from "./memory-extraction"
-import { createChildTasks, visibleTasks } from "./child-tasks"
+import { createChildTasks, visibleTasks, joinInstructions } from "./child-tasks"
+import { activeDescendants } from "./agent-tree"
 import { createTaskOwnerWake } from "./task-owner-wake"
 import { createRestartResume } from "./restart-resume"
 import { createSessionBackground } from "./session-background"
 import { createAgentRegistry } from "./agents"
 import { createAgentFile } from "./agent-create"
 import { generateAgentContent } from "./agent-generate"
-import { readEventsWindow } from "./events-window"
+import { readEventsWindow, withAgentTitle } from "./events-window"
 import { createSecretsService } from "./secrets"
 import { createEngineHooks, createExtensions, createPromptFiles, forgetSessionEntries, type DaemonExtensions, type PromptFiles } from "./extensions"
 import { foreignCall, OVERLAP_TOOLS } from "./overlap-tools"
@@ -151,7 +153,7 @@ import { readSessionHistory } from "./session-reader"
 import { loadSystemPrompt, createSkillLoader, type SkillLoader } from "@mendcode/engine-native"
 import { systemPartsWith } from "./extensions/prompt-files"
 import { packageContextCost } from "./package-context"
-import { createSessionAutomation } from "./session-automation"
+import { createSessionAutomation, goalPlace } from "./session-automation"
 import { lastMeasuredContext, readContextWindow, windowOverride } from "./session-context-window"
 import { sessionContextWindow } from "./model-context-window"
 import { createMentionRouting, expandAgentMentions, leadingMention } from "./agent-mentions"
@@ -205,12 +207,14 @@ import {
   PROMPT_BODY_MAX_BYTES,
   TEXT_PUT_MAX_BYTES,
   inlineTexts,
+  onlyPasted,
   pastedText,
   ATTACHMENT_READ_CHUNK,
   PROTOCOL_VERSION,
   type BlobRef,
   type ClientId,
   type Command,
+  type ResolvedCommand,
   type ErrorCode,
   type ForegroundState,
   type Frame,
@@ -227,7 +231,7 @@ import {
   type MemoryLink,
   type MemoryLinkKind,
   type ModelInfo,
-  type QueueId,
+  QueueId,
   type SessionEvent,
   type Settings,
   type SessionId,
@@ -250,6 +254,7 @@ import {
   type SessionActor,
   type SessionEventDraft,
   type SideQuestion,
+  type TurnInput,
 } from "@mendcode/kernel"
 import { openStore, type Store } from "@mendcode/store"
 import type { CreateLoopInput } from "@mendcode/loops"
@@ -282,7 +287,7 @@ import { connectionOrigin, createAgentGate, createPeerOrigin, isHumanTerminal, i
 import { createSessionStarter } from "./session-start"
 import { threadAssignments } from "./thread-assignment"
 import { markDeviceChat } from "./chat-place"
-import { continuationTurnOptions, crossEngineRemoteRefusal, REMOTE_HOST_SETTINGS, remoteExecutionCommand, remoteEngineAllowed, remoteEngineRefusal, remoteExecutionSettings, remoteRefusal, remoteTurnOptions, runCapablePeer } from "./remote-policy"
+import { continuationTurnOptions, crossEngineRemoteRefusal, needsHuddleExclusion, REMOTE_HOST_SETTINGS, remoteExecutionCommand, remoteEngineAllowed, remoteEngineRefusal, remoteExecutionSettings, remoteRefusal, remoteTurnOptions, runCapablePeer } from "./remote-policy"
 import { SETTINGS_PROPOSAL_LOCAL } from "./settings-tool"
 import { createToolInheritance, mergeToolLimits, noToolLimits, type ToolLimits } from "./tool-inheritance"
 import { createAgentCommands } from "./agent-commands"
@@ -306,14 +311,14 @@ import { createInteractiveProcesses } from "./interactive-processes"
 import { createBackgroundTasks, type BackgroundPort, type InteractivePort, type LoopPort, type PeerPort, type ReviewPort, type WorkflowPort } from "@mendcode/tools"
 import { backgroundNotice, isBackgroundNotice, quietNotice, watchNotice } from "./background-notice"
 import { createQuietCommands, QUIET_LIMITS } from "./quiet-commands"
-import { findModel } from "@mendcode/protocol"
+import { findModel, type PermissionMode } from "@mendcode/protocol"
 import { CatalogRefreshError, catalogId, catalogModel, claudeFamilyId, filteredCatalog, imageRefusal, invalidChoice, modelsReport, nearModels, resolveModel, usableEffort, modelEngine, type ModelCatalog } from "./models"
 import type { ProviderService } from "./providers"
 import { createActivityThrottle } from "./session-activity"
 import { createLiveTokens } from "./live-tokens"
 import { createUsageToday, localDay } from "./usage-today"
 import type { WastePrice } from "./usage-waste"
-import { createUsageQuery, createUsageWaste, usageProject } from "./usage"
+import { createUsageQuery, createUsageWaste, usageProject, usageScope } from "./usage"
 import { createReleaseControl, type ReleaseOptions } from "./release-control"
 import { createUsageWeather, type UsageWeatherService } from "./usage-weather"
 import { createIdeBridge, type IdeAdapter } from "./ide"
@@ -447,7 +452,7 @@ type Connection = {
   /** The client was started by a session's own shell: it reads, and works only inside that session's authority (agent-origin.ts). */
   agent?: AgentOrigin | undefined
   /** What `hello` said of the client: its name and whether it runs inside another agent's shell (`caller:agent`). Only ever lowers the origin from `cli` to `agent`; see `connectionOrigin`. */
-  client?: { name: string; callerAgent: boolean }
+  client?: { name: string; callerAgent: boolean; botHome: boolean }
   rejected?: boolean
   /** Loopback TCP local transport: the per-start secret was presented. */
   localAuthed?: boolean
@@ -526,6 +531,8 @@ export type DaemonOptions = RemoteListenerOptions & {
   interactive?: { driver?: PtyDriver }
   /** Shorter times for the watch on commands that hang, for tests. */
   quietCommands?: { checkMs: number; quietMs: number }
+  /** This machine's readings and how often they are taken, for tests. */
+  hostLoad?: { read(): import("./host-load").LoadSample; checkMs: number }
   http?: HttpOptions
   /** The chats the machine's ACP agents keep themselves (`acp.chats`): whether an agent exists here, its list and one chat's replay. Loaded on first use. */
   acpChats?: { known(agent: string): boolean; list(input: { agent: string; cwd?: string; cursor?: string }): Promise<{ supported: boolean; chats: Array<{ id: string; title?: string; cwd?: string; updatedAt?: number }>; next?: string }>; read(input: { agent: string; chatId: string; cwd?: string }): Promise<{ supported: boolean; messages: Array<{ role: "user" | "assistant" | "tool"; text: string }>; truncated: boolean }> }
@@ -551,7 +558,7 @@ export type DaemonOptions = RemoteListenerOptions & {
   /** `tcp` listens on 127.0.0.1 behind a per-start secret published in `<dir>/mendd.endpoint` (Windows default); `unix` uses `socketPath`. Defaults from the platform and `MENDCODE_V2_LOCAL_TRANSPORT`. */
   localTransport?: LocalTransport
   defaultDirectory?: string
-  engine(input: { /** Queue a notice in a session from the engine (Claude Code answered a background task's end on its own). */ notify(sessionId: SessionId, text: string): void; /** A session's summary written ahead started, is ready or is gone (docs/compaction.md, "Compaction ahead"). */ compactionAhead(sessionId: SessionId, state: "writing" | "ready" | "none", reason?: import("@mendcode/protocol").AheadDiscardReason): void; /** Background tasks an engine runs by itself (Claude Code's), listed with the daemon's own shells. */ engineBackground(sessionId: SessionId, tasks: ReadonlyArray<{ id: string; description: string; kind: string; command?: string }>, stop?: (taskId: string) => Promise<void>): void; /** What an engine's background sub-agent does after its turn ended, recorded under that turn. */ engineAgentEvent(sessionId: SessionId, turnId: import("@mendcode/protocol").TurnId, event: import("@mendcode/kernel").EngineEvent): void; trace: import("@mendcode/protocol").TracePort; budget: BudgetPort; /** Records an engine's own calls outside a turn (the permission reviewer) for `/usage`. */ auxiliary: AuxiliaryUsagePort; reasoning: import("@mendcode/engine-native").ReasoningPort; continuity: import("@mendcode/kernel").ContinuityForSession; tasks: import("@mendcode/kernel").TaskPort; clock: Clock; store: Store; grants: GrantStore; runLimits: RunLimitsStore; sessionRules(sessionId: SessionId): readonly import("@mendcode/protocol").PermissionRule[]; emitGlobal(event: GlobalEventDraft): void; secrets: SecretsPort; memory: MemoryAccess; background(sessionId: SessionId): BackgroundPort; interactive(sessionId: SessionId): InteractivePort; workflows(sessionId: SessionId): WorkflowPort; peers(sessionId: SessionId): PeerPort; sessionMeta(sessionId: SessionId): NonNullable<import("@mendcode/tools").ToolContext["sessionMeta"]>; threads(sessionId: SessionId): import("@mendcode/tools").ThreadPort; packages(sessionId: SessionId): import("@mendcode/tools").PackagePort; loops(sessionId: SessionId): LoopPort; bot(sessionId: SessionId): import("@mendcode/tools").BotPort | undefined; today(sessionId: SessionId): import("@mendcode/tools").TodayPort | undefined; loopRun: import("@mendcode/engine-native").LoopRunPort; worktrees(sessionId: SessionId): import("@mendcode/tools").WorktreePort; prWatch(sessionId: SessionId): import("@mendcode/tools").PrWatchPort; prReview(sessionId: SessionId): import("@mendcode/tools").PrReviewPort; review(sessionId: SessionId): ReviewPort; goals(sessionId: SessionId): GoalPort; customTools: CustomToolRegistry; skills: SkillLoader; extensionLayers(directory: string): ExtensionLayer[]; agents: AgentPort; plans: { latest(sessionId: SessionId): import("@mendcode/protocol").PlanReview | undefined; pointer?(sessionId: SessionId): string | undefined; roots?(sessionId: SessionId): string[]; anchored?(sessionId: SessionId): void }; extensions: EngineExtensions; recall(sessionId: SessionId): SessionRecallPort; compound(sessionId: SessionId): CompoundCall | undefined; aiConfig(sessionId: SessionId): import("@mendcode/tools").AIConfigPort; inlineShell(text: string): InlineShell[]; computer(sessionId: SessionId): import("@mendcode/tools").ComputerPort; browser(sessionId: SessionId): import("@mendcode/tools").BrowserPort; harness: { args(sessionId: SessionId): string[]; servers(sessionId: SessionId): ReturnType<ReturnType<typeof createHostMcp>["servers"]>; waiting(): boolean; instructions(sessionId: SessionId, harness?: import("./host-mcp").HostHarness): Promise<string | undefined> }; /** The local owner's settings write (`mendcode_settings` after the user approved): saved, announced, followed. */ settingsWrite(patch: Record<string, unknown>): Promise<Settings>; /** Overlap notes (docs/overlap.md): shell and edit calls of every engine that runs its tools here, per repository. */ overlap: import("./repo-overlap").OverlapPort }): EnginePort & { stop?(): void }
+  engine(input: { /** Queue a notice in a session from the engine (Claude Code answered a background task's end on its own). */ notify(sessionId: SessionId, text: string): void; /** A session's summary written ahead started, is ready or is gone (docs/compaction.md, "Compaction ahead"). */ compactionAhead(sessionId: SessionId, state: "writing" | "ready" | "none", reason?: import("@mendcode/protocol").AheadDiscardReason): void; /** Background tasks an engine runs by itself (Claude Code's), listed with the daemon's own shells. */ engineBackground(sessionId: SessionId, tasks: ReadonlyArray<{ id: string; description: string; kind: string; command?: string }>, stop?: (taskId: string) => Promise<void>): void; /** What an engine's background sub-agent does after its turn ended, recorded under that turn. */ engineAgentEvent(sessionId: SessionId, turnId: import("@mendcode/protocol").TurnId, event: import("@mendcode/kernel").EngineEvent): void; trace: import("@mendcode/protocol").TracePort; budget: BudgetPort; /** Records an engine's own calls outside a turn (the permission reviewer) for `/usage`. */ auxiliary: AuxiliaryUsagePort; reasoning: import("@mendcode/engine-native").ReasoningPort; continuity: import("@mendcode/kernel").ContinuityForSession; tasks: import("@mendcode/kernel").TaskPort; clock: Clock; store: Store; grants: GrantStore; runLimits: RunLimitsStore; sessionRules(sessionId: SessionId): readonly import("@mendcode/protocol").PermissionRule[]; emitGlobal(event: GlobalEventDraft): void; secrets: SecretsPort; memory: MemoryAccess; background(sessionId: SessionId): BackgroundPort; interactive(sessionId: SessionId): InteractivePort; workflows(sessionId: SessionId): WorkflowPort; peers(sessionId: SessionId): PeerPort; huddle: import("@mendcode/engine-native").HuddlePort; sessionMeta(sessionId: SessionId): NonNullable<import("@mendcode/tools").ToolContext["sessionMeta"]>; threads(sessionId: SessionId): import("@mendcode/tools").ThreadPort; packages(sessionId: SessionId): import("@mendcode/tools").PackagePort; loops(sessionId: SessionId): LoopPort; bot(sessionId: SessionId): import("@mendcode/tools").BotPort | undefined; today(sessionId: SessionId): import("@mendcode/tools").TodayPort | undefined; blueprint(sessionId: SessionId): import("@mendcode/tools").BlueprintPort | undefined; loopRun: import("@mendcode/engine-native").LoopRunPort; worktrees(sessionId: SessionId): import("@mendcode/tools").WorktreePort; prWatch(sessionId: SessionId): import("@mendcode/tools").PrWatchPort; prReview(sessionId: SessionId): import("@mendcode/tools").PrReviewPort; review(sessionId: SessionId): ReviewPort; goals(sessionId: SessionId): GoalPort; customTools: CustomToolRegistry; skills: SkillLoader; extensionLayers(directory: string): ExtensionLayer[]; agents: AgentPort; plans: { latest(sessionId: SessionId): import("@mendcode/protocol").PlanReview | undefined; pointer?(sessionId: SessionId): string | undefined; roots?(sessionId: SessionId): string[]; anchored?(sessionId: SessionId): void }; extensions: EngineExtensions; recall(sessionId: SessionId): SessionRecallPort; compound(sessionId: SessionId): CompoundCall | undefined; aiConfig(sessionId: SessionId): import("@mendcode/tools").AIConfigPort; inlineShell(text: string): InlineShell[]; computer(sessionId: SessionId): import("@mendcode/tools").ComputerPort; browser(sessionId: SessionId): import("@mendcode/tools").BrowserPort; harness: { args(sessionId: SessionId): string[]; servers(sessionId: SessionId): ReturnType<ReturnType<typeof createHostMcp>["servers"]>; waiting(): boolean; instructions(sessionId: SessionId, harness?: import("./host-mcp").HostHarness): Promise<string | undefined> }; /** The local owner's settings write (`mendcode_settings` after the user approved): saved, announced, followed. */ settingsWrite(patch: Record<string, unknown>): Promise<Settings>; /** Overlap notes (docs/overlap.md): shell and edit calls of every engine that runs its tools here, per repository. */ overlap: import("./repo-overlap").OverlapPort }): EnginePort & { stop?(): void }
   reasoningEvaluator?: import("@mendcode/engine-native").ReasoningEvaluator
   /** Extension diagnostics (load failures, the first error of each extension); defaults to stderr. */
   log?(level: "debug" | "info" | "warn" | "error", message: string): void
@@ -737,7 +744,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   let idleWatch: ReturnType<typeof setInterval> | undefined
   const storeWarnings: string[] = []
   let warnStore = (message: string) => { storeWarnings.push(message) }
-  const store = openStore({ dir: options.dir, now: () => clock.now(), warn: (message) => warnStore(message), groupCommits: true, deferFileCheck: true })
+  const store = openStore({ dir: options.dir, now: () => clock.now(), warn: (message) => warnStore(message), groupCommits: true, deferFileCheck: true,
+    unpackImage: async bytes => (await import("./unpack-image")).unpackOffThread(bytes) })
   // From here the data directory is this daemon's (the store holds its writer lock): a start that fails from now on releases it.
   started.stop = stop
   /**
@@ -766,6 +774,26 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   /** Opt-in dictation (`voice.enabled`): the daemon alone records and uploads; never reachable from remote clients. */
   const voice = createVoice({ dir: options.dir, clock, settings: () => effectiveSettings(store.settings.get(), { safeMode: options.safeMode }), recorder: options.voice?.recorder ?? createVoiceRecorder(), ...(options.voice?.local ? { local: options.voice.local } : {}), allowed: () => featureOn(store.settings.get(), "voice", { safeMode: options.safeMode === true }), live: (owner, update) => { const connection = owner as Connection; if (connections.has(connection)) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: { type: "voice.live", gseq: 0, at: clock.now(), ...update } }) }, ...(options.providers?.imageTransport ? { credentials: (provider: string) => options.providers!.imageTransport!(provider) } : {}), ...(options.voice?.fetch ? { fetch: options.voice.fetch } : {}) })
   const connections = new Set<Connection>()
+  const huddleOn = () => featureOn(store.settings.get(), "huddle", { safeMode: options.safeMode })
+  let huddleHost: Promise<ReturnType<typeof import("./huddle-host").createHuddleHost>> | undefined
+  const huddles = () => huddleHost ??= import("./huddle-host").then(({ createHuddleHost }) => {
+    const host = createHuddleHost(store, (message) => {
+      const members = host.members(message.room)
+      for (const connection of connections) {
+        if (connection.rejected || connection.agent || connection.client?.callerAgent || connection.peer && (connection.peer.scope !== undefined || connection.peer.readOnly || !activePeer(connection))) continue
+        for (const session of members) {
+          if (!connection.subscriptions.has(session)) continue
+          const directory = store.sessionDirectory(session)
+          const base = connection.directory ?? (connection.remoteAddress ? options.defaultDirectory ?? process.cwd() : undefined)
+          // A live message is delivered only where `huddle.read` would give it.
+          if (!directory || sessionTargetAllowed(connection.directory, directory, false) === false || connection.remoteAddress && !knownProjectDirectory(directory) || base && usageProject(canonicalDir(directory)).id !== usageProject(canonicalDir(base)).id) continue
+          send(connection, { v: PROTOCOL_VERSION, kind: "global", body: { type: "huddle.message", gseq: 0, at: clock.now(), message } })
+          break
+        }
+      }
+    }, (message) => logLine("warn", message), huddleOn)
+    return host
+  })
   /** `attachment.put` pieces of a file still being sent, by connection and upload id (a long paste as text). */
   const partialUploads = new Map<string, { pieces: Uint8Array[]; bytes: number; at: number }>()
   /** Whose unfinished upload it is: each HTTP request is a connection of its own, so there the token owns it. */
@@ -822,6 +850,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   function captured(sessionId: SessionId, text: string): { text: string } | { ok: false; code: ErrorCode; message: string } {
     const result = secrets.capture(sessionId, text)
     return "error" in result ? { ok: false, code: "internal", message: result.error } : result
+  }
+
+  /** An answer the user typed, as the session it is for gets it: pasted secrets are markers in its text and hidden in its list. */
+  function safeAnswer<A extends string[][] | undefined>(sessionId: SessionId, answer: { text: string; answers: A }): { text: string; answers: A } | { ok: false; code: ErrorCode; message: string } {
+    const swapped = captured(sessionId, answer.text)
+    return "ok" in swapped ? swapped : { text: swapped.text, answers: answer.answers?.map((each) => each.map((text) => redactSecrets(text).text)) as A }
   }
 
   /** Answers of recent `user.submit` calls by session and `clientRequestId` (bounded), so a retried send is not queued twice. */
@@ -881,6 +915,36 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       void actorFor(sessionId)?.notify(quietNotice(quiet, (text) => secrets.mask(sessionId, text)), undefined, false, "steer", true, () => !quietCommands.stillQuiet(quiet))
     },
   })
+
+  /** This machine's load while chats work (docs/host-load.md): the module loads with the first turn while `load_watch` is on. */
+  const loadWatchOn = () => featureOn(store.settings.get(), "load_watch", { safeMode: options.safeMode === true })
+  let hostLoad: import("./host-load").HostLoad | undefined
+  let hostLoadLoading: Promise<void> | undefined
+  let hostLoadShown: GlobalEvent | undefined
+  function watchHostLoad() {
+    if (!loadWatchOn()) return
+    if (hostLoad) return hostLoad.arm()
+    hostLoadLoading ??= import("./host-load").then(({ createHostLoad, createLoadReader }) => {
+      if (stopped) return
+      hostLoad = createHostLoad({
+        read: options.hostLoad?.read ?? createLoadReader({ folder: options.dir }),
+        ...(options.hostLoad ? { checkMs: options.hostLoad.checkMs } : {}),
+        working: () => loadWatchOn() && ([...actors.values()].some(actorWorking) || background.listAll().some((task) => task.status === "running")),
+        enabled: loadWatchOn,
+        processes: () => agentProcesses.running(),
+        publish: ({ top, ...report }) => {
+          const sessionId = top?.sessionId as SessionId | undefined
+          const title = sessionId && store.hasSession(sessionId) ? store.sessionInfo(sessionId)?.title?.trim().slice(0, 200) : undefined
+          const body: GlobalEvent = { type: "host.load", gseq: 0, at: clock.now(), ...report, ...(top ? { top: { name: top.name.slice(0, 200), cores: top.cores, ...(sessionId ? { sessionId } : {}), ...(title ? { title } : {}) } } : {}) }
+          hostLoadShown = report.kinds.length ? body : undefined
+          if (report.kinds.length) logLine("warn", `[DAEMON]: the machine is overloaded (${report.kinds.join(", ")})${report.load !== undefined ? `, load ${report.load} on ${report.cores} cores` : ""}${top ? `, most by ${top.name}` : ""}`)
+          publishServerEvent(body)
+          for (const connection of connections) if (isHumanTerminal(connection)) send(connection, { v: PROTOCOL_VERSION, kind: "global", body })
+        },
+      })
+      hostLoad.arm()
+    }).catch((error) => { hostLoadLoading = undefined; logLine("warn", `[DAEMON]: the load watch did not start: ${error instanceof Error ? error.message : String(error)}`) })
+  }
 
   /** Where extensions are found for a project: what ships with MendCode, enabled profiles, then the user's and the project's own folders. */
   const builtin = builtinDir(options.dir)
@@ -1175,6 +1239,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         timeoutMinutes: () => store.settings.get().subagentApprovalTimeout ?? DEFAULT_SUBAGENT_APPROVAL_TIMEOUT_MINUTES,
         emit: (draft) => void sessionSink.append(draft),
         mask: (sessionId, text) => secrets.mask(sessionId, text),
+        safeAnswer,
         notify: async (launcher, text, queueId) => actorFor(launcher)?.notify(text, queueId, false, "steer"),
         queued: (launcher, queueId) => actors.get(launcher)?.snapshot().queue.includes(queueId) ?? false,
         unqueue: (launcher, queueId) => void actors.get(launcher)?.handle({ id: ids("command"), clientId: taskClientId as never, type: "queue.remove", sessionId: launcher, queueId }).catch(() => undefined),
@@ -1325,20 +1390,23 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     botHint: () => botRecallModule && botsOn() ? `${botRecallModule.BOT_RECALL_HINT} ${botRecallModule.BOT_TOOLS_HINT}` : "",
     botMemory: (name, directory) => botMemoryModule && botsOn() ? botMemoryModule.botMemoryPrompt({ dir: options.dir, name, directory: canonicalDir(directory) }) : "",
     today: (sessionId) => isTodaySession(sessionId),
+    blueprint: (sessionId) => openBlueprint(sessionId),
   })
   /**
    * The model a session's agent names (a bot's `model:`) when the catalog lists it. At turn time the agent's model wins over the session's
    * (the engine's `choiceFor`), so the daemon routes, checks and reports that one, not the session's. Undefined for a session on no agent.
    */
-  function agentModelOf(sessionId: SessionId, models: { list(): ModelInfo[] }, override?: string): ModelChoice | undefined {
+  function agentModelOf(sessionId: SessionId, models: { list(): ModelInfo[] }, override?: string, missing?: (choice: ModelChoice) => void): ModelChoice | undefined {
     if (!override && !store.sessionAgent(sessionId)) return undefined
     // The user picked a model in this chat: it runs, not the one the bot names (the bot's model is the chat's starting point).
     if (!override && store.meta.get(pickedModelKey(sessionId))) return undefined
     // Only the model is read: the prompt a bot's turn builds (memory, digest, overview) is not, so asking never costs a chat opening that.
     const profile = agents.port().primary(sessionId, override, { prompt: false })
     // Looked up as `foreignEngine` does: a full Claude Code id (`claude-opus-5-6`) counts through its alias. An exact match here sent the turn to the native engine, which then refused it.
-    if (!profile?.model || !findModel(models.list(), profile.model)) return undefined
-    return { model: profile.model, ...(profile.effort ? { effort: profile.effort } : {}), ...(profile.variant ? { variant: profile.variant } : {}) }
+    if (!profile?.model) return undefined
+    const choice = { model: profile.model, ...(profile.effort ? { effort: profile.effort } : {}), ...(profile.variant ? { variant: profile.variant } : {}) }
+    if (findModel(models.list(), profile.model)) return choice
+    missing?.(choice)
   }
   /** Pre-change copies of the files a turn's write/edit/apply_patch calls touch, so `session.undo` can put them back. */
   const snapshots = createTurnSnapshots({ store })
@@ -1565,13 +1633,57 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     tools: async (input) => (await rawEngine.hostTools?.(input)) ?? [],
     call: async (input) => (await rawEngine.hostCall?.(input)) ?? { output: "Native tools are unavailable", isError: true },
     unbridged: (sessionId) => {
-      const model = resolveModel({ role: "main", session: store.sessionModel(sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(sessionId)), catalog })
+      const model = turnRuns.get(sessionId)?.model ?? modelOfTurn(sessionId, undefined)
       const key = model.model.startsWith("acp:") ? acpAgentKey(model.model) : modelEngine(model, catalog)
       return (key === "claude" || key === "codex" || key?.startsWith("acp:")) && !threadMcpEnabled(store.settings.get(), key as BridgeEngine, options.safeMode) ? key : undefined
     },
     ...(options.hostMcpListener ? { listen: options.hostMcpListener } : {}),
   })
+  type Delivery = { generation: number; queueId: QueueId; submitting?: boolean }
+  const removalPrefix = "task.cancelled-delivery:"
+  const removalKey = (sessionId: SessionId, queueId: string) => `${removalPrefix}${sessionId}:${queueId}`
+  function cancelledDeliveries(sessionId: SessionId) {
+    const key = removalPrefix + sessionId
+    // Older stores kept a single delivery under the session key itself.
+    return store.meta.list(key).filter((row) => row.key === key || row.key.startsWith(`${key}:`)).map((row) => row.value)
+  }
+  const waitingTasks = new Map<SessionId, Delivery>()
+  const submittingTasks = new Map<SessionId, { generation: number; messageId: string }>()
+  /** Which queued entry carries a child's task, kept so a restart can still stop it. */
+  const pendingKey = "task.pending-delivery:"
+  function forgetDelivery(sessionId: SessionId, queueId: string) {
+    if (waitingTasks.get(sessionId)?.queueId === queueId) waitingTasks.delete(sessionId)
+    store.meta.delete(removalKey(sessionId, queueId))
+    if (store.meta.get(removalPrefix + sessionId) === queueId) store.meta.delete(removalPrefix + sessionId)
+    if (store.meta.get(pendingKey + sessionId)?.endsWith(`:${queueId}`)) store.meta.delete(pendingKey + sessionId)
+  }
+  function discardStoredDelivery(sessionId: SessionId, queueId: string) {
+    store.tasks.discardDelivery(sessionId, queueId)
+    forgetDelivery(sessionId, queueId)
+    // No actor held the entry, so nobody else says the queue changed: the transcript and replay read it from these events.
+    const left = store.queueOf(sessionId)
+    sessionSink.append({ type: "queue.changed", sessionId, queue: left.map((entry) => ({ queueId: entry.queueId, preview: (entry.displayText ?? entry.text).slice(0, 200), attachments: entry.attachments.length, kind: entry.compact ? "compact" : entry.notice ? "notice" : entry.shell ? "shell" : "message" })) })
+    if (!actors.get(sessionId) && !left.length) sessionSink.append({ type: "foreground.state", sessionId, state: "idle" })
+  }
+  async function removeDelivery(actor: SessionActor | undefined, sessionId: SessionId, queueId: QueueId) {
+    if (actor === undefined) return discardStoredDelivery(sessionId, queueId)
+    const result = await actor.handle({ id: ids("command"), clientId: taskClientId, type: "queue.remove", sessionId, queueId })
+    if (!result.ok && result.code !== "target_mismatch") throw new Error(result.message)
+    if (result.ok === false && actor.hasDelivery(queueId)) return
+    if (result.ok === false && store.queueOf(sessionId).some((entry) => entry.queueId === queueId)) discardStoredDelivery(sessionId, queueId)
+    else forgetDelivery(sessionId, queueId)
+  }
   const tasks = createChildTasks({
+    awaitingDelivery(task, started) {
+      const sessionId = task.taskId
+      const pending = waitingTasks.get(sessionId)
+      if (pending?.generation === task.generation) {
+        if (started?.includes(pending.queueId)) waitingTasks.delete(sessionId)
+        else return true
+        return false
+      }
+      return submittingTasks.get(sessionId)?.generation === task.generation
+    },
     store, now: () => clock.now(), id: () => ids("session"),
     queueId: () => ids("queue"), wake: () => ownerWake.schedule(),
     changed: (task) => { globalSink.append({ type: "task.changed", sessionId: task.taskId, parentId: task.parentId }); mentionRouting.settled(task) },
@@ -1643,25 +1755,70 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       const choice = usableEffort(model ?? resolveModel({ role: "subagent", session: store.sessionModel(parent), roles: rolesFor(settings, store.sessionDirectory(parent)), catalog, cheapSubagent: featureOn(settings, "cheap_subagents", { safeMode: options.safeMode }) }), catalog)
       const info = catalogModel(catalog, choice.model)
       const engine = info?.engine ?? (choice.model.startsWith("acp:") ? acpAgentKey(choice.model) : "native")
-      // The same conditions the engines apply: the built-in OpenAI host (providers.ts), Codex's fast tier, Claude Code's fast mode on Opus (main.ts).
-      const fast = (store.sessionModel(parent)?.fast ?? settings.serviceTier === "fast") && ((engine === "native" && info?.provider === "openai") || engine === "codex" || (engine === "claude" && claudeFastModel(claudeAlias(choice).model)))
+      const fast = info && fastFor(settings, engine === "claude" ? { engine, id: claudeAlias(choice).model } : info, choice.fast, choice.parameters?.service_tier)
       return { model: choice.model, ...(info?.name ? { name: info.name.slice(0, 160) } : {}), ...(info?.provider ? { provider: info.provider } : {}), engine, ...(choice.effort ? { effort: choice.effort } : {}), ...(choice.variant ? { variant: choice.variant } : {}), ...(fast ? { fast: true } : {}) }
     },
-    submit: async (sessionId, text, mode, command) => {
-      const actor = actorFor(sessionId)!
-      const safe = captured(sessionId, text)
-      if ("ok" in safe) throw new Error(safe.message)
-      await actor.handle({ id: ids("command"), clientId: taskClientId, type: "session.permission.set", sessionId, mode })
-      const display = command ? captured(sessionId, command.displayText) : undefined
-      if (display && "ok" in display) throw new Error(display.message)
-      const result = await actor.handle({ id: ids("command"), clientId: taskClientId, type: "user.submit", sessionId, text: safe.text, attachments: command?.attachments ?? [], ...(display ? { displayText: display.text } : {}) }, display?.text)
-      if (!result.ok) throw new Error(result.message)
+    submit: async (sessionId, text, mode, command, generation) => {
+      const messageId = ids("item")
+      submittingTasks.set(sessionId, { generation, messageId })
+      try {
+        if (generation > 1) for (const saved of cancelledDeliveries(sessionId)) await removeDelivery(actors.get(sessionId), sessionId, QueueId.parse(saved))
+        // A restart can interrupt a generation whose instruction is still queued: it goes along with the new one, as one entry a
+        // stop can remove, neither lost nor read twice. The old entry stays until the new one is stored.
+        const actor = actorFor(sessionId)
+        if (actor === undefined) throw new Error("unknown child session")
+        let instruction = text, shown = command?.displayText, files = command?.attachments ?? []
+        const earlier = waitingTasks.get(sessionId)
+        const older = earlier && earlier.generation < generation ? earlier : undefined
+        const waiting = older && store.queueOf(sessionId).find((entry) => entry.queueId === older.queueId)
+        // A running turn may already hold the old one: it is taken back first, as a stop would.
+        const running = actor.snapshot().turnId !== undefined
+        if (older && running) await removeDelivery(actor, sessionId, older.queueId)
+        const replaces = running ? undefined : older?.queueId
+        if (waiting && (!running || waitingTasks.get(sessionId) !== older) && waiting.text !== text) {
+          const joined = (old: string, next: string) => {
+            const both = joinInstructions(old, next, MAX_INLINE_TEXT)
+            if (both.cut) logLine("warn", `[TASK]: ${sessionId}: the waiting instruction and the new one do not fit one message; the start of the waiting one was left out`)
+            return both.text
+          }
+          instruction = joined(waiting.text, text)
+          if (shown !== undefined) shown = joined(waiting.displayText ?? waiting.text, shown)
+          files = [...waiting.attachments, ...files].slice(-32)
+        }
+        const safe = captured(sessionId, instruction)
+        if ("ok" in safe) throw new Error(safe.message)
+        await actor.handle({ id: ids("command"), clientId: taskClientId, type: "session.permission.set", sessionId, mode })
+        const display = shown !== undefined ? captured(sessionId, shown) : undefined
+        if (display && "ok" in display) throw new Error(display.message)
+        const current = store.tasks.get(sessionId)
+        if (current?.generation === generation && current.state === "cancelled") return
+        if ((current?.generation === generation && current.state === "queued") === false) throw new Error("child generation changed before submission")
+        const result = await actor.handle({ id: ids("command"), clientId: taskClientId, type: "user.submit", sessionId, messageId, delivery: "queue", text: safe.text, attachments: files, ...(display ? { displayText: display.text } : {}), ...(replaces ? { replaces } : {}) }, display?.text)
+        if (!result.ok) throw new Error(result.message)
+        const delivery = waitingTasks.get(sessionId)
+        if (!delivery || delivery.queueId !== result.result?.queueId) return
+        delete delivery.submitting
+        const latest = store.tasks.get(sessionId)
+        if (latest?.generation === generation && latest.state === "queued") return
+        await removeDelivery(actor, sessionId, delivery.queueId)
+      } finally {
+        if (submittingTasks.get(sessionId)?.messageId === messageId) submittingTasks.delete(sessionId)
+      }
     },
     cancel: async (sessionId) => {
       const turnId = actors.get(sessionId)?.snapshot().turnId
       if (turnId) await actorFor(sessionId)!.handle({ id: ids("command"), clientId: taskClientId, type: "turn.cancel", sessionId, turnId })
     },
   })
+  // A task still queued when the last daemon ended is interrupted now, but its entry is still there for a parent's stop to remove.
+  for (let page = store.meta.list(pendingKey); page.length; page = store.meta.list(pendingKey, 1_000, page.at(-1)!.key)) {
+    for (const row of page) {
+      const sessionId = row.key.slice(pendingKey.length) as SessionId
+      const [generation, queueId] = row.value.split(":") as [string, QueueId]
+      if (store.tasks.get(sessionId)?.generation === Number(generation) && store.queueOf(sessionId).some((entry) => entry.queueId === queueId)) waitingTasks.set(sessionId, { generation: Number(generation), queueId })
+      else store.meta.delete(row.key)
+    }
+  }
   /** Whether a session may start sub-agents: a side question never, a workflow task only when `subagentDepth` nests, anything else below that depth. */
   const nests = (sessionId: SessionId) => asideSessions.isAside(sessionId) ? false : workflows.execution(sessionId) !== undefined ? (store.settings.get().subagentDepth ?? 1) > 1 : tasks.port.nests(sessionId)
   /** `@name message` to a child this session already has: it continues that child (docs/agents.md, "`@agent` mentions"). */
@@ -1774,6 +1931,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     // The host is built below; tools only call this during turns, after startup.
     workflows: (sessionId) => workflows.port(sessionId, store.sessionInfo(sessionId)?.directory ?? process.cwd()),
     peers: (sessionId) => peers.port(sessionId),
+    huddle: (id) => store.huddleToolSeen(id) && huddleOn() ? huddles().then((host) => host.engine(id)) : undefined,
     threads: (sessionId) => assignments.port(sessionId, threads.port(sessionId)),
     packages: selfPackages,
     sessionMeta: (sessionId) => async (request) => {
@@ -1801,6 +1959,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     },
     // The Today chat's tool: only for a Today chat, once its module is loaded (the turn's start loads it).
     today: (sessionId) => (todayModule && isTodaySession(sessionId) ? todayService().port : undefined),
+    // The tool of a chat with a Blueprint draft open; the documents module loads with its first call.
+    blueprint: (sessionId) => (openBlueprint(sessionId) ? { save: async (document) => (await import("./blueprint-commands")).saveBlueprint(blueprintDeps, sessionId, document) } : undefined),
     loops: (sessionId) => createLoopPort({ directory: store.sessionInfo(sessionId)?.directory ?? process.cwd(), sessionId, service: loops, create: createLoop }),
     // Loop runs: report-only runs have no plan tools; reads the loop's creator could make without asking do not ask again.
     // A workflow task reads what the session that started its run could read without asking, and its package.
@@ -1891,14 +2051,39 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     const model = store.recentUsage(sessionId, 1)[0]?.model
     return model ? { model: catalogModel(catalog, model)?.id ?? model } : undefined
   }
+  function modelDetails(sessionId: SessionId) {
+    // A chat the hub runs uses the hub's agents and default: this device's say nothing about it.
+    if (syncHubOf?.(sessionId)) {
+      // The copy's own event log: calls synced from the hub are left out of this device's usage table.
+      const used = store.recentUsage(sessionId, 1)[0]
+      return used?.model ? { usedModel: { model: used.model, provider: used.provider, different: false } } : {}
+    }
+    let missing: ModelChoice | undefined
+    const agent = agentModelOf(sessionId, catalog, undefined, (choice) => { missing = choice })
+    // Model parameters can hold private values (metadata, keys); read-only peers receive this, so they stay out.
+    const { parameters: _private, ...configuredModel } = agent ?? missing ?? store.sessionModel(sessionId) ?? followedDefault(sessionId)
+    const last = store.usageCalls.lastModel(sessionId)
+    const canonical = (name: string) => catalogModel(catalog, name)?.id ?? claudeFamilyId(catalog, name) ?? name
+    const sameFamilyVersion = (short: string, full: string) => {
+      const entry = catalogModel(catalog, short)
+      return entry?.engine === "claude" && /^claude-[a-z]+$/.test(short) && full.startsWith(`${short}-`) && /^\d+(?:-\d+)*$/.test(full.slice(short.length + 1))
+    }
+    const configured = canonical(configuredModel.model)
+    // Codex reports its model without the prefix the catalog lists it under.
+    const used = last?.model ? canonical(last.provider === "codex" && configured.startsWith("codex:") ? `codex:${last.model}` : last.model) : ""
+    return { configuredModel, ...(last?.model ? { usedModel: { ...last, different: configured !== used && !sameFamilyVersion(configured, used) && !sameFamilyVersion(used, configured) } } : {}) }
+  }
   /**
    * The default is for new sessions (docs/sessions.md, "The default model and running sessions"). A session that follows it and already
    * ran keeps following it on the same engine, but a default moved to another engine (Claude Code, pi, an ACP agent, or back to the
    * daemon's own) does not move it: it gets the default it followed as its own model, as `/model` would set it. `ran` records the default
    * a turn starts on; a record of a model the catalog does not list (yet) is left for later.
    */
-  function keepSessionEngine(sessionId: SessionId, ran = false) {
+  function keepSessionEngine(sessionId: SessionId, ran = false, override?: string) {
     if (!catalog.selectable || !store.hasSession(sessionId) || store.sessionModel(sessionId)) return
+    let missing = false
+    if (agentModelOf(sessionId, catalog, override, () => { missing = true }) || missing) return
+    if (override && (agentModelOf(sessionId, catalog, undefined, () => { missing = true }) || missing)) return
     const saved = store.meta.get(followedKey(sessionId))
     let before: ModelChoice | undefined
     try { before = saved ? JSON.parse(saved) as ModelChoice : undefined } catch { before = undefined }
@@ -1910,14 +2095,15 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
 
   /** The text and the other attachments of a message whose `text/plain` attachments are put back in where their labels stand. */
-  function withPastedTexts(input: { text: string; attachments: BlobRef[] }): { text: string; attachments: BlobRef[] } {
+  function withPastedTexts(input: Pick<TurnInput, "text" | "attachments" | "authority">): Pick<TurnInput, "text" | "attachments" | "authority"> {
     const texts = new Map<number, string>()
     input.attachments.forEach((ref, index) => {
       if (ref.mime !== "text/plain") return
       try { texts.set(index, pastedText(store.readBlob(ref.sha256))) } catch { texts.set(index, "\n[a pasted text is no longer available]\n") }
     })
     const inlined = inlineTexts(input.text, input.attachments, texts)
-    return { text: inlined.text, attachments: inlined.refs }
+    const pasted = input.authority && onlyPasted(input.authority.text, input.attachments, texts)
+    return { text: inlined.text, attachments: inlined.refs, ...(input.authority && pasted ? { authority: { ...input.authority, pasted } } : {}) }
   }
 
   /** Loop notices the creator's model has not read yet: one entry per loop, folded into the user's next message. In memory only; the transcript keeps every notice. */
@@ -1925,13 +2111,22 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   type LoopNote = { text: string; runs: number; seq: number }
   const loopNotes = new Map<SessionId, Map<string, LoopNote>>()
   /** What each session's latest turn runs with: a queued message that names the same model and agent can join it (`runsAs`). */
-  const turnRuns = new Map<SessionId, { turnId: string; model: ModelChoice; agent: string; selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined }>()
+  const turnRuns = new Map<SessionId, { turnId: string; model: ModelChoice; /** The model the engine routers were handed, if the turn named one. */ named: ModelChoice | undefined; agent: string; selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined; /** Its plan was approved: nothing else joins it. */ closed?: true }>()
   const agentNow = (sessionId: SessionId) => livePermission(sessionId) === "plan" ? "plan" : store.sessionAgent(sessionId) ?? "build"
-  const modelOfTurn = (sessionId: SessionId, selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined) =>
-    agentModelOf(sessionId, catalog, selection?.agent) ?? selection?.model ?? resolveModel({ role: "main", session: store.sessionModel(sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(sessionId)), catalog })
+  const agentWins = (agent: ModelChoice | undefined, selected?: ModelChoice) => Boolean(agent && (!selected || modelEngine(agent, catalog) || agent.model.startsWith("acp:")))
+  const resolveTurn = (sessionId: SessionId, selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined) => {
+    let missing: string | undefined
+    const agent = agentModelOf(sessionId, catalog, selection?.agent, (choice) => { missing = choice.model })
+    const wins = agentWins(agent, selection?.model)
+    const routed = (wins ? agent : selection?.model) ?? resolveModel({ role: "main", session: store.sessionModel(sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(sessionId)), catalog })
+    const refusal = missing && !selection?.model && (options.info?.engine !== "native" || modelEngine(routed, catalog) || routed.model.startsWith("acp:"))
+      ? { status: "error" as const, code: "engine_unavailable", message: `[DAEMON]: Bot ${selection?.agent ?? store.sessionAgent(sessionId)} names unavailable model ${missing}; use /model to choose an available model for this chat or change the bot model.` } : undefined
+    return { model: missing && !selection?.model && !refusal ? { model: missing } : routed, selection: agent && wins && selection?.model?.model !== agent.model ? { ...selection, model: agent } : selection, refusal }
+  }
+  const modelOfTurn = (sessionId: SessionId, selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined) => resolveTurn(sessionId, selection).model
   function runsAs(sessionId: SessionId, turnId: string, selection: { model?: ModelChoice | undefined; agent?: string | undefined }): boolean {
     const turn = turnRuns.get(sessionId)
-    if (turn?.turnId !== turnId) return false
+    if (turn?.turnId !== turnId || turn.closed) return false
     // A turn that named no agent follows the session's: once that changed, a message for either one gets its own turn.
     if (selection.agent && (selection.agent !== turn.agent || (!turn.selection?.agent && agentNow(sessionId) !== turn.agent))) return false
     if (!selection.model) return true
@@ -1945,6 +2140,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const engine: typeof rawEngine = {
     ...rawEngine,
     async runTurn(turn) {
+      // Model history decodes grouped rows in place; appends never rewrite the prefix.
       if (assignments.take(turn.sessionId, turn.deliveryId, turn.text, turn.authority?.synthetic === true)) turn = { ...turn, confirmedAssignment: true }
       // Bots: the memory reader loads at the first turn of a bot's session, never for any other turn.
       if (botsOn() && isBotSession(turn.sessionId)) {
@@ -1958,7 +2154,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       if (unread?.size) {
         loopNotes.delete(turn.sessionId)
         const { foldRunNotices } = await import("@mendcode/loops")
-        turn = { ...turn, text: `${foldRunNotices([...unread.values()])}\n\n${turn.text}` }
+        const notices = `${foldRunNotices([...unread.values()])}\n\n`
+        turn = { ...turn, text: notices + turn.text, attachments: shiftPlaced(turn.attachments, notices.length) }
       }
       // A system continuation must not acquire tools its paused peer turn could not call, including after restart.
       const restrictionKey = `session.local-tools.restricted:${turn.sessionId}`
@@ -1977,19 +2174,24 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       const firedLimits = firedLoop ? toolInheritance.runLimits(firedLoop.loopId, firedLoop.runs)?.excludeTools : undefined
       if (firedLimits?.length) turn = { ...turn, turnOptions: { ...turn.turnOptions, excludeTools: [...new Set([...(turn.turnOptions?.excludeTools ?? []), ...firedLimits])] } }
       // Sub-agents of this turn read these; a stamped session (a workflow agent, a loop run) holds the limits it was made under.
-      toolInheritance.recordTurn(turn.sessionId, turn.turnOptions?.excludeTools ?? [])
       toolInheritance.apply(turn.sessionId)
-      keepSessionEngine(turn.sessionId, true)
-      const agentModel = agentModelOf(turn.sessionId, catalog, turn.selection?.agent)
+      const exclusions = turn.turnOptions?.excludeTools ?? []
+      if (needsHuddleExclusion(exclusions) || needsHuddleExclusion(runLimits.get(turn.sessionId)?.excludeTools)) {
+        turn = { ...turn, turnOptions: { ...turn.turnOptions, excludeTools: [...new Set([...exclusions, "huddle"])] } }
+      }
+      toolInheritance.recordTurn(turn.sessionId, turn.turnOptions?.excludeTools ?? [])
+      const resolved = resolveTurn(turn.sessionId, turn.selection)
+      if (resolved.refusal && (turn.turnOptions?.noReply && turn.authority?.synthetic) !== true) return resolved.refusal
+      keepSessionEngine(turn.sessionId, true, turn.selection?.agent)
       const model = modelOfTurn(turn.sessionId, turn.selection)
       if (retiredEngineChoice(model)) return retiredEngineError
-      turnRuns.set(turn.sessionId, { turnId: turn.turnId, model, agent: turn.selection?.agent ?? agentNow(turn.sessionId), selection: turn.selection })
+      turnRuns.set(turn.sessionId, { turnId: turn.turnId, model, named: resolved.selection?.model, agent: turn.selection?.agent ?? agentNow(turn.sessionId), selection: turn.selection })
       const setPermissionMode = turn.setPermissionMode
       // An approved plan ends the plan agent inside the turn: a message that still names an agent waits for its own turn.
-      turn = { ...turn, setPermissionMode: (mode) => { if (mode !== "plan") turnRuns.delete(turn.sessionId); setPermissionMode(mode) } }
-      // The engine router reads the turn's selection, else the session's model: a bot whose model runs on another engine (Claude Code,
-      // Codex, pi, an ACP agent) names it in the selection, so the turn goes to that engine and not to the session's.
-      if (agentModel && (modelEngine(agentModel, catalog) || agentModel.model.startsWith("acp:")) && turn.selection?.model?.model !== agentModel.model) turn = { ...turn, selection: { ...turn.selection, model: agentModel } }
+      // What it ran with is kept, for its compaction and side answers.
+      turn = { ...turn, setPermissionMode: (mode) => { const run = turnRuns.get(turn.sessionId); if (run && mode !== "plan") run.closed = true; setPermissionMode(mode) } }
+      // Every engine router reads the turn's selection, so a bot names its model even when it uses the native engine.
+      if (resolved.selection !== turn.selection) turn = { ...turn, selection: resolved.selection }
       // A recorded notice (`actor.record`, the PR reviewer's news): already in the transcript, answered by no model on any engine. Only
       // the native engine keeps it in its own history; another program's engine is not started for it.
       if (turn.turnOptions?.noReply && turn.authority?.synthetic) {
@@ -2055,7 +2257,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           const allowed = () => !turn.signal.aborted && threadMcpEnabled(store.settings.get(), bridgeKey, options.safeMode) && store.sessionDirectory(turn.sessionId) === directory && store.meta.get(restrictionKey) !== "true"
           if (allowed()) lease = threadBridge.open({
             engine: bridgeKey, turn: routed, allowed, threads: threads.port(turn.sessionId),
-            receipts: { project: directory, run: createOrchestrationReceipts(store.meta).run },
+            receipts: { project: directory, run: createOrchestrationReceipts(store.meta, (owner) => store.sessionSummary(owner as SessionId)?.lastHumanAt).run },
             models: catalog.list(true).map((info) => ({ id: info.id, engine: info.engine ?? (info.id.startsWith("acp:") ? acpAgentKey(info.id) : "native") })),
             authorize: bridgeAuthorizer({ turn: routed, directory, settings: () => store.settings.get(), profile: currentProfile, sessionRules: () => sessionPermissions.effective(turn.sessionId), allowed, mask: (text) => secrets.mask(turn.sessionId, text) }),
             create: async (title) => {
@@ -2078,11 +2280,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
               const description = captured(turn.sessionId, args.description)
               if ("ok" in description) return { ok: false, message: description.message }
               const task = await tasks.port.run(turn.sessionId, { ...args, description: description.text, prompt: safe.text }, signal)
-              return { ok: true, output: `task_id: ${task.taskId}\nstate: ${task.state}\n${secrets.mask(task.taskId, task.result)}` }
+              return { ok: true, output: `task_id: ${task.taskId}\nstate: ${task.state}${taskMode(task.run)}\n${secrets.mask(task.taskId, task.result)}` }
             },
           })
           // `args` stays a getter: each start of the process reads it, and it writes Claude Code's config again when it is gone.
-          if (lease) { const bridge = lease; routed.externalMcp = { get args() { return bridge.args }, servers: lease.servers, instructions: lease.instructions, cwd: directory, scrub: lease.scrub, waiting: lease.waiting, stream: lease.stream } }
+          if (lease) { const bridge = lease; routed.externalMcp = { get args() { return bridge.args }, servers: lease.servers, instructions: lease.instructions, cwd: directory, scrub: lease.scrub, waiting: lease.waiting, stream: lease.stream, keep: lease.keep } }
         }
         // Calls Claude Code, Codex, pi or an ACP agent makes to MendCode's tools during this turn run as calls of this turn.
         const leave = key === "claude" || key === "codex" || key === "pi" || key?.startsWith("acp:") ? hostBridge.enter(routed) : undefined
@@ -2096,12 +2298,17 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         throw error
       } finally { lease?.release() }
     },
+    needsCompaction: (sessionId) => rawEngine.needsCompaction(sessionId, turnRuns.get(sessionId)?.named),
     async compact(turn) {
-      const agentModel = agentModelOf(turn.sessionId, catalog, turn.selection?.agent)
-      const selected = agentModel ?? turn.selection?.model ?? resolveModel({ role: "main", session: store.sessionModel(turn.sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(turn.sessionId)), catalog })
+      // The automatic compaction of a turn names nothing of its own: it runs with what that turn ran with, whatever was changed since.
+      const run = turnRuns.get(turn.sessionId)
+      const ran = !turn.selection && run?.turnId === turn.turnId ? run : undefined
+      const resolved = ran ? { model: ran.model, selection: { ...ran.selection, model: ran.named ?? ran.model }, refusal: undefined } : resolveTurn(turn.sessionId, turn.selection)
+      if (resolved.refusal) return resolved.refusal
+      const selected = resolved.model
       if (retiredEngineChoice(selected)) return retiredEngineError
       // Like a turn, a bot's compaction names the bot's model so the engine router picks the engine its turns ran on, not the session's default.
-      if (agentModel && turn.selection?.model?.model !== agentModel.model) turn = { ...turn, selection: { ...turn.selection, model: agentModel } }
+      if (resolved.selection !== turn.selection) turn = { ...turn, selection: resolved.selection }
       if (options.info?.engine !== "native") {
         const model = resolveModel({ role: "compaction", roles: rolesFor(store.settings.get(), store.sessionDirectory(turn.sessionId)), catalog })
         try { await budgets.guard({ model: model.model, signal: turn.signal }) }
@@ -2152,14 +2359,14 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
    * scope, this project for the project scope), deduped and redacted, so the bot's next chat in any folder starts knowing it.
    * The bot memory module is loaded by the bot's own turns, so a session of a bot always finds it; with the flag off nothing is written.
    */
-  function keepBotNotes(job: { sessionId: string; directory: string }, memories: ReadonlyArray<{ scope: string; text: string }>) {
+  function keepBotNotes(job: { sessionId: string; directory: string }, memories: ReadonlyArray<{ scope: string; text: string; directory: string }>) {
     const module = botMemoryModule
     const name = module && botsOn() ? store.sessionAgent(job.sessionId as SessionId) : undefined
     const bot = name ? agents.auxiliary(job.directory, name) : undefined
     if (!module || !name || !bot?.bot || bot.source !== "user" || !bot.trusted) return
-    const notes = (scope: string) => memories.filter((memory) => memory.scope === scope).slice(0, 6).map((memory) => redactSecrets(memory.text).text)
+    const notes = (scope: string, directory?: string) => memories.filter((memory) => memory.scope === scope && (!directory || memory.directory === directory)).slice(0, 6).map((memory) => redactSecrets(memory.text).text)
     module.appendBotNotes({ dir: options.dir, name }, notes("user"))
-    module.appendBotNotes({ dir: options.dir, name, directory: canonicalDir(job.directory) }, notes("project"))
+    for (const directory of new Set(memories.map((memory) => memory.directory))) module.appendBotNotes({ dir: options.dir, name, directory: canonicalDir(directory) }, notes("project", directory))
   }
   /** Loops and workflows observe every session event (a map lookup per event each). */
   let extractedNotices: MemoryEntry[] = []
@@ -2167,32 +2374,49 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     store, now: () => clock.now(), settings: (directory) => memorySettings(store.settings.get(), directory), extract: extractBudgeted,
     // A scripted run (headless, eval, replay, PR review child) configures run limits: it is not a conversation to learn from.
     ineligible: (sessionId) => reviewIneligible(runLimits, sessionId as SessionId),
-    ...(options.dreamEligible ? { eligibleDirectory: options.dreamEligible } : {}), dataDir: options.dir,
+    folderSkip: dreamSkip, dataDir: options.dir,
     commit: (job, memories) => {
       let proposed = 0
       const notices: MemoryEntry[] = []
       extractedNotices = notices
+      if (!dreamEligible(job.directory)) { maintainMemory(job.directory); return 0 }
       // What the user asked in this turn: a fact that only restates it is the task, not a durable fact, so it waits for review. So does one for every project that the user never said lasts.
       const asked = job.text.split("\n").filter((line) => line.startsWith("user:")).map((line) => line.slice(5)).join(" ")
-      for (const memory of memories.slice(0, 20)) {
+      const notes: Array<{ scope: string; text: string; directory: string }> = []
+      for (const { quote, ...memory } of memories.slice(0, 20)) {
         if (!memory.text.trim() || memory.text.length > 2_000) continue
         // A user rule that names one known project belongs to that project, not to every chat.
         const home = memory.scope === "user" ? projectNamedIn(memory.text, [job.directory, ...new Set([...store.memories.list({ profile: areaOf(store.settings.get(), job.directory) }).flatMap((entry) => (entry.scope === "project" && entry.directory ? [entry.directory] : [])), ...(store.settings.get().trustedToolDirs ?? [])])]) : undefined
         const scope = home ? "project" : memory.scope
         const directory = home ?? job.directory
+        if (directory !== job.directory && !dreamEligible(directory)) continue
         const known = store.memories.list({ directory, profile: areaOf(store.settings.get(), directory) })
         if (findDuplicate(known, memory.text)) continue
-        // Almost the same as one already kept: that one is refreshed, not a second one made. One that was archived stays archived.
+        const conflict = findContradiction(known, memory.text, scope)
+        if (conflict === null) continue
+        if (conflict) {
+          const settings = memorySettings(store.settings.get(), directory)
+          if (settings.memoryEnabled === false || [memory.category, conflict.category].some((category) => memoryPolicyFor(category, settings.memoryPolicies) === "never" || todayMemoryRule(directory, category) === "decline")) continue
+          const text = redactSecrets(memory.text).text
+          const key = normalizeMemoryText(text)
+          if (known.some((row) => row.status === "pending" && row.kind === "update" && row.targetId === conflict.memoryId && normalizeMemoryText(row.text) === key)) continue
+          if (addRevision({ kind: "update", targetId: conflict.memoryId, text, reason: CONFLICT_REASON, forceReview: true })) proposed++
+          continue
+        }
         const near = findNearDuplicate(known, memory.text, scope)
         if (near) { if (near.status !== "archived") store.memories.update(near.memoryId, {}); continue }
-        const result = proposeMemory({ ...memory, scope, directory, origin: originOf(job.sessionId), forceReview: memorySettings(store.settings.get(), job.directory).memoryRequireApproval !== false || restatesRequest(asked, memory.text) || scope === "user" && !saysItLasts(asked) })
+        // Bot notes have no review: only what the quote shows and the settings allow to be kept.
+        const supported = quoteSupports({ text: memory.text, quote })
+        const settings = memorySettings(store.settings.get(), directory)
+        if (supported && settings.memoryEnabled !== false && memoryPolicyFor(memory.category, settings.memoryPolicies) !== "never" && todayMemoryRule(directory, memory.category) !== "decline") notes.push({ scope, text: memory.text, directory })
+        const result = proposeMemory({ ...memory, scope, directory, origin: originOf(job.sessionId), forceReview: memorySettings(store.settings.get(), job.directory).memoryRequireApproval !== false || restatesRequest(asked, memory.text) || !supported || scope === "user" && !saysItLasts(asked) })
         if (result.outcome !== "dropped") proposed++
         if (result.outcome === "saved" && result.memoryId) {
           const written = store.memories.get(result.memoryId as MemoryId)
           if (written) notices.push(written)
         }
       }
-      keepBotNotes(job, memories)
+      keepBotNotes(job, notes)
       maintainMemory(job.directory)
       return proposed
     },
@@ -2240,7 +2464,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     async stop() { if (extractionLoad) await (await extractionLoad).stop() },
   }
   function maintainMemory(directory?: string) {
-    const settings = memorySettings(store.settings.get(), directory)
+    const raw = store.settings.get()
+    const settings = memorySettings(raw, directory)
     const report = memoryMaintenance(store.memories.list({ ...(directory ? { directory } : {}), profile: areaOf(settings, directory) }), settings.memoryMaintenance)
     if (report.policy === "auto-consolidate" && settings.memoryEnabled !== false) for (const duplicate of report.duplicates) {
       store.memories.update(duplicate.memoryId, { status: "archived", reason: "Duplicate of another memory" })
@@ -2248,9 +2473,20 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       globalSink.append({ type: "memory.changed", memoryId: duplicate.memoryId, change: "updated" })
     }
     // A proposal nobody decided in `memoryPendingDays` leaves Pending: restorable from Archived, never silently saved.
-    if (settings.memoryEnabled !== false) for (const expired of expiredPending(store.memories.list({ ...(directory ? { directory } : {}), profile: areaOf(settings, directory) }), { now: clock.now(), days: settings.memoryPendingDays })) {
-      if (expired.action === "delete") { const before = store.memories.get(expired.memoryId); store.memories.delete(expired.memoryId); announceMemory(expired.memoryId, "deleted", before) }
-      else { store.memories.update(expired.memoryId, { status: "archived", reason: "Proposal not decided in time" }); announceMemory(expired.memoryId, "updated") }
+    const now = clock.now()
+    const groups = new Map<string | undefined, MemoryEntry[]>()
+    for (const entry of store.memories.list({ status: "pending" })) {
+      const group = groups.get(entry.directory)
+      if (group) group.push(entry)
+      else groups.set(entry.directory, [entry])
+    }
+    for (const [dir, entries] of groups) {
+      const policy = dir === directory ? settings : memorySettings(raw, dir)
+      if (policy.memoryEnabled === false || policy.memoryPendingDays === 0) continue
+      for (const expired of expiredPending(entries, { now, days: policy.memoryPendingDays })) {
+        if (expired.action === "delete") { const before = store.memories.get(expired.memoryId); store.memories.delete(expired.memoryId); announceMemory(expired.memoryId, "deleted", before) }
+        else { store.memories.update(expired.memoryId, { status: "archived", reason: "Proposal not decided in time" }); announceMemory(expired.memoryId, "updated") }
+      }
     }
     linkCloseMemories(directory)
     return report
@@ -2285,7 +2521,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const planFiles = createPlanFiles({ dir: options.dir, enabled: () => featureOn(store.settings.get(), "plan_files", { safeMode: options.safeMode === true }), location: () => store.settings.get().plan_files_location ?? "data", directoryOf: (sessionId) => store.sessionDirectory(sessionId), now: () => clock.now() })
   /** What a chat the hub runs shows this machine's sessions that wrote to it: its turns reach these through sync, not through an actor (`syncPorts().publish`). */
   const mirrorObservers: Array<(event: SessionEvent) => void> = []
-  const sessionObservers: Array<(event: SessionEvent) => void> = [planFiles.observe,asideSessions.observe, tasks.observe, sessionBackground.observe, ownerWake.observe, (event) => observeChildApprovals(event), (event) => observeUnattended(event), extraction.observe, metadata.observe, (event) => { if (event.type === "turn.completed") maintainMemory(store.sessionDirectory(event.sessionId)) }]
+  const sessionObservers: Array<(event: SessionEvent) => void> = [planFiles.observe,asideSessions.observe, (event) => {
+    if (tasks.observe(event) === false) return
+    sessionBackground.observe(event)
+  }, ownerWake.observe, (event) => observeChildApprovals(event), (event) => observeUnattended(event), extraction.observe, metadata.observe, (event) => { if (event.type === "turn.completed") maintainMemory(store.sessionDirectory(event.sessionId)) }]
   // An engine alias (`claude-opus`) resolves to a concrete id in the first answer's usage; remember it so the next launch names it at once.
   sessionObservers.push((event) => {
     if (event.type !== "usage.recorded") return
@@ -2518,6 +2757,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   /** What follows an event the store appended: live tracking, usage, observers and the clients watching the session. */
   function broadcast(event: SessionEvent) {
     if (event.type === "turn.started") {
+      watchHostLoad()
       try { snapshots.begin(event.sessionId, event.turnId, store.sessionDirectory(event.sessionId) ?? "") }
       catch (error) { logLine("warn", `[DAEMON]: could not capture ${event.turnId}: ${error instanceof Error ? error.message : String(error)}`) }
     }
@@ -2536,6 +2776,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       }
     }
     for (const observe of sessionObservers) observe(event)
+    event = withAgentTitle(store, event)
     publishServerEvent(event)
     for (const connection of connections) {
       const cursor = connection.subscriptions.get(event.sessionId)
@@ -2584,7 +2825,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
 
   /** Undo, redo, fork points, timeline and export. Busy means a turn is running or still finishing: its history must not be rewritten under it. */
-  const transfers = createSessionTransfer({ store, ids })
+  const projectsDir = options.foreignThreads ? path.join(options.foreignThreads.homes.claude, "projects") : ""
+  const restore = async (externalId: string) => {
+    const { claudeRestore } = await import("./session-import-source")
+    await claudeRestore(store, options.dir, projectsDir)(externalId)
+  }
+  const transfers = createSessionTransfer({ store, ids, restore, ...(options.foreignThreads ? { homes: options.foreignThreads.homes } : {}) })
   const history = createSessionHistory({
     store,
     snapshots,
@@ -2629,8 +2875,21 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
   function observeQuickReplies(event: SessionEvent) {
     asked.observe(event)
+    // The entry has left the queue, so there is nothing for a restart to keep.
+    const taken = event.type === "turn.started" && event.queueId ? startedQueueIds(event)
+      : event.type === "item.started" && event.kind === "user_message" && typeof event.meta?.queueId === "string" ? [event.meta.queueId] : undefined
+    if (taken) {
+      const pending = store.meta.get(pendingKey + event.sessionId)
+      if (pending && taken.some((id) => pending.endsWith(`:${id}`))) store.meta.delete(pendingKey + event.sessionId)
+    }
     if (event.type === "queue.added" && event.messageId) {
-      const request = requestOf.get(authoredKey(event.sessionId, event.messageId))
+      const key = authoredKey(event.sessionId, event.messageId)
+      const submission = submittingTasks.get(event.sessionId)
+      if (submission?.messageId === event.messageId) {
+        waitingTasks.set(event.sessionId, { generation: submission.generation, queueId: event.queueId, submitting: true })
+        store.meta.set(pendingKey + event.sessionId, `${submission.generation}:${event.queueId}`)
+      }
+      const request = requestOf.get(key)
       if (request) asked.add(event.sessionId, event.messageId, { queueId: event.queueId, request })
     }
     // An undone message takes with it what was said about it.
@@ -2696,6 +2955,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       limitCheckpoint.quota(event)
       publishServerEvent(event)
       for (const connection of connections) if (connection.clientId) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: event })
+      // Turning Blueprints off ends every open draft now, also of a chat that never runs a turn before they are on again.
+      if (event.type === "settings.changed" && !featureOn(store.settings.get(), "blueprints")) {
+        for (let rows = store.meta.list(blueprintKey("")); rows.length; rows = store.meta.list(blueprintKey(""))) for (const { key } of rows) store.meta.delete(key)
+      }
       if (event.type === "quota.snapshot" && quotaObservers.length) {
         const previous = latest.find((snapshot) => snapshot.provider === event.provider)
         // After the reading went out, and outside this append: a pause that resumes writes session events of its own.
@@ -2783,7 +3046,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     if (syncHubOf?.(sessionId)) state = mirrorForeground(sessionId)
     const launchedBy = info.parentId ? info.parentId as SessionId : store.sessionLauncher(sessionId)
     const { later = null, backAt = null } = places?.fields(sessionId) ?? {}
-    activity.push({ sessionId, ...(info.parentId ? { parentId: info.parentId as SessionId } : {}), ...(launchedBy ? { launchedBy } : {}), directory: info.directory, title: info.title, state,updatedAt: info.updatedAt, archivedAt: info.archivedAt, later, backAt, lifecycle: lifecycleOf(store, sessionId), ...(queued ? { queued } : {}), ...(draft !== undefined ? { draft } : {}), ...(syncHubOf?.(sessionId) ?? {}), ...liveInfo(sessionId), ...(state === "waiting_approval" && syncHubOf?.(sessionId) ? mirrorPending(sessionId) : {}) }, { force })
+    activity.push({ sessionId, goal: goalPlace(store, sessionId) ?? null, ...(info.parentId ? { parentId: info.parentId as SessionId } : {}), ...(launchedBy ? { launchedBy } : {}), directory: info.directory, title: info.title, state,updatedAt: info.updatedAt, archivedAt: info.archivedAt, later, backAt, lifecycle: lifecycleOf(store, sessionId), ...(queued ? { queued } : {}), ...(draft !== undefined ? { draft } : {}), ...(syncHubOf?.(sessionId) ?? {}), ...liveInfo(sessionId), ...(state === "waiting_approval" && syncHubOf?.(sessionId) ? mirrorPending(sessionId) : {}) }, { force })
   }
   const scheduler = createJobScheduler({ clock, scope: root.child("jobs"), sink: globalSink, ids })
 
@@ -2877,11 +3140,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
               finally { if (!failedCall || used) auxiliaryUsage.record({ role: "dream", directory }, used, model.model) }
             },
             // A user-scope proposal belongs to the profile of the project Dream read; the category's policy decides what becomes of it.
-            propose: (entry) => proposeMemory({ ...entry, directory: entry.directory ?? directory, origin: { originEngine: "dream" }, ...(consolidationPolicy === "preview" ? { forceReview: true } : {}) }).outcome,
+            propose: (entry) => trigger !== "manual" && !dreamEligible(entry.directory ?? directory) ? "dropped"
+              : proposeMemory({ ...entry, directory: entry.directory ?? directory, origin: { originEngine: "dream" }, ...(consolidationPolicy === "preview" ? { forceReview: true } : {}) }).outcome,
             // A repeat is merged at once when proposals need no approval here; the archived one can be restored. Anything else waits.
             revise: (entry) => {
-              const revisionId = addRevision(entry)
               const target = store.memories.get(entry.targetId as MemoryId)
+              if (trigger !== "manual" && !dreamEligible(target?.directory ?? directory)) return "dropped"
+              const revisionId = addRevision(entry)
               // Until the merged text is in place, what it takes in stays.
               if (entry.merge) heldKeepers.add(entry.targetId)
               if (!revisionId || !target || store.memories.get(revisionId)?.status !== "pending" || !mergesApply || target.pinned || target.source === "user") return
@@ -2989,8 +3254,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     return store.dreamRuns.interrupted({ since: clock.now() - 36 * 3_600_000, errorPrefix: DREAM_INTERRUPTED, limit: 200 }).filter(dreamEligible).slice(0, MAX_RECOVERED_DREAMS)
   }
   /** Why Dream may not run by itself on a folder (see `dreamProjectSkip`), or undefined. */
-  const dreamSkip = (directory: string) => options.dreamEligible ? (options.dreamEligible(directory) ? undefined : "not eligible") : dreamProjectSkip(directory, { dataDir: options.dir })
-  const dreamEligible = (directory: string) => dreamSkip(directory) === undefined
+  function dreamSkip(directory: string) {
+    return options.dreamEligible ? (options.dreamEligible(directory) ? undefined : "not eligible") : dreamProjectSkip(directory, { dataDir: options.dir })
+  }
+  function dreamEligible(directory: string) { return dreamSkip(directory) === undefined }
   /** At most this many interrupted projects are resumed per check; the rest wait for the next one (every 15 minutes while scheduled). */
   const MAX_RECOVERED_DREAMS = 5
   let dreamTimer: TimerHandle | undefined
@@ -3126,10 +3393,15 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   /** Daily at 03:30 local while `retentionDays` is set (off, no timer, otherwise — P6). A missed window is not caught up. */
   const RETENTION_AT = { hours: 3, minutes: 30 }
   let retentionTimer: TimerHandle | undefined
+  let coldStart: TimerHandle | undefined
+  let coldStorage: ReturnType<typeof import("./cold-storage").createColdStorage> | undefined
   function armRetentionSchedule() {
     retentionTimer?.cancel()
     retentionTimer = undefined
     const armed = store.settings.get()
+    if (coldStorage) coldStorage.configure()
+    else if (armed.coldAfterDays) coldStart ??= clock.setTimer(60_000, startColdStorage)
+    else { coldStart?.cancel(); coldStart = undefined }
     if (!armed.retentionDays && !effectiveWorktreeGcDays(armed.worktreeGcDays)) return
     const next = new Date(clock.now())
     next.setHours(RETENTION_AT.hours, RETENTION_AT.minutes, 0, 0)
@@ -3286,6 +3558,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
    * stored for long: a secret it still carries (read from a file) is redacted.
    */
   function proposeMemory(entry: { scope: MemoryScope; directory?: string; sessionId?: SessionId; text: string; category: string; forceReview?: boolean; cap?: "review"; details?: MemoryEntry["details"]; origin?: MemoryOrigin }): { memoryId?: string; outcome: "pending" | "saved" | "dropped" } {
+    if (entry.scope === "session" && !(entry.sessionId && store.hasSession(entry.sessionId))) return { outcome: "dropped" }
     const safe = redactSecrets(entry.text)
     const settings = memorySettings(store.settings.get(), entry.directory)
     if (settings.memoryEnabled === false) return { outcome: "dropped" }
@@ -3297,7 +3570,6 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     if (entry.scope === "project" && entries.filter((memory) => memory.scope === "project").length >= (settings.memoryProjectMaxEntries ?? 3)) return { outcome: "dropped" }
     const policy = memoryPolicyFor(entry.category, settings.memoryPolicies)
     if (policy === "never") return { outcome: "dropped" }
-    if (entry.scope === "session" && !(entry.sessionId && store.hasSession(entry.sessionId))) return { outcome: "dropped" }
     // What the user told Today for this project or kind (docs/today.md): "never keep" drops the proposal, "always accept" saves it
     // without a review, so nothing piles up in Pending. A redacted secret and a caller's review cap still wait for the user.
     const rule = todayMemoryRule(entry.directory, entry.category)
@@ -3321,7 +3593,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
 
   /** A Dream revision waits as a pending row that copies the target's scope and category; it is never applied on its own. */
-  function addRevision(entry: { kind: "update" | "archive"; targetId: string; text: string; reason: string }) {
+  function addRevision(entry: { kind: "update" | "archive"; targetId: string; text: string; reason: string; forceReview?: boolean }) {
     const target = store.memories.get(entry.targetId as MemoryId)
     if (!target || target.status !== "saved") return undefined
     // A Today rule for the target's project or kind decides the revision too: declined ones are never stored, accepted ones are applied below.
@@ -3344,7 +3616,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     })
     announceMemory(memoryId, "added")
     // A revision whose text had a secret redacted waits for the user, as a new proposal does.
-    if (rule === "accept" && !safe.count) decidePendingMemory(memoryId, true)
+    if (!entry.forceReview && rule === "accept" && !safe.count) decidePendingMemory(memoryId, true)
     return memoryId
   }
 
@@ -3385,7 +3657,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           drafts: waiting.filter((memory) => memory.details?.action).length,
           memories: waiting.filter((memory) => !memory.details?.action).map((memory) => {
             const project = memory.directory ?? origin(memory)
-            return { memoryId: memory.memoryId, ...(project ? { project: canonicalDir(project) } : {}), category: memory.category, kind: memory.kind === "update" || memory.kind === "archive" ? memory.kind : "new" as const, text: memory.text }
+            return { memoryId: memory.memoryId, ...(project ? { project: canonicalDir(project) } : {}), ...(memory.reason === CONFLICT_REASON ? { conflict: true } : {}), category: memory.category, kind: memory.kind === "update" || memory.kind === "archive" ? memory.kind : "new" as const, text: memory.text }
           }),
         }
       },
@@ -3450,6 +3722,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     const existing = actors.get(sessionId)
     if (existing) return existing
     if (!store.hasSession(sessionId)) return undefined
+    const restoredQueue = store.queueOf(sessionId)
     const scope = root.child(`session:${sessionId}`)
     sessionScopes.set(sessionId, scope)
     const actor = createSessionActor({
@@ -3458,9 +3731,15 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       scope,
       engine,
       sink: sessionSink,
+      cancelledQueueIds: () => cancelledDeliveries(sessionId),
+      onQueueRemoved(queueId) {
+        const pending = waitingTasks.get(sessionId)
+        if (pending?.queueId === queueId) tasks.cancelQueued(sessionId, pending.generation)
+        forgetDelivery(sessionId, queueId)
+      },
       ids,
       ...(options.cancelGraceMs ? { cancelGraceMs: options.cancelGraceMs } : {}),
-      restoredQueue: store.queueOf(sessionId).map((entry) => (entry.notice && isBackgroundNotice(entry.text) ? { ...entry, rides: true as const } : entry)),
+      restoredQueue: restoredQueue.map((entry) => (entry.notice && isBackgroundNotice(entry.text) ? { ...entry, rides: true as const } : entry.notice && !entry.turnOptions && entry.text.startsWith("[reply from session ") ? { ...entry, reply: true as const } : entry)),
       permissionMode: store.permissionModeOf(sessionId),
       queueMode: () => queueModeOf(sessionId),
       runsAs: (turnId, selection) => runsAs(sessionId, turnId, selection),
@@ -3482,6 +3761,26 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
 
   /** The session's permission mode right now: the running actor's, else the stored one. */
   const livePermission = (sessionId: SessionId) => actors.get(sessionId)?.snapshot().permissionMode ?? store.permissionModeOf(sessionId)
+  /**
+   * The Blueprint draft open in a chat (docs/blueprints.md): a record of the session plus plan mode, so leaving plan mode by any way
+   * ends it, and so does turning Blueprints off: the chat is then only in plan mode. Only a chat in plan mode reads the record.
+   */
+  const openBlueprint = (sessionId: SessionId): OpenDraft | undefined => livePermission(sessionId) === "plan" && blueprintsOn() ? readOpenDraft(store.meta.get(blueprintKey(sessionId))) : undefined
+  const blueprintsOn = () => featureOn(store.settings.get(), "blueprints", { safeMode: options.safeMode === true })
+  /** A chat of the user's own: not a sub-agent, a loop, a review, Today or a bot, which are not for thinking an idea through. */
+  const blueprintChat = (sessionId: SessionId) => blueprintsOn() && !readOnlyRun(sessionId) && store.tasks.get(sessionId) === undefined && workflows.execution(sessionId) === undefined && !loops.forSession(sessionId) && !reviewSessions.isReview(sessionId) && !isTodaySession(sessionId) && !isBotSession(sessionId)
+  // Whatever took the chat out of plan mode (a command, the agent picker, an approved plan) ended its draft.
+  sessionObservers.push((event) => { if (event.type === "session.permission" && event.mode !== "plan") store.meta.delete(blueprintKey(event.sessionId)) })
+  const setMode = async (sessionId: SessionId, mode: PermissionMode) => {
+    if (livePermission(sessionId) === mode) return
+    const set = await actorFor(sessionId)?.handle({ id: ids("command"), clientId: taskClientId, type: "session.permission.set", sessionId, mode })
+    if (!set?.ok) throw new Error(set ? set.message : "unknown session")
+  }
+  async function startBlueprint(sessionId: SessionId, resumed?: string) {
+    const previous = livePermission(sessionId)
+    store.meta.set(blueprintKey(sessionId), JSON.stringify({ previous, ...(resumed ? { path: resumed, resumed: true } : {}) } satisfies OpenDraft))
+    try { await setMode(sessionId, "plan") } catch (error) { store.meta.delete(blueprintKey(sessionId)); throw error }
+  }
 
   async function withdrawAsyncNotices(sessionId?: SessionId) {
     const experimental = store.settings.get().experimental
@@ -3526,11 +3825,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     // One meta read at start; the module that formats the list loads only when the previous stop killed something.
     lost: async () => {
       if (!store.meta.get("restart.lost")) return new Map()
-      const { takeLost, lostText } = await import("./restart-drain")
-      return new Map([...takeLost(store.meta)].map(([sessionId, items]) => [sessionId, lostText(items)]))
+      const { readLost, lostText } = await import("./restart-drain")
+      return new Map([...readLost(store.meta)].map(([sessionId, items]) => [sessionId, lostText(items)]))
     },
+    lostTold: (sessionId) => void import("./restart-drain").then(({ forgetLost }) => forgetLost(store.meta, sessionId)).catch(() => undefined),
     // With resumeAfterRestart off nothing starts a turn on its own after a restart; the list stays in the daemon log.
-    tellLost: async (sessionId, text) => store.settings.get().resumeAfterRestart !== false ? actorFor(sessionId)?.notify(text) : undefined,
+    tellLost: async (sessionId, text) => store.settings.get().resumeAfterRestart === false || (await actorFor(sessionId)?.notify(text)) !== undefined,
   })
   sessionObservers.push(restartResume.observe)
   /**
@@ -3896,8 +4196,20 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
   /** An internal run in plan mode only to stay read-only (the engines then send it no plan note). */
   const readOnlyRun = (sessionId: SessionId) => reviewSessions.isReview(sessionId) && !reviewSessions.isEditor(sessionId) || loops.reportOnlySession(sessionId) || workflowContext(sessionId)?.workflow.execution.readOnly === true || asideSessions.isAside(sessionId) || compoundCalls.get(sessionId)?.critic === true
-  const markedRun = <T extends { sessionId: SessionId }>(input: T): T => readOnlyRun(input.sessionId) ? { ...input, readOnlyRun: true } : input
-  engine.runTurn = (input) => runWorkflowTurn(markedRun(routedWorkflowInput(input))).finally(() => toolInheritance.endTurn(input.sessionId))
+  /** What the buttons and the tool of a draft work with; their code loads with the first of them (blueprint-commands.ts). */
+  const blueprintDeps: import("./blueprint-commands").BlueprintDeps = {
+    store, open: openBlueprint, on: blueprintsOn, allowed: blueprintChat, start: startBlueprint, setMode, permission: livePermission, actorFor: (sessionId) => actorFor(sessionId),
+    mask: (sessionId, text) => secrets.mask(sessionId, text),
+  }
+  const markedRun = <T extends { sessionId: SessionId }>(input: T): T => readOnlyRun(input.sessionId) ? { ...input, readOnlyRun: true } : openBlueprint(input.sessionId) ? { ...input, readOnlyRun: true, strictReadOnly: true } : input
+  /** What the user typed asks to think an idea through: the draft opens as the turn starts, so the first answer already only reads. */
+  const asksBlueprint = (input: import("@mendcode/kernel").TurnInput) => input.authority?.synthetic !== true && blueprintRequest(input.authority?.text ?? input.text) && !openBlueprint(input.sessionId) && blueprintChat(input.sessionId)
+  engine.runTurn = async (input) => {
+    // A record left behind (settings changed while MendCode was not running) does not bring a draft back in the middle of a chat.
+    if (!openBlueprint(input.sessionId) && store.meta.get(blueprintKey(input.sessionId))) store.meta.delete(blueprintKey(input.sessionId))
+    if (asksBlueprint(input)) await startBlueprint(input.sessionId)
+    return runWorkflowTurn(markedRun(routedWorkflowInput(input))).finally(() => toolInheritance.endTurn(input.sessionId))
+  }
   if (engine.runShell) {
     const runWorkflowShell = engine.runShell.bind(engine)
     engine.runShell = (input) => runWorkflowShell(markedRun(routedWorkflowInput(input)))
@@ -3957,19 +4269,16 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     },
   })))
 
-  /** Child tasks of a session and, recursively, theirs that still run (bounded: a stop never walks an unbounded tree). */
-  function activeDescendants(sessionId: SessionId): SessionId[] {
-    const found: SessionId[] = []
-    const queue: SessionId[] = [sessionId]
-    for (let parent = queue.shift(); parent && found.length < 64; parent = queue.shift()) {
-      for (const task of tasks.list(parent)) {
-        if (!["queued", "running", "needs_input"].includes(task.state) || found.includes(task.taskId)) continue
-        found.push(task.taskId)
-        queue.push(task.taskId)
-      }
-    }
-    return found
+  /** The tasks a stop of `sessionId` reaches. The agent gate asks for the same list before letting a session's shell stop it. */
+  function stopTargets(sessionId: SessionId) {
+    const branch = store.tasks.get(sessionId)
+    return activeDescendants(sessionId, () => {
+      const rows = store.tasks.unsettled(["queued", "running", "needs_input"])
+      rows.push(...store.tasks.stopCandidates(removalPrefix, [...waitingTasks.keys()]))
+      return rows
+    }, undefined, branch ? { rootId: branch.rootId, read: (ids) => store.tasks.ancestors(ids, sessionId, branch.rootId) } : undefined)
   }
+
   /**
    * Agent control. pause/resume flip the actor's pause flag (the running turn is never cut); stop cancels the running
    * turn and every running child task, which also holds the queue like a user cancel. Authority is the caller's: this runs
@@ -3985,15 +4294,56 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       if (!paused) goals.resumed(sessionId)
       return { paused, cancelledTurn: false, cancelledChildren: 0 }
     }
-    let cancelledChildren = 0
-    for (const childId of activeDescendants(sessionId)) {
-      const turnId = actors.get(childId)?.snapshot().turnId
-      if (turnId) await actorFor(childId)!.handle({ id: ids("command"), clientId: taskClientId, type: "turn.cancel", sessionId: childId, turnId })
-      cancelledChildren++
-    }
+    const branch = store.tasks.get(sessionId)
+    const descendants = stopTargets(sessionId)
+      .map((task) => ({ task, actor: actors.get(task.taskId), turnId: actors.get(task.taskId)?.snapshot().turnId })).reverse()
     const turnId = actor.snapshot().turnId
-    if (turnId) await actor.handle({ id: ids("command"), clientId: taskClientId, type: "turn.cancel", sessionId, turnId })
-    return { paused: actor.snapshot().paused, cancelledTurn: turnId !== undefined, cancelledChildren }
+    if (branch && (branch.state === "queued" || branch.state === "cancelled" || waitingTasks.get(sessionId)?.generation === branch.generation)) descendants.push({ task: branch, actor, turnId: undefined })
+    let cancelledChildren = 0
+    let cancelledTurn = false
+    let failure: unknown
+    const removals: Promise<void>[] = []
+    const cancellations = descendants.map(async (child) => {
+      try {
+        const current = store.tasks.get(child.task.taskId)
+        if (!current || current.generation !== child.task.generation) return
+        const delivery = waitingTasks.get(current.taskId)
+        const pending = delivery?.generation === current.generation ? delivery : undefined
+        const mark = pending ? () => store.meta.set(removalKey(current.taskId, pending.queueId), pending.queueId) : undefined
+        const cancelled = current.state === "queued" && tasks.cancelQueued(current.taskId, current.generation, mark)
+        if (cancelled) cancelledChildren += current.taskId === sessionId ? 0 : 1
+        const saved = ["queued", "running", "needs_input"].includes(current.state) ? [] : cancelledDeliveries(current.taskId).map((id) => QueueId.parse(id))
+        if (pending && saved.includes(pending.queueId) === false) {
+          if (cancelled === false) mark?.()
+          saved.push(pending.queueId)
+        }
+        for (const queueId of saved) {
+          if (child.actor && pending?.submitting && queueId === pending.queueId) continue
+          removals.push(removeDelivery(child.actor, current.taskId, queueId).catch((error) => { failure ??= error }))
+        }
+        if (child.turnId && child.actor) {
+          const result = await child.actor.handle({ id: ids("command"), clientId: taskClientId, type: "turn.cancel", sessionId: child.task.taskId, turnId: child.turnId })
+          if (result.ok) {
+            if (cancelled || result.result?.alreadyStopping) return
+            cancelledChildren++
+          } else if (result.code === "target_mismatch") return
+          else {
+            const latest = result.code === "unknown_session" ? store.tasks.get(child.task.taskId) : undefined
+            if (!latest || latest.generation !== child.task.generation || ["queued", "running", "needs_input"].includes(latest.state)) throw new Error(result.message)
+          }
+        }
+      } catch (error) { failure ??= error }
+    })
+    await Promise.all([...cancellations, ...removals])
+    try {
+      if (turnId) {
+        const result = await actor.handle({ id: ids("command"), clientId: taskClientId, type: "turn.cancel", sessionId, turnId })
+        if (result.ok) cancelledTurn = !result.result?.alreadyStopping
+        else if (result.code !== "target_mismatch") throw new Error(result.message)
+      }
+    } catch (error) { failure ??= error }
+    if (failure) throw failure
+    return { paused: actor.snapshot().paused, cancelledTurn, cancelledChildren }
   }
 
   const agentCommands = createAgentCommands({
@@ -4154,7 +4504,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const threads = createThreads({
     clock,
     store,
-    ...(options.foreignThreads ? { foreign: createForeignThreads(options.foreignThreads) } : {}),
+    ...(options.foreignThreads ? { foreign: createForeignThreads({ ...options.foreignThreads, restoreClaude: restore, logs: store.cold.claudeLogs }) } : {}),
     startPlan: (from, directory) => sessionStarter.plan(from, directory),
     // Experimental bots: a bot reads its own chats and notes through the tool (bot-recall.ts, docs/agents.md); nothing here runs with the flag off.
     botOf: botNameOf,
@@ -4567,7 +4917,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     clock,
     ids,
     dir: options.dir,
-    emit: (event) => void sessionSink.append(event),
+    emit: (event) => {
+      sessionSink.append(event)
+      // A goal set, paused or stopped with no turn around it still changes the chat's row in every list.
+      if (event.type === "goal.changed" && event.change !== "progress") publishActivity(event.sessionId, actors.get(event.sessionId)?.snapshot().foreground ?? "idle", true)
+    },
     steer: async (sessionId, steering) => (await actorFor(sessionId)?.steer(steering)) ?? false,
     prompts: createGoalPrompts({ layersFor, enabled: extensionsEnabled }),
     waiting: (sessionId) => background.listAll(sessionId).filter((task) => task.status === "running").length,
@@ -4645,11 +4999,27 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     step: () => store.foldStoredDeltas(20),
     warn: error => logLine("warn", `[DAEMON]: idle delta folding failed: ${error instanceof Error ? error.message : String(error)}`),
   })
+  function startColdStorage() {
+    if (stopped) return
+    void import("./cold-storage").then(({ createColdStorage }) => {
+      coldStart = undefined
+      if (stopped || coldStorage || (store.settings.get().coldAfterDays ?? 0) === 0) return
+      coldStorage = createColdStorage({
+        clock, store, dir: options.dir, projectsDir, typing,
+        coldAfterDays: () => store.settings.get().coldAfterDays,
+        busy: () => stopped || store.cold.unavailable() || [...actors.values()].some(actorWorking) || liveJobs() > 0 || engineJobs() > 0 || background.listAll().some(task => task.status === "running"),
+        held: id => !sessionIdle(id as SessionId) || attachedToTerminal(id as SessionId) ||
+          agentProcesses.running().some(entry => entry.sessionId === id && entry.runs === "engine"),
+        warn: message => logLine("warn", message),
+      })
+    }).catch(error => logLine("warn", `[COLD]: ${String(error)}`))
+  }
 
   /** Deletes a session and everything it holds; refused while a turn runs in it. */
   function removeSession(sessionId: SessionId): "removed" | "unknown" | "busy" {
     if (!store.hasSession(sessionId)) return "unknown"
     if (actors.get(sessionId)?.snapshot().turnId || sessionSharing.status(sessionId).url) return "busy"
+    coldStorage?.opened(sessionId)
     // Its side chat goes with it.
     const side = asideSessions.sideOf(sessionId)
     if (side) removeSession(side)
@@ -4673,6 +5043,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     overlapTracker?.forget(sessionId)
     options.onSessionRemoved?.(sessionId)
     store.deleteSession(sessionId)
+    store.meta.delete(blueprintKey(sessionId))
     workingChildren.delete(sessionId)
     places?.removed(sessionId)
     // What this chat's prompts copied to this machine (a hub) goes with it.
@@ -4737,12 +5108,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
 
   function subscribe(connection: Connection, sessionId: SessionId, afterSeq: number) {
+    coldStorage?.opened(sessionId)
     // Replay is synchronous and the store is the only writer in this process, so no event can slip
     // between the replay and the live stream: no gap, no duplicate (I4).
     connection.subscriptions.set(sessionId, afterSeq)
     for (let cursor = afterSeq; ; ) {
       const page = store.readExactAfter(sessionId, cursor, REPLAY_PAGE)
-      for (const event of page) send(connection, { v: PROTOCOL_VERSION, kind: "event", body: event })
+      for (const event of page) send(connection, { v: PROTOCOL_VERSION, kind: "event", body: withAgentTitle(store, event) })
       if (page.length === 0) break
       cursor = page[page.length - 1]!.seq
       connection.subscriptions.set(sessionId, cursor)
@@ -4976,6 +5348,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const programWrote = (connection: Connection) => isProgram(connection) && !(directLocalPeer(connection) && connection.peer?.author)
   /** Hands a client's message or command to its chat, saying where it came from. */
   async function deliver(connection: Connection, actor: SessionActor, command: Parameters<SessionActor["handle"]>[0], authorityText: string | undefined, attended: boolean, request: string | undefined) {
+    // Stop can empty the restored queue and evict the idle actor while input hooks run.
+    if (command.type === "user.submit") actor = actorFor(command.sessionId) ?? actor
     const author = command.type === "user.submit" && command.messageId && !programWrote(connection) ? connection.peer?.author : undefined
     const key = author && command.type === "user.submit" && command.messageId ? authoredKey(command.sessionId, command.messageId) : undefined
     if (author && key) authored.set(key, author)
@@ -4983,6 +5357,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     if (asks && request) requestOf.set(asks, request)
     try { return await actor.handle(command, authorityText, connectionOrigin(connection), attended, programWrote(connection)) } finally { if (key) authored.delete(key); if (asks) requestOf.delete(asks) }
   }
+  function sessionTargetAllowed(workspace: string | undefined, directory: string, siblingRead: boolean) {
+    if (workspace === undefined) return true
+    const target = canonicalDir(directory)
+    return target === workspace || siblingRead && usageProject(target).id === usageProject(workspace).id
+  }
+
   /** Whether `directory` is, or lies inside, the folder of a session or the daemon's default folder (symlinks resolved, either spelling). */
   function knownProjectDirectory(directory: string): boolean {
     const known = (candidate: string) => store.listSessions({ directory: candidate, limit: 1, roots: false, archived: true }).length > 0
@@ -4996,7 +5376,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const peerOrigin = createPeerOrigin({ descendants: options.agentOrigin?.descendants === true })
   /** The user at their own terminal now: what `hello` declared, and what the process on the socket shows. Only admin commands ask for both. */
   const atOwnTerminal = (connection: Connection) => isHumanTerminal(connection) && (options.agentOrigin?.atTerminal?.() ?? peerOrigin.atTerminal((connection.socket as { fd?: number }).fd))
-  const agentGate = createAgentGate({ modeOf: (sessionId) => (store.hasSession(sessionId) ? livePermission(sessionId) : undefined), launchers: store.launchers })
+  const agentGate = createAgentGate({
+    modeOf: (sessionId) => (store.hasSession(sessionId) ? livePermission(sessionId) : undefined),
+    launchers: store.launchers,
+    startedBy: (id) => store.sessionLauncher(id),
+    below: (id) => stopTargets(id),
+  })
   // A sub-agent running in the background is "launched" by its parent: nobody watches it, so its approvals reach the parent and the user like a shell-started child's.
   launcherOf = (child) => agentGate.launcherOf(child) ?? (tasks.get(child)?.background ? tasks.get(child)!.parentId : undefined)
 
@@ -5006,21 +5391,24 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     try { return await admitted(connection, command) } finally { ended() }
   }
 
-  async function admitted(connection: Connection, command: Command) {
+  async function admitted(connection: Connection, incoming: Command) {
     if (connection.rejected) return
-    if (connection.remoteAddress && !activePeer(connection)) return rejectRemote(connection, "unauthorized", command.id)
+    if (connection.remoteAddress && !activePeer(connection)) return rejectRemote(connection, "unauthorized", incoming.id)
+    if (incoming.type.startsWith("huddle.") && (connection.peer && (connection.peer.scope !== undefined || connection.peer.readOnly) || incoming.type === "huddle.post" && (connection.agent || connection.client?.callerAgent))) return reply(connection, incoming.id, { ok: false, code: "forbidden", message: "Huddle access is not permitted" })
     // A device daemon's sync token syncs sessions and nothing else (docs/sync.md).
     // A run token also starts chats and runs turns, only in the folders this daemon already works in and only for the hub's own sessions.
-    if ((connection.peer?.scope === "sync" || connection.peer?.scope === "sync-run") && command.type !== "hello" && command.type !== "sync.peer") {
+    if ((connection.peer?.scope === "sync" || connection.peer?.scope === "sync-run") && incoming.type !== "hello" && incoming.type !== "sync.peer") {
+      const command = incoming
       const { SYNC_TOKEN_REFUSAL, syncRunRefusal } = await import("./sync/run-peer")
-      const refusal = connection.peer.scope === "sync" ? (command.type.startsWith("pty.") ? remoteRefusal("pty_requires_full_token") : SYNC_TOKEN_REFUSAL) : syncRunRefusal({ command, sessionDirectory: (id) => store.sessionDirectory(id as SessionId), isRoot: (id) => { const info = store.sessionInfo(id as SessionId); return info !== undefined && !info.parentId }, knownFolder: (directory) => existsSync(directory) && knownProjectDirectory(directory), blobStored: (sha256, bytes) => existsSync(store.blobPath(sha256)) && store.readBlob(sha256).length === bytes, workflowOrigin: (workflowId) => store.workflows.originOf(workflowId), rootOf: (id) => { let at = id as SessionId; for (let depth = 0; depth < 8; depth++) { const info = store.sessionInfo(at); if (!info) return undefined; if (!info.parentId) return at; at = info.parentId as SessionId } return undefined }, held: (id) => syncGuard?.(id as SessionId, "queue.added") !== undefined, taskParent: (taskId) => tasks.get(taskId as SessionId)?.parentId, forkedFrom: (id) => store.sessionTree.forkOf(id as SessionId)?.parentId })
+      const refusal = connection.peer.scope === "sync" ? (command.type.startsWith("pty.") ? remoteRefusal("pty_requires_full_token") : SYNC_TOKEN_REFUSAL) : syncRunRefusal({ command, sessionDirectory: (id) => store.sessionDirectory(id as SessionId), isRoot: (id) => { const info = store.sessionInfo(id as SessionId); return info !== undefined && !info.parentId }, knownFolder: (directory) => existsSync(directory) && knownProjectDirectory(directory), blobStored: (sha256, bytes) => store.blobStored(sha256, bytes, true), workflowOrigin: (workflowId) => store.workflows.originOf(workflowId), rootOf: (id) => { let at = id as SessionId; for (let depth = 0; depth < 8; depth++) { const info = store.sessionInfo(at); if (!info) return undefined; if (!info.parentId) return at; at = info.parentId as SessionId } return undefined }, held: (id) => syncGuard?.(id as SessionId, "queue.added") !== undefined, taskParent: (taskId) => tasks.get(taskId as SessionId)?.parentId, forkedFrom: (id) => store.sessionTree.forkOf(id as SessionId)?.parentId })
       if (refusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: refusal })
     }
     // A chat bot's token runs turns inside its own folder and nothing else (docs/remote.md, "Bot bridge").
     if (connection.peer?.scope === "bot") {
-      const refusal = botPeerRefusal({ command, root: connection.peer.root ? canonicalDir(connection.peer.root) : "/nonexistent", sessionDirectory: (id) => store.sessionDirectory(id as SessionId), canonical: canonicalDir })
-      if (refusal) return reply(connection, command.id, { ok: false, code: "forbidden", message: refusal })
+      const refusal = botPeerRefusal({ command: incoming, root: connection.peer.root ?? "/nonexistent", sessionDirectory: (id) => store.sessionDirectory(id), canonical: canonicalDir })
+      if (refusal) return reply(connection, incoming.id, { ok: false, code: "forbidden", message: refusal })
     }
+    let command: ResolvedCommand = incoming.type === "session.create" ? { ...incoming, directory: incoming.directory ?? connection.directory ?? options.defaultDirectory ?? process.cwd() } : incoming
     // A prompt for a chat the hub runs is forwarded (see `handle`), so the guard that keeps a mirror from running turns here does not apply to it.
     if (syncGuard && command.type === "user.submit" && !(syncRoute && !connection.peer && syncRoute(command))) {
       const refusal = syncGuard(command.sessionId, "queue.added")
@@ -5036,6 +5424,31 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     }
     if ((connection.remoteAddress || connection.peer) && remoteExecutionCommand(command.type)) {
       return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: execution resources are managed locally" })
+    }
+    let localHome = false
+    if ((command.type === "session.create" || command.type === "session.dirs") && command.expectedDeviceId) {
+      if (!connection.peer || connection.peer.scope || connection.peer.readOnly) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a bot chat needs full device access" })
+      if ((await import("./pr-review/device")).deviceId(options.dir).id !== command.expectedDeviceId) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a different device answered; the bot's device is unavailable" })
+    }
+    if (command.type === "session.create" && incoming.type === "session.create" && (incoming.directory === undefined || command.expectedDeviceId)) {
+      const name = command.agent
+      const home = command.expectedDeviceId ? { directory: command.directory } : botsOn() && name && !command.parentId
+        ? agents.report({ directory: options.dir }).agents.find((agent) => agent.name === name && agent.source === "user" && agent.trusted && !agent.disable)?.bot?.home : undefined
+      if (home?.deviceId && home.deviceId !== (await import("./pr-review/device")).deviceId(options.dir).id) {
+        if (!syncRoute || connection.peer || connection.directory) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: the bot's device is unavailable from here" })
+        command = { ...command, directory: home.directory, hub: true, expectedDeviceId: home.deviceId }
+      } else if (home) {
+        const base = connection.directory ?? options.defaultDirectory ?? process.cwd()
+        const directory = await (await import("./sync/run-folders")).resolveFolder({ base, requested: home.directory })
+        const { access, constants } = await import("node:fs/promises")
+        if (!directory || !await access(directory, constants.R_OK | constants.X_OK).then(() => true, () => false)) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[BOT]: the usual folder is missing or inaccessible" })
+        // A project layer may define an agent of the same name: it is not the bot that was chosen.
+        const answers = name ? agents.report({ directory }).agents.find((agent) => agent.name === name && agent.trusted && !agent.disable) : undefined
+        if (answers && answers.source !== "user") return reply(connection, command.id, { ok: false, code: "invalid_command", message: `[BOT]: the usual folder has another agent named ${name}; rename one of them` })
+        if (command.expectedDeviceId && name && !(answers?.source === "user" && answers.bot)) return reply(connection, command.id, { ok: false, code: "invalid_command", message: `[BOT]: the bot's device has no bot named ${name}` })
+        command = { ...command, directory }
+        localHome = true
+      }
     }
     // A client a session started from its own shell never changes permissions, settings or another session's authority.
     if (connection.agent && command.type !== "hello") {
@@ -5071,11 +5484,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       const workflowDirectory = workflowId ? store.workflows.all().find((run) => run.workflowId === workflowId)?.directory : undefined
       if (workflowDirectory && canonicalDir(workflowDirectory) !== connection.directory) return send(connection, { v: PROTOCOL_VERSION, kind: "error", id: command.id, error: { code: "target_mismatch", message: "workflow outside selected workspace" } })
       // A read of a session of the same project (its checkout or a worktree of it) passes; the error of any other says where the session is.
-      const siblingRead = isReadOnlyCommand(command.type) && !directory && !parentDirectory && sessionDirectory !== undefined && usageProject(canonicalDir(sessionDirectory)).id === usageProject(connection.directory).id
-      if (directory && command.type !== "workspace.create" && canonicalDir(directory) !== connection.directory || sessionDirectory && canonicalDir(sessionDirectory) !== connection.directory && !siblingRead || parentDirectory && canonicalDir(parentDirectory) !== connection.directory) {
+      const siblingRead = isReadOnlyCommand(command.type) && Boolean(directory || parentDirectory) === false
+      const outsideSession = sessionDirectory && sessionTargetAllowed(connection.directory, sessionDirectory, siblingRead) === false
+      const outsideDirectory = directory && (command.type === "workspace.create" || canonicalDir(directory) === connection.directory) === false
+      if (outsideDirectory || outsideSession || parentDirectory && (canonicalDir(parentDirectory) === connection.directory) === false) {
         return send(connection, { v: PROTOCOL_VERSION, kind: "error", id: command.id, error: { code: "target_mismatch", message: `session or directory outside selected workspace${sessionDirectory && canonicalDir(sessionDirectory) !== connection.directory ? `; the session is in ${sessionDirectory}` : ""}` } })
       }
-      if (directory && command.type !== "workspace.create") command = { ...command, directory: connection.directory } as Command
+      if (directory && "directory" in command && command.type !== "workspace.create") command = { ...command, directory: connection.directory }
       if (command.type === "session.list" && !command.directory) command = { ...command, directory: connection.directory }
     }
     if (command.type === "hello") return handle(connection, command)
@@ -5097,7 +5512,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     const sameRequest = requestKey ? submitsInflight.get(requestKey) : undefined
     if (sameRequest) await sameRequest.catch(() => {})
     const span = command.type.startsWith("trace.") ? undefined : trace.start("daemon.command", { commandId: command.id, ...("sessionId" in command && command.sessionId ? { sessionId: command.sessionId } : {}), backlog: connection.backlog }, command.type)
-    const task = handle(connection, command)
+    const task = handle(connection, command, localHome)
     inflight.set(key, task)
     if (requestKey) submitsInflight.set(requestKey, task)
     try {
@@ -5242,14 +5657,24 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     }
   }
 
-  async function handle(connection: Connection, command: Command) {
+  function legacyIdentity({ home: _home, ...identity }: BotIdentity) { return identity }
+
+  function reportedAgent<T extends { bot?: BotIdentity | undefined }>(connection: Connection, agent: T) {
+    return (!connection.client?.botHome || !botsOn()) && agent.bot?.home ? { ...agent, bot: legacyIdentity(agent.bot) } : agent
+  }
+
+  function reportedAgents(connection: Connection, report: AgentsReport) {
+    return connection.client?.botHome && botsOn() ? report : { ...report, agents: report.agents.map((agent) => reportedAgent(connection, agent)) }
+  }
+
+  async function handle(connection: Connection, command: Command, localHome = false) {
     if (command.type === "hello") {
       if (!isCompatibleVersion(command.protocolVersion)) {
         send(connection, { v: PROTOCOL_VERSION, kind: "error", id: command.id, error: { code: "protocol_version", message: "[DAEMON]: unsupported protocol version", supported: [PROTOCOL_VERSION] } })
         return connection.socket.end()
       }
       connection.clientId = command.clientId
-      connection.client = { name: command.client.name, callerAgent: command.capabilities.includes(AGENT_CALLER_CAPABILITY) }
+      connection.client = { name: command.client.name, callerAgent: command.capabilities.includes(AGENT_CALLER_CAPABILITY), botHome: command.capabilities.includes(BOT_HOME_CAPABILITY) }
       // What the client says of itself can add the agent-origin restriction, never lift the one the socket's peer earned.
       connection.agent ??= peerOrigin.declared(command.capabilities)
       connection.dialogs = !connection.remoteAddress && !connection.peer && command.capabilities.includes(DIALOGS_CAPABILITY)
@@ -5268,6 +5693,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       // The PR reviews running now, for a terminal that opens while one does.
       const reviewing = isHumanTerminal(connection) ? prReview?.activity() ?? [] : []
       if (reviewing.length) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: reviewActivityEvent(reviewing) })
+      if (hostLoadShown && isHumanTerminal(connection)) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: hostLoadShown })
       const update = releases.notice()
       if (update) send(connection, { v: PROTOCOL_VERSION, kind: "global", body: { type: "release.available", gseq: 0, at: clock.now(), ...update } })
       return
@@ -5298,12 +5724,16 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       const refused = syncRefusal(command)
       if (refused) return reply(connection, command.id, { ok: false, code: "forbidden", message: refused })
     }
-    if (syncRoute && !connection.peer) {
+    if (syncRoute && !connection.peer && !localHome) {
       const forward = syncRoute(command)
       if (forward) {
         // A chat started from a session's shell is capped by that session's mode and registered as its child; the hub knows neither.
-        if (connection.agent && command.type === "session.create") return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a session's shell cannot start a chat on the hub; start it from a terminal" })
+        if (command.type === "session.create" && (connection.agent || command.agent && connection.client?.callerAgent)) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a session's shell cannot start a chat on the hub; start it from a terminal" })
         const done = await forward(command)
+        if (done.ok && command.type === "session.agent.set" && done.result && !connection.client?.botHome) {
+          const report = AgentsReport.safeParse(done.result)
+          if (report.success) return reply(connection, command.id, { ok: true, result: reportedAgents(connection, report.data) })
+        }
         if (done.ok) return reply(connection, command.id, { ok: true, ...(done.result ? { result: done.result } : {}) })
         // The model list of a hub chat is the hub's (its catalog, the model and effort in force there); a hub that cannot answer leaves the local list, which still serves the picker.
         if (command.type !== "models.list") {
@@ -5352,6 +5782,41 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
 
   async function commands1(connection: AdmittedConnection, command: Command): Promise<void | typeof UNHANDLED> {
     switch (command.type) {
+      case "huddle.create": case "huddle.add": case "huddle.list": case "huddle.read": case "huddle.post": {
+        const disabled = () => reply(connection, command.id, { ok: false, code: "forbidden", message: "Huddle is part of the full tier. Enable it with /tier huddle on." })
+        if (!huddleOn()) return disabled()
+        const ids = [command.sessionId, ...(command.type === "huddle.create" ? command.members : command.type === "huddle.add" ? [command.member] : [])]
+        const base = connection.directory ?? (connection.remoteAddress ? options.defaultDirectory ?? process.cwd() : store.sessionDirectory(command.sessionId))
+        for (const id of ids) {
+          const directory = store.sessionDirectory(id)
+          if (!directory) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "Unknown session" })
+          if (sessionTargetAllowed(connection.directory, directory, isReadOnlyCommand(command.type)) === false) return reply(connection, command.id, { ok: false, code: "target_mismatch", message: "Session outside selected workspace" })
+          if (connection.remoteAddress && !knownProjectDirectory(directory) || !base || usageProject(canonicalDir(directory)).id !== usageProject(canonicalDir(base)).id) return reply(connection, command.id, { ok: false, code: "target_mismatch", message: "Session outside selected workspace" })
+        }
+        try {
+        const host = await huddles()
+        if (!huddleOn()) return disabled()
+        const view = host.forSession(command.sessionId)
+        const result = command.type === "huddle.create" ? host.create(command.sessionId, command.members, command)
+          : command.type === "huddle.add" ? host.add(command.sessionId, command.room, command.member)
+          : command.type === "huddle.list" ? view.list()
+          : command.type === "huddle.read" ? view.read(command.room, command.before, command.limit)
+          : view.post(command.room, command.post, command)
+        if (!result.ok) return reply(connection, command.id, { ok: false, code: result.reason === "not_found" ? "unknown_session" : result.reason === "invalid" || result.reason === "limit" ? "invalid_command" : "forbidden", message: result.message })
+        if (command.type === "huddle.add") return reply(connection, command.id, { ok: true, result: { room: command.room } })
+        const { ok: _ok, ...value } = result
+        if (command.type === "huddle.read" && "messages" in result && Array.isArray(result.messages)) {
+          const messages = result.messages.slice()
+          let before = "before" in result ? result.before : undefined
+          while (messages.length > 1 && Buffer.byteLength(JSON.stringify(messages)) > MAX_FRAME_BYTES - 8192) { messages.shift(); before = messages[0]!.number }
+          return reply(connection, command.id, { ok: true, result: { messages, ...(before ? { before } : {}) } })
+        }
+        return reply(connection, command.id, { ok: true, result: value })
+        } catch (error) {
+          const busy = error instanceof Error && /SQLITE_BUSY|database is locked/i.test(error.message)
+          return reply(connection, command.id, { ok: false, code: busy ? "busy" : "internal", message: busy ? "Huddle is busy" : "Huddle persistence failed" })
+        }
+      }
       case "tui.control.register":
       case "tui.control.send":
       case "tui.control.next":
@@ -5437,6 +5902,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           return reply(connection, command.id, { ok: false, code: "invalid_command", message: String(error) })
         }
       case "session.create": {
+        if (!command.directory) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[BOT]: no working folder" })
         // `hub: true` is taken off when the chat is sent to the hub: here it means no hub took it (sync off, or a client that is not this machine's own).
         if (command.hub === true) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a chat on the hub needs sync on this machine (`mendcode sync`); nothing was created here" })
         if (!connection.remoteAddress && !connection.peer) void publishGraphGate(command.directory)
@@ -5782,6 +6248,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: `[SHARE]: ${redactSecrets(error instanceof Error ? error.message : "Share operation failed").text.slice(0, 500)}` }) }
       }
       case "session.dirs": {
+        // A directed bot creation checks the path, never lists a full peer's folder contents.
+        if (command.expectedDeviceId || command.resolveOnly) {
+          if (!connection.peer || connection.peer.scope || connection.peer.readOnly) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[SYNC]: a bot chat needs full device access" })
+          const directory = await (await import("./sync/run-folders")).resolveFolder({ base: options.defaultDirectory ?? process.cwd(), requested: command.path })
+          if (!directory) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[BOT]: the usual folder is missing or inaccessible on this device" })
+          return reply(connection, command.id, { ok: true, result: { directory } })
+        }
         // Subfolder names of a folder, for `/cd` completion of a chat a device runs here (docs/sync.md): local clients and run tokens only, and a run token only inside the folders this machine already works in.
         const run = connection.peer?.scope === "sync-run"
         if (connection.remoteAddress && !run) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: listing folders is local only" })
@@ -5930,10 +6403,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           safe = { ...command, decision: { ...command.decision, reason: swapped.text } }
         }
         if (command.type === "request.resolve" && command.decision.kind === "answer") {
-          const swapped = captured(command.sessionId, command.decision.text)
+          const swapped = safeAnswer(command.sessionId, { text: command.decision.text, answers: command.decision.answers })
           if ("ok" in swapped) return reply(connection, command.id, swapped)
-          const answers: string[][] | undefined = command.decision.answers?.map((answer) => answer.map((text) => redactSecrets(text).text))
-          safe = { ...command, decision: { ...command.decision, text: swapped.text, ...(answers ? { answers } : {}) } }
+          safe = { ...command, decision: { ...command.decision, text: swapped.text, ...(swapped.answers ? { answers: swapped.answers } : {}) } }
         }
         if (command.type === "queue.edit") {
           // The new text is typed by the user like any prompt: pasted secrets become markers.
@@ -5959,13 +6431,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             if (agents.report({ directory }).agents.some((agent) => agent.name === selected && agent.trusted && agent.disable)) return reply(connection, command.id, { ok: false, code: "invalid_command", message: `[DAEMON]: agent ${selected} is disabled` })
             if (command.attachments?.some((attachment) => attachment.mime.startsWith("image/")) && options.models?.selectable) {
               const catalog = options.models
-              const refusal = imageRefusal(agentModelOf(command.sessionId, catalog, command.selection?.agent) ?? command.selection?.model ?? resolveModel({ role: "main", session: store.sessionModel(command.sessionId), roles: rolesFor(store.settings.get(), directory), catalog }), catalog)
+              const refusal = imageRefusal(modelOfTurn(command.sessionId, command.selection), catalog)
               if (refusal) return reply(connection, command.id, { ok: false, code: "invalid_command", message: `[DAEMON]: ${refusal}` })
             }
             if (command.turnOptions && Object.keys(command.turnOptions).length) {
               // No model call, tool removal and a required answer shape are only honoured by the native engine: Claude Code, ACP and Codex turns would silently ignore them.
               const catalog = options.models ?? { selectable: false, list: () => [], defaults: { model: "engine default" } }
-              const model = agentModelOf(command.sessionId, catalog, command.selection?.agent) ?? command.selection?.model ?? resolveModel({ role: "main", session: store.sessionModel(command.sessionId), roles: rolesFor(store.settings.get(), directory), catalog })
+              const model = modelOfTurn(command.sessionId, command.selection)
               if (options.info?.engine !== "native" || modelEngine(model, catalog) || model.model.startsWith("acp:")) return reply(connection, command.id, { ok: false, code: "unsupported", message: "[DAEMON]: per-prompt noReply, tool exclusions and output format need the native engine; this session's model runs on another engine" })
               if (command.turnOptions.format && !structuredValidator(command.turnOptions.format.schema).ok) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: output format is not a supported JSON Schema" })
             }
@@ -5985,7 +6457,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           const swapped = captured(command.sessionId, typed)
           if ("ok" in swapped) return reply(connection, command.id, swapped)
           if (swapped.text !== typed) {
-            if (safe.type === "user.submit" || safe.type === "session.compaction.set") safe = { ...safe, text: swapped.text }
+            if (safe.type === "user.submit") safe = { ...safe, text: swapped.text, attachments: followPlaced(safe.attachments, typed, swapped.text) }
+            else if (safe.type === "session.compaction.set") safe = { ...safe, text: swapped.text }
             else if (safe.type === "user.shell") safe = { ...safe, command: swapped.text }
           }
           if (safe.type === "user.submit" && safe.displayText !== undefined) {
@@ -6006,7 +6479,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           }
         }
         if (peer && safe.type === "user.submit") {
-          const model = agentModelOf(safe.sessionId, catalog, safe.selection?.agent) ?? safe.selection?.model ?? resolveModel({ role: "main", session: store.sessionModel(safe.sessionId), roles: rolesFor(store.settings.get(), store.sessionDirectory(safe.sessionId)), catalog })
+          const model = modelOfTurn(safe.sessionId, safe.selection)
           const key = modelEngine(model, catalog) ?? options.info?.engine
           // The agent's own model counts, not only the submitted one: an agent set to pi or an ACP agent must not start them for a peer.
           const engineRefusal = remoteEngineRefusal({ engine: key, model: model.model, allowed: store.settings.get().remoteEngines, directLocal: directLocalPeer(connection) })
@@ -6245,6 +6718,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           await store.privacy.checkFiles()
           if (command.type === "privacy.set") {
             if ([...actors.values()].some(actorWorking) || liveJobs()) return reply(connection, command.id, { ok: false, code: "busy", message: "[PRIVACY]: wait for active turns and jobs to finish" })
+            if (coldStorage?.active) return reply(connection, command.id, { ok: false, code: "busy", message: "[COLD]: wait for the storage pass to finish" })
+            if (command.enabled && store.cold.hasClaudePackages()) return reply(connection, command.id, { ok: false, code: "busy", message: "[COLD]: stop the daemon and run mendcode storage --thaw before enabling privacy" })
             store.privacy.set(command.enabled)
           }
           return reply(connection, command.id, { ok: true, result: store.privacy.status() })
@@ -6461,6 +6936,16 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           return reply(connection, command.id, { ok: false, code: "internal", message: `[DAEMON]: ${(error instanceof Error ? error.message : String(error)).slice(0, 300)}` })
         }
       }
+      case "blueprint.list":
+      case "blueprint.act": {
+        const away = Boolean(connection.remoteAddress || connection.peer) && !directLocalPeer(connection)
+        const { runBlueprintCommand } = await import("./blueprint-commands")
+        return reply(connection, command.id, await runBlueprintCommand(blueprintDeps, {
+          folder: (directory) => canonicalDir(directory ?? connection.directory ?? process.cwd()),
+          away,
+          submit: (actor, input) => actor.handle({ id: command.id, clientId: command.clientId, type: "user.submit", sessionId: input.sessionId, text: input.text, attachments: [], ...(away ? { turnOptions: remoteTurnOptions() } : {}) }, input.shown, connectionOrigin(connection), atOwnTerminal(connection), isProgram(connection)),
+        }, command))
+      }
       case "today.open": {
         // Today reads and decides memories, which are local only (as the `memory.*` commands).
         if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[TODAY]: Today is local only: it reads and decides memories" })
@@ -6471,9 +6956,24 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           // new one is made here.
           const directory = todayDirectory()
           // A plain session with no model and no agent of its own: its turns run on the default model of any new session (the main role).
+          const { answerIn } = await import("./today")
           const opened = await todayService().open({
             alive: (sessionId) => store.hasSession(sessionId as SessionId) && !store.sessionInfo(sessionId as SessionId)?.archivedAt && store.sessionDirectory(sessionId as SessionId) === directory,
-            turns: (sessionId) => store.turns.list(sessionId as SessionId).length,
+            turns: (sessionId) => {
+              const rows = store.turns.list(sessionId as SessionId)
+              // A turn cancelled before any answer leaves the brief still to be given, undone or not.
+              const answered = (turn: (typeof rows)[number]) => {
+                const answer = answerIn(turn.turnId)
+                for (let after = turn.seq - 1; ;) {
+                  const page = store.readAfter(sessionId as SessionId, after, REPLAY_PAGE)
+                  if (page.some(answer)) return true
+                  if (page.length < REPLAY_PAGE || page.some((event) => event.type === "turn.cancelled" && event.turnId === turn.turnId)) return false
+                  after = page.at(-1)!.seq
+                }
+              }
+              const unanswered = (turn: (typeof rows)[number]) => turn.status === "cancelled" && !answered(turn)
+              return { hasLive: rows.some((turn) => !turn.reverted && !unanswered(turn)), total: rows.length }
+            },
             create: async (title) => {
               const id = ids("session")
               store.createSession({ id, directory, title, origin: connectionOrigin(connection) })
@@ -6794,7 +7294,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       }
       case "storage.report": {
         const cap = worktreeCapBytes(store.settings.get().worktreeCapGb)
-        return reply(connection, command.id, { ok: true, result: { ...store.storageReport(), trashBytes: await (await projectRestService()).storage.trashBytes("cached"), ...(cap ? { worktreeCapBytes: cap, worktreeBytes: await (await projectRestService()).storage.managedBytes(clientGone(connection)) } : {}) } })
+        const cold = store.cold.report(store.settings.get().coldAfterDays ?? 0)
+        return reply(connection, command.id, { ok: true, result: { ...store.storageReport(), cold, trashBytes: await (await projectRestService()).storage.trashBytes("cached"), ...(cap ? { worktreeCapBytes: cap, worktreeBytes: await (await projectRestService()).storage.managedBytes(clientGone(connection)) } : {}) } })
       }
       case "storage.worktrees":
         if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[DAEMON]: worktree storage is local only" })
@@ -7445,11 +7946,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const info = store.sessionBlob(command.sessionId, command.sha256) ?? (local ? connection.attached?.get(command.sha256) ?? store.drafts.get(command.sessionId)?.attachments.find((ref) => ref.sha256 === command.sha256) : undefined)
         if (!info) return reply(connection, command.id, { ok: false, code: "target_mismatch", message: "[DAEMON]: no such attachment in this session" })
         const offset = command.offset ?? 0
-        if (offset > info.bytes) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: offset is past the end of the attachment" })
-        const length = Math.min(ATTACHMENT_READ_CHUNK, info.bytes - offset)
-        blobReads ??= (await import("./blob-reads")).createBlobReads({ read: (sha256) => store.readBlob(sha256) })
-        const chunk = blobReads.chunk(command.sha256, offset, length)
-        return reply(connection, command.id, { ok: true, result: { sha256: command.sha256, mime: info.mime, bytes: info.bytes, offset, data: chunk.toString("base64"), done: offset + length >= info.bytes } })
+        blobReads ??= (await import("./blob-reads")).createBlobReads({ read: store.readBlob })
+        const part = await blobReads.partAsync(command.sha256, offset, ATTACHMENT_READ_CHUNK, store.readBlobAsync)
+        if (!part) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: offset is past the end of the attachment" })
+        return reply(connection, command.id, { ok: true, result: { sha256: command.sha256, mime: info.mime, ...part } })
       }
       case "attachment.paste":
         try {
@@ -7476,7 +7976,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         // Best effort: the prompt copies whatever is still missing when it goes. Only blobs this machine holds, whole, are sent.
         if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "[ATTACHMENT]: files are attached from this machine only" })
         if (!syncHubOf?.(command.sessionId)) return reply(connection, command.id, { ok: true, result: { staged: false } })
-        const held = existsSync(store.blobPath(command.attachment.sha256)) && store.readBlob(command.attachment.sha256).length === command.attachment.bytes
+        const held = store.blobStored(command.attachment.sha256, command.attachment.bytes, true)
         if (!held) return reply(connection, command.id, { ok: true, result: { staged: false } })
         const staged = await (await syncService()).stage(command.sessionId, command.attachment)
         return reply(connection, command.id, { ok: true, result: { staged } })
@@ -7706,8 +8206,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       case "session.inspect": {
         // The summary is written only when a local reader asks for it, never by a read a terminal or a script repeats.
         if (command.type === "session.inspect" && command.summary && !connection.remoteAddress && !connection.peer && featureOn(store.settings.get(), "session_meta", { safeMode: options.safeMode })) await metadata.summary(command.sessionId)
-        const result = command.type === "session.get" ? sessionAutomation.detail(command.sessionId) : sessionAutomation.inspect(command.sessionId, command.limit)
-        return reply(connection, command.id, result ? { ok: true, result: command.type === "session.get" ? { session: result } : result } : { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
+        if (command.type === "session.get") {
+          const session = sessionAutomation.detail(command.sessionId)
+          return reply(connection, command.id, session ? { ok: true, result: { session: { ...session, ...modelDetails(command.sessionId) } } } : { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
+        }
+        const result = sessionAutomation.inspect(command.sessionId, command.limit)
+        return reply(connection, command.id, result ? { ok: true, result: { ...result, session: { ...result.session, ...modelDetails(command.sessionId) } } } : { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
       }
       case "session.stats": {
         const stats = store.sessionStats.get(command.sessionId, clock.now())
@@ -7782,7 +8286,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const draftText = captured(command.sessionId, command.text)
         if ("ok" in draftText) return reply(connection, command.id, draftText)
         const before = store.drafts.heads([command.sessionId]).get(command.sessionId)
-        if (!store.drafts.set(command.sessionId, draftText.text, command.attachments ?? [])) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
+        if (!store.drafts.set(command.sessionId, draftText.text, followPlaced(command.attachments ?? [], command.text, draftText.text))) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
         // Other terminals label an untitled session by its draft: they hear when it appears, changes its first line or goes (not on every keystroke).
         const after = store.drafts.heads([command.sessionId]).get(command.sessionId)
         if (before?.preview !== after?.preview || before?.attachments !== after?.attachments || before?.images !== after?.images || (before === undefined) !== (after === undefined)) {
@@ -7970,17 +8474,21 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       }
       case "usage.recover": {
         if (connection.remoteAddress || connection.peer) return reply(connection, command.id, { ok: false, code: "forbidden", message: "Usage recovery is local only" })
-        try { return reply(connection, command.id, { ok: true, result: await recoverUsage(store, command) }) }
-        catch { return reply(connection, command.id, { ok: false, code: "invalid_command", message: "Recovery refused: check the idle session, harness binding, JSONL file (32 MiB max) and preview fingerprint." }) }
+        try { return reply(connection, command.id, { ok: true, result: await recoverUsage(store, command, restore) }) }
+        catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: error instanceof Error && error.message.startsWith("[COLD]:") ? error.message : "Recovery refused: check the idle session, harness binding, JSONL file (1 GiB max) and preview fingerprint." }) }
       }
       case "usage.query": {
         if (command.from > command.to) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[DAEMON]: usage range is reversed" })
         const profile = options.usageProfile ? await options.usageProfile().catch(() => ({})) : {}
-        const { usageBreakdown } = await import("./usage-breakdown")
+        const [{ usageBreakdown }, { usageLaunched }] = await Promise.all([import("./usage-breakdown"), import("./usage-launched")])
+        const visible = usageScope(store, command, options.defaultDirectory)
+        const report = createUsageQuery(store, options.defaultDirectory, usageBreakdown)(command, localDay(clock.now()), visible)
+        const launched = await usageLaunched({ store, from: command.from, to: command.to, ...(visible.kind === "global" ? {} : { directories: visible.directories }), harnesses: report.harnesses })
         return reply(connection, command.id, {
           ok: true,
           result: {
-            ...createUsageQuery(store, options.defaultDirectory, usageBreakdown)(command, localDay(clock.now())),
+            ...report,
+            launched,
             quotas: store.latestQuota(),
             ...(Object.keys(profile).length ? { profile } : {}),
           },
@@ -8016,7 +8524,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           const outcome = command.generate ? await generateAgentOutcome(command, connection.signal) : undefined
           const created = await createAgentFile(options.dir, command, outcome)
           const loaded = agents.report({ directory: canonicalDir(command.directory) }).agents.find((agent) => agent.file === created.file)
-          return reply(connection, command.id, { ok: true, result: { ...created, ...(loaded ? { agent: loaded } : {}) } })
+          return reply(connection, command.id, { ok: true, result: { ...created, agent: reportedAgent(connection, loaded ?? created.agent) } })
         } catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: String(error) }) }
       }
       case "agent.debug": {
@@ -8028,7 +8536,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         try {
           const sessionId = ids("session")
           const inspected = await engine.debugAgent({ directory, sessionId, agent })
-          if (!command.tool) return reply(connection, command.id, { ok: true, result: { agent, ...inspected, callsProviders: false } })
+          if (!command.tool) return reply(connection, command.id, { ok: true, result: { agent: reportedAgent(connection, agent), ...inspected, callsProviders: false } })
           if (!inspected.tools[command.tool]) return reply(connection, command.id, { ok: false, code: "target_mismatch", message: `Tool ${command.tool} is disabled or unavailable for agent ${agent.name}` })
           store.createSession({ id: sessionId, directory, title: `Debug tool run (${agent.name})` })
           if (agent.name !== "build" && agent.name !== "plan") store.setSessionAgent(sessionId, agent.name)
@@ -8045,7 +8553,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             ask: async (request) => request.kind === "approval" ? { kind: "approve", scope: "once" } : { kind: "deny", reason: "Debug tools cannot ask interactive questions" },
             permissionMode: () => permission, setPermissionMode: () => {},
           } } })
-          return reply(connection, command.id, { ok: true, result: { agent, ...result, sessionId, tool: command.tool, input: command.params ?? {}, callsProviders: command.tool === "task" } })
+          return reply(connection, command.id, { ok: true, result: { agent: reportedAgent(connection, agent), ...result, sessionId, tool: command.tool, input: command.params ?? {}, callsProviders: command.tool === "task" } })
         } catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: String(error).slice(0, 4000) }) }
       }
       case "bot.list":
@@ -8066,6 +8574,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           return session?.model ? [session] : []
         })
         const context: import("./bot-service").BotContext = {
+          fromAgent: !!(connection.agent || connection.client?.callerAgent),
           dir: options.dir,
           agents: () => agents.report({ directory: options.dir }),
           sessions: (name) => sessionAutomation.list({ agent: name, roots: true, limit: 100 }),
@@ -8079,16 +8588,40 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         }
         try {
           switch (command.type) {
-            case "bot.list": return reply(connection, command.id, { ok: true, result: await service.listBots(context, command) })
+            case "bot.list": {
+              const report = await service.listBots(context, { fresh: command.fresh, bot: command.bot })
+              if (!connection.client?.botHome) {
+                report.bots = report.bots.map((bot) => bot.identity.home ? { ...bot, identity: legacyIdentity(bot.identity) } : bot)
+                report.external = report.external.map((bot) => bot.identity?.home ? { ...bot, identity: legacyIdentity(bot.identity) } : bot)
+              }
+              if (!command.showModelFor) return reply(connection, command.id, { ok: true, result: report })
+              const seen = new Map<SessionId, ReturnType<typeof modelDetails>>()
+              const projects = (items: typeof report.bots[number]["projects"]) => items.map((project) => ({ ...project, sessions: project.sessions.map((session) => {
+                const detail = sessionAutomation.detail(session.sessionId)
+                if (!detail || detail.parentId || detail.later) return session
+                let models = seen.get(session.sessionId)
+                if (!models) { models = modelDetails(session.sessionId); seen.set(session.sessionId, models) }
+                return { ...session, ...models }
+              }) }))
+              const own = report.bots.find((bot) => bot.name === command.showModelFor)
+              if (own) report.bots = report.bots.map((bot) => bot === own ? { ...bot, projects: projects(bot.projects) } : bot)
+              else report.external = report.external.map((bot) => bot.id === command.showModelFor && bot.projects ? { ...bot, projects: projects(bot.projects) } : bot)
+              return reply(connection, command.id, { ok: true, result: report })
+            }
             case "bot.create": {
+              if (context.fromAgent && command.home?.deviceId) throw new service.RemoteHomeRefusal()
               const outcome = command.generate ? await generateAgentOutcome(command, connection.signal) : undefined
               const created = await service.createBot({ dir: options.dir, command, ...(outcome ? { outcome } : {}), exists: (name) => context.agents().agents.some((agent) => agent.name === name), write: createAgentFile })
               const loaded = agents.report({ directory: options.dir }).agents.find((agent) => agent.file === created.file)
-              return reply(connection, command.id, { ok: true, result: { ...created, ...(loaded ? { agent: loaded } : {}) } })
+              return reply(connection, command.id, { ok: true, result: { ...created, agent: reportedAgent(connection, loaded ?? created.agent) } })
             }
-            case "bot.duplicate": return reply(connection, command.id, { ok: true, result: await service.duplicateBot(context, command) })
             case "bot.file": return reply(connection, command.id, { ok: true, result: await service.botFile(context, command) })
-            case "bot.save": return reply(connection, command.id, { ok: true, result: await service.saveBot(context, command) })
+            case "bot.duplicate":
+            case "bot.save": {
+              if (command.type === "bot.save" && context.fromAgent && command.home && command.home.deviceId) throw new service.RemoteHomeRefusal()
+              const report = command.type === "bot.save" ? await service.saveBot(context, command) : await service.duplicateBot(context, command)
+              return reply(connection, command.id, { ok: true, result: { ...report, agent: reportedAgent(connection, report.agent) } })
+            }
             case "bot.delete": return reply(connection, command.id, { ok: true, result: await service.deleteBot(context, command) })
             case "bot.draft": {
               const outcome = await generateAgentOutcome(command, connection.signal)
@@ -8097,7 +8630,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             case "bot.memory": return reply(connection, command.id, { ok: true, result: service.botMemory(context, command) })
             case "bot.activity": return reply(connection, command.id, { ok: true, result: await service.botActivity(context, command) })
           }
-        } catch (error) { return reply(connection, command.id, { ok: false, code: "invalid_command", message: error instanceof Error ? error.message : String(error) }) }
+        } catch (error) {
+          const code = error instanceof service.RemoteHomeRefusal ? "forbidden" : command.type === "bot.list" && command.showModelFor ? "internal" : "invalid_command"
+          return reply(connection, command.id, { ok: false, code, message: error instanceof Error ? error.message : String(error) })
+        }
       }
       case "agents.list":
       case "session.agent.set": {
@@ -8119,7 +8655,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           const actor = target && target !== mode ? actorFor(command.sessionId) : undefined
           if (actor && target) await actor.handle({ id: command.id, clientId: command.clientId, type: "session.permission.set", sessionId: command.sessionId, mode: target })
         }
-        return reply(connection, command.id, { ok: true, result: agents.report({ directory, ...(sessionId ? { sessionId, permission: livePermission(sessionId) } : {}) }) })
+        const report = agents.report({ directory, ...(sessionId ? { sessionId, permission: livePermission(sessionId) } : {}) })
+        return reply(connection, command.id, { ok: true, result: reportedAgents(connection, report) })
       }
       case "skills.list":
       case "skills.set":
@@ -8478,6 +9015,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         try {
           const result = await (await syncService()).peer(connection.peer.name, command.input, clientGone(connection), (body) => send(connection, { v: PROTOCOL_VERSION, kind: "global", body: body as unknown as GlobalEvent }), connection.peer.scope === "sync-run")
           if (command.input.op === "hello") Object.assign(result, {
+            ...(command.input.botHome && !connection.peer.scope ? { deviceId: (await import("./pr-review/device")).deviceId(options.dir).id } : {}),
             version: options.runtimeInfo?.version ?? DEV_VERSION, protocolVersion: PROTOCOL_VERSION,
             features: connection.peer.scope === "sync" ? [] : ["chat", "prompt", "notice", "code"],
           })
@@ -9124,7 +9662,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       try {
         const { collectHeld, recordLost, openToolCalls, heldText } = await import("./restart-drain")
         const held = collectHeld({ sessions: actors.keys(), running: (sessionId) => runningWork(sessionId, openToolCalls), title: sessionTitle, except })
-        recordLost(store.meta, held)
+        const dropped = recordLost(store.meta, held)
+        if (dropped.length) logLine("warn", `[DAEMON]: too many sessions wait to be told what a stop killed; ${dropped.length} will not be told: ${dropped.join(" ")}`)
         if (held.length) logLine("warn", `[DAEMON]: stopping kills work still running:\n${heldText(held)}`)
       } catch (error) { logLine("warn", `[DAEMON]: could not record the work a stop kills: ${error instanceof Error ? error.message : String(error)}`) }
     }
@@ -9151,6 +9690,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     release(() => worktreeStartTimer?.cancel())
     release(() => storagePasses.abort.abort())
     await release(() => Promise.all(storagePasses.running))
+    release(() => coldStart?.cancel())
+    await release(() => coldStorage?.dispose())
     release(() => idleDeltaFold.dispose())
     release(() => idleSettledPrune.dispose())
     release(() => idleCompaction.dispose())
@@ -9167,6 +9708,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     release(() => childApprovals?.stop())
     release(() => unattended?.stop())
     release(() => quietCommands.stop())
+    release(() => hostLoad?.stop())
     release(() => background.stop())
     release(() => interactive.stop())
     release(() => statusLines.stop())
@@ -9272,6 +9814,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
      * to that step, never "another session's work" (one-tree.ts). Any other reader (a session of the user, another run) and a
      * step still working are still told.
      */
+    /** The line about an overloaded machine a session's agent gets with a tool result, once in a while. */
+    loadNote: (sessionId: string) => loadWatchOn() ? hostLoad?.note(sessionId) : undefined,
     workflowStepFinished: (sessionId: SessionId, reader: SessionId) => {
       const run = workflows.execution(sessionId)?.workflowId
       return run !== undefined && workflows.execution(reader)?.workflowId === run && !live.has(sessionId) && writerIdle(sessionId)

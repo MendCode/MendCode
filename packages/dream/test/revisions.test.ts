@@ -134,6 +134,10 @@ describe("runDream revisions", () => {
       { kind: "archive", targetId: style.memoryId, text: style.text, reason: "old" },
     ])
   })
+  test("a revision the host drops is reported as refused, not as proposed", async () => {
+    const result = await runDream({ ...base, sessions: evidence, memories: () => [pnpm, style], complete, propose: () => {}, revise: () => "dropped" })
+    expect(result).toMatchObject({ status: "done", proposed: 0, report: { refused: [expect.anything(), expect.anything()] } })
+  })
   test("without a revise hook nothing is revised and nothing is counted", async () => {
     const result = await runDream({ ...base, sessions: evidence, memories: () => [pnpm, style], complete, propose: () => {} })
     expect(result).toMatchObject({ status: "done", proposed: 0, revisions: [] })
