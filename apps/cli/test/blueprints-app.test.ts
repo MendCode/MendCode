@@ -55,6 +55,22 @@ function harness({ width = 140, height = 34 }: { width?: number; height?: number
 }
 
 describe("a Blueprint draft beside the chat", () => {
+  test("documents too long for one reply do not read as empty", async () => {
+    const h = harness()
+    h.daemon.list = { enabled: true, draft: {}, more: true }
+    await h.event({ type: "session.permission", mode: "plan" })
+    expect(h.text()).toContain("Too long to show here")
+    expect(h.text()).not.toContain("It fills in as you talk")
+    h.daemon.list = { enabled: true, blueprints: [ready], more: true }
+    await h.run("/blueprints")
+    expect(h.rows().find((row) => row.includes("Blueprints"))).toContain("more not listed")
+    await h.key("\x1b")
+    h.daemon.list = { enabled: true, blueprints: [], more: true }
+    await h.run("/blueprints")
+    expect(h.text()).toContain("Too long to show here")
+    expect(h.text()).not.toContain("No Blueprints yet")
+  })
+
   test("it opens by itself when the chat starts thinking, follows the document and leaves the prompt alone", async () => {
     const h = harness()
     h.daemon.list = { enabled: true, draft: {} }

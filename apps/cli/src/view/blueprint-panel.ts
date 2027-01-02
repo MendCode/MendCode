@@ -15,6 +15,8 @@ export type BlueprintView = {
   selected: number
   scroll: number
   error?: string | undefined
+  /** The daemon left a document out because it does not fit in one reply. */
+  more?: boolean | undefined
 }
 type Draw = BlueprintView & { width: number; height: number; focused: boolean; now: number; ascii?: boolean; /** The key that gives the panel the keyboard, as shown. */ focusKey?: string | undefined }
 
@@ -53,7 +55,8 @@ export function blueprintPanel(input: Draw): { rows: Line[]; hits: BlueprintHit[
   const close = ascii ? "x" : "✕"
   const title = input.view === "list" ? "Blueprints" : "Blueprint"
   const back = input.view === "read" ? (ascii ? "< " : "‹ ") : ""
-  const head = spread([span(`${back}${title}`, "text", true)], [span(close, "muted")], inner)
+  const unlisted = input.view === "list" && input.more && input.list?.length ? `${ascii ? " - " : " · "}more not listed` : ""
+  const head = spread([span(`${back}${title}`, "text", true), ...(unlisted ? [span(unlisted, "muted")] : [])], [span(close, "muted")], inner)
   if (back) hits.push({ row: 0, from: 2, to: 2 + back.length + title.length, action: { kind: "back" } })
   // The mark is one cell; the cell beside it closes too, as a click seldom lands on one.
   hits.push({ row: 0, from: width - 2, to: width, action: { kind: "close" } })
@@ -88,10 +91,10 @@ export function blueprintPanel(input: Draw): { rows: Line[]; hits: BlueprintHit[
       const right = `${blueprintStatus(entry)}  ${relativeTime(input.now, entry.updatedAt)}`
       return spread([span(truncateEnd(`${chosen ? (ascii ? "> " : "› ") : "  "}${plain(entry.title)}`, Math.max(1, inner - right.length - 2)), "text", chosen)], [span(right, "muted")], inner)
     })
-    if (!list.length) body = [...wrap(input.list ? "No Blueprints yet. Say you want to think an idea through, in any chat." : "Reading…", inner).map((text): Line => [span(text, "muted")])]
+    if (!list.length) body = [...wrap(input.more ? "Too long to show here: read each idea.md." : input.list ? "No Blueprints yet. Say you want to think an idea through, in any chat." : "Reading…", inner).map((text): Line => [span(text, "muted")])]
     // The selected row stays in sight.
     if (list.length) scroll = Math.min(Math.max(scroll, input.selected - room + 1), input.selected)
-  } else body = blueprint ? blueprintRows(blueprint, inner, ascii) : wrap("It fills in as you talk. Nothing is built meanwhile.", inner).map((text): Line => [span(text, "muted")])
+  } else body = blueprint ? blueprintRows(blueprint, inner, ascii) : wrap(input.more ? "Too long to show here. Its idea.md has it all." : "It fills in as you talk. Nothing is built meanwhile.", inner).map((text): Line => [span(text, "muted")])
   const maxScroll = Math.max(0, body.length - room)
   scroll = Math.max(0, Math.min(maxScroll, scroll))
   const shown = body.slice(scroll, scroll + room)

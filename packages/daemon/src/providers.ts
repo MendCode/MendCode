@@ -836,7 +836,9 @@ export function createProviderService(options: { dir: string; env?: Env; fetch?:
         table[provider.id] = { ...adapter, async *stream(request) {
           const name = request.model ?? adapter.model
           if (!provider.models.some((model) => model.id === name)) throw new Error(`[PROVIDER]: ${provider.id}:${name} is excluded from the model catalog`)
-          yield* adapter.stream(request)
+          const events = adapter.stream(request)
+          request = { system: "", messages: [], tools: [], signal: request.signal }
+          yield* events
         } }
       }
       return table

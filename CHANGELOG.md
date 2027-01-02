@@ -54,7 +54,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 - Bot show and session inspect show the last model used and warn when it differs from the chat's configured model.
 - The session count in `/usage` and `mendcode stats` says that it includes sub-agents.
 - When a background sub-agent of a Claude chat ends, the chat shows one row at that moment among the tool calls, as it already did for MendCode's own: how it ended, its title, the model, a line of its answer and how long it ran. A click opens it, and older chats show it too.
-- The performance runs of the pull request reviewer use only the processor time your other work leaves free, run one at a time, and never run on battery.
+- The performance runs of the pull request reviewer use only the processor time your other work leaves free, run one at a time per daemon, and never run on battery.
 - The limit of 256 sub-agents a chat can start begins again each time you write in it, so long chats can keep starting them. It still stops agents that go on starting others by themselves ([sub-agents](docs/agents.md#sub-agents)).
 - **Recent**, in the session list, also shows the chats you wrote in during the last 24 hours, so it is no longer empty after a restart. Chats you only visit stay there for a day instead of an hour ([sidebar](docs/sidebar.md)).
 - Text typed or pasted in the prompt can be up to 4 MB, up from 64 KB. What does not fit in the message goes as a text attachment that the model reads whole; the chat shows its beginning and a label.
@@ -80,7 +80,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 - "The daemon is slow to answer" no longer blames the computer's memory: it names the process and says whether it is busy or runs at low priority.
 - Every line of the daemon's log carries its date and time.
 - The side list opens with every bot of the last time, not only those that were drawn, and says it is loading until the real list arrives.
-- Fast mode reaches only GPT and Codex models, on every route, and shows Codex priority as unconfirmed until there is proof.
+- On OpenAI accounts, fast mode reaches only GPT and Codex models, on every route, and shows Codex priority as unconfirmed until there is proof. Claude Code keeps its own fast mode in the chats where you turn it on.
 - `/today` offers the brief again immediately if you cancel before the first answer, without sending it twice when two terminals open it together.
 - A sent message no longer appears twice for a moment when the chat updates before the daemon replies.
 - Recent keeps Today and other home-folder chats after you switch conversations, even when a message's timestamp is a few seconds ahead.
@@ -118,6 +118,13 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 - A message you type in a desktop or web app on this computer can get a quick answer while MendCode works, and moves its chat up in the lists. The app has to say that you typed it.
 - The live event stream of the HTTP server (`GET /global/event`) opens with a full token only. A token made for sync between devices is refused, because the stream carries the text of every chat.
 - A terminal that had handed its daemon over no longer shows `Database has closed` later: the check for new models and the wait for unanswered approvals stop with the daemon.
+- A Claude chat left open for more than an hour keeps MendCode's tools.
+- Automatic compaction uses the model of the response that just ran, also after you approve a plan.
+- Stopping a chat after a restart also removes the tasks its sub-agents still had queued.
+- Switching chats while you comment in a sub-agent's thread keeps what you had written in the main chat.
+- A network lost in the middle of an answer shows as offline, and narrow terminals keep the countdown to the next try.
+- After a restart, every chat whose work was stopped is told, even when there are many.
+- From its shell, a session can no longer stop a sub-agent that has more permissions than its own.
 
 ## v0.0.23-beta.1 - 2026-12-22
 

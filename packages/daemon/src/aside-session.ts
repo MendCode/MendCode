@@ -71,8 +71,8 @@ export function createAsideSessions(deps: {
   transcript(main: SessionId, afterSeq: number): { text: string; seq: number; cut: boolean }
   now(): number
   permission(main: SessionId): PermissionMode
-  /** `question` is what the user wrote of `text`; `attended`, that a person asked it from their own terminal. */
-  submit(side: SessionId, text: string, mode: PermissionMode, question: string, attended: boolean): Promise<void>
+  /** `question` is what the user wrote of `text`; `attended`, that a person asked it from their own terminal; `away`, that it came from elsewhere. */
+  submit(side: SessionId, text: string, mode: PermissionMode, question: string, attended: boolean, away: boolean): Promise<void>
   cancel(side: SessionId): Promise<void>
   deny(side: SessionId, requestId: RequestId, reason: string): void
   remove(side: SessionId): void
@@ -124,7 +124,7 @@ export function createAsideSessions(deps: {
     busy: (main: SessionId) => [...live.values()].some((entry) => entry.main === main),
 
     /** Asks the side session; resolves with the thread once its turn ends. */
-    async ask(main: SessionId, question: string, attended = false): Promise<AsideThread> {
+    async ask(main: SessionId, question: string, attended = false, away = false): Promise<AsideThread> {
       const directory = deps.directory(main)
       if (!directory) throw new Error("unknown session")
       let side = sideOf(main)
@@ -157,7 +157,7 @@ export function createAsideSessions(deps: {
       live.set(side, entry)
       publish(entry, true)
       try {
-        await deps.submit(side, prompt, permission, question, attended)
+        await deps.submit(side, prompt, permission, question, attended, away)
       } catch (error) {
         finish(side, entry, error instanceof Error ? error.message : String(error))
       }
