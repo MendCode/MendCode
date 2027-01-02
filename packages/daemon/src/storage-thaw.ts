@@ -1,4 +1,4 @@
-import { lstat, readdir, statfs } from "node:fs/promises"
+import { lstat, readdir, realpath, statfs } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
 import { isDefaultDataDir } from "@mendcode/program/data-dir"
@@ -133,7 +133,8 @@ export async function thawStorage(dir: string) {
       const { free, dev } = await volume(folder)
       sizes.set(dev, { free, needed: bytes + (sizes.get(dev)?.needed ?? 0) })
     }
-    await add(dir, 3 * await store.cold.textBytes() + (store.privacyFiles.enabled() ? database.size : 0) + 1)
+    // The data folder may be the legacy alias, a link; what is inside it is still checked as it is.
+    await add(await realpath(dir), 3 * await store.cold.textBytes() + (store.privacyFiles.enabled() ? database.size : 0) + 1)
     await add(blobs, imageBytes)
     await add(projectsDir, claudeBytes)
     for (const { free, needed } of sizes.values()) requireSpace(free, needed)

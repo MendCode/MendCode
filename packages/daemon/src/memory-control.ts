@@ -4,6 +4,7 @@ import { homedir } from "node:os"
 import path from "node:path"
 import { MemoryConfigPatch, redactSecrets, type ExtractionJob, type MemoryControlInput, type MemoryEntry, type MemoryId } from "@mendcode/protocol"
 import type { Store } from "@mendcode/store"
+import { PENDING_EXPIRY_DAYS } from "./memory-maintenance"
 import type { ExtractedMemory } from "./memory-extraction"
 import { memorySettings } from "./memory-config"
 import { memoryPreview } from "./memory-preview"
@@ -140,7 +141,7 @@ export function createMemoryControl(input: {
       }
       const config = args.operation === "config" && !args.project ? store.settings.get() : memorySettings(store.settings.get(), directory)
       const visible = entries(directory)
-      return { ...safeFlags, configScope: args.project || args.operation === "status" && store.settings.get().memoryProjects?.[directory] ? "project" : "global", config: { enabled: config.memoryEnabled !== false, use: config.memoryUse === true, generate: config.memoryGenerate === true, maxPromptTokens: config.memoryMaxPromptTokens ?? 10_000, maxEntries: config.memoryMaxEntries ?? 50, projectMaxEntries: config.memoryProjectMaxEntries ?? 3, globalCompactionMaxEntries: config.memoryGlobalCompactionMaxEntries ?? 50, dreamConsolidationPolicy: config.dreamConsolidationPolicy ?? "auto-consolidate" }, counts: Object.fromEntries(["saved", "pending", "archived"].map((status) => [status, visible.filter((entry) => entry.status === status).length])), ...(args.operation === "status" ? dreamAlertField(store.dreamRuns.list(directory)) : {}) }
+      return { ...safeFlags, configScope: args.project || args.operation === "status" && store.settings.get().memoryProjects?.[directory] ? "project" : "global", config: { enabled: config.memoryEnabled !== false, use: config.memoryUse === true, generate: config.memoryGenerate === true, maxPromptTokens: config.memoryMaxPromptTokens ?? 10_000, maxEntries: config.memoryMaxEntries ?? 50, projectMaxEntries: config.memoryProjectMaxEntries ?? 3, globalCompactionMaxEntries: config.memoryGlobalCompactionMaxEntries ?? 50, dreamConsolidationPolicy: config.dreamConsolidationPolicy ?? "auto-consolidate", memoryPendingDays: config.memoryPendingDays ?? PENDING_EXPIRY_DAYS }, counts: Object.fromEntries(["saved", "pending", "archived"].map((status) => [status, visible.filter((entry) => entry.status === status).length])), ...(args.operation === "status" ? dreamAlertField(store.dreamRuns.list(directory)) : {}) }
     }
     if (args.operation === "preview") return { ...safeFlags, ...memoryPreview({ store, profile: input.profile, now: input.now }, directory, args) }
     if (args.operation === "index") return { ...safeFlags, indexed: store.memories.reindex() }
