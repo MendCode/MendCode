@@ -82,6 +82,40 @@ describe("the watch", () => {
     expect(reports.slice(1)).toMatchObject([{ level: "none", kinds: [] }])
   })
 
+  test("a command in a shell_session is a chat's command too", async () => {
+    const { next, reports, nice } = setup(busy, [{ pid: 20, sessionId: "b", runs: "session" }])
+    for (let index = 0; index < 4; index++) await next(severe)
+    expect([...nice]).toEqual([[21, HOST_LOAD.nice]])
+    expect(reports[0]!.top?.sessionId).toBe("b")
+  })
+
+  test("turned off while the processes are being read, it lowers nothing and says nothing", async () => {
+    let on = true
+    let reads = 0
+    let at = 0
+    const nice: number[] = []
+    const reports: LoadReport[] = []
+    const load = createHostLoad({
+      read: () => severe, working: () => on, enabled: () => on, now: () => at,
+      processes: () => [{ pid: 20, sessionId: "b", runs: "command" }], args: async () => new Map(),
+      table: async () => { if (++reads === 2) on = false; return busy(reads) },
+      publish: (report) => reports.push(report), priority: { get: () => 0, set: (pid) => void nice.push(pid) },
+    })
+    for (let index = 0; index < 2; index++) { at += HOST_LOAD.checkMs; await load.check() }
+    expect([reads, nice, reports]).toEqual([2, [], []])
+  })
+
+  test("the load shown follows a large change, not every sample", async () => {
+    const { next, reports } = setup(busy)
+    for (let index = 0; index < 4; index++) await next(severe)
+    const first = reports.length
+    await next({ ...severe, loadPerCpu: 4.2 })
+    expect(reports).toHaveLength(first)
+    await next({ ...severe, loadPerCpu: 2 })
+    expect(reports).toHaveLength(first + 1)
+    expect(reports.at(-1)!.load!).toBeLessThan(reports[0]!.load!)
+  })
+
   test("a shell the engine opens for itself keeps its priority and is no chat's command", async () => {
     const { next, reports, nice } = setup((tick) => [row(5, 1, "claude", tick * 20_000), row(6, 5, "zsh"), row(7, 6, "tsc", tick * 10_000), row(8, 5, "sh"), row(9, 8, "mcp-server", tick * 30_000)],
       [{ pid: 5, sessionId: "a", runs: "engine" }], { 6: "/bin/zsh -c source /u/.claude/shell-snapshots/snapshot-zsh-a.sh && eval 'tsc'", 8: "/bin/sh -c mcp-server" })

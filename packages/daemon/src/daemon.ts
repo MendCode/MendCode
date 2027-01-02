@@ -928,6 +928,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         read: options.hostLoad?.read ?? createLoadReader({ folder: options.dir }),
         ...(options.hostLoad ? { checkMs: options.hostLoad.checkMs } : {}),
         working: () => loadWatchOn() && ([...actors.values()].some(actorWorking) || background.listAll().some((task) => task.status === "running")),
+        enabled: loadWatchOn,
         processes: () => agentProcesses.running(),
         publish: ({ top, ...report }) => {
           const sessionId = top?.sessionId as SessionId | undefined
@@ -2031,8 +2032,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   function modelDetails(sessionId: SessionId) {
     // A chat the hub runs uses the hub's agents and default: this device's say nothing about it.
     if (syncHubOf?.(sessionId)) {
-      const used = store.usageCalls.lastModel(sessionId)
-      return used?.model ? { usedModel: { ...used, different: false } } : {}
+      // The copy's own event log: calls synced from the hub are left out of this device's usage table.
+      const used = store.recentUsage(sessionId, 1)[0]
+      return used?.model ? { usedModel: { model: used.model, provider: used.provider, different: false } } : {}
     }
     let missing: ModelChoice | undefined
     const agent = agentModelOf(sessionId, catalog, undefined, (choice) => { missing = choice })
@@ -2044,7 +2046,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       return entry?.engine === "claude" && /^claude-[a-z]+$/.test(short) && full.startsWith(`${short}-`) && /^\d+(?:-\d+)*$/.test(full.slice(short.length + 1))
     }
     const configured = canonical(configuredModel.model)
-    const used = last?.model ? canonical(last.model) : ""
+    // Codex reports its model without the prefix the catalog lists it under.
+    const used = last?.model ? canonical(last.provider === "codex" && configured.startsWith("codex:") ? `codex:${last.model}` : last.model) : ""
     return { configuredModel, ...(last?.model ? { usedModel: { ...last, different: configured !== used && !sameFamilyVersion(configured, used) && !sameFamilyVersion(used, configured) } } : {}) }
   }
   /**
@@ -2273,10 +2276,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     },
     needsCompaction: (sessionId) => rawEngine.needsCompaction(sessionId, turnRuns.get(sessionId)?.named),
     async compact(turn) {
-      // The automatic compaction of a turn names nothing of its own: it runs with what that turn ran with.
+      // The automatic compaction of a turn names nothing of its own: it runs with what that turn ran with, whatever was changed since.
       const run = turnRuns.get(turn.sessionId)
-      if (!turn.selection && run?.turnId === turn.turnId && run.selection) turn = { ...turn, selection: run.selection }
-      const resolved = resolveTurn(turn.sessionId, turn.selection)
+      const ran = !turn.selection && run?.turnId === turn.turnId ? run : undefined
+      const resolved = ran ? { model: ran.model, selection: { ...ran.selection, model: ran.named ?? ran.model }, refusal: undefined } : resolveTurn(turn.sessionId, turn.selection)
       if (resolved.refusal) return resolved.refusal
       const selected = resolved.model
       if (retiredEngineChoice(selected)) return retiredEngineError
@@ -3092,8 +3095,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
               : proposeMemory({ ...entry, directory: entry.directory ?? directory, origin: { originEngine: "dream" }, ...(consolidationPolicy === "preview" ? { forceReview: true } : {}) }).outcome,
             // A repeat is merged at once when proposals need no approval here; the archived one can be restored. Anything else waits.
             revise: (entry) => {
-              const revisionId = addRevision(entry)
               const target = store.memories.get(entry.targetId as MemoryId)
+              if (trigger !== "manual" && !dreamEligible(target?.directory ?? directory)) return "dropped"
+              const revisionId = addRevision(entry)
               // Until the merged text is in place, what it takes in stays.
               if (entry.merge) heldKeepers.add(entry.targetId)
               if (!revisionId || !target || store.memories.get(revisionId)?.status !== "pending" || !mergesApply || target.pinned || target.source === "user") return
@@ -3772,7 +3776,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     },
     lostTold: (sessionId) => void import("./restart-drain").then(({ forgetLost }) => forgetLost(store.meta, sessionId)).catch(() => undefined),
     // With resumeAfterRestart off nothing starts a turn on its own after a restart; the list stays in the daemon log.
-    tellLost: async (sessionId, text) => store.settings.get().resumeAfterRestart !== false ? actorFor(sessionId)?.notify(text) : undefined,
+    tellLost: async (sessionId, text) => store.settings.get().resumeAfterRestart === false || (await actorFor(sessionId)?.notify(text)) !== undefined,
   })
   sessionObservers.push(restartResume.observe)
   /**
@@ -5681,7 +5685,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const host = await huddles()
         if (!huddleOn()) return disabled()
         const view = host.forSession(command.sessionId)
-        const result = command.type === "huddle.create" ? host.create(command.sessionId, command.members)
+        const result = command.type === "huddle.create" ? host.create(command.sessionId, command.members, command)
           : command.type === "huddle.add" ? host.add(command.sessionId, command.room, command.member)
           : command.type === "huddle.list" ? view.list()
           : command.type === "huddle.read" ? view.read(command.room, command.before, command.limit)
@@ -6830,15 +6834,17 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           // new one is made here.
           const directory = todayDirectory()
           // A plain session with no model and no agent of its own: its turns run on the default model of any new session (the main role).
+          const { answerIn } = await import("./today")
           const opened = await todayService().open({
             alive: (sessionId) => store.hasSession(sessionId as SessionId) && !store.sessionInfo(sessionId as SessionId)?.archivedAt && store.sessionDirectory(sessionId as SessionId) === directory,
             turns: (sessionId) => {
               const rows = store.turns.list(sessionId as SessionId)
               // A turn cancelled before any answer leaves the brief still to be given, undone or not.
               const answered = (turn: (typeof rows)[number]) => {
+                const answer = answerIn(turn.turnId)
                 for (let after = turn.seq - 1; ;) {
                   const page = store.readAfter(sessionId as SessionId, after, REPLAY_PAGE)
-                  if (page.some((event) => event.type === "item.started" && event.kind === "agent_message" && event.turnId === turn.turnId)) return true
+                  if (page.some(answer)) return true
                   if (page.length < REPLAY_PAGE || page.some((event) => event.type === "turn.cancelled" && event.turnId === turn.turnId)) return false
                   after = page.at(-1)!.seq
                 }
