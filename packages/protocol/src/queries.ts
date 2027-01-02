@@ -1,4 +1,5 @@
 import { ConsoleUrl } from "./console"
+import { HuddleId, HuddleMessage } from "./huddle"
 import { AgentConfig, ModelMetadata, ModelParameters, ModelVariants, ProviderConfig } from "./model-config"
 export { AgentConfig, ModelParameters, ModelVariant, ModelVariants } from "./model-config"
 import { MemoryDetails } from "./memory-model"
@@ -32,6 +33,10 @@ import { SessionLater } from "./session-place"
 const intIn = (min: number, max: number) => z.int().check(z.gte(min), z.lte(max))
 
 /** Read-only queries answered in the command ack. They read projections; they never scan history. */
+export const HuddleRoomResult = lazySchema(() => z.strictObject({ room: HuddleId }))
+export const HuddleListResult = lazySchema(() => z.strictObject({ rooms: z.array(HuddleId) }))
+export const HuddleReadResult = lazySchema(() => z.strictObject({ messages: z.array(HuddleMessage), before: z.number().int().positive().optional() }))
+export const HuddlePostResult = lazySchema(() => z.strictObject({ message: HuddleMessage }))
 
 export const SessionSummary = lazySchema(() => z.strictObject({
   pr: z.strictObject({ number: z.number().int().positive(), state: z.enum(["open", "draft", "merged", "closed"]), url: z.string().max(2048), checkedAt: z.number().int().nonnegative() }).optional(),
@@ -61,6 +66,8 @@ export const SessionSummary = lazySchema(() => z.strictObject({
   paused: z.boolean().optional(),
   /** How many of its sub-agents work right now (as `session.activity` carries it); omitted at none. */
   agents: z.number().int().nonnegative().max(99).optional(),
+  /** The session's unfinished goal (docs/goals.md): `working` goes on by itself, `waiting` stopped and needs the user; omitted without one. */
+  goal: z.enum(["working", "waiting"]).optional(),
   /** True while the running turn compacts the conversation; omitted otherwise. */
   compacting: z.boolean().optional(),
   parentId: SessionId.optional(),
@@ -72,6 +79,8 @@ export const SessionSummary = lazySchema(() => z.strictObject({
   backAt: z.number().int().nonnegative().optional(),
   agent: z.string().max(100).optional(),
   model: z.lazy(() => ModelChoice).optional(),
+  configuredModel: z.lazy(() => ModelChoice).optional(),
+  usedModel: z.strictObject({ model: z.string(), provider: z.string(), different: z.boolean() }).optional(),
   permission: z.enum(["plan", "ask", "smart", "edits", "full"]).optional(),
   status: z.string().optional(),
   archivedAt: z.number().int().nonnegative().optional(),
@@ -413,6 +422,25 @@ export const UsageInsights = lazySchema(() => z.strictObject({
 }))
 export type UsageInsights = z.infer<typeof UsageInsights>
 
+/**
+ * What was opened in the range (local days), in the report's scope; every token here is already in `days`, never to be added.
+ * `chats`: sessions without a parent created in it, by who opened them (`person` from the terminal or a command, `agents` by another
+ * agent, `automatic` by MendCode, `unknown` before that was recorded). `subagents.mendcode`: child sessions created in it, and the
+ * tokens child sessions used in it (`harnesses[].subagents`). `subagents.claude`: Claude Code's own agents that ended in it, each
+ * once; absent when there were none. `partial` says it leaves some out (agents inside another agent or a Workflow call); `tokens` is
+ * absent because Claude Code does not report what each one spent. `deleted`: sessions with usage in the range that no longer exist,
+ * in the global scope only (a deleted session's folder is not kept).
+ */
+export const UsageLaunched = lazySchema(() => z.strictObject({
+  chats: z.strictObject({ person: Count, agents: Count, automatic: Count, unknown: Count }),
+  subagents: z.strictObject({
+    mendcode: z.strictObject({ count: Count, tokens: Count }),
+    claude: z.strictObject({ count: Count, tokens: Count.optional(), partial: z.boolean().optional() }).optional(),
+  }),
+  deleted: Count.optional(),
+}))
+export type UsageLaunched = z.infer<typeof UsageLaunched>
+
 export const UsageReport = lazySchema(() => z.strictObject({
   from: z.string(),
   to: z.string(),
@@ -433,6 +461,8 @@ export const UsageReport = lazySchema(() => z.strictObject({
   auxiliaryDays: z.array(UsageAuxiliaryDay).optional(),
   /** Turn usage by harness, adding up to `days`; absent from older daemons and when there was none. */
   harnesses: z.array(UsageHarness).max(40).optional(),
+  /** What was opened in the range: chats and sub-agents. Absent from older daemons. */
+  launched: UsageLaunched.optional(),
   /** Absent from older daemons, and when no login identity is readable. */
   profile: UsageProfile.optional(),
   /** Absent from older daemons. */
@@ -699,6 +729,7 @@ const SharedSettings = lazySchema(() => z.strictObject({
   promptCache: z.enum(PROMPT_CACHE_MODES).optional(),
   /** `/fast`: `fast` sends `service_tier: priority` to OpenAI Responses hosts (API key and ChatGPT sign-in); standard when unset. */
   serviceTier: z.enum(SERVICE_TIERS).optional(),
+  fastGpt: z.boolean().optional(),
   /** `/output-style`: tone preset appended to the native system prompt; `default` when unset. */
   outputStyle: z.enum(OUTPUT_STYLES).optional(),
   /**
@@ -920,6 +951,7 @@ export type DaemonInfoReport = z.infer<typeof DaemonInfoReport>
 
 /** One model the engine can use. `efforts` is empty when the model takes no reasoning effort. */
 export const ModelInfo = lazySchema(() => z.strictObject({
+  noPriority: z.literal(true).optional(),
   ...ModelMetadata.omit({ provider: true }).shape,
   id: z.string(),
   name: z.string(),
@@ -1553,6 +1585,8 @@ const botParts = lazyValue(() => {
   const state = z.enum(["working", "waiting", "idle", "problem"])
   const identity = z.strictObject({
     displayName: botDisplayName().optional(),
+    /** The group the bot is listed in; absent, it stands on its own. */
+    team: botDisplayName().optional(),
     shape: z.enum(BOT_SHAPES).optional(),
     color: z.enum(BOT_COLORS).optional(),
     avatar: z.string().min(1).max(4096).optional(),
@@ -1567,6 +1601,8 @@ const botParts = lazyValue(() => {
     updatedAt: z.number().int().nonnegative(),
     /** Where the chat stands in a list: when a person last wrote in it, else when it was made. A reply never changes it. */
     orderAt: z.number().int().nonnegative().optional(),
+    configuredModel: z.lazy(() => ModelChoice).optional(),
+    usedModel: z.strictObject({ model: z.string(), provider: z.string(), different: z.boolean() }).optional(),
     /** An external bot's chat through an agent the user set up by hand: it reaches a bot of that name, maybe on another machine. */
     byHand: z.literal(true).optional(),
   })
@@ -1669,7 +1705,7 @@ const botBase = { id: CommandId, clientId: ClientId }
  * Read-only. Answers at once with what is known; `fresh` waits for the apps the bots live in (seconds when one is in the cloud), and
  * `bot` (an external bot's id) also reads that bot's own chats again. Ack: `BotListReport`.
  */
-export const BotList = lazySchema(() => z.strictObject({ ...botBase, type: z.literal("bot.list"), fresh: z.boolean().optional(), bot: z.string().min(1).max(200).optional() }))
+export const BotList = lazySchema(() => z.strictObject({ ...botBase, type: z.literal("bot.list"), fresh: z.boolean().optional(), bot: z.string().min(1).max(200).optional(), showModelFor: z.string().min(1).max(200).optional() }))
 
 /**
  * Writes `~/.mendcode/agents/<name>.md` with a `bot:` block and `permission: smart`. With `generate` the configured model writes
@@ -1695,7 +1731,7 @@ export const BotDuplicate = lazySchema(() => z.strictObject({ ...botBase, type: 
 /**
  * The bot form's save (`/bot new`, the bot page's Edit). `create` makes `~/.mendcode/agents/<name>.md` (a taken name is refused);
  * otherwise it rewrites that bot in place, keeping every frontmatter key the form has no field for. The form is a whole snapshot:
- * a `shape`, `color`, `avatar` or `model` left out is removed, and `description` left out is kept (the plain one on create).
+ * a `shape`, `color`, `avatar` or `model` left out is removed; `description` (the plain one on create) and `team` left out are kept.
  * The result must still parse as this bot or nothing is written. Ack: `AgentCreateReport`.
  */
 export const BotSave = lazySchema(() => z.strictObject({
@@ -1703,6 +1739,8 @@ export const BotSave = lazySchema(() => z.strictObject({
   type: z.literal("bot.save"),
   name: botName(),
   displayName: botDisplayName().optional(),
+  /** Absent keeps the file's own team (a client that does not know the field never drops it); empty takes the bot out of it. */
+  team: z.union([z.literal(""), botDisplayName()]).optional(),
   create: z.boolean(),
   description: z.string().trim().min(1).max(300).optional(),
   /** The personality: the markdown body of the agent file. */

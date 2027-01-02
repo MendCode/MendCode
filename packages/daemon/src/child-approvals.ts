@@ -1,5 +1,5 @@
 import type { SessionEventDraft } from "@mendcode/kernel"
-import type { Command, QueueId, RequestId, SessionEvent, SessionId, TurnId } from "@mendcode/protocol"
+import type { Command, ErrorCode, QueueId, RequestId, SessionEvent, SessionId, TurnId } from "@mendcode/protocol"
 
 /** Waits this long after a child starts waiting before announcing, so children that block together are one notice and one card. */
 export const GROUP_DELAY_MS = 1500
@@ -15,13 +15,32 @@ export const APPROVE_ONE = "Allow once"
 export const DENY_ONE = "Reject"
 
 /** A request of a session another session started (`mendcode run --bg`) that waits for the user. */
-type Mirror = { header: string; question: string; options: string[]; context: string }
+type Mirror = { header: string; question: string; options: Array<{ label: string; description?: string | undefined }>; context: string; custom: boolean; multiple: boolean }
 type Waiting = { child: SessionId; requestId: RequestId; launcher: SessionId; approval: boolean; title: string; tool: string | undefined; detail: string; announced: boolean; mirror: Mirror | undefined; mirrored: boolean; expiry?: ReturnType<typeof setTimeout> | undefined }
 type Card = { requestId: RequestId; at: SessionId; launcher: SessionId; items: RequestId[] }
-type Single = { requestId: RequestId; at: SessionId; target: RequestId; launcher: SessionId; options: string[] }
+type Single = { requestId: RequestId; at: SessionId; target: RequestId; launcher: SessionId; options: string[]; custom: boolean }
+
+/** The most one question's text and header hold (`QuestionInfo`). */
+const MAX_QUESTION = 500
+const MAX_HEADER = 30
 
 const firstLine = (text: string) => text.split("\n").find((line) => line.trim())?.replace(/\s+/g, " ").trim() ?? ""
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
+
+/** A child's question as its own session shows it, or undefined when one card cannot hold it (a batch, a plan). */
+function mirrorOf(event: Extract<SessionEvent, { type: "server.request" }>): Mirror | undefined {
+  if (event.kind !== "question" || event.planReview) return undefined
+  if (event.questions) {
+    const asked = event.questions.length === 1 ? event.questions[0]! : undefined
+    if (!asked?.options.length) return undefined
+    return { header: asked.header, question: asked.question, options: asked.options, context: [asked.context, event.detail].map((part) => part?.trim()).filter((part) => part && part !== asked.question.trim()).join("\n"), custom: asked.custom !== false, multiple: asked.multiple === true }
+  }
+  if (!event.options?.length) return undefined
+  // The plain single form: the title is the header and the detail the question. What does not fit there goes below it, whole.
+  const detail = event.detail.trim()
+  const fits = detail.length > 0 && detail.length <= MAX_QUESTION && event.title.length <= MAX_HEADER
+  return { header: fits ? event.title : "Question", question: fits ? detail : event.title || "Question", options: event.options, context: fits ? "" : detail, custom: true, multiple: event.multiple === true }
+}
 
 /**
  * Approvals that sessions started from another session's shell wait for (docs/permissions.md, "Children waiting for approval").
@@ -49,6 +68,8 @@ export function createChildApprovals(deps: {
   queued?(launcher: SessionId, queueId: QueueId): boolean
   /** Takes a notice that still waits back out of the launcher's queue. */
   unqueue?(launcher: SessionId, queueId: QueueId): void
+  /** What the user typed for `child`, with its secrets as markers of that session, as an answer given there is; or why it cannot be sent. */
+  safeAnswer(child: SessionId, answer: { text: string; answers: string[][] }): { text: string; answers: string[][] } | { ok: false; code: ErrorCode; message: string }
   /** Answers the child's own request as the user. */
   resolveChild(input: { child: SessionId; requestId: RequestId; decision: { kind: "approve"; scope: "once" } | { kind: "deny"; reason?: string } | { kind: "answer"; text: string; answers: string[][] }; clientId: string | undefined }): Promise<void>
   /** Who waits for `launcher`, told to every local terminal so the one with another session open can see it; no children says nothing waits now. */
@@ -161,17 +182,19 @@ export function createChildApprovals(deps: {
   function singleCard(entry: Waiting, at: SessionId) {
     const requestId = deps.requestId()
     const mirror = entry.mirror
-    const options = mirror ? mirror.options : [APPROVE_ONE, DENY_ONE]
+    const options = mirror ? mirror.options.map((option) => option.label) : [APPROVE_ONE, DENY_ONE]
     deps.emit({
       type: "server.request", sessionId: at, requestId, turnId: deps.turnOf(at) ?? deps.turnId(), kind: mirror ? "question" : "approval", async: true,
       title: deps.mask(at, `${entry.title || entry.child} ${mirror ? "asks you" : "waits for approval"}`).slice(0, 500),
       ...(mirror ? {
         detail: "",
         questions: [{
-          header: deps.mask(at, mirror.header).slice(0, 30) || "Child",
-          question: deps.mask(at, mirror.question).slice(0, 500),
-          options: options.map((label) => ({ label })), custom: false,
-          context: deps.mask(at, `Session ${entry.child}\n${mirror.context}`).slice(0, 4000),
+          header: deps.mask(at, mirror.header).slice(0, MAX_HEADER) || "Child",
+          question: deps.mask(at, mirror.question).slice(0, MAX_QUESTION),
+          options: mirror.options.map(({ label, description }) => ({ label, ...(description ? { description: deps.mask(at, description).slice(0, 300) } : {}) })),
+          ...(mirror.custom ? {} : { custom: false }),
+          ...(mirror.multiple ? { multiple: true } : {}),
+          context: deps.mask(at, `Asked in: ${clip(entry.title || entry.child, 60)}${mirror.context ? `\n${mirror.context}` : ""}`).slice(0, 4000),
         }],
       } : {
         detail: deps.mask(at, `${entry.tool ?? "Tool"}: ${clip(entry.detail, 4000)}`).slice(0, 4000),
@@ -179,7 +202,7 @@ export function createChildApprovals(deps: {
         ...(entry.tool ? { tool: entry.tool } : {}),
       }),
     })
-    singles.set(requestId, { requestId, at, target: entry.requestId, launcher: entry.launcher, options })
+    singles.set(requestId, { requestId, at, target: entry.requestId, launcher: entry.launcher, options, custom: mirror?.custom === true })
   }
 
   function flush(launcher: SessionId) {
@@ -249,8 +272,7 @@ export function createChildApprovals(deps: {
         const launcher = deps.launcherOf(event.sessionId)
         if (!launcher || launcher === event.sessionId) return
         const approval = event.kind === "approval" && event.tool !== "plan_review"
-        const asked = event.kind === "question" && !event.planReview ? (event.questions?.length === 1 ? event.questions[0] : event.questions ? undefined : event.options?.length ? { header: "Question", question: event.title, options: event.options, context: event.detail } : undefined) : undefined
-        const mirror = asked && asked.options.length > 0 && !asked.multiple ? { header: asked.header, question: asked.question, options: asked.options.map((option) => option.label), context: `${asked.context ?? ""}\n${event.detail}`.trim() } : undefined
+        const mirror = mirrorOf(event)
         const held = waiting.get(event.requestId)
         if (held) disarm(held)
         const entry: Waiting = { child: event.sessionId, requestId: event.requestId, launcher, approval, title: deps.title(event.sessionId), tool: "tool" in event ? event.tool : undefined, detail: firstLine(event.detail || event.title || ""), announced: false, mirror, mirrored: false }
@@ -265,7 +287,7 @@ export function createChildApprovals(deps: {
       }
     },
     /** An answer to one of these cards; undefined when the request is not one. Only the user's own terminal answers it. */
-    resolve(command: Extract<Command, { type: "request.resolve" }>, human: boolean): { ok: true } | { ok: false; code: "forbidden" | "invalid_command"; message: string } | undefined {
+    resolve(command: Extract<Command, { type: "request.resolve" }>, human: boolean): { ok: true } | { ok: false; code: ErrorCode; message: string } | undefined {
       // A card replaced while the user answered it is still this module's: its answer goes to what it listed that still waits.
       const card = [...cards.values()].find((entry) => entry.requestId === command.requestId) ?? retired.get(command.requestId)
       const current = card !== undefined && cards.get(card.launcher) === card
@@ -289,12 +311,29 @@ export function createChildApprovals(deps: {
         else if (answer === ONE_BY_ONE) for (const id of card.items) { const entry = waiting.get(id); if (entry) singleCard(entry, card.at) }
         return { ok: true }
       }
-      singles.delete(single!.requestId)
-      withdraw(single!.requestId, single!.at, "answered", command.clientId)
       const target = waiting.get(single!.target)
-      if (target?.mirror) {
-        if (single!.options.includes(answer)) void deps.resolveChild({ child: target.child, requestId: target.requestId, decision: { kind: "answer", text: answer, answers: [[answer]] }, clientId: command.clientId }).catch(() => undefined)
-      } else if (answer === APPROVE_ONE || answer === DENY_ONE) void answerItems([single!.target], answer === APPROVE_ONE, command.clientId)
+      const close = () => {
+        singles.delete(single!.requestId)
+        withdraw(single!.requestId, single!.at, "answered", command.clientId)
+      }
+      if (!target?.mirror) {
+        close()
+        if (answer === APPROVE_ONE || answer === DENY_ONE) void answerItems([single!.target], answer === APPROVE_ONE, command.clientId)
+        return { ok: true }
+      }
+      // A choice of several comes as a list; its text is the labels joined, as the child's own session sends it. The card stays until its answer is one the child takes.
+      const picked = target.mirror.multiple && decision.answers?.[0]?.length ? [...new Set(decision.answers[0])] : [answer]
+      if (!picked.every((each) => each.trim() && (single!.custom || single!.options.includes(each)))) return { ok: false, code: "invalid_command", message: "[DAEMON]: this question takes one of its options" }
+      const safe = deps.safeAnswer(target.child, { text: picked.join(", "), answers: [picked] })
+      if ("ok" in safe) return safe
+      close()
+      // Still waiting afterwards: the child refused the answer, so its question is shown again.
+      const again = () => {
+        if (stopped || waiting.get(target.requestId) !== target) return
+        target.mirrored = false
+        schedule(target.launcher)
+      }
+      void deps.resolveChild({ child: target.child, requestId: target.requestId, decision: { kind: "answer", ...safe }, clientId: command.clientId }).then(again, again)
       return { ok: true }
     },
     /** What waits now, for a terminal that connects. */

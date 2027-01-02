@@ -32,6 +32,22 @@ export function createTranscriptPrefix(db: Database) {
       t.shell, t.notice, t.compacted, t.shell_tool, t.history, p.parent_id
     FROM turn_prefix p JOIN turns t ON t.session_id = p.parent_id AND t.turn_id = p.turn_id`)
 
+  const distinctParents = db.query<{ parent_id: string }, [string]>("SELECT DISTINCT parent_id FROM transcript_prefix WHERE session_id = ?")
+  const parents = new Map<string, string>()
+  /**
+   * The sessions whose rows a fork's prefix points at, as a JSON array for `ITEM_ROWS` (item-rows.ts). Finding them reads one
+   * address per inherited row, so it is done once per fork, not for every item looked up. Only a fork is kept here: a session
+   * without a prefix answers from the key at once.
+   */
+  function parentsOf(sessionId: string): string {
+    const known = parents.get(sessionId)
+    if (known !== undefined) return known
+    const found = distinctParents.all(sessionId).map((row) => row.parent_id)
+    const list = JSON.stringify(found)
+    if (found.length > 0) parents.set(sessionId, list)
+    return list
+  }
+
   function ownTurn(sessionId: string, turnId: string) {
     if (!db.query("SELECT 1 FROM turn_prefix WHERE session_id = ? AND turn_id = ?").get(sessionId, turnId)) return
     db.run(`INSERT OR IGNORE INTO turns
@@ -48,6 +64,8 @@ export function createTranscriptPrefix(db: Database) {
   })
 
   function release(sessionId: string) {
+    // Its rows move to other owners below, so every fork's parents are asked again.
+    parents.clear()
     // Hand physical rows to the first reader, then retarget the rest. No N-way transcript copy on deletion.
     const rows = db.query<{ seq: number }, [string]>("SELECT DISTINCT parent_seq AS seq FROM transcript_prefix WHERE parent_id = ?").all(sessionId)
     for (const { seq } of rows) {
@@ -67,5 +85,11 @@ export function createTranscriptPrefix(db: Database) {
     }
   }
 
-  return { writeTurn, release }
+  return {
+    writeTurn,
+    release,
+    parentsOf,
+    /** A fork's prefix was written: its parents are asked again. */
+    prefixed(sessionId: string) { parents.delete(sessionId) },
+  }
 }

@@ -343,13 +343,18 @@ export function createToday(deps: TodayDeps) {
 
   /**
    * The Today chat of this day: the one already opened today while it still exists, else a new one. `kickoff` is the first message
-   * a client sends for a chat with no turn yet, so the brief is written by the session's own model.
+   * a client sends for a chat with no unreverted turn, so the brief is written by the session's own model.
    */
-  type OpenInput = { alive(sessionId: string): boolean; turns(sessionId: string): number; create(title: string): Promise<string> | string }
+  type OpenInput = {
+    alive(sessionId: string): boolean
+    turns(sessionId: string): number | { hasLive: boolean; total: number }
+    create(title: string): Promise<string> | string
+  }
   type Opened = { sessionId: string; fresh: boolean; kickoff?: string }
-  /** The opens in progress per day, and when each chat's kickoff was handed out: two terminals opening at once share one chat and one kickoff. */
+  /** Two terminals opening at once share one chat and one kickoff. */
   const opening = new Map<string, Promise<Opened>>()
-  const kickedOff = new Map<string, number>()
+  /** A new reverted turn since the last grant lets the chat retry once without waiting for the claim to expire. */
+  const kickedOff = new Map<string, { at: number; total: number }>()
   async function open(input: OpenInput): Promise<Opened> {
     const day = localDay(deps.now())
     const running = opening.get(day)
@@ -368,9 +373,12 @@ export function createToday(deps: TodayDeps) {
       if (left.length) deps.retire?.(left)
       save({ ...prefs, sessions })
     }
-    const handedOut = kickedOff.get(sessionId)
-    const fresh = input.turns(sessionId) === 0 && (handedOut === undefined || deps.now() - handedOut >= KICKOFF_CLAIM_MS)
-    if (fresh) kickedOff.set(sessionId, deps.now())
+    const state = input.turns(sessionId)
+    const { hasLive, total } = typeof state === "number" ? { hasLive: state !== 0, total: state } : state
+    const claim = kickedOff.get(sessionId)
+    const now = deps.now()
+    const fresh = !hasLive && (!claim || total > claim.total || now - claim.at >= KICKOFF_CLAIM_MS)
+    if (fresh) kickedOff.set(sessionId, { at: now, total })
     return { sessionId, fresh, ...(fresh ? { kickoff: TODAY_KICKOFF } : {}) }
   }
 
