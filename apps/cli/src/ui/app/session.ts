@@ -39,6 +39,8 @@ export function createSession(ctx: AppContext, actions: {
   loadProjectLists(): Promise<void>
   keepDiscarded(options: { track?: boolean }): Promise<void>
   openTranscript(): Promise<void>
+  /** Gives the prompt back what a question card set aside, before the chat is left (requests.ts). */
+  releasePrompt(): void
   /** Asks for a chat's opening window ahead of the open that takes it (paging.ts). */
   preloadWindow(sessionId: SessionId): void
   /** Asks for the open chat's sub-agents and holds its frame (capped) until they, `also` and its history are in (app.ts). */
@@ -284,6 +286,7 @@ export function createSession(ctx: AppContext, actions: {
     if (next === state.sessionId) return
     // The prompt is the leaving session's draft: saved now (a pending save goes out too), and emptied below so the next one starts with its own.
     const promptOwned = !input.remote?.readOnly && !state.editingScratch && !state.editingGoal && state.editingMemory === undefined && !state.planDraft
+    if (promptOwned) actions.releasePrompt()
     // With a sub-agent's thread open, the prompt on screen is the thread's: the conversation's, set aside, is the draft.
     const leaving = state.agentMainPrompt ?? { text: editor.text, attachments: state.attachments, pastes: state.pastes }
     // The draft holds the pastes' text, as every draft does; coming back, the chips are rebuilt from the terminal's memory of them.

@@ -151,7 +151,10 @@ export function writeBlueprint(input: { directory: string; path?: string | undef
   mkdirSync(folder, { recursive: true })
   const file = inside(input.directory, `${relative}/${FILE}`)
   const { header, rest } = existsSync(file) ? parseBlueprint(readFileSync(file, "utf8")) : {}
-  replace(file, blueprintMarkdown({ document: input.document, status: input.status, ...(input.sessionId ? { sessionId: input.sessionId } : {}), ...(header ? { header } : {}), ...(rest ? { rest } : {}) }))
+  const text = blueprintMarkdown({ document: input.document, status: input.status, ...(input.sessionId ? { sessionId: input.sessionId } : {}), ...(header ? { header } : {}), ...(rest ? { rest } : {}) })
+  // What a person added is kept, so the whole can pass what is read back.
+  if (Buffer.byteLength(text, "utf8") > MAX_BYTES) throw new Error("the blueprint would pass 256 KiB and could not be read back: shorten idea.md")
+  replace(file, text)
   return relative
 }
 

@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import type { CommandReply } from "@mendcode/client"
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { DEFAULT_TUI_PROFILE, writeTuiProfile, type TuiProfile } from "../src/view/tui-profile"
 import { appHarness, cleanTemps, conversation, ids, NOW, tempDir } from "./session-ui-harness"
@@ -370,6 +371,29 @@ test("the Sessions heading says loading while its chats are still the saved ones
   h.bots.resolve(reply(empty))
   await Bun.sleep(0)
   expect(h.text()).toMatch(/Sessions +loading/)
+})
+
+test("the Sessions heading says stale once its list could not be read", async () => {
+  const h = start(seed(), { sidebarSections: "bots,sessions" })
+  await first(h)
+  h.bots.resolve(reply(empty))
+  h.typed.resolve(reply({ sessions: [] }))
+  h.projects.resolve({ ok: false, error: { code: "busy", message: "no" } } as CommandReply)
+  await Bun.sleep(0)
+  expect(h.text()).toMatch(/Sessions +stale/)
+})
+
+test("a home chat shown in Recent stays in the saved copy", async () => {
+  const dir = tempDir()
+  const h = start(dir)
+  writeFileSync(join(dir, "tui", "sidebar-tab.json"), '{"tab":"recent"}')
+  await first(h)
+  const home = { ...chat, sessionId: ids("session"), title: "Home note", directory: homedir() }
+  h.bots.resolve(reply(empty))
+  h.typed.resolve(reply({ sessions: [home] }))
+  h.projects.resolve(reply({ sessions: [home, chat] }))
+  await saved(dir, chat.title)
+  expect(readFileSync(file(dir), "utf8")).toContain(home.title)
 })
 
 test("a chat seen by unfolding an idle team stays in the saved copy", async () => {

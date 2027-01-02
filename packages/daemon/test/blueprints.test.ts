@@ -1,6 +1,7 @@
+import { READ_ONLY_RUN_REFUSAL } from "../../engine-native/src/plan-tools"
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import * as fs from "node:fs"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, appendFileSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import type { BlueprintDocument, BlueprintList, SessionId } from "@mendcode/protocol"
@@ -194,6 +195,13 @@ describe("a chat that thinks an idea through", () => {
     expect(JSON.stringify(h.requests[1]!.messages)).not.toContain("unknown task")
   })
 
+  test("no sub-agent is started or cancelled while the idea is thought through", async () => {
+    const { h, sessionId } = await start([callTool("tool_search", { query: "select:task,task_status" }), callTool("task_status", { action: "cancel", task_id: "ses_none" }), stop("a")])
+    await say(h, sessionId, "I have an idea")
+    expect(h.requests.every((request) => !request.tools.some((tool) => tool.name === "task"))).toBe(true)
+    expect(JSON.stringify(h.requests[2]!.messages)).toContain(READ_ONLY_RUN_REFUSAL)
+  })
+
   test("a chat that cannot hold a draft is not put to work from one either", async () => {
     const { h, sessionId } = await start([])
     const at = writeBlueprint({ directory: h.project, document: { ...idea, open: [] }, status: "draft" })
@@ -317,6 +325,16 @@ describe("a draft's limits", () => {
     expect(listed.length).toBeGreaterThan(10)
     expect(Buffer.byteLength(JSON.stringify(listed))).toBeLessThan(220 * 1024)
   })
+})
+
+test("a save that could not be read back is refused and leaves the file as it was", () => {
+  const directory = folder()
+  const at = writeBlueprint({ directory, document: idea, status: "draft" })
+  const file = path.join(directory, at, "idea.md")
+  appendFileSync(file, `\n## Notes\n\n${"x".repeat(256 * 1024 - statSync(file).size - 20)}\n`)
+  const before = readFileSync(file, "utf8")
+  expect(() => writeBlueprint({ directory, path: at, document: { ...idea, idea: "y".repeat(500) }, status: "draft" })).toThrow("256 KiB")
+  expect(readFileSync(file, "utf8")).toBe(before)
 })
 
 test("the list reads only the documents it returns, however many the project keeps", () => {

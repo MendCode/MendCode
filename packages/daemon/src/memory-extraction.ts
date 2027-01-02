@@ -1,4 +1,4 @@
-import type { ExtractionJob, MemoryEntry, SessionEvent, SessionId, Settings, TurnId } from "@mendcode/protocol"
+import { memoryCategoryId, type ExtractionJob, type MemoryEntry, type SessionEvent, type SessionId, type Settings, type TurnId } from "@mendcode/protocol"
 import type { Store } from "@mendcode/store"
 import { dreamEligibleDirectory, dreamMachinery } from "./dream-projects"
 import { reviewPolicy } from "./memory-config"
@@ -50,7 +50,7 @@ function progressOnly(text: string) {
 export function supportedMemories(digest: string, candidates: ExtractedMemory[]) {
   const passages = digest.split("\n").filter((line) => line.startsWith("user: ")).map((line) => line.slice(6).replace(/\s+/g, " "))
   return candidates.filter((memory): memory is SupportedMemory => {
-    if (typeof memory.quote !== "string" || memory.category.trim().toLowerCase() === "objective") return false
+    if (typeof memory.quote !== "string" || memoryCategoryId(memory.category) === "objective") return false
     const quote = memory.quote.trim().replace(/\s+/g, " ")
     return !!quote && passages.some((passage) => passage.includes(quote)) && !progressOnly(memory.text)
   })
