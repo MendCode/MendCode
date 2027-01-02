@@ -108,6 +108,8 @@ The `browser` tool above drives a headless Chromium of its own. `user_browser` w
 
 It uses background tabs of a tab group titled "MendCode", so you keep browsing and focus is never taken. It needs no Accessibility permission.
 
+A hidden tab draws no frames, so a drawer that fades in may never appear. While an operation works on a hidden tab, the extension runs the animation frames the page asks for during the operation and finishes its finite animations, then gives native frames back; showing the tab does the same at once. A frame the page asked for before the operation began, such as one from its first load, cannot be reached and waits until the tab is shown. One case cannot be seen from a hidden tab: a frame the page asked for during the operation and cancelled with the native `cancelAnimationFrame` it had saved before may still run once. A page that saved both native functions is not affected. A page with text but no controls is still read, with a note that the tab is hidden. If `click` or `type` still finds no control, the error asks you to bring the tab to the front: the extension never does that itself. An uncertain action must not be replayed.
+
 ### Enable the extension
 
 It is **on in the full tier** (macOS and Linux), behind tool discovery: the model finds it when you ask for your browser, and it costs no request anything until then. With tool discovery off, or in another tier, turn it on with `/tier browser_extension on`. Until the extension is installed, nothing listens and nothing is written.
@@ -124,8 +126,24 @@ Computer Use does not drive Chrome, Brave, Edge, Arc or Chromium: reading a page
 | `install` | execute | writes the files below; the model asks you with a question first |
 | `allow_site {origin}` | execute | adds the site to MendCode's list |
 | `open {url}` | execute | opens it in the MendCode group, in the background (site must be allowed) |
-| `tabs`, `read {tabId}`, `close {tabId}` | none | the group's tabs, a tab's page text (labelled untrusted), close it |
-| `click {tabId, selector}`, `type {tabId, selector, text, submit?}` | execute | by CSS selector; password, card and one-time-code fields are refused |
+| `tabs`, `read {tabId, offset?}`, `close {tabId}` | none | the group's tabs, a tab's page text (labelled untrusted), close it |
+| `click {tabId, selector}`, `type {tabId, selector, text, submit?}` | execute | use the `ref=…` printed by `read`, `text=exact name` or unique CSS; password, card and one-time-code fields are refused |
+
+Read before acting. References belong to a document and control; if a page replaces it, read again rather than guessing a selector. A change after a click is not proof of success: check the new page before continuing. Never repeat an uncertain action. For a single-select field, type an exact option label or value. `submit` requires a valid form.
+
+`read` shows open dialogs and main articles before menus and sidebars, then lists controls. A modal limits the read to that dialog. Field values, selected options and editable drafts stay out of the text and control names. Text in `<output>` stays readable because it shows a result the page publishes, not what someone types into a field.
+
+Each part holds up to 3,500 UTF-16 code units. Start at zero and use the exact offset printed when a part is cut, for example `user_browser {action:"read",tabId:7,offset:3500}`. A batch `read` previews up to 1,500 units; continue with a standalone `read`, not another batch. Each call reads the current page, so restart at zero after navigation or a content change. Older extensions can return the first part only. Run `install` again and reload the extension in the browser's extensions page to continue.
+
+### Visual control and batches
+
+The default extension does not request `debugger`. Only after asking the user, `install {visual:true}` offers a separate approval to add this powerful permission. Reload the extension and accept the browser prompt. Installing without `visual` removes it on reload. There is no fallback to capturing the active tab.
+
+`batch` asks for approval of the exact steps, `tabId` and `origin`. Up to twelve steps run in order. `timeoutMs` defaults to 20 seconds total (maximum 24 seconds), and 4.5 seconds per step (maximum 10 seconds). `wait` checks an enabled, stable selector. `expect` checks such a selector after an action. A stopped step may have acted: read the page and approve only the remaining steps. Do not replay the batch.
+
+Example: `[{"op":"capture"},{"op":"hover","selector":"text=Menu","ms":500,"expect":"text=Choose"},{"op":"click","selector":"text=Choose","expect":"text=Ready"}]`.
+
+`capture` accepts `scope` viewport, page or element (with selector). The latest viewport image supplies a short-lived, single-use `capture` id for `x,y` clicks. Images are shared with the model: check for private content first. A coordinate click is refused when what is drawn around the point changed since the capture. A `click` that opens another page of the approved site continues only when it has `expect` or a `wait` follows. Sensitive fields, embedded frames and oversized images can prevent capture. Other steps: `read`, `pause` (ms), `scroll` (signed y), `double`, `hold` (ms), `drag` (to selector), `key`, `type`, `navigate` (url), `back`, `forward`. Use separate `tabs`, `open` and `close` calls to change tabs. Navigation outside the approved origin stops a batch.
 
 ### Install and load once
 
@@ -147,7 +165,7 @@ Then load the extension once:
 A site works only when **both** sides agree:
 
 - MendCode's list: `allow_site`, approved by you.
-- The browser's own optional host permission: click the extension's toolbar button on that site. This needs your click.
+- The browser's optional host permission: open the extension and enable the current site or **All websites**. The latter requests HTTP and HTTPS access in one browser prompt and starts off. Turn it off to revoke the broad grant. Check individual sites afterward. Neither switch changes MendCode's own approval list.
 
 By default the extension acts only on tabs it opened itself, inside its group; your own tabs are never read or driven. Organizing your own tabs is a separate switch, described next.
 

@@ -17,7 +17,7 @@ export const AGENT_OPEN_COMMANDS = [
   "session.tree", "session.children", "session.changes", "session.savings", "session.recall.search", "session.recall.read", "session.aside.get",
   "session.background.list", "session.agent-view.metadata.list", "session.agent-view.metadata.get", "session.share.get", "session.rest.read",
   "session.agent-command.list", "session.agent-command.list-by-session", "session.agent-command.policy",
-  "queue.list", "task.list", "task.status", "background.list", "continuity.list", "continuity.get", "continuity.wait", "interaction.list", "plan.review.list",
+  "queue.list", "task.list", "task.status", "background.list", "continuity.list", "continuity.get", "continuity.wait", "interaction.list", "plan.review.list", "blueprint.list",
   "goal.get", "draft.get", "draft.list", "prompt.history", "scratchpad.get", "backlog.get", "attachment.read",
   // configuration, as it stands
   "settings.get", "permissions.list", "permissions.status", "permissions.history", "privacy.get", "env.list", "secrets.list", "sandbox.status",
@@ -45,7 +45,7 @@ export const AGENT_OPEN_COMMANDS = [
 
 /** Session work an agent-origin client may do only inside its own authority; the daemon checks each against the calling session. */
 export const AGENT_CAPPED_COMMANDS = [
-  "session.create", "session.fork", "user.submit", "commands.execute", "turn.cancel", "request.resolve",
+  "session.create", "session.fork", "session.control", "user.submit", "commands.execute", "turn.cancel", "request.resolve",
   "queue.promote", "queue.remove", "queue.reorder", "queue.edit", "queue.steer",
   "session.permission.set", "session.run.configure", "session.model.set", "session.agent.set",
   "attachment.add", "attachment.put", "attachment.paste", "attachment.upload", "attachment.stage",

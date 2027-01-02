@@ -1,3 +1,4 @@
+import type { SessionId } from "@mendcode/protocol"
 import { describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -138,18 +139,38 @@ describe("codex engine (fake app-server)", () => {
     engine.stop()
   })
 
-  test("with /fast the app-server starts on Codex's fast service tier; without it, on its default", async () => {
-    for (const fast of [true, false]) {
-      const fake = fakeCodex(standardScript((_params, api) => api.notify("turn/completed", { threadId: "thr1", turn: { id: "turn1", status: "completed" } })))
-      const spawns: Array<{ args: string[] }> = []
-      const engine = createCodexEngine({ cwd: "/repo", ...(fast ? { fast: true } : {}), transportFactory: (spawn) => { spawns.push(spawn); return fake.transport } })
-      const ids = createIdFactory()
-      expect(await engine.runTurn({ sessionId: ids("session"), turnId: ids("turn"), text: "check", attachments: [], signal: new AbortController().signal, newItemId: () => ids("item"), emit: () => {}, ask: async () => ({ kind: "deny" }), permissionMode: () => "ask", setPermissionMode: () => {} })).toEqual({ status: "ok" })
-      expect(spawns[0]!.args.includes(`service_tier="fast"`)).toBe(fast)
-      // Live web search always: the sandbox has no network, so it is how a Codex agent or sub-agent looks anything up.
-      expect(spawns[0]!.args.join(" ")).toContain(`-c web_search="live"`)
-      engine.stop()
+  test("/fast is stated on each turn, on one process: Codex stores the tier with the thread", async () => {
+    const spawns: Array<{ args: string[] }> = [], sent: unknown[] = []
+    let fast = false
+    const engine = createCodexEngine({ cwd: "/repo", get fast() { return fast }, transportFactory: (spawn) => {
+      spawns.push(spawn)
+      return fakeCodex(standardScript((params, api) => {
+        sent.push("serviceTier" in params ? params.serviceTier : "unsaid")
+        api.notify("turn/completed", { threadId: "thr1", turn: { id: "turn1", status: "completed" } })
+      })).transport
+    } })
+    const ids = createIdFactory(), sessionId = ids("session")
+    const run = () => engine.runTurn({ sessionId, turnId: ids("turn"), text: "check", attachments: [], signal: new AbortController().signal, newItemId: () => ids("item"), emit: () => {}, ask: async () => ({ kind: "deny" }), permissionMode: () => "ask", setPermissionMode: () => {} })
+    for (const next of [false, true, true, false]) {
+      fast = next
+      expect(await run()).toEqual({ status: "ok" })
     }
+    // A thread never run fast is left to the user's own Codex config.
+    expect(sent).toEqual(["unsaid", "fast", "fast", null])
+    expect(spawns).toHaveLength(1)
+    // Live web search always: the sandbox has no network, so it is how a Codex agent or sub-agent looks anything up.
+    expect(spawns[0]!.args.join(" ")).toContain(`-c web_search="live"`)
+    engine.stop()
+  })
+
+  test("a resumed thread is told it is not fast when /fast is off", async () => {
+    const inner = standardScript((_params, api) => api.notify("turn/completed", { threadId: "thr1", turn: { id: "turn1", status: "completed" } }))
+    const fake = fakeCodex((request, api) => request.method === "thread/resume" ? { thread: { id: "thr1" } } : inner(request, api))
+    const ids = createIdFactory()
+    const engine = createCodexEngine({ cwd: "/repo", bindings: { get: () => "thr1", set: () => {} }, transportFactory: () => fake.transport })
+    expect(await engine.runTurn({ sessionId: ids("session"), turnId: ids("turn"), text: "check", attachments: [], signal: new AbortController().signal, newItemId: () => ids("item"), emit: () => {}, ask: async () => ({ kind: "deny" }), permissionMode: () => "ask", setPermissionMode: () => {} })).toEqual({ status: "ok" })
+    expect(fake.requests.find((request) => request.method === "turn/start")?.params.serviceTier).toBeNull()
+    engine.stop()
   })
 
   test("a session's run limits reach its app-server, the bridged process of an MCP turn too, for that process's own cwd", async () => {
@@ -549,6 +570,78 @@ describe("codex engine (fake app-server)", () => {
       engine.stop()
       root.dispose()
     }
+  })
+
+  test("a resume that fails for another reason fails the turn and keeps the binding", async () => {
+    const fake = fakeCodex((req, api) => {
+      if (req.method === "thread/resume") return Promise.reject(new Error("thread thrOld already has an active writer"))
+      return standardScript(() => {})(req, api)
+    })
+    const saved: string[] = []
+    const h = harness(fake, { bindings: { get: () => "thrOld", set: (_s, thread) => void saved.push(thread) } })
+    await h.submit("still there?")
+    await until(() => h.events.some((e) => e.type === "turn.completed" || e.type === "turn.failed"))
+    expect(JSON.stringify(h.events.findLast((e) => e.type === "turn.failed"))).toContain("could not be resumed")
+    expect(fake.requests.some((r) => r.method === "thread/start" || r.method === "turn/start")).toBe(false)
+    expect(saved).toEqual([])
+  })
+
+  test("a bridged turn lets go of the thread the shared process holds, so its own process can resume it", async () => {
+    const saved = new Map<string, string>()
+    const fakes = [0, 1].map(() => fakeCodex((req, api) => {
+      if (req.method === "thread/resume") return { thread: { id: req.params.threadId } }
+      return standardScript((p, a) => a.notify("turn/completed", { threadId: p.threadId, turn: { id: "turn1", status: "completed" } }))(req, api)
+    }))
+    let spawned = 0
+    const engine = createCodexEngine({ cwd: "/repo", bindings: { get: (id) => saved.get(id), set: (id, thread) => void saved.set(id, thread) }, transportFactory: () => fakes[spawned++]!.transport })
+    const ids = createIdFactory()
+    const input: TurnInput = { sessionId: ids("session"), turnId: ids("turn"), text: "check", attachments: [], signal: new AbortController().signal, newItemId: () => ids("item"), emit: () => {}, ask: async () => ({ kind: "deny" }), permissionMode: () => "ask", setPermissionMode: () => {} }
+    expect(await engine.runTurn(input)).toEqual({ status: "ok" })
+    let released = false
+    void fakes[0]!.transport.exited.then(() => { released = true })
+    expect(await engine.runTurn({ ...input, turnId: ids("turn"), externalMcp: { args: [], cwd: "/repo", scrub: (text) => text } })).toEqual({ status: "ok" })
+    expect(released).toBe(true)
+    await engine.stop()
+  })
+
+  test("a process that ignores the signal holds neither stop nor a bridged turn for ever", async () => {
+    const done = (p: any, api: { notify(method: string, params: any): void }) => api.notify("turn/completed", { threadId: p.threadId, turn: { id: "turn1", status: "completed" } })
+    const fakes = [0, 1].map(() => fakeCodex((req, api) => standardScript(done)(req, api)))
+    let spawned = 0
+    // Closing ends nothing, and the only timer that fires by itself is the wait for the exit.
+    const engine = createCodexEngine({
+      cwd: "/repo", transportFactory: () => ({ ...fakes[spawned++]!.transport, close: () => {} }),
+      clock: { now: () => 0, setTimer: (ms, run) => { const timer = ms === 5_000 ? setTimeout(run, 0) : undefined; return { cancel: () => clearTimeout(timer) } } },
+    })
+    const ids = createIdFactory()
+    const input: TurnInput = { sessionId: ids("session"), turnId: ids("turn"), text: "check", attachments: [], signal: new AbortController().signal, newItemId: () => ids("item"), emit: () => {}, ask: async () => ({ kind: "deny" }), permissionMode: () => "ask", setPermissionMode: () => {} }
+    expect(await engine.runTurn(input)).toEqual({ status: "ok" })
+    expect(await engine.runTurn({ ...input, turnId: ids("turn"), externalMcp: { args: [], cwd: "/repo", scrub: (text) => text } })).toEqual({ status: "ok" })
+    await engine.stop()
+  })
+
+  test("a bridged turn leaves the shared process to a turn that has entered but not yet opened its thread", async () => {
+    const opening = Promise.withResolvers<void>()
+    let starts = 0
+    const done = (p: any, api: { notify(method: string, params: any): void }) => api.notify("turn/completed", { threadId: p.threadId, turn: { id: "turn1", status: "completed" } })
+    const shared = fakeCodex(async (req, api) => {
+      if (req.method === "thread/start") { const id = `thr${++starts}`; if (starts > 1) await opening.promise; return { thread: { id } } }
+      return standardScript(done)(req, api)
+    })
+    const child = fakeCodex((req, api) => req.method === "thread/resume" ? { thread: { id: req.params.threadId } } : standardScript(done)(req, api))
+    let spawned = 0
+    const saved = new Map<string, string>()
+    const engine = createCodexEngine({ cwd: "/repo", bindings: { get: (id) => saved.get(id), set: (id, thread) => void saved.set(id, thread) }, transportFactory: () => [shared, child][spawned++]!.transport })
+    const ids = createIdFactory()
+    const input = (sessionId: SessionId): TurnInput => ({ sessionId, turnId: ids("turn"), text: "check", attachments: [], signal: new AbortController().signal, newItemId: () => ids("item"), emit: () => {}, ask: async () => ({ kind: "deny" }), permissionMode: () => "ask", setPermissionMode: () => {} })
+    const first = ids("session")
+    expect(await engine.runTurn(input(first))).toEqual({ status: "ok" })
+    const other = engine.runTurn(input(ids("session")))
+    await until(() => starts === 2)
+    expect(await engine.runTurn({ ...input(first), externalMcp: { args: [], cwd: "/repo", scrub: (text) => text } })).toEqual({ status: "ok" })
+    opening.resolve()
+    expect(await other).toEqual({ status: "ok" })
+    await engine.stop()
   })
 
   test("update_plan (turn/plan/updated) becomes MendCode's list card, once per change, so the progress row and the dock show it", async () => {

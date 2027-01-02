@@ -16,7 +16,7 @@ import { overlayRule } from "./status-line"
 import { statusItems } from "./status-items"
 import { COMPACTION_PANELS, DENSITIES, DEFAULT_TUI_PROFILE, HEADING_STYLES, HOME_ALIGNS, HOME_INPUTS, LOGO_SIZES, HOME_LAYOUTS, HOME_PANELS, LOGO_KINDS, MASCOT_SIZES, PET_SIZES, MARKDOWN_COLORS_MAX, MARKDOWN_COPY_HINTS, PROMPT_CHROMES, SIDEBAR_LAYOUTS, SIDEBAR_MODES, SIDEBAR_NEW_CHATS, SIDEBAR_PROJECTS, SIDEBAR_PROJECTS_FROM, SIDEBAR_STYLES, TABLE_STYLES, normalizeSidebarSections, normalizeMarkdownColors, normalizeAscii, normalizeLogoText, normalizeProductName, normalizePromptGlyphs, normalizeActivityMap, normalizeActivityParts, normalizeStatParts, normalizeScrollbarGlyphs, normalizeFooterText, footerRowsText, parseFooterRowsText, parseQuotaRefreshText, quotaRefreshEditText, type TuiProfile } from "./tui-profile"
 import { IMAGE_MODES } from "../pets/detect"
-import { ALT_LABELS, QUOTA_COLORS, QUOTA_VIEWS, CODE_MAP_CARDS, DIFF_VIEWS, TOOL_DENSITIES, TOOL_LAYOUTS, TOOL_LAYOUT_NAMES, toolLayoutOf, KEY_PROTOCOLS, OPTION_KEYS, COMMENT_CHIP_STYLES, COMMENT_CHIPS, COMMENT_HINTS, COMMENT_KEYS, COMMENT_MODES, COMMENT_SENT_LAYOUTS } from "./tui-profile"
+import { ALT_LABELS, QUOTA_COLORS, QUOTA_VIEWS, CODE_MAP_CARDS, DIFF_LENGTHS, DIFF_VIEWS, TOOL_DENSITIES, TOOL_LAYOUTS, TOOL_LAYOUT_NAMES, toolLayoutOf, KEY_PROTOCOLS, OPTION_KEYS, COMMENT_CHIP_STYLES, COMMENT_CHIPS, COMMENT_HINTS, COMMENT_KEYS, COMMENT_MODES, COMMENT_SENT_LAYOUTS } from "./tui-profile"
 import { FILE_OPENERS } from "./links"
 import { DEFAULT_IMAGE_ROOM, IMAGE_WAIT_COLORS, IMAGE_WAIT_MODES, IMAGE_WAIT_PRESETS, imageWaitConfig, imageWaitPresetNames } from "./image-wait"
 import { mascotRows } from "./mascot"
@@ -81,7 +81,7 @@ export function rowShown(row: CustomizeRow, profile: TuiProfile, facts: Customiz
   if (row === "username") return profile.showUsername
   if (row === "scrollbarGlyphs") return profile.scrollbar !== "off"
   if (row === "jumpText") return profile.jumpHint !== "off"
-  if (part === "Status" && row !== "activityPlacement") return profile.activityPlacement !== "off"
+  if (part === "Status" && row !== "activityPlacement" && row !== "goalPlacement") return profile.activityPlacement !== "off"
   if (row === "activityStates") return profile.activityMascot
   if (row === "imageWaitSpeed") return profile.imageWait !== "static"
   if (part === "Top bar" && row !== "showTopbar") return profile.showTopbar && (row !== "contextStyle" || profile.contextBar !== "off")
@@ -160,7 +160,7 @@ const CHOICES: Partial<Record<CustomizeRow, readonly string[]>> = {
   promptStatus: ["off", "border"],
   attachmentChips: ["inline", "above", "both"],
   timestamps: TIMESTAMP_PLACES,
-  scrollbar: ["auto", "always", "off"], jumpHint: ["right", "center", "left", "off"], toastPosition: ["prompt", "corner"], activityPlacement: ["transcript", "above", "inside", "off"],
+  scrollbar: ["auto", "always", "off"], jumpHint: ["right", "center", "left", "off"], toastPosition: ["prompt", "corner"], activityPlacement: ["transcript", "above", "inside", "off"], goalPlacement: ["above", "footer", "off"],
   turnNotify: ["off", "osc9", "osc777"],
   notifyWhen: ["unfocused", "always"],
   idleReturn: ["off", "30m", "1h", "3h"],
@@ -168,7 +168,7 @@ const CHOICES: Partial<Record<CustomizeRow, readonly string[]>> = {
   compactionPanel: COMPACTION_PANELS,
   contextBar: ["top", "off"], contextStyle: ["bar", "percent", "both"], messageLayout: ["quiet", "classic"], messageMeta: ["off", "compact", "full"],
   promptContext: ["minimal", "focus", "guide", "full", "custom"],
-  messageRenderer: ["plain", "markdown", "full"], submitScroll: ["bottom", "clear"], presentation: ["auto", "raw", "minimal", "mendcode", "balanced", "full"], reasoning: ["auto", "hidden", "collapsed", "expanded"], toolOutput: ["auto", "collapsed", "expanded"], toolDensity: TOOL_DENSITIES, codeMapCard: CODE_MAP_CARDS, diffView: DIFF_VIEWS,
+  messageRenderer: ["plain", "markdown", "full"], submitScroll: ["bottom", "clear"], presentation: ["auto", "raw", "minimal", "mendcode", "balanced", "full"], reasoning: ["auto", "hidden", "collapsed", "expanded"], toolOutput: ["auto", "collapsed", "expanded"], toolDensity: TOOL_DENSITIES, codeMapCard: CODE_MAP_CARDS, diffView: DIFF_VIEWS, diffLength: DIFF_LENGTHS,
   logoKind: LOGO_KINDS, logoSize: LOGO_SIZES, homeAlign: HOME_ALIGNS, mascotSize: MASCOT_SIZES, petSize: PET_SIZES, logoFont: LOGO_FONTS, homeLayout: HOME_LAYOUTS, homeInput: HOME_INPUTS, homeRightPanel: HOME_PANELS, density: DENSITIES,
   promptBorder: ["auto", "single", "rounded", "double", "ascii"],
   sidebarTabStyle: SIDEBAR_TAB_STYLES,

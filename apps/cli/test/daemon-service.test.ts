@@ -432,3 +432,37 @@ test("the CLI factory starts, reuses, reads logs and gracefully stops a real tem
     rmSync(dir, { recursive: true, force: true })
   }
 }, 20_000)
+
+describe("a daemon and the priority it was started with", () => {
+  test("restart from a slowed command refuses before it stops the daemon, even with --force", async () => {
+    for (const args of [["daemon", "restart"], ["daemon", "restart", "--force"]]) {
+      const h = harness()
+      h.deps.nice = (pid) => (pid === undefined ? 15 : 0)
+      await h.run("daemon", "start")
+      h.calls.length = 0
+      expect(await h.run(...args)).toBe(1)
+      expect(h.error()).toContain("nice 15")
+      expect(h.calls).toEqual(["daemon.status"])
+    }
+  })
+
+  test("restart goes on when the running daemon is as slow as the command, or the command is not slowed", async () => {
+    for (const nice of [() => 15, (pid?: number) => (pid === undefined ? 0 : 15)]) {
+      const h = harness()
+      h.deps.nice = nice
+      await h.run("daemon", "start")
+      expect(await h.run("daemon", "restart")).toBe(0)
+    }
+  })
+
+  test("status says a low priority and what to do, and nothing when it is normal", async () => {
+    const h = harness()
+    await h.run("daemon", "start")
+    await h.run("daemon", "status")
+    expect(h.output()).not.toContain("Priority")
+    Object.assign(h.report, { priority: { nice: 15 } })
+    await h.run("daemon", "status")
+    expect(h.output()).toContain("Priority: low (nice 15)")
+    expect(h.output()).toContain("daemon restart from a normal shell")
+  })
+})

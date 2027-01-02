@@ -1,6 +1,6 @@
 import { redactSecrets, type SessionEvent, type SessionId } from "@mendcode/protocol"
 import { SUMMARY_PREFIX } from "@mendcode/engine-native"
-import type { Store } from "@mendcode/store"
+import type { SessionStats, Store } from "@mendcode/store"
 import { canonicalDir, type PeerPort, type ThreadPort, type ThreadResult } from "@mendcode/tools"
 import type { Clock } from "@mendcode/kernel"
 import { excerpt } from "./session-recall"
@@ -74,13 +74,15 @@ const defang = (text: string) => text.replaceAll("</thread-snapshot", "<\\/threa
 
 type ThreadsInput = {
   clock: Clock
+  /** A session's figures, read off the daemon's loop when they are long; without it they are read from `store`. */
+  stats?(sessionId: SessionId): Promise<SessionStats | undefined>
   store: Pick<Store, "sessionInfo" | "sessionAgent" | "listSessions" | "recall" | "engineMessages" | "sessionTree" | "sessionStats">
   peers(sessionId: SessionId): PeerPort
   /** True while the session has a turn running, a request pending or messages queued. */
   busy(sessionId: SessionId): boolean
   state(sessionId: SessionId): string
   /** Cancels the session's running turn for session `from`; false when none is running, else how many queued messages the cancel left held. */
-  interrupt(sessionId: SessionId, from: SessionId): Promise<false | { held: number }>
+  interrupt(sessionId: SessionId, from: SessionId): Promise<false | { held: number } | { refused: string }>
   /** Merge-back of `fork` into `into` (its parent): the fork's turns since it branched become context for the next turn of `into`. */
   merge(input: { fork: SessionId; into: SessionId }): { ok: true; turns: number; omitted: number; tokens: number } | { ok: false; message: string }
   sleep?(ms: number): Promise<void>
@@ -118,6 +120,28 @@ export function createThreads(input: ThreadsInput) {
   const deviceKey = (from: string, sessionId: string) => `${from}\0${sessionId}`
   const startedAt = (id: SessionId) => started.get(id) ?? 0
   const awaitingTurn = (id: SessionId) => (messaged.get(id) ?? 0) > startedAt(id)
+  /** Messages sent and not read yet, by queue entry; `early` holds those read before `tell` returned. */
+  const unread = new Map<string, { target: SessionId; at: number; written?: Written }>()
+  const early = new Set<string>()
+  /** Queue entries already followed: a repeated send returns the entry of the first one, which may be read already. */
+  const followed = new Set<string>()
+  /** A message can be read inside the turn already running, so no later turn start answers for it. */
+  function read(entry: { target: SessionId; at: number; written?: Written }) {
+    if (messaged.get(entry.target) === entry.at) messaged.delete(entry.target)
+    if (entry.written) entry.written.read = true
+  }
+  function sentAs(queueId: string, target: SessionId, at: number, written: Written | undefined) {
+    const entry = { target, at, ...(written ? { written } : {}) }
+    if (written) written.queued = true
+    if (!early.delete(queueId)) {
+      unread.set(queueId, entry)
+      while (unread.size > MAX_GRANT_SESSIONS * 4) unread.delete(unread.keys().next().value!)
+      return
+    }
+    read(entry)
+    // Its turn is already over: closed, so that no later answer passes for this one's.
+    if (written && !input.busy(target)) written.turn = -1
+  }
   const trimTicks = (map: Map<SessionId, number>) => {
     while (map.size > MAX_GRANT_SESSIONS * 4) map.delete(map.keys().next().value!)
   }
@@ -128,7 +152,8 @@ export function createThreads(input: ThreadsInput) {
    * and no answer of a later turn.
    */
   /** `gone`: its answer was one of too many to keep. */
-  type Written = { at: number; turn?: number; reply?: string | undefined; gone?: boolean }
+  /** `queued`: known by its queue entry, so it takes an answer only once `read`. */
+  type Written = { at: number; turn?: number; reply?: string | undefined; gone?: boolean; queued?: boolean; read?: boolean }
   const replied = new Set<Written>()
   const wrote = new Map<SessionId, Map<SessionId, Written>>()
   function remember(from: SessionId, target: SessionId, at: number) {
@@ -136,7 +161,8 @@ export function createThreads(input: ThreadsInput) {
     // An answer nobody can read any more takes no place.
     const old = map.get(target)
     if (old) replied.delete(old)
-    map.set(target, { at })
+    const written: Written = { at }
+    map.set(target, written)
     wrote.delete(from)
     wrote.set(from, map)
     while (wrote.size > MAX_GRANT_SESSIONS) {
@@ -144,6 +170,7 @@ export function createThreads(input: ThreadsInput) {
       for (const entry of sent.values()) replied.delete(entry)
       wrote.delete(sender)
     }
+    return written
   }
   /** The session of another project `ref` names, when `from` wrote to it. */
   function writtenTo(from: SessionId, ref: string): { id: SessionId; title: string } | undefined {
@@ -306,6 +333,13 @@ export function createThreads(input: ThreadsInput) {
 
   return {
     snapshot,
+    /** A turn took the message queued as `queueId`, at its start or between its steps. */
+    consumed(queueId: string) {
+      const entry = unread.get(queueId)
+      if (entry) return void (unread.delete(queueId), read(entry))
+      early.add(queueId)
+      while (early.size > ANSWER_ITEMS) early.delete(early.values().next().value!)
+    },
     /** What a session of a connected device answered to `from`'s message (it is not a session of this daemon, so no event of it is seen). */
     noteAnswer(from: string, sessionId: string, text: string) {
       const key = deviceKey(from, sessionId)
@@ -318,6 +352,12 @@ export function createThreads(input: ThreadsInput) {
       if (event.type === "turn.started") {
         started.set(event.sessionId, ++tick)
         trimTicks(started)
+      } else if (event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.cancelled" || event.type === "turn.interrupted") {
+        // The turn that read it ended without saying anything after: no later turn answers for it.
+        for (const map of wrote.values()) {
+          const entry = map.get(event.sessionId)
+          if (entry?.read) entry.turn ??= startedAt(event.sessionId)
+        }
       } else if (event.type === "item.started" && event.kind === "agent_message") {
         answerItems.set(event.itemId, event.sessionId)
         while (answerItems.size > ANSWER_ITEMS) answerItems.delete(answerItems.keys().next().value!)
@@ -334,7 +374,7 @@ export function createThreads(input: ThreadsInput) {
           const turn = startedAt(sessionId)
           for (const map of wrote.values()) {
             const entry = map.get(sessionId)
-            if (!entry || turn <= entry.at || entry.turn !== undefined && entry.turn !== turn) continue
+            if (!entry || (entry.queued ? !entry.read : turn <= entry.at) || entry.turn !== undefined && entry.turn !== turn) continue
             entry.turn = turn
             entry.reply = answer
             entry.gone = false
@@ -456,11 +496,11 @@ export function createThreads(input: ThreadsInput) {
           })
           return { ok: true, output: [...lines, ...foreign].join("\n") }
         },
-        stats(request) {
+        async stats(request) {
           const own = !request.sessionId || request.sessionId === from || from.toLowerCase().endsWith(request.sessionId.toLowerCase())
           const resolved = own ? { ok: true as const, id: from } : resolve(from, request.sessionId!)
           if (!resolved.ok) return resolved
-          const stats = store.sessionStats.get(resolved.id, input.clock.now())
+          const stats = await (input.stats?.(resolved.id) ?? store.sessionStats.get(resolved.id, input.clock.now()))
           return stats ? { ok: true, output: sessionStatsText(stats) } : { ok: false, message: "the session is gone" }
         },
         read: (request) => deviceAnswer(request.sessionId) ?? (foreignRef(request.sessionId) ? (request.offset ? { ok: false, message: "offset reads a message of a session of this project; another program's chat is read in pages that cut each message at 1500 characters" } : foreignPage(from, request)) : writtenAnswer(request.sessionId) ?? target(request.sessionId, (id, title) => {
@@ -500,21 +540,29 @@ export function createThreads(input: ThreadsInput) {
           const device = input.peers(from).remote?.(resolved.id)
           if (device) {
             const delivered = await input.peers(from).tell(resolved.id, request.text, { elsewhere: true })
-            return delivered.ok ? { ok: true, output: `Message sent to ${resolved.id} on ${JSON.stringify(device.device)}. ${delivered.waiting ? "That session is busy; it reads the message when its turn ends." : "That session is answering now."} Its answer arrives here as a notice, or use threads wait.` } : delivered
+            return delivered.ok ? { ok: true, output: `Message sent to ${resolved.id} on ${JSON.stringify(device.device)}. ${delivered.waiting ? "That session is busy; it reads the message after its next tool result, or when its turn ends." : "That session is answering now."} Its answer arrives here as a notice, or use threads wait.` } : delivered
           }
           // Marked before the send: the target's turn may start before `tell` returns, and that start must count.
           const previous = messaged.get(resolved.id)
           const sentAt = ++tick
           messaged.set(resolved.id, sentAt)
-          const sent = await input.peers(from).tell(resolved.id, request.text, request.elsewhere === true ? { elsewhere: true } : undefined)
-          if (!sent.ok) {
+          let queueId: string | undefined
+          const sent = await input.peers(from).tell(resolved.id, request.text, { ...(request.elsewhere === true ? { elsewhere: true } : {}), queued: (id) => { queueId = id } })
+          const repeated = queueId !== undefined && followed.has(queueId)
+          if (!sent.ok || repeated) {
             if (previous === undefined) messaged.delete(resolved.id)
             else messaged.set(resolved.id, previous)
-            return sent
+            if (!sent.ok) return sent
+          } else {
+            trimTicks(messaged)
+            const written = request.elsewhere === true ? remember(from, resolved.id, sentAt) : undefined
+            if (queueId) {
+              followed.add(queueId)
+              while (followed.size > MAX_GRANT_SESSIONS * 4) followed.delete(followed.values().next().value!)
+              sentAs(queueId, resolved.id, sentAt, written)
+            }
           }
-          trimTicks(messaged)
-          if (request.elsewhere === true) remember(from, resolved.id, sentAt)
-          return { ok: true, output: `Message queued for ${resolved.id}. ${sent.waiting ? "That session is busy; it reads the message when its turn ends." : "That session is answering now."} Its answer arrives here as a notice, or use threads wait.` }
+          return { ok: true, output: `Message queued for ${resolved.id}. ${sent.waiting ? "That session is busy; it reads the message after its next tool result, or when its turn ends." : "That session is answering now."} Its answer arrives here as a notice, or use threads wait.` }
         },
         wait: async (request) => {
           const resolved = resolve(from, request.sessionId, request.elsewhere === true)
@@ -553,6 +601,7 @@ export function createThreads(input: ThreadsInput) {
           if (!resolved.ok) return resolved
           const stopped = await input.interrupt(resolved.id, from)
           if (!stopped) return { ok: false, message: `${resolved.id} has no turn running` }
+          if ("refused" in stopped) return { ok: false, message: stopped.refused }
           // A cancel holds the queue until the user releases it: said here, or the caller waits for a session that will not go on.
           const queue = stopped.held === 0 ? "Nothing was queued; its history is untouched."
             : `Its queue is held: ${stopped.held} ${stopped.held === 1 ? "message waits and does" : "messages wait and do"} not start by ${stopped.held === 1 ? "itself" : "themselves"}; the user must release ${stopped.held === 1 ? "it" : "them"} in that session. Its history is untouched.`

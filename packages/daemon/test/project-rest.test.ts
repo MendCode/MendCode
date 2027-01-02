@@ -448,3 +448,16 @@ test("worktree mutation leases reject session creation during startup and aborte
   expect(await response.json()).toMatchObject({ error: { code: "internal", message: "HTTP request ended" } })
   expect(h.daemon.store.hasSession(sessionId)).toBe(false)
 }, 15_000)
+
+test("history with an image it cannot transfer replays back to the session it came from", async () => {
+  const h = await boot(), sessionId = ids("session")
+  const ref = h.daemon.store.putBlob(Buffer.from("re-encoded"), "image/png")
+  settledHistory(h, sessionId, [{ user: "see image", agent: "seen", attachments: [ref] }])
+  h.daemon.store.originalBlobBytes = () => ref.bytes
+  h.daemon.store.blobStored = () => false
+  const history = (await h.json("/sync/history", { value: {} })).map(({ aggregate_id, ...entry }: any) => ({ ...entry, aggregateID: aggregate_id }))
+  expect(JSON.stringify(history)).not.toContain(ref.sha256)
+  expect(await h.json("/sync/replay", { value: { directory: h.project, events: history } })).toEqual({ sessionID: sessionId })
+  const changed = history.map((entry: any, i: number) => (i === 3 ? { ...entry, data: { ...entry.data, text: "changed" } } : entry))
+  expect((await h.request("/sync/replay", { value: { directory: h.project, events: changed } })).status).toBe(409)
+})

@@ -29,12 +29,22 @@ export const typedWithin = (session: { lastHumanAt?: number | undefined; hub?: s
 const trimmed = (directory: string) => directory.length > 1 ? directory.replace(/\/+$/, "") : directory
 const within = (directory: string, root: string) => directory === root || directory.startsWith(`${root}/`)
 
-/** Whether a folder may be a project by its path alone: not the home folder, not hidden, not under a temp root. */
-export function eligibleDirectory({ directory, home, tmpRoots }: { directory: string; home: string; tmpRoots: readonly string[] }): boolean {
-  const path = trimmed(directory)
-  if (path === trimmed(home)) return false
+type DirectoryCheck = { directory: string; home: string; tmpRoots: readonly string[] }
+
+function visiblePath(path: string, tmpRoots: readonly string[]): boolean {
   if (path.split("/").some((segment) => segment.startsWith("."))) return false
   return !tmpRoots.some((root) => within(path, trimmed(root)))
+}
+
+/** Whether a folder may be a project by its path alone: not the home folder, not hidden, not under a temp root. */
+export function eligibleDirectory({ directory, home, tmpRoots }: DirectoryCheck): boolean {
+  const path = trimmed(directory)
+  return path !== trimmed(home) && visiblePath(path, tmpRoots)
+}
+
+export function recentHomeDirectory({ directory, home, tmpRoots }: DirectoryCheck): boolean {
+  const path = trimmed(directory)
+  return path !== "" && path === trimmed(home) && visiblePath(path, tmpRoots)
 }
 
 export type ProjectProbe = {

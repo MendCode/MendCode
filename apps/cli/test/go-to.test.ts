@@ -142,6 +142,13 @@ test("Ctrl+N on a chat starts a new one where it lives: its folder, its bot, or 
   expect(did).toEqual(["start /work/site", "chat bot:calm in /work/site", "hub /srv/data"])
 })
 
+test("Ctrl+N on a chat of a bot with a usual folder starts there, not where the old chat was, on the hub either", async () => {
+  const { goTo, request, did, pick } = setup()
+  const chats = { ...request.chats!, botOf: () => ({ id: "bot:calm", name: "calm", home: true }) }
+  for (const name of ["Weekly report", "Nightly import"]) { await goTo.show({ ...request, chats }); await pick(name); await goTo.key(CTRL_N) }
+  expect(did).toEqual(["chat bot:calm", "chat bot:calm"])
+})
+
 test("a project starts a chat in its folder, the hub's on the hub; a device shows its projects and Ctrl+N starts in its first one", async () => {
   const { goTo, request, did, pick, names } = setup()
   for (const name of ["site", "data"]) { await goTo.show(request); await pick(name); await goTo.key("\r") }

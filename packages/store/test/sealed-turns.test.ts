@@ -147,6 +147,29 @@ test("a fork of a sealed session copies its transcript and both read as before",
     .toEqual(parent.filter((event) => event.type === "item.completed").map((event) => (event as { text?: string }).text))
 })
 
+test("sessions that cannot seal do not end the pass before the ones behind them", () => {
+  const { store, session } = open()
+  turn(store, session, "one")
+  const through = store.readAfter(session, 0, 1000).find((event) => event.type === "turn.completed") as { turnId: string }
+  for (let n = 0; n < 6; n++) {
+    const child = ids("session")
+    store.createSession({ id: child, directory: "/probe", title: "fork", parentId: session } as never)
+    store.forkConversation(session, child, { throughTurnId: through.turnId, cuts: { native: 0 } } as never)
+    turn(store, child, `fork ${n}`)
+  }
+  const last = ids("session")
+  store.createSession({ id: last, directory: "/probe", title: "last" })
+  turn(store, last, "waits behind them")
+  let blocks = 0, steps = 0
+  for (let complete = false; !complete && steps < 20; steps++) {
+    const result = store.sealSettledTurns(5)
+    blocks += result.blocks
+    complete = result.complete
+  }
+  expect(blocks).toBe(1)
+  expect(steps).toBeLessThan(20)
+})
+
 test("a running turn is never sealed", () => {
   const { store, session } = open()
   turn(store, session, "one")

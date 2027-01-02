@@ -306,7 +306,7 @@ function runView(run: WorkflowSummary): RunView {
 // ---------------------------------------------------------------------------------------------- the list: groups, batches, folds
 
 type Entry = { kind: "run"; key: string; run: WorkflowSummary } | { kind: "batch" | "fold"; key: string; runs: WorkflowSummary[] }
-type Group = { key: string; title: string; directory: string; entries: Entry[]; runs: WorkflowSummary[]; live: boolean; newest: number }
+type Group = { key: string; title: string; directory: string; entries: Entry[]; runs: WorkflowSummary[]; live: boolean }
 type Row =
   | { kind: "heading"; key: string; text: string; count: number }
   | { kind: "group"; key: string; group: Group; open: boolean }
@@ -340,8 +340,9 @@ function entriesOf(runs: WorkflowSummary[]): Entry[] {
   return entries
 }
 
+/** Groups by their newest start, live ones first: a run that only advances never changes places with another. */
 function groupsOf(runs: WorkflowSummary[]): Group[] {
-  const sorted = [...runs].sort((a, b) => b.startedAt - a.startedAt)
+  const sorted = [...runs].sort((a, b) => b.startedAt - a.startedAt || (a.workflowId < b.workflowId ? -1 : 1))
   const byKey = new Map<string, WorkflowSummary[]>()
   for (const run of sorted) {
     const key = groupKeyOf(run)
@@ -354,8 +355,7 @@ function groupsOf(runs: WorkflowSummary[]): Group[] {
     entries: entriesOf(members),
     runs: members,
     live: members.some((run) => LIVE.has(run.state)),
-    newest: Math.max(...members.map((run) => run.updatedAt)),
-  })).sort((a, b) => Number(b.live) - Number(a.live) || b.newest - a.newest)
+  })).sort((a, b) => Number(b.live) - Number(a.live))
 }
 
 function matchesFilter(run: WorkflowSummary, filter: WorkflowFilter): boolean {
@@ -707,7 +707,7 @@ function cursorRow(line: Line, width: number, glyphs: Glyphs, focused: boolean):
   // The marker takes the row's first two blank cells, so nothing after it moves.
   const first = line[0]?.text ?? ""
   const body = first.startsWith("  ") ? [...(first.length > 2 ? [{ ...line[0]!, text: first.slice(2) }] : []), ...line.slice(1)] : line
-  return fit([{ text: `${glyphs.user} `, fg: focused ? "primary" : "muted", bold: focused }, ...body], width).map((each) => ({ ...each, bg: "element" as const }))
+  return fit([{ text: pad(glyphs.user, 2), fg: focused ? "primary" : "muted", bold: focused }, ...body], width).map((each) => ({ ...each, bg: "element" as const }))
 }
 
 function markSpan(kind: MarkKind, glyphs: Glyphs): Span {

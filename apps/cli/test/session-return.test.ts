@@ -349,13 +349,13 @@ describe("going back to a recently left chat", () => {
 })
 
 describe("a kept chat with a sub-agent at work", () => {
-  test("comes back with its Agents strip in the first frame, while its list is asked again", async () => {
+  test("comes back with its Agents strip in the first frame, from the list asked again", async () => {
     const a = chatLog("alpha", 30)
     const b = chatLog("beta", 30)
     const child = ids("session")
     const now = Date.now()
     const running = { taskId: child, parentId: a.sessionId, rootId: a.sessionId, depth: 1, generation: 1, description: "Watch the build", agent: "general", background: true, state: "running", result: "", createdAt: now - 60_000, updatedAt: now }
-    // A's list is answered at once until the return, then held: the frame drawn on return cannot wait for it.
+    // A's list is answered at once until the return, then held: the first frame on return waits for it.
     let hold = false
     const held: Array<() => void> = []
     const h = terminal([a, b], { taskList: async (sessionId) => {
@@ -373,11 +373,13 @@ describe("a kept chat with a sub-agent at work", () => {
     hold = true
     const before = h.frames.length
     await h.switchTo(a.sessionId)
-    const back = h.frames.slice(before).map((frame) => frame.map((line) => line.map((span) => span.text).join("")).join("\n")).filter((frame) => frame.includes("alpha answer 30"))
-    expect(back.length).toBeGreaterThan(0)
-    for (const frame of back) expect(frame).toMatch(/Agents\s+1 running/)
-    // It is asked again all the same: what changed while away shows once the answer lands.
+    const back = () => h.frames.slice(before).map((frame) => frame.map((line) => line.map((span) => span.text).join("")).join("\n")).filter((frame) => frame.includes("alpha answer 30"))
+    // The list it left with may be over: the chat is not drawn with it, nor without a strip that would push the prompt down after.
     expect(held).toHaveLength(1)
+    expect(back()).toEqual([])
     for (const release of held.splice(0)) release()
+    await settle()
+    expect(back().length).toBeGreaterThan(0)
+    for (const frame of back()) expect(frame).toMatch(/Agents\s+1 running/)
   })
 })

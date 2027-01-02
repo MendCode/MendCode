@@ -1,5 +1,6 @@
 import type { TurnInput } from "@mendcode/kernel"
 import type { PermissionMode } from "@mendcode/protocol"
+import { shiftPlaced } from "@mendcode/protocol/wire"
 import { capPermission, type AgentProfile } from "@mendcode/engine-native"
 
 /**
@@ -18,11 +19,12 @@ export function withExternalAgent(turn: TurnInput, profile: Pick<AgentProfile, "
   if (!profile) return turn
   const instructions = profile.prompt.trim()
   const text = instructions ? `[Instructions of agent "${profile.name}" for this message]\n${instructions}\n[End of agent instructions]\n\n${turn.text}` : turn.text
+  const attachments = shiftPlaced(turn.attachments, text.length - turn.text.length)
   const cap = profile.permission
-  if (!cap && !current) return { ...turn, text }
+  if (!cap && !current) return { ...turn, text, attachments }
   let chosen: PermissionMode | undefined
   return {
-    ...turn, text,
+    ...turn, text, attachments,
     permissionMode: () => {
       const mode = turn.permissionMode()
       if (mode === chosen) chosen = undefined
@@ -43,5 +45,6 @@ export function withExternalAgent(turn: TurnInput, profile: Pick<AgentProfile, "
  */
 export function withHandoff(turn: TurnInput, blocks: readonly string[]): TurnInput {
   if (!blocks.length) return turn
-  return { ...turn, text: `${blocks.join("\n\n")}\n\n${turn.text}` }
+  const text = `${blocks.join("\n\n")}\n\n${turn.text}`
+  return { ...turn, text, attachments: shiftPlaced(turn.attachments, text.length - turn.text.length) }
 }
