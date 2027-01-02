@@ -1,3 +1,4 @@
+import { z } from "zod"
 import { readdirSync } from "node:fs"
 import { afterEach, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
@@ -12,6 +13,7 @@ import { openStore } from "@mendcode/store"
 import { startDaemon } from "../src"
 import { remoteTokens } from "../src/remote"
 import { canonical } from "../src/sync/ingest"
+import { syncEvents } from "../src/sync-blobs"
 import { hubLacksFolders } from "../src/sync/run-peer"
 import { HUB_KINDS, hubSamples } from "./hub-command-samples"
 
@@ -1653,3 +1655,35 @@ for (const { cursorPassed, longHistory, why } of [{ why: "" }, { cursorPassed: t
     expect(device.daemon.store.sessionsWithActiveTurn()).toEqual([])
   }, 30_000)
 }
+
+test("what goes to the hub leaves out the service tiers an older hub would refuse", () => {
+  const usage = { type: "usage.recorded", input: 1, tiers: ["default", null] } as unknown as SessionEvent
+  expect(syncEvents({} as Parameters<typeof syncEvents>[0], [usage])).toEqual([{ type: "usage.recorded", input: 1 } as unknown as SessionEvent])
+})
+
+test("what a hub sends down and what is resent to it pass a v0.0.23-beta.1 device despite recorded service tiers", async () => {
+  // That release's `usage.recorded` is strict, and these are all its keys (git show v0.0.23-beta.1:packages/protocol/src/events.ts).
+  const released = z.strictObject(Object.fromEntries(["sessionId", "seq", "at", "type", "turnId", "provider", "model", "input", "output", "reasoning", "cacheRead", "cacheWrite", "costMicros", "profile", "thinkingDropped", "cacheTtl", "context", "contextWindow", "contextApprox", "partial", "compactAt"].map((key) => [key, z.unknown().optional()])))
+  const hub = await startHub()
+  const sessionId = await newSession(hub.client, tempDir("hubfolder"))
+  expect(await turn(hub, sessionId, "hello")).toMatchObject({ ok: true })
+  const base = events(hub.daemon, sessionId).at(-1)!.seq
+  hub.daemon.store.sessionSink.append({ type: "usage.recorded", sessionId, turnId: createIdFactory()("turn"), provider: "openai", model: "m", input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0, tiers: ["default", null] })
+  const sync = createClient({ name: "dev", remote: { hostname: "127.0.0.1", port: hub.daemon.remotePort!, token: remoteTokens(hub.dir).create({ name: "dev", sync: true }).token }, reconnect: false })
+  await sync.connect()
+  cleanups.push(() => sync.close())
+  const ask = async (input: Record<string, unknown>) => {
+    const reply = await sync.send({ type: "sync.peer", input } as never)
+    if (!reply.ok) throw new Error(reply.error.message)
+    return reply.result as Record<string, any>
+  }
+  const history = (await ask({ op: "history", sessionId, after: base })).events as SessionEvent[]
+  const tail = (await ask({ op: "tail", sessions: [{ sessionId, after: base }], waitMs: 0 })).sessions[0].events as SessionEvent[]
+  for (const page of [history, tail]) {
+    const usage = page.filter((event) => event.type === "usage.recorded")
+    expect(usage).toHaveLength(1)
+    expect(released.safeParse(usage[0]).error?.issues).toBeUndefined()
+  }
+  const lease = await ask({ op: "lease", action: "acquire", sessionId })
+  expect(await ask({ op: "push", sessionId, base, epoch: lease.lease.epoch, lastSeq: history.at(-1)!.seq, events: history })).toMatchObject({ stored: 0 })
+}, 30_000)

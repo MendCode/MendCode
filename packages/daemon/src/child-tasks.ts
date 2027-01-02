@@ -33,6 +33,18 @@ type Tally = { input: number; output: number; costMicros: number; priced: boolea
 const tallyOf = (task: TaskRecord): Tally => ({ calls: task.stats?.calls ?? 0, input: task.stats?.input ?? 0, output: task.stats?.output ?? 0, costMicros: task.stats?.costMicros ?? 0, priced: !task.stats || task.stats.costMicros !== undefined || task.stats.input + task.stats.output === 0, files: [...(task.stats?.files ?? [])], tools: new Map() })
 const statsOf = (tally: Tally): NonNullable<TaskRecord["stats"]> => ({ input: tally.input, output: tally.output, ...(tally.calls ? { calls: tally.calls } : {}), ...(tally.priced && tally.costMicros ? { costMicros: tally.costMicros } : {}), files: tally.files })
 
+const MISSING = "[the beginning of an earlier instruction is missing]"
+const CUT = `${MISSING}\n\u2026`
+
+/** A waiting instruction and the new one as one entry of at most `limit` characters: past it the oldest words go, and it says so. */
+export function joinInstructions(old: string, next: string, limit: number): { text: string; cut: boolean } {
+  if (old.length + next.length + 2 <= limit) return { text: `${old}\n\n${next}`, cut: false }
+  const room = limit - next.length - 2 - CUT.length
+  if (room > 0) return { text: `${CUT}${old.slice(-room)}\n\n${next}`, cut: true }
+  // None of the old words fit: the mark alone still says there were some.
+  return { text: MISSING.length + next.length + 2 <= limit ? `${MISSING}\n\n${next}` : next, cut: true }
+}
+
 export function createChildTasks(options: {
   store: Store
   now(): number

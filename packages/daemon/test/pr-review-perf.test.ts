@@ -151,6 +151,14 @@ describe("measurePerf", () => {
     expect(perfPrompt({ status: "not-measured", reason: "x" })).toContain("report a major performance finding")
   })
 
+  test("a power source that cannot be read measures nothing", async () => {
+    const repo = await pullRequest({ changed: { "apps/cli/src/a.ts": "export const a = 1\n" } })
+    const fake = runner({ out: TABLE(SAME) })
+    const outcome = await measurePerf({ directory: repo.dir, base: repo.base, head: repo.head, git: gitRun, options: { dir: temp(), run: fake.run, onBattery: async () => undefined } })
+    expect(fake.calls).toHaveLength(0)
+    expect(outcome).toMatchObject({ status: "not-measured", paused: true, reason: "the computer that reviews could not tell whether it was on battery" })
+  })
+
   test("unplugging the charger stops the measurement with everything it started, and the next one runs", async () => {
     const { perfAttribProcess } = await import("../src/pr-review/perf")
     const repo = await pullRequest({ changed: { "apps/cli/src/a.ts": "export const a = 1\n" } })
@@ -226,6 +234,10 @@ describe("measurePerf", () => {
     supply("mouse", { type: "Battery", scope: "Device", status: "Discharging" })
     supply("BAT0", { type: "Battery", status: "Charging" })
     expect(await linuxOnBattery(root)).toBe(false)
+    // A battery of the computer whose state cannot be read: nobody can say it is plugged in.
+    mkdirSync(path.join(root, "BAT1", "status"), { recursive: true })
+    writeFileSync(path.join(root, "BAT1", "type"), "Battery\n")
+    expect(await linuxOnBattery(root)).toBe(undefined)
     supply("BAT0", { status: "Discharging" })
     expect(await linuxOnBattery(root)).toBe(true)
   })
