@@ -27,7 +27,16 @@ describe.skipIf(process.platform === "win32")("sessions a session started with r
   async function boot() {
     const dir = temp("mcev-p-cha-")
     const project = temp("mcev-p-cha-project-")
-    const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), defaultDirectory: project, buildId: computeBuildId(), engine: ({ clock }) => createFauxEngine({ clock, deltaMs: 1 }) })
+    /** What the engine was answered, as it got it. */
+    const given: unknown[] = []
+    const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), defaultDirectory: project, buildId: computeBuildId(), engine: ({ clock }) => {
+      const engine = createFauxEngine({ clock, deltaMs: 1 })
+      return { ...engine, runTurn: (input) => engine.runTurn({ ...input, ask: async (request) => {
+        const answer = await input.ask(request)
+        given.push(answer)
+        return answer
+      } }) }
+    } })
     const events: Seen[] = []
     const terminal = createClient({ socketPath: daemon.socketPath, name: "owner", capabilities: ["extension-dialogs"], onEvent: (event) => void events.push(event as never) })
     await terminal.connect()
@@ -49,12 +58,12 @@ describe.skipIf(process.platform === "win32")("sessions a session started with r
       }
       throw new Error("timed out waiting in the test")
     }
-    const start = async (title: string) => {
-      const result = await run(`./evade run --bg --title ${title} '/ask'`)
+    const start = async (title: string, prompt = "/ask") => {
+      const result = await run(`./evade run --bg --title ${title} '${prompt}'`)
       expect(result.isError).toBe(false)
       return result.output.trim().split("\n").find((line) => line.startsWith("ses_"))!.trim() as SessionId
     }
-    return { terminal, launcher, run, until, start, events }
+    return { terminal, launcher, run, until, start, events, given }
   }
 
   test("two blocked children reach the user as one card and the launcher as one notice; Allow all lets both finish", async () => {
@@ -94,4 +103,15 @@ describe.skipIf(process.platform === "win32")("sessions a session started with r
       }
     }
   }, 120_000)
+
+  test("an answer of one's own typed on the copied card reaches the child with its secret as a marker, as one typed in the child's chat", async () => {
+    const h = await boot()
+    await h.start("owner-q", "/faux-question")
+    const card = await h.until(() => h.events.find((event) => event.type === "server.request" && event.sessionId === h.launcher && event.kind === "question"))
+    const text = "First, with PASSWORD=hunter2-Qx81-zebra"
+    expect((await h.terminal.send({ type: "request.resolve", sessionId: h.launcher, requestId: card.requestId as never, decision: { kind: "answer", text, answers: [[text]] } })).ok).toBe(true)
+    const answer = await h.until(() => h.given[0])
+    expect(answer).toMatchObject({ kind: "answer", text: "First, with PASSWORD=‹secret:1›" })
+    expect(JSON.stringify(answer)).not.toContain("hunter2")
+  }, 60_000)
 })

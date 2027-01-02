@@ -180,6 +180,8 @@ export type AppState = {
   environmentPage?: import("../../view/environment-page").EnvironmentPageState | undefined
   /** A connected daemon older than this terminal that could not be restarted yet: one standing line above the prompt. */
   daemonNotice?: string | undefined
+  /** The machine cannot keep up with its work (`host.load`): one line above the prompt until it can. */
+  hostLoad?: import("../../view/host-load").HostLoadView | undefined
   /** A newer build was installed under this terminal: one right-aligned line above the prompt until it restarts into it. */
   updateReady?: boolean
   /** This run is the newer build an open terminal restarted into: said on the prompt's top rule until the first key. */
@@ -560,6 +562,10 @@ export type AppState = {
   quickReplies: ReturnType<typeof import("./quick-replies").createQuickReplies>
   rightScroll: number
   rightFocus: boolean
+  /** The Blueprint panel in the right slot (docs/blueprints.md); set only while a draft or the list is open. */
+  blueprint?: import("./blueprint-slot").BlueprintSlotState | undefined
+  /** Where a terminal too narrow for the right slot drew it, above the prompt. */
+  blueprintSheet?: { left: number; top: number; width: number; height: number } | undefined
   rightChatArea: { top: number; height: number } | undefined
   /** Where the side chat is drawn under the transcript of a narrow terminal, for its buttons. */
   sideSheet?: { top: number; left: number; height: number; width: number } | undefined

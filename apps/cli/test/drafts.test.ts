@@ -118,9 +118,29 @@ describe("draft sync", () => {
   test("text over the limit is saved truncated and reported", () => {
     const { drafts, sent, fire } = sync()
     const sessionId = ids("session")
-    expect(drafts.changed(sessionId, { text: "x".repeat(70_000), images: [] })).toBe(true)
+    expect(drafts.changed(sessionId, { text: "x".repeat(70_000), images: [] })).toContain("64 KB")
     fire()
     expect((sent[0]!.text as string).length).toBe(65_536)
+  })
+
+  test("as many files as a message carries are saved, and more than that is said", () => {
+    const { drafts, sent, fire } = sync()
+    const sessionId = ids("session")
+    const images = Array.from({ length: 33 }, (_, n) => ({ ...image, label: `[Image #${n + 1}]` }))
+    expect(drafts.changed(sessionId, { text: "x", images: images.slice(0, 32) })).toBeUndefined()
+    fire()
+    expect(sent[0]!.attachments).toHaveLength(32)
+    expect(drafts.changed(sessionId, { text: "x", images })).toContain("32 files")
+  })
+
+  test("a service that takes sixteen files keeps the draft with those, and it is said", async () => {
+    const sent: Array<Record<string, unknown>> = []
+    let told = 0
+    const drafts = createDraftSync({ delayMs: 0, onFilesCut: () => told++, send: async (command) => (sent.push(command as Record<string, unknown>), ((command as { attachments?: unknown[] }).attachments?.length ?? 0) > 16 ? { ok: false, error: { code: "invalid_command", message: "too many" } } : { ok: true }) as never })
+    drafts.changed(ids("session"), { text: "x", images: Array.from({ length: 20 }, () => image) })
+    await drafts.settled()
+    expect(sent.map((command) => (command.attachments as unknown[]).length)).toEqual([20, 16])
+    expect(told).toBe(1)
   })
 
   test("a restored draft counts as saved, so opening it writes nothing back", async () => {

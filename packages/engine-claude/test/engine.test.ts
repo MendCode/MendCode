@@ -5,6 +5,7 @@ import path from "node:path"
 import { createIdFactory, partialToolArgs, type PermissionMode, type SessionId } from "@mendcode/protocol"
 import { createVirtualClock, SPARE_AGENTS, type EngineEvent, type EngineRequest, type EngineResolution, type GlobalEventDraft, type TurnInput } from "@mendcode/kernel"
 import { CANCEL_GRACE_MS, OFFLINE_CEILING_MS, STALL_CHECK_MS, STALL_LIMIT_MS, plainTextContent, type ClaudeModelChoice, changesMcpServers, messageUuid, claudeArgs, claudeEditPatch, claudeCacheEnv, claudeBackgroundEnv, claudeProcessEnv, claudeContextArgs, claudeRunLimits, claudeQuota, claudeToolTitle, createClaudeEngine, createTurnMapper, mergeSettingsArgs, retainAgentTurns, resultOutcome, signInHint, transientFailure, spawnClaude, type ClaudeTransport } from "../src"
+import { subagentToolAnswer } from "../src/engine"
 
 // A run started from a Claude Code chat inherits that chat's own compaction window, which the engine honours over its policy.
 delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
@@ -205,6 +206,69 @@ test("the reply language holds beyond the user's own messages: a standing rule i
   expect(compactText).toContain("/compact Write the summary in the user's language. Reply in Spanish.")
   // The user's words are judged; the notice and the /compact line are not taken for the user's language.
   expect(asked).toEqual(["arregla el test que falla", "", "", ""])
+  // An agent's English instructions in front of the message are not the user's words either.
+  const agent = turnInput({ sessionId: first.input.sessionId, text: "You review the code and report what is wrong with it.\n\nrevisa el pago" })
+  await h.engine.runTurn({ ...agent.input, authority: { sourceId: "item-agent", text: "revisa el pago" } })
+  expect(asked.at(-1)).toBe("revisa el pago")
+  // A message that is only a paste is judged by the paste, not by its label.
+  const pasted = turnInput({ sessionId: first.input.sessionId, text: "[Pasted Content 9000 chars]\n<pasted>\nrevisa el disco\n</pasted>\n" })
+  await h.engine.runTurn({ ...pasted.input, authority: { sourceId: "item-paste", text: "[Pasted Content 9000 chars]", pasted: "revisa el disco" } })
+  expect(asked.at(-1)).toBe("revisa el disco")
+  h.engine.stop()
+})
+
+test("a notice written into a running turn is no language of the user's, and a message of theirs written there is", async () => {
+  const notice = "Internal notification. A session you started is blocked waiting for the user's approval."
+  const queued = [{ text: notice, attachments: [], authority: { sourceId: "n", text: notice, synthetic: true } }, { text: "Background command ended and the output is there", attachments: [] }, { text: "You review the code.\n\nahora el pago", attachments: [], authority: { sourceId: "u", text: "[Pasted Content 9000 chars]", pasted: "ahora el pago" } }]
+  let hooks = 0
+  let written = 0
+  const fake = fakeClaude({
+    onUser(api, content) {
+      const text = content.map((part: any) => part.text ?? "").join("")
+      const uuid = fake.written.at(-1).uuid
+      api.push({ type: "control_request", request_id: `hook-${++hooks}`, request: { subtype: "hook_callback", callback_id: "mendcode-reply-language", input: { hook_event_name: "UserPromptSubmit", prompt: text } } })
+      api.push({ type: "command_lifecycle", command_uuid: uuid, state: "started" })
+      if (++written === 1) {
+        api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+        streamTool(api, 0, "toolu_1", "Bash", { command: "ls" })
+        api.push({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "" }] } })
+      }
+      if (written === 4) setTimeout(() => { streamText(api, 0, "listo"); api.push(result()) }, 5)
+    },
+  })
+  const asked: string[] = []
+  const h = engineWith([fake], { replyLanguage: async (_sessionId: string, text: string) => (asked.push(text), "Reply in Spanish.") })
+  const turn = turnInput({ text: "revisa el disco" })
+  turn.input.takeQueued = async () => queued.shift()
+  expect(await h.engine.runTurn(turn.input)).toEqual({ status: "ok" })
+  expect(asked).toEqual(["revisa el disco", "", "", "ahora el pago"])
+  h.engine.stop()
+})
+
+test("a message written into a running turn that Claude Code drops leaves nothing to judge the next one by", async () => {
+  const said = (text: string) => ({ text, attachments: [], authority: { sourceId: "u", text } })
+  const queued = [said("thanks"), said("dile thanks y sube el cambio")]
+  let written = 0
+  const fake = fakeClaude({
+    onUser(api, content) {
+      const uuid = fake.written.at(-1).uuid
+      // The second message is dropped: done without a start, and no hook asks about it.
+      if (++written === 2) return void api.push({ type: "command_lifecycle", command_uuid: uuid, state: "completed" })
+      api.push({ type: "control_request", request_id: `hook-${written}`, request: { subtype: "hook_callback", callback_id: "mendcode-reply-language", input: { hook_event_name: "UserPromptSubmit", prompt: content.map((part: any) => part.text ?? "").join("") } } })
+      api.push({ type: "command_lifecycle", command_uuid: uuid, state: "started" })
+      if (written === 1) {
+        api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+        streamTool(api, 0, "toolu_1", "Bash", { command: "ls" })
+        api.push({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "" }] } })
+      } else setTimeout(() => { streamText(api, 0, "listo"); api.push(result()) }, 5)
+    },
+  })
+  const asked: string[] = []
+  const h = engineWith([fake], { replyLanguage: async (_sessionId: string, text: string) => (asked.push(text), "Reply in Spanish.") })
+  const turn = turnInput({ text: "revisa el disco" })
+  turn.input.takeQueued = async () => queued.shift()
+  expect(await h.engine.runTurn(turn.input)).toEqual({ status: "ok" })
+  expect(asked).toEqual(["revisa el disco", "dile thanks y sube el cambio"])
   h.engine.stop()
 })
 
@@ -249,6 +313,50 @@ test("overlap notes: a Bash or edit call starts on PreToolUse and ends on PostTo
   const answers = fake.written.filter((message) => message.type === "control_response")
   expect(answers).toContainEqual({ type: "control_response", response: { subtype: "success", request_id: "pre-2", response: { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "[overlap] Not applied: a.ts is being edited" } } } })
   expect(answers).toContainEqual({ type: "control_response", response: { subtype: "success", request_id: "post-1", response: { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "[overlap] a.ts changed meanwhile" } } } })
+  h.engine.stop()
+})
+
+test("a chat that only thinks an idea through: every call is checked, also one an allow rule lets through unasked, and it starts and ends with a process of its own", async () => {
+  const hook = (id: string, callback: string, tool_name: string) => ({ type: "control_request", request_id: id, request: { subtype: "hook_callback", callback_id: callback, input: { hook_event_name: "PreToolUse", cwd: "/repo", tool_use_id: id, tool_name, tool_input: { command: "touch a", file_path: "/repo/a.ts" } } } })
+  const thinking = fakeClaude({ onUser(api) {
+    for (const name of ["Read", "Bash", "Edit", "mcp__github__create_issue", "Agent", "ToolSearch", "AskUserQuestion", "mcp__mendcode__blueprint"]) api.push(hook(name, "mendcode-strict-read", name))
+    api.push(hook("overlap", "mendcode-overlap", "Edit"))
+    setTimeout(() => api.push(result()), 8)
+  } })
+  const before = fakeClaude({ onUser(api) { api.push(result()) } }), after = fakeClaude({ onUser(api) { api.push(result()) } })
+  const h = engineWith([before, thinking, after], { ownTools: "mcp__mendcode__", overlap: { begin: async () => undefined } } as never)
+  const sessionId = ids("session")
+  await h.engine.runTurn(turnInput({ sessionId }).input)
+  await h.engine.runTurn({ ...turnInput({ sessionId, mode: () => "plan" }).input, readOnlyRun: true, strictReadOnly: true })
+  await h.engine.runTurn(turnInput({ sessionId }).input)
+  expect(h.spawned).toHaveLength(3)
+  expect(thinking.written[0].request.hooks.PreToolUse).toContainEqual({ matcher: ".*", hookCallbackIds: ["mendcode-strict-read"] })
+  // Any other process hears only of the calls no other hook covers, so an ordinary turn does not wait for it on each read, shell or edit.
+  for (const fake of [before, after]) {
+    const matcher = new RegExp(fake.written[0].request.hooks.PreToolUse.find((entry: { hookCallbackIds: string[] }) => entry.hookCallbackIds.includes("mendcode-strict-read")).matcher)
+    expect(["Read", "Grep", "Bash", "Edit", "TodoWrite", "ToolSearch", "mcp__mendcode__blueprint", "Agent", "Skill", "mcp__github__create_issue", "ReadMcpResource"].filter((name) => matcher.test(name))).toEqual(["Agent", "Skill", "mcp__github__create_issue", "ReadMcpResource"])
+  }
+  const denied = thinking.written.filter((message) => message.type === "control_response" && message.response.response?.hookSpecificOutput?.permissionDecision === "deny").map((message) => message.response.request_id)
+  expect(denied).toEqual(["Bash", "Edit", "mcp__github__create_issue", "Agent", "overlap"])
+  h.engine.stop()
+})
+
+test("a process kept alive by background work still refuses every tool that changes something once its chat only thinks", async () => {
+  const names = ["Read", "Bash", "Agent", "mcp__github__create_issue"]
+  let turns = 0
+  const kept = fakeClaude({ onUser(api) {
+    if (++turns === 1) api.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", task_type: "local_bash", description: "Run dashboard dev server" }] })
+    // Claude Code asks only the hooks whose matcher fits, as registered when the process started.
+    for (const tool_name of names) for (const { matcher, hookCallbackIds } of kept.written[0].request.hooks.PreToolUse) if (new RegExp(`^(?:${matcher})$`).test(tool_name)) api.push({ type: "control_request", request_id: `${turns}-${tool_name}`, request: { subtype: "hook_callback", callback_id: hookCallbackIds[0], input: { hook_event_name: "PreToolUse", cwd: "/repo", tool_use_id: `${turns}-${tool_name}`, tool_name, tool_input: {} } } })
+    setTimeout(() => api.push(result()), 8)
+  } })
+  const h = engineWith([kept], { ownTools: "mcp__mendcode__" } as never)
+  const sessionId = ids("session")
+  await h.engine.runTurn(turnInput({ sessionId }).input)
+  await h.engine.runTurn({ ...turnInput({ sessionId, mode: () => "plan" }).input, readOnlyRun: true, strictReadOnly: true })
+  expect(h.spawned).toHaveLength(1)
+  const denied = kept.written.filter((message) => message.type === "control_response" && message.response.response?.hookSpecificOutput?.permissionDecision === "deny").map((message) => message.response.request_id)
+  expect(denied).toEqual(["2-Bash", "2-Agent", "2-mcp__github__create_issue"])
   h.engine.stop()
 })
 
@@ -333,6 +441,13 @@ test("Claude Code's own sub-agents are refused the advisor, workflows and MendCo
   for (const id of ["hook-1", "hook-2"]) expect(answers).toContainEqual({ type: "control_response", response: { subtype: "success", request_id: id, response: { hookSpecificOutput: expect.objectContaining({ hookEventName: "PreToolUse", permissionDecision: "deny" }) } } })
   expect(answers).toContainEqual({ type: "control_response", response: { subtype: "success", request_id: "hook-3", response: {} } })
   h.engine.stop()
+})
+
+test("Claude Code's own sub-agents read other chats, and never write to, start, stop or wait for one", () => {
+  const answer = (action?: string) => subagentToolAnswer({ agent_id: "a1", tool_name: "mcp__mendcode__threads", ...(action ? { tool_input: { action } } : {}) })
+  for (const action of ["list", "stats", "read", "search"]) expect(answer(action)).toEqual({})
+  for (const action of ["message", "start", "interrupt", "merge_back", "wait", "notes", undefined]) expect(answer(action).hookSpecificOutput).toMatchObject({ permissionDecision: "deny" })
+  expect(subagentToolAnswer({ agent_id: "a1", tool_name: "mcp__mendcode_threads__thread_message", tool_input: { action: "read" } }).hookSpecificOutput).toMatchObject({ permissionDecision: "deny" })
 })
 
 /** A scripted stand-in for one `claude` process: `onUser` / `onControl` answer what MendCode writes. */
