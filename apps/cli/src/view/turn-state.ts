@@ -1,6 +1,8 @@
 import type { BlobRef, ItemId, ItemKind, QueueId, RequestId, SessionEvent } from "@mendcode/protocol"
+import { placedInShown } from "@mendcode/protocol/wire"
+import { OPENAI_LIMIT_NEAR, OPENAI_SHORT_PAUSE, providerWait } from "@mendcode/protocol/wire"
 
-export type RetryState = { attempt: number; nextAt: number; message: string; offlineSince?: number }
+export type RetryState = { attempt: number; nextAt: number; message: string; offlineSince?: number; localTime?: string; unresponsive?: { provider: string; since: number } }
 
 /** What a pending request carries beyond title and detail (the transcript keeps only those two). */
 export type RequestExtras = {
@@ -120,9 +122,17 @@ export function createTurnState() {
             cached += event.cacheRead
           }
           break
-        case "turn.retrying":
-          retry = { attempt: event.attempt, nextAt: event.nextAt, message: event.message, ...(event.offlineSince !== undefined ? { offlineSince: event.offlineSince } : {}) }
+        case "turn.retrying": {
+          if (event.message === OPENAI_SHORT_PAUSE || event.message === OPENAI_LIMIT_NEAR) {
+            retry = { attempt: event.attempt, nextAt: event.nextAt, message: event.message }
+            if (event.message === OPENAI_SHORT_PAUSE) retry.localTime = new Date(event.nextAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })
+            break
+          }
+          const provider = providerWait.provider(event.message)
+          const unresponsive = provider && event.offlineSince === undefined ? { provider, since: retry?.unresponsive?.provider === provider ? retry.unresponsive.since : event.at } : undefined
+          retry = { attempt: event.attempt, nextAt: event.nextAt, message: event.message, ...(event.offlineSince !== undefined ? { offlineSince: event.offlineSince } : {}), ...(unresponsive ? { unresponsive } : {}) }
           break
+        }
         case "item.started": {
           retry = undefined
           // A sub-agent's step shows in its own thread and row: the working row names what the main agent does, steady while agents work.
@@ -169,7 +179,8 @@ export function createTurnState() {
           break
         case "queue.added":
           if (event.shell) shellQueued.add(event.queueId)
-          queuedText.set(event.queueId, { text: event.shell ? `${event.local ? "!" : ""}${event.text}` : event.authorityText ?? event.displayText ?? event.text, attachments: event.attachments, kind: event.shell ? "shell" : event.notice ? "notice" : event.compact ? "compact" : "message" })
+          const shown = event.authorityText ?? event.displayText ?? event.text
+          queuedText.set(event.queueId, { text: event.shell ? `${event.local ? "!" : ""}${event.text}` : shown, attachments: placedInShown(event.attachments, event.text, shown), kind: event.shell ? "shell" : event.notice ? "notice" : event.compact ? "compact" : "message" })
           if (queuedText.size > QUEUED_KEPT) queuedText.delete(queuedText.keys().next().value!)
           break
         case "queue.edited": {

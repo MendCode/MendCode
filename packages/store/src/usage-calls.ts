@@ -93,6 +93,9 @@ export function createUsageCalls(input: { db: Database; dayOf(at: number): strin
   return {
     record,
     backfill,
+    lastModel(sessionId: string): { model: string; provider: string } | undefined {
+      return db.query<{ model: string; provider: string }, [string]>("SELECT model, provider FROM usage_calls WHERE session_id = ? ORDER BY seq DESC LIMIT 1").get(sessionId) ?? undefined
+    },
     /** The calls of the range, each session's in order. */
     calls(range: UsageCallRange): UsageCallRow[] {
       return db.query<UsageCallRow, string[]>(`

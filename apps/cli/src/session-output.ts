@@ -5,12 +5,14 @@ import type { SessionSelection } from "./session-args"
 import { fastReach } from "./view/fast-mode"
 
 export function sessionHuman(session: SessionDetail, waiting: ReadonlyArray<{ requestId: string; kind: string; tool?: string; detail: string }> = []) {
+  const model = session.configuredModel ?? session.model
+  const used = session.usedModel
   return [
     `${session.sessionId}  ${session.title}`,
     // Held is not running: the queue waits for the user, and whoever reads this must not wait for the session to go on.
     `State: ${session.status === "held" ? `held (${session.queued} queued; no turn is running; the queue waits for the user to send it)` : session.status}`,
     `Agent: ${session.agent ?? (session.permission === "plan" ? "plan" : "build")}`,
-    `Model: ${session.model ? `${session.model.model}${session.model.variant ? ` (${session.model.variant})` : ""}` : "runtime default"}`,
+    `Model: ${model ? `${model.model}${model.variant ? ` (${model.variant})` : ""}` : "runtime default"}${used ? ` · ${used.different ? "ran on" : "last used"} ${used.provider}/${used.model}${used.different ? " instead" : ""}` : ""}`,
     `Directory: ${session.directory}`,
     `Updated: ${new Date(session.updatedAt).toISOString()}`,
     ...(session.summary ? [`Summary: ${session.summary}`] : []),

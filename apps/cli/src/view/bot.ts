@@ -70,7 +70,7 @@ export function botListText(report: BotListReport): string[] {
   const lines: string[] = []
   for (const bot of report.bots) {
     const look = [bot.identity.shape, bot.identity.color].filter(Boolean).join(" ")
-    lines.push(`- ${bot.identity.displayName ?? bot.name} · ${STATE_MARK[bot.state]}${look ? ` · ${look}` : ""}${bot.identity.origin === "mendcode" ? "" : ` · from ${bot.identity.origin}`} · ${bot.description}`)
+    lines.push(`- ${bot.identity.displayName ?? bot.name} · ${STATE_MARK[bot.state]}${bot.identity.team ? ` · team ${bot.identity.team}` : ""}${look ? ` · ${look}` : ""}${bot.identity.origin === "mendcode" ? "" : ` · from ${bot.identity.origin}`} · ${bot.description}`)
     for (const project of bot.projects) lines.push(`    ${project.directory} · ${STATE_MARK[project.state]} · ${project.sessions.length} session${project.sessions.length === 1 ? "" : "s"}`)
   }
   for (const bot of report.external) lines.push(`- ${bot.name} · ${STATE_MARK[shownState(bot)]}${bot.doing?.title ? ` · ${bot.doing.title}` : ""} · from ${bot.origin}${bot.place ? ` (${bot.place})` : ""}${bot.description ? ` · ${bot.description}` : ""}`)
