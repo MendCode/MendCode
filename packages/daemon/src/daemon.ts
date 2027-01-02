@@ -907,6 +907,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         read: options.hostLoad?.read ?? createLoadReader({ folder: options.dir }),
         ...(options.hostLoad ? { checkMs: options.hostLoad.checkMs } : {}),
         working: () => loadWatchOn() && ([...actors.values()].some(actorWorking) || background.listAll().some((task) => task.status === "running")),
+        enabled: loadWatchOn,
         processes: () => agentProcesses.running(),
         publish: ({ top, ...report }) => {
           const sessionId = top?.sessionId as SessionId | undefined
