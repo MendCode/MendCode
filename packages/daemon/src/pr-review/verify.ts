@@ -201,11 +201,12 @@ export function rankFindings(findings: readonly PrFinding[], cap: number): { sho
  * Every finding whose file the incremental diff changed is re-checked, wherever the change sits: a fix often inserts a line next to
  * the flagged one (a missing call, a guard above it) and leaves that line as it was, merely moved, so asking only about rewritten
  * lines never resolved it (seen live). A fresh verifier is told the line numbers are the previous head's; a rejected finding no
- * longer reproduces. A deleted file fixes its findings. A verifier failure resolves nothing. `language`: the repository's
- * `template.language`, pinned like every verify prompt.
+ * longer reproduces. A deleted file fixes its findings. A verifier failure resolves nothing. `left`: files the
+ * whole pull request no longer changes (their change reached the base by another way); a finding there is asked about too, since no later
+ * diff would ever name its file. `language`: the repository's `template.language`, pinned like every verify prompt.
  */
-export async function fixedFindings({ sessionFactory, previous, context, language }: { sessionFactory: ReviewSessionFactory; previous: readonly PrFinding[]; context: ReviewContext; language?: string | undefined }): Promise<string[]> {
-  const touched = previous.filter((finding) => context.files.some((entry) => entry.path === finding.path))
+export async function fixedFindings({ sessionFactory, previous, context, left, language }: { sessionFactory: ReviewSessionFactory; previous: readonly PrFinding[]; context: ReviewContext; left?: ((path: string) => boolean) | undefined; language?: string | undefined }): Promise<string[]> {
+  const touched = previous.filter((finding) => context.files.some((entry) => entry.path === finding.path) || left?.(finding.path))
   const gone = touched.filter((finding) => context.files.find((entry) => entry.path === finding.path)?.deleted).map((finding) => finding.id)
   const recheck = touched.filter((finding) => !gone.includes(finding.id))
   if (!recheck.length) return gone

@@ -188,6 +188,38 @@ describe("MendCode's own ChatGPT model list", () => {
     expect(server.calls).toHaveLength(0)
   })
 
+  test("only a fresh plan list for this account can exclude priority; refusals outlive refreshes", async () => {
+    const dir = temp(), clock = { now: 1_000_000 }
+    let account = "one"
+    const server = backend(Response.json({ models: [entry("yes", { service_tiers: [{ id: "priority" }] }), entry("no", { service_tiers: [] }), entry("unknown")] }))
+    const catalog = createChatgptModelCatalog({ dir, headers: async () => ({}), planAccount: () => account, signedIn: () => true, fetch: server.fetch, now: () => clock.now })
+    await catalog.settle()
+    expect(catalog.list(true).filter(m => m.noPriority).map(m => m.id)).toEqual(["no"])
+    expect(JSON.parse(readFileSync(path.join(dir, "chatgpt-models.json"), "utf8")).models[0].priority).toBe(true)
+    account = "two"
+    expect(catalog.allowsPriority("no")).toBe(true)
+    account = "one"
+    clock.now += CHATGPT_MODELS_TTL_MS
+    expect(catalog.allowsPriority("no")).toBe(true)
+    expect(catalog.refusePriority("yes")).toBe(true)
+    expect(catalog.refusePriority("yes")).toBe(false)
+    await catalog.discover()
+    expect(catalog.allowsPriority("yes")).toBe(false)
+    // The list of the routes outside the plan marks a refused model too.
+    expect(catalog.list().filter(m => m.noPriority).map(m => m.id)).toEqual(["yes"])
+  })
+
+  test("listing the plan's models reads the account a fixed number of times, not once per model", async () => {
+    const dir = temp()
+    let reads = 0
+    const server = backend(Response.json({ models: ["a", "b", "c", "d", "e"].map(slug => entry(slug, { service_tiers: [] })) }))
+    const catalog = createChatgptModelCatalog({ dir, headers: async () => ({}), planAccount: () => { reads++; return "one" }, signedIn: () => true, fetch: server.fetch })
+    await catalog.settle()
+    reads = 0
+    catalog.list(true)
+    expect(reads).toBeLessThanOrEqual(3)
+  })
+
   test("a Sign in with ChatGPT login lists from api.openai.com, drops models the API route does not serve, and never shows the backend's list for it", async () => {
     const dir = temp()
     const server = backend(listed(["gpt-6-luna"]), new Response(JSON.stringify({ models: [entry("gpt-6.1-sol", { supported_in_api: true }), entry("gpt-6-astra", { supported_in_api: false }), entry("gpt-6-luna")] })))

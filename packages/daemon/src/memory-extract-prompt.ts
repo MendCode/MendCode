@@ -8,6 +8,6 @@ import full from "../prompts/memory-extract-full.md" with { type: "file" }
  * rules already saved (the caller bounds them) so it does not say them again, then the redacted digest of the turn.
  */
 export function memoryExtractionPrompt(digest: string, fullTier = false, saved: readonly string[] = []) {
-  const known = saved.length ? `\n\nAlready saved, do not repeat these or reword them:\n${saved.map((line) => `- ${line}`).join("\n")}` : ""
+  const known = saved.length ? `\n\nContext only, not evidence. A changed rule is not a repetition.\nAlready saved, do not repeat these or reword them:\n${saved.map((line) => `- ${line}`).join("\n")}` : ""
   return `${readFileSync(fullTier ? full : instructions, "utf8").trim()}${known}\n\n${digest}`
 }

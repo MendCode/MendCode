@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { createClient } from "@mendcode/client"
@@ -174,5 +174,54 @@ describe("attachment.paste", () => {
     const reply = await client.send({ type: "attachment.paste", path: "/definitely/not/a/real/path.txt" })
     expect(reply.ok).toBe(false)
     expect(!reply.ok ? reply.error.code : undefined).toBe("invalid_command")
+  })
+})
+
+describe("images in the answer to a question", () => {
+  async function asked() {
+    const answers: unknown[] = []
+    const questions = [{ header: "Look", question: "Which look?", options: [{ label: "Dark" }] }, { header: "Place", question: "Where?", options: [{ label: "Here" }] }]
+    const pending: string[] = []
+    const { client } = await boot({
+      clipboard: { read: async () => ({ bytes: PNG, mime: "image/png" }) },
+      engine: ({ clock }) => ({ ...createFauxEngine({ clock, deltaMs: 1 }), async runTurn(input) { answers.push(await input.ask({ kind: "question", title: "Asked 2 questions", detail: "", questions })); return { status: "ok" as const } } }),
+    })
+    const dir = mkdtempSync(path.join(tmpdir(), "mendd-answer-"))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const created = await client.send({ type: "session.create", directory: dir })
+    const sessionId = (created.ok ? created.result!.sessionId : "") as never
+    await client.send({ type: "user.submit", sessionId, text: "ask me", attachments: [] })
+    const end = Date.now() + 5_000
+    while (!pending.length && Date.now() < end) {
+      const list = await client.send({ type: "interaction.list", directory: dir, kind: "question" })
+      for (const entry of (list.ok ? list.result!.requests : []) as Array<{ id: string }>) pending.push(entry.id)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    const answer = (decision: Record<string, unknown>) => client.send({ type: "request.resolve", sessionId, requestId: pending[0] as never, decision: { kind: "answer", ...decision } as never })
+    return { client, answers, answer }
+  }
+
+  test("the asking agent gets the path of a private, readable copy in the token's place", async () => {
+    const h = await asked()
+    const pasted = await h.client.send({ type: "attachment.clipboard" })
+    const ref = pasted.ok ? pasted.result!.attachment : undefined
+    expect(await h.answer({ text: "[Image #1] like this\nHere", answers: [["[Image #1] like this"], ["Here"]], attachments: [{ label: "[Image #1]", ref }] })).toMatchObject({ ok: true })
+    while (!h.answers.length) await new Promise((resolve) => setTimeout(resolve, 5))
+    const [got] = h.answers as Array<{ text: string; answers: string[][] }>
+    const file = /^\[Image #1: (.+\.png)\] like this$/.exec(got!.answers[0]![0]!)?.[1]
+    expect(file).toBeDefined()
+    cleanups.push(() => rmSync(file!, { force: true }))
+    expect(new Uint8Array(readFileSync(file!))).toEqual(PNG)
+    expect(statSync(file!).mode & 0o777).toBe(0o600)
+    expect(statSync(path.dirname(file!)).mode & 0o777).toBe(0o700)
+    expect(got!.text).toBe(`[Image #1: ${file}] like this\nHere`)
+    expect(got).not.toHaveProperty("attachments")
+  })
+
+  test("an image this client never attached is refused and the question stays open", async () => {
+    const h = await asked()
+    const ref = { sha256: "a".repeat(64), bytes: 10, mime: "image/png" }
+    expect(await h.answer({ text: "[Image #1]\nHere", answers: [["[Image #1]"], ["Here"]], attachments: [{ label: "[Image #1]", ref }] })).toMatchObject({ ok: false, error: { code: "invalid_command" } })
+    expect(await h.answer({ text: "Dark\nHere", answers: [["Dark"], ["Here"]] })).toMatchObject({ ok: true })
   })
 })

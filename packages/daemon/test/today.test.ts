@@ -119,6 +119,12 @@ describe("today's selectors and rules", () => {
     expect(decided).toEqual([])
   })
 
+  test("an accept rule never settles an older contradiction of a saved rule", () => {
+    const { today, decided } = service({ pending: [memory(1, { project: "/code/acme", category: "commands" }), memory(2, { project: "/code/acme", category: "commands", kind: "update", conflict: true })] })
+    expect(today.run({ action: "rule", decision: "accept", project: "/code/acme" })).toMatchObject({ ok: true })
+    expect(decided.map(([id]) => id)).toEqual([memory(1).memoryId])
+  })
+
   test("opens at the same time share one chat and one kickoff", async () => {
     const { today } = service()
     let created = 0
@@ -298,7 +304,7 @@ describe("the Today chat", () => {
       clock: jumpClock(NOW),
       extraTools: [todayTool],
       dreamEligible: () => true,
-      extractMemory: async () => { extracted++; return [{ scope: "project", text: `The deploy script number ${extracted} needs the staging flag`, category: "commands" }, { scope: "project", text: `Preference number ${extracted} about commit style`, category: "preferences" }] },
+      extractMemory: async () => { extracted++; return [{ scope: "project", text: `The deploy script number ${extracted} needs the staging flag`, category: "commands", quote: extracted === 1 ? "first" : "third" }, { scope: "project", text: `Preference number ${extracted} about commit style`, category: "preferences", quote: extracted === 1 ? "second" : "fourth" }] },
       steps: [stop("one"), stop("two"), () => callTool("today", { action: "rule", decision: "accept", project }), () => callTool("today", { action: "rule", decision: "decline", project, category: "preferences" }), stop("rules saved"), stop("three"), stop("four")],
     })
     all.push(h)

@@ -28,7 +28,7 @@ This is the full list, not just the commands your [tier](tiers.md) shows. To pin
 |---|---|
 | Set up a folder | `/pwd` shows the current folder, `/cd` changes it, `/add-dir` manages workspace folders, `/warp` chooses a workspace. `/init` prepares project instructions. |
 | Work with files | `/files` browses context files, `/open` opens the [viewer](file-viewer.md), `/attach` adds a file, `/ide` connects an editor, `/graph` controls indexing. |
-| Plan work | `/plan` toggles planning, `/plan-review` opens saved decisions, `/ultraplan` requests a plan and critique. `/scratch` edits a note, `/backlog` manages project work, `/wiki` maintains the wiki. |
+| Plan work | `/blueprints` thinks an idea through before it is built ([Blueprints](blueprints.md)). `/plan` toggles planning, `/plan-review` opens saved decisions, `/ultraplan` requests a plan and critique. `/scratch` edits a note, `/backlog` manages project work, `/wiki` maintains the wiki. |
 | Review and check | `/changes` opens [diffs and comments](changes.md), `/review` requests a child review, `/security-review` checks security, `/bughunter` looks for bugs, `/verify` builds and tests. |
 | Use Git | `/git` opens the Git page, `/worktrees` manages checkouts and previews, `/commit` commits or publishes. `/pr` manages pull requests, `/reviews` manages review jobs. |
 | Manage context | `/context` reports usage, `/context-window` sets the limit, `/recap` summarizes, `/compact` compacts now, `/compaction` shows compacted memory and notes. |

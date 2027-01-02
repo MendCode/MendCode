@@ -37,6 +37,21 @@ describe("formatBytes", () => {
   test("rolls 1023.96 KB over to 1.0 MB", () => expect(formatBytes(1024 * 1023.96)).toBe("1.0 MB"))
 })
 
+test("sleeping chats use maintenance rows on both layouts and omit unknown counts", () => {
+  expect(plain(render()).join("\n")).not.toContain("sleeping chats")
+  for (const width of [90, 150]) {
+    const cold = { sessions: 8, beforeBytes: 8 * MB, afterBytes: MB, packedImages: 12, packedClaudeSessions: 4, pendingClaudeSessions: 0, afterDays: 0 }
+    const page = plain(render({ width, height: 36, report: report({ cold }) })).join("\n")
+    expect(page).toMatch(/sleeping chats +8 · 8.0 MB before · 1.0 MB now/)
+    expect(page).toMatch(/images +12 packed/)
+    expect(page).toMatch(/Claude chats +4 packed · 0 pending/)
+    expect(page).toMatch(/auto-pack +off/)
+  }
+  const partial = plain(render({ report: report({ cold: { packedClaudeSessions: 0 } }) })).join("\n")
+  expect(partial).toMatch(/Claude chats +0 packed/)
+  expect(partial).not.toContain("pending")
+})
+
 describe("storage page keys", () => {
   test("esc and q close, r refreshes", () => {
     expect(storagePageKey({}, "\x1b").action).toEqual({ type: "close" })

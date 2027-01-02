@@ -1,5 +1,5 @@
 ---
-summary: context getting full: compaction, snip, context window, prompt cache
+summary: context getting full: compaction, snip, prompt cache
 docs: compaction, prompt-cache, usage-limit
 aliases: compact, context-full, summarize, snip, window, cache, prompt-cache, memory-full
 ---

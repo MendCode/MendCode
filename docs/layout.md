@@ -741,14 +741,18 @@ There is no second input under it, no
   screen reader reads it); digits pick; Enter confirms. Esc or ctrl+c dismiss the question.
 - A single choice sends at once (in a batch it moves to the next tab). A multiple choice ticks with
   space or a digit; with one question Enter sends what is ticked (the highlighted option when
-  nothing is), in a batch Enter toggles. Ticked answers keep the options' order.
+  nothing is), in a batch Enter toggles. Ticked answers keep the options' order. On your own answer, once ticked, Enter goes on:
+  it sends one question and moves a batch to the next tab. Space takes its tick off or puts it back.
 - **Type your own answer**: choosing that row (its digit, Enter, a click, or simply typing in the
   list) turns it into a text field inside the card. The caret is there and the text wraps there;
   Enter saves it (one question: sends it), Esc goes back to the list without it, ↑ from an empty
   field steps back into the list, and in a batch Tab keeps the text and moves to the next tab.
   A question with no options opens with its field ready. Saved text replaces the row's label.
+- **Images** go in your own answer as in the prompt: paste one (Ctrl+V) in the field or on the list, or drop the file. The answer
+  keeps its token (`[Image #1]`), and the agent that asked gets the path of a private copy to open. Delete the token to leave it
+  out. Up to 16 per answer; not in chats that run on another machine, nor while chats are stored encrypted.
 - Tab/Shift+Tab or Left/Right switch the tabs of a batch. The Confirm tab reviews the answers in
-  order, unanswered ones included; Enter there sends `request.resolve` with
+  order, unanswered ones included; going back to an answered single choice highlights its answer. Enter there sends `request.resolve` with
   `decision.answers: string[][]` (labels containing commas stay intact).
 - Whatever the prompt held when the question came stays aside and comes back once it is gone.
 - A question that arrives while the prompt has text and a key was typed in the last 1.8 s is held: the prompt keeps the keys,
