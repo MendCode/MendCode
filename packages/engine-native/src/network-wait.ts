@@ -3,13 +3,7 @@
  * machine slept (a closed lid) and probing whether the provider's host is reachable again.
  */
 
-/** Older clients require the strict retry event. Match only messages the engine can produce. */
-export const providerWait = {
-  message(provider: string) { return `${provider} is not answering` },
-  provider(message: string) {
-    return ["OpenAI", "Anthropic", "Bedrock", "Gemini", "Provider"].find((name) => providerWait.message(name) === message)
-  },
-}
+export { providerWait } from "@mendcode/protocol/wire"
 
 /** Waits between attempts: 0.5 s doubling up to 30 s, then 30 s for as long as it takes. */
 export const BACKOFF_MS = [500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000]
