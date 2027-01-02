@@ -160,6 +160,14 @@ function goalState(goal: Goal, now: number): { icon: "goal" | "pause" | "warn" |
 
 export type GoalLineHit = { row: number; from: number; to: number; action: GoalAction | "toggle" }
 
+/** The clicks of the goal's row (its first row at screen row `top`) that a card of `width` cells drawn over it leaves in sight. */
+export function uncoveredHits(hits: readonly GoalLineHit[], top: number, card: { top: number; left: number; height: number; width: number }): GoalLineHit[] {
+  return hits.flatMap((hit) => {
+    if (top + hit.row < card.top || top + hit.row >= card.top + card.height) return [hit]
+    return [{ ...hit, to: Math.min(hit.to, card.left) }, { ...hit, from: Math.max(hit.from, card.left + card.width) }].filter((part) => part.from < part.to)
+  })
+}
+
 /**
  * The goal's own row over the prompt (`goalPlacement: above`): its name, how it goes and what can be done, the same row in every state.
  * Open (`/goal`, or a click on it) the whole objective is under it, in at most `room` more rows. `pick` is the action Tab stands on.
