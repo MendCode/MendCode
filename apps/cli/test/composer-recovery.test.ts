@@ -312,6 +312,8 @@ describe("Esc Esc backtrack", () => {
     expect(h.text().join("\n")).toContain("esc again")
     expect(h.app.page).toBe("chat")
     await h.type("\x1b")
+    // The picker loads on first use: a slow machine needs more than one tick.
+    for (let i = 0; i < 200 && h.app.page !== "messages"; i++) await Bun.sleep(10)
     expect(h.app.page).toBe("messages")
     const screen = h.text().join("\n")
     expect(screen).toContain("Backtrack")

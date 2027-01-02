@@ -83,6 +83,8 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 - A terminal that had handed its daemon over no longer shows `Database has closed` later: the check for new models and the wait for unanswered approvals stop with the daemon.
 - A Claude chat left open for more than an hour keeps MendCode's tools.
 - Automatic compaction uses the model of the response that just ran, also after you approve a plan.
+- The finished row of a sub-agent no longer goes missing when older messages load.
+- The Sessions tab of `/usage` scrolls to its last row in short terminals.
 
 ## v0.0.23-beta.1 - 2026-12-22
 

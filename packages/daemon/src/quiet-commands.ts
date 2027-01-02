@@ -10,7 +10,7 @@ import { hasTcpSockets } from "./process-sockets"
  */
 export type ProcessRow = { pid: number; parent: number; cpuMs: number; name: string }
 /** A process a session started: one command, or an engine (Claude Code) whose shell children are the commands. */
-export type WatchedProcess = { pid: number; sessionId: string; runs: "command" | "engine" }
+export type WatchedProcess = { pid: number; sessionId: string; runs: "command" | "engine" | "session" }
 export type QuietCommand = { root: number; pid: number; sessionId: string; name: string; command: string; quietMs: number }
 
 export const QUIET_LIMITS = {
@@ -124,7 +124,7 @@ export function createQuietCommands(options: {
 
   async function look() {
     const limit = options.quietMs?.() ?? QUIET_LIMITS.quietMs
-    const watched = limit > 0 ? options.processes() : []
+    const watched = limit > 0 ? options.processes().filter((entry) => entry.runs !== "session") : []
     if (!watched.length) { marks.clear(); commandShells.clear(); return }
     const list = await table()
     if (stopped || !list.length) return
