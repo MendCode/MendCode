@@ -159,3 +159,19 @@ describe("B10.02 Entra credentials", () => {
     await expect(unsafe.token(new AbortController().signal)).rejects.toThrow("HTTPS origin")
   })
 })
+
+describe("Azure keeps what a retry needs to know", () => {
+  const failure = async (chatCompletions: boolean, answer: Fetch) => {
+    const provider = createApiProvider({ provider: resolved(chatCompletions ? { azure: { useCompletionUrls: true } } : {}), fetch: answer })
+    try { await collect(provider.stream(request({ model: "team-coder" }))) } catch (error) { return error as RetryableProviderError }
+    throw new Error("no failure")
+  }
+  test("an unreachable host and a cut stream, in both transports", async () => {
+    for (const chatCompletions of [false, true]) {
+      const dns = await failure(chatCompletions, async () => { throw Object.assign(new Error(`getaddrinfo ENOTFOUND with ${KEY}`), { code: "ENOTFOUND" }) })
+      expect([dns.hostUnreachable, dns.message.includes(KEY)]).toEqual([true, false])
+      const cut = await failure(chatCompletions, async () => sse([chatCompletions ? { choices: [{ delta: { content: "Rea" } }] } : { type: "response.output_text.delta", delta: "Rea" }]))
+      expect(cut.incompleteStream).toBe(true)
+    }
+  })
+})

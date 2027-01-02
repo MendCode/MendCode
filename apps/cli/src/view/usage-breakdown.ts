@@ -161,7 +161,8 @@ export function providerRows(report: UsageReport): Array<{ name: string; totals:
   for (const model of report.models) byProvider.set(model.provider, [...(byProvider.get(model.provider) ?? []), model])
   const rows = [...byProvider].map(([name, models]) => ({ name, totals: sumTotals(modelRows(models).map((model) => model.totals)) }))
     .sort((a, b) => b.totals.tokens - a.totals.tokens || a.name.localeCompare(b.name))
-  const outside = totalsOf((report.auxiliary ?? []).filter((entry) => !ATTRIBUTION_ROLES.includes(entry.role)))
+  // The daily figures are complete and already without the attribution roles; `auxiliary` is capped at 200 groups (older daemons send only it).
+  const outside = totalsOf(report.auxiliaryDays ?? (report.auxiliary ?? []).filter((entry) => !ATTRIBUTION_ROLES.includes(entry.role)))
   return outside.calls > 0 ? [...rows, { name: "Outside turns", totals: outside }] : rows
 }
 

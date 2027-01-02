@@ -1,6 +1,6 @@
 import type { SessionStats } from "@mendcode/extension-api"
 import type { ForegroundState } from "@mendcode/protocol"
-import { OPENAI_LIMIT_NEAR, OPENAI_SHORT_PAUSE } from "@mendcode/protocol"
+import { OPENAI_LIMIT_NEAR, OPENAI_SHORT_PAUSE } from "@mendcode/protocol/wire"
 import { compact } from "./format"
 import { isStatPart, partSpans } from "./stat-parts"
 import { ACTIVITY_PARTS_DEFAULT, type ActivityPart } from "@mendcode/protocol/wire"
@@ -269,9 +269,11 @@ export function renderWorkingRow(input: {
     const waited = formatElapsed(Math.max(0, input.now - input.retry.unresponsive.since))
     const tail = seconds > 0 ? `  [retrying in ${seconds}s]` : "  [retrying]"
     const ending = ` not answering · ${waited}`
-    const room = Math.max(0, input.width - input.margin - textWidth(`${input.spinner} `) - textWidth(ending) - textWidth(tail))
-    const provider = truncateEnd(input.retry.unresponsive.provider, room)
-    spans.push({ text: `${input.spinner} ${provider}${ending}`, fg: "warning" }, { text: tail, fg: "muted" })
+    const free = input.width - input.margin - textWidth(`${input.spinner} `) - textWidth(tail)
+    // On a narrow row the words go first, then the wait: the provider and the countdown stay whole.
+    const shorter = [ending, ` · ${waited}`].find((each) => free - textWidth(each) >= 4) ?? ""
+    const provider = truncateEnd(input.retry.unresponsive.provider, Math.max(0, free - textWidth(shorter)))
+    spans.push({ text: `${input.spinner} ${provider}${shorter}`, fg: "warning" }, { text: tail, fg: "muted" })
     gap = separator
     for (const part of parts) draw(part, false)
     flushGroup()
