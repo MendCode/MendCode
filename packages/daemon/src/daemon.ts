@@ -2055,7 +2055,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           const allowed = () => !turn.signal.aborted && threadMcpEnabled(store.settings.get(), bridgeKey, options.safeMode) && store.sessionDirectory(turn.sessionId) === directory && store.meta.get(restrictionKey) !== "true"
           if (allowed()) lease = threadBridge.open({
             engine: bridgeKey, turn: routed, allowed, threads: threads.port(turn.sessionId),
-            receipts: { project: directory, run: createOrchestrationReceipts(store.meta).run },
+            receipts: { project: directory, run: createOrchestrationReceipts(store.meta, (owner) => store.sessionSummary(owner as SessionId)?.lastHumanAt).run },
             models: catalog.list(true).map((info) => ({ id: info.id, engine: info.engine ?? (info.id.startsWith("acp:") ? acpAgentKey(info.id) : "native") })),
             authorize: bridgeAuthorizer({ turn: routed, directory, settings: () => store.settings.get(), profile: currentProfile, sessionRules: () => sessionPermissions.effective(turn.sessionId), allowed, mask: (text) => secrets.mask(turn.sessionId, text) }),
             create: async (title) => {
