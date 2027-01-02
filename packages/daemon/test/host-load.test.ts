@@ -101,6 +101,39 @@ describe("the watch", () => {
     expect(heat.reports).toMatchObject([{ level: "elevated", kinds: ["heat"] }])
   })
 
+  test("the lower exit limit counts only for a level that already held: one reading at the limit is not confirmed by a lesser one", async () => {
+    for (const [first, second] of [
+      [{ ...calm, loadPerCpu: 3.2, cpuIdle: 0 }, { ...calm, loadPerCpu: 1.3, cpuIdle: 0.2 }],
+      [{ ...calm, diskFree: 4 * 1024 ** 3, diskTotal: 1024 ** 4 }, { ...calm, diskFree: 5.5 * 1024 ** 3, diskTotal: 1024 ** 4 }],
+    ] as LoadSample[][]) {
+      const { load, next, reports } = setup()
+      await next(first!)
+      await next(second!)
+      expect([reports, load.note("b")]).toEqual([[], undefined])
+    }
+  })
+
+  test("a processor reading and then a heat reading hold nothing: no priority changes", async () => {
+    const { next, nice } = setup(busy)
+    await next(severe)
+    await next({ ...calm, heat: 2 })
+    expect(nice.size).toBe(0)
+    await next({ ...calm, heat: 2 })
+    expect([...nice]).toEqual([[21, HOST_LOAD.nice]])
+  })
+
+  test("a process table that could not be read is no start to count from", async () => {
+    const { next, nice } = setup((tick) => tick === 2 ? [] : [row(20, 1, "sh"), row(21, 20, "tsc", 3_600_000)])
+    for (let index = 0; index < 4; index++) await next(severe)
+    expect(nice.size).toBe(0)
+  })
+
+  test("the terminals hear when the same chat's busiest command becomes another", async () => {
+    const { next, reports } = setup((tick) => [row(20, 1, "sh"), tick < 4 ? row(21, 20, "tsc", tick * 30_000) : row(23, 20, "cargo", (tick - 3) * 30_000)])
+    for (let index = 0; index < 4; index++) await next(severe)
+    expect(reports.map((report) => report.top?.name)).toEqual(["tsc", "cargo"])
+  })
+
   test("one bad reading is not enough for the agent; it is told once, again after a while, and each chat on its own", async () => {
     const { load, next, reports, wait } = setup(busy)
     const elevated: LoadSample = { ...calm, macMemory: 2 }
