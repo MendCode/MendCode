@@ -204,3 +204,16 @@ test("a cut between publishing and releasing the archive temporary is recoverabl
   expect(existsSync(twin)).toBe(false)
   expect(existsSync(archive)).toBe(false)
 }, 30000)
+
+test("a data directory reached through the old symlinked name restores, with nothing to restore and with an archive", async () => {
+  const { options, file, bytes, dir } = fixture()
+  const data = join(dir, "data")
+  mkdirSync(data)
+  symlinkSync(data, join(dir, "old-data"))
+  const linked = { ...options, coldDir: join(dir, "old-data", "claude-cold") }
+  expect(await restoreClaudeSession(linked)).toBe(false)
+  await packClaudeSession(linked)
+  expect(existsSync(file)).toBe(false)
+  expect(await restoreClaudeSession(linked)).toBe(true)
+  expect(readFileSync(file)).toEqual(bytes)
+}, 30000)

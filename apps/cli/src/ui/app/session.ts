@@ -287,7 +287,9 @@ export function createSession(ctx: AppContext, actions: {
     // With a sub-agent's thread open, the prompt on screen is the thread's: the conversation's, set aside, is the draft.
     const leaving = state.agentMainPrompt ?? { text: editor.text, attachments: state.attachments, pastes: state.pastes }
     // The draft holds the pastes' text, as every draft does; coming back, the chips are rebuilt from the terminal's memory of them.
-    if (promptOwned) drafts.changed(state.sessionId, { text: actions.expandedWith(leaving), images: draftRefs(leaving.attachments, leaving.text) })
+    // A comment being typed in that thread keeps its own files: they are the editor's.
+    const files = state.agentMainPrompt && ctx.comments.composing() ? { attachments: state.attachments, text: editor.text } : leaving
+    if (promptOwned) drafts.changed(state.sessionId, { text: actions.expandedWith(leaving), images: draftRefs(files.attachments, files.text) })
     drafts.flush()
     // Save the unfinished comment with its passage before returning the editor to the prompt for history.
     ctx.comments.switching()

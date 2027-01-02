@@ -131,6 +131,8 @@ export type SessionActorOptions = {
    * like one that names none. Without it, a message that names any waits for a turn of its own.
    */
   runsAs?(turnId: TurnId, selection: NonNullable<TurnInput["selection"]>): boolean
+  /** True for a message of the user's whose words set how its turn runs: it waits for one it starts, never read inside another. */
+  startsOwnTurn?(text: string): boolean
   /** False when this session's engine has no injection boundary (Claude Code, Codex, ACP): `steer` then queues. Default true. */
   canSteer?(): boolean
   /**
@@ -328,17 +330,18 @@ export function createSessionActor(options: SessionActorOptions) {
       }
       return joined
     }
-    if (first.alone || first.steer || kindOf(first) !== "message") return []
+    if (first.alone || first.steer || kindOf(first) !== "message" || apart(first)) return []
     const selection = JSON.stringify(first.selection ?? null)
     const turnOptions = JSON.stringify(first.turnOptions ?? null)
-    const joins = (entry: QueueEntry) => !entry.alone && kindOf(entry) === "message" && JSON.stringify(entry.selection ?? null) === selection && JSON.stringify(entry.turnOptions ?? null) === turnOptions
+    const joins = (entry: QueueEntry) => !entry.alone && kindOf(entry) === "message" && !apart(entry) && JSON.stringify(entry.selection ?? null) === selection && JSON.stringify(entry.turnOptions ?? null) === turnOptions
     const joined: QueueEntry[] = []
     while (joined.length < MAX_JOINED_QUEUE_ENTRIES && queue[0] && joins(queue[0])) joined.push(queue.shift()!)
     return joined
   }
 
+  const apart = (entry: QueueEntry) => !entry.notice && !entry.reply && options.startsOwnTurn?.(entry.authorityText ?? entry.text) === true
   /** Whether a message can be read inside `turn`: it has no turn options and asks for no other model or agent than the ones that run. */
-  const fits = (entry: QueueEntry, turn: ActiveTurn) => !entry.turnOptions && (!entry.selection || options.runsAs?.(turn.turnId, entry.selection) === true)
+  const fits = (entry: QueueEntry, turn: ActiveTurn) => !entry.turnOptions && !apart(entry) && (!entry.selection || options.runsAs?.(turn.turnId, entry.selection) === true)
 
   /** The answers that wait together from `at` on and can be read inside `turn`: never past another message, nor one with limits of its own. */
   function repliesFrom(at: number, turn: ActiveTurn) {
