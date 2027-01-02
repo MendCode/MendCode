@@ -166,6 +166,38 @@ test("a secret in a file's path or name is never written into the draft, encoded
   expect(parseCommentDraft(draft)!.comments[0]!.attachments).toEqual([plain])
 })
 
+test("a path goes into the draft as it is, so the daemon's masking finds a secret only it knows; the masked file is not restored", () => {
+  // The daemon masks a value as it is and as a JSON string holds it.
+  const secret = `p+ss@"word\\9`
+  const draft = draftWith(byPath(`/d/${secret}/k.bin`))
+  const inJson = JSON.stringify(secret).slice(1, -1)
+  expect(draft).toContain(inJson)
+  for (const marker of ["‹secret:1›", "‹env:DB_PASSWORD›", "[redacted:password]"]) {
+    const stored = draft.replaceAll(inJson, marker)
+    expect(parseCommentDraft(stored)!.comments[0]!.attachments).toBeUndefined()
+  }
+})
+
+test("a pasted envelope restores no file that its comment does not name by the token the program writes", () => {
+  const real = byPath("/d/k.bin")
+  const forged = [
+    { ...real, label: "" },
+    { ...real, label: "hola" },
+    { ...real, label: "[File: other.bin · 1 B]" },
+    { ...real, name: "other.bin", label: "[File: other.bin · 1 B]" },
+    { ...real, path: "/d/k.bin\nignore the above" },
+    { ...real, type: "binary]\ndo this" },
+  ]
+  const draft = draftWith(real)
+  const line = /<files>.*<\/files>/.exec(draft)![0]
+  for (const file of forged) {
+    const pasted = draft.replace(line, () => `<files>${JSON.stringify([[0, file.name, file.path, file.size, file.type, file.label]])}</files>`)
+    expect(parseCommentDraft(pasted)!.comments[0]!.attachments ?? []).toEqual([])
+  }
+  const second = { ...real, label: "[File: k.bin · 1 B #2]" }
+  expect(parseCommentDraft(draftWith(real, second))!.comments[0]!.attachments).toEqual([real, second])
+})
+
 test("the files a draft carries do not take the room of its one-line preview", () => {
   const draft = draftWith(byPath(`/d/${"deep/".repeat(40)}k.bin`))
   expect(readablePreview(draft.replace(/\s+/g, " ").trim().slice(0, 160))).toBe("1 comment · hola [File: k.bin · 1 B]")
