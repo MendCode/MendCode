@@ -27,6 +27,9 @@ const OUTPUT_LIMIT = 64 * 1024
 /** How often a running measurement looks whether the charger is still plugged in. */
 const POWER_CHECK_MS = 30_000
 const ON_BATTERY: PerfOutcome = { status: "not-measured", paused: true, reason: "the computer that reviews was running on battery" }
+const UNKNOWN_POWER: PerfOutcome = { status: "not-measured", paused: true, reason: "the computer that reviews could not tell whether it was on battery" }
+/** What stops a measurement: only a computer known to be on external power measures. */
+const held = (battery: boolean | undefined) => battery === false ? undefined : battery ? ON_BATTERY : UNKNOWN_POWER
 /** The end of the last measurement asked for: the next one starts then. */
 let last: Promise<unknown> = Promise.resolve()
 
@@ -46,7 +49,7 @@ export type PerfOptions = {
   /** Whether `bun` can be found; tests pin it. */
   hasBun?: () => boolean
   /** Whether the computer runs on battery; tests pin it. */
-  onBattery?: () => Promise<boolean>
+  onBattery?: () => Promise<boolean | undefined>
   powerCheckMs?: number
 }
 
@@ -140,7 +143,8 @@ export async function measurePerf(input: { directory: string; base: string; head
     const hasBun = options.hasBun ?? (() => !!Bun.which("bun"))
     if (!options.run && !hasBun()) return { status: "not-measured", reason: "bun is not installed on this machine, and perf-attrib runs on it" }
     const battery = options.onBattery ?? (options.run ? async () => false : onBattery)
-    if (await battery()) return ON_BATTERY
+    const blocked = held(await battery())
+    if (blocked) return blocked
     const turn = last.then(() => measureNow({ directory, from: changed.from, head, options, battery }))
     last = turn.catch(() => undefined)
     return await turn
@@ -150,9 +154,10 @@ export async function measurePerf(input: { directory: string; base: string; head
 }
 
 /** The measurement itself, once no other one runs. */
-async function measureNow({ directory, from, head, options, battery }: { directory: string; from: string; head: string; options: PerfOptions; battery: () => Promise<boolean> }): Promise<PerfOutcome> {
+async function measureNow({ directory, from, head, options, battery }: { directory: string; from: string; head: string; options: PerfOptions; battery: () => Promise<boolean | undefined> }): Promise<PerfOutcome> {
   // It may have waited for another one.
-  if (await battery()) return ON_BATTERY
+  const blocked = held(await battery())
+  if (blocked) return blocked
   const unplugged = new AbortController()
   const { signal } = unplugged
   const now = options.now ?? Date.now
@@ -162,19 +167,20 @@ async function measureNow({ directory, from, head, options, battery }: { directo
   mkdirSync(path.join(options.dir, "tmp"), { recursive: true, mode: 0o700 })
   const tmpDir = mkdtempSync(path.join(options.dir, "tmp", "run-"))
   const timeoutMs = options.timeoutMs ?? PERF_TIMEOUT_MS
-  const watch = setInterval(() => void battery().then((yes) => { if (yes) unplugged.abort() }, () => undefined), options.powerCheckMs ?? POWER_CHECK_MS)
+  let stopped: PerfOutcome | undefined
+  const watch = setInterval(() => void battery().catch(() => undefined).then((on) => { const why = held(on); if (why) { stopped ??= why; unplugged.abort() } }), options.powerCheckMs ?? POWER_CHECK_MS)
   try {
     const runner = options.run ?? perfAttribProcess
     const started = now()
     const result = await runner({ directory, base: from, head, cacheDir, tmpDir, timeoutMs, rounds: options.rounds, signal })
-    if (signal.aborted) return ON_BATTERY
+    if (signal.aborted) return stopped!
     touchBuilds({ cacheDir, commits: [from, head], now: now() })
     const first = perfOutcome({ result, from, head, timeoutMs })
     if (first.status !== "measured" || !first.rose) return first
     // A rise blocks only when a second measurement of the same pair (the builds are cached, so only the sessions run) rises too, in the time left.
     const left = timeoutMs - (now() - started)
     const second = left > 0 ? perfOutcome({ result: await runner({ directory, base: from, head, cacheDir, tmpDir, timeoutMs: left, rounds: options.rounds, signal }).catch((): PerfRunResult => ({ code: null, out: "", err: "", timedOut: true })), from, head, timeoutMs: left }) : undefined
-    if (signal.aborted) return ON_BATTERY
+    if (signal.aborted) return stopped!
     if (second?.status === "measured" && second.rose && reproduces(first.verdict, second.verdict)) return { ...first, confirmed: true }
     if (second?.status === "measured" && second.rose) return { ...first, rose: false, markdown: `${first.markdown}\n\nThe second measurement of the same pair rose in other metrics (${second.verdict}) and not in the first one's: the first was noise.` }
     if (second?.status === "measured") return { ...first, rose: false, markdown: `${first.markdown}\n\nA second measurement of the same pair did not reproduce the rise (${second.verdict}): the first was noise.` }
