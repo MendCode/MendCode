@@ -5,7 +5,7 @@ import { featureOn, ideSelectionKey } from "@mendcode/protocol/wire"
 import { subagentRunOf } from "./subagent-run"
 import type { createPrompt } from "./prompt"
 import { PET_MIN_WIDTH } from "../breakpoints"
-import { goalSpans } from "../../view/goal"
+import { goalLineRows, goalSpans } from "../../view/goal"
 
 /**
  * How the daemon opens the notice of a background task that ended or printed (packages/daemon/src/background-notice.ts), or of
@@ -24,6 +24,7 @@ import { botsShown } from "./bots-gate"
 import { frameBottom as frameBottomEdge, frameSides, frameTop } from "../../view/agent-frame"
 import { DOCK_HEIGHT } from "../../view/dock"
 import { textWidth, truncateEnd } from "../../view/wrap"
+import { hostLoadLine } from "../../view/host-load"
 import { hubAwayLine, hubAwayOf } from "../../view/hub-away"
 import { graphemes } from "../../view/editor"
 import { leaderHint, LEADER_TIMEOUT_MS } from "../keymap"
@@ -171,6 +172,7 @@ export function createChatRows(ctx: AppContext, actions: {
    */
   function chatRows(width: number, height: number, inlineView?: { tail: Line[] }, bottomPanel?: (room: number) => Line[], shownToast?: Line, sideCard?: (input: { width: number; maxRows: number; lead: string }) => SideCard) {
     state.contextArea = undefined
+    state.inlineFrame = inlineView !== undefined
     const comments = ctx.comments
     comments.beginFrame()
     // A pending approval docks above the prompt. A question takes the prompt's place: its card holds the field the editor types
@@ -261,7 +263,7 @@ export function createChatRows(ctx: AppContext, actions: {
     const minimal = !rich
     // A turn paused by the provider's usage limit is one muted line here and no bar (docs/usage-limit.md).
     const limitText = minimal ? limitLine(state.transcript.usageLimit, now()) : undefined
-    const noticeRows: Line[] = minimal ? [...(limitText ? [[{ text: limitText, fg: "muted" as const }]] : []), ...(state.transcript.goal ? [[...goalSpans(state.transcript.goal, now(), g)]] : [])] : []
+    const noticeRows: Line[] = minimal ? [...(limitText ? [[{ text: limitText, fg: "muted" as const }]] : []), ...(state.transcript.goal && state.tuiProfile.goalPlacement !== "off" ? [[...goalSpans(state.transcript.goal, now(), g)]] : [])] : []
     const requestAbove: Line[] = request && !asking ? request.rows : []
     /** Rows the question card takes in the prompt's place, besides the one prompt row the room sums below already count. */
     const cardRows = asking ? Math.max(0, request!.rows.length - 1) : side ? side.rows.length - 1 : 0
@@ -332,6 +334,7 @@ export function createChatRows(ctx: AppContext, actions: {
     // A daemon older than this terminal that is still in use: one standing line until it is restarted (`/daemon restart`).
     const daemonBuilt: Line[] = [
       ...(state.daemonNotice ? [fit([...inset, { text: state.daemonNotice, fg: "warning" }], width)] : []),
+      ...(state.hostLoad ? [fit([...inset, { text: hostLoadLine(state.hostLoad), fg: "warning" }], width)] : []),
       ...(hubAway() ? [fit([...inset, { text: hubAwayLine(hubAway()!), fg: "warning" }], width)] : []),
       ...(state.waitingFor ? [fit([...inset, { text: waitingNotice(state.waitingFor), fg: "warning" }], width)] : []),
       ...(updateText && !asking && !updateOnRule ? [fit([{ text: " ".repeat(Math.max(0, width - PROMPT_MARGIN - lineWidth([{ text: updateText }]))) }, { text: updateText, fg: "success" }], width)] : []),
@@ -370,17 +373,23 @@ export function createChatRows(ctx: AppContext, actions: {
     const backgroundBuilt = !asking && !inlineView && !stripBuilt.length ? barRows("background", backgroundRows({ items: backgroundItems, full: state.mode === "full", width, now: now(), inset: PROMPT_MARGIN + 1, ascii: !rich }), width) : []
     // `showTasks` off takes both lists off the screen; /tasks and ctrl+t still show what runs.
     const agentRows: Line[] = state.tuiProfile.showTasks ? [...stripRows, ...backgroundBuilt] : []
-    const dockRoom = height - agentRows.length - topbar.length - fixedAbove.length - extAbove.length - commentRows.above.length - (findRow ? 1 : 0) - (working ? 1 : 0) - below.length - popup.length - promptTop.length - frameBottom.length - cardRows - 3
+    // The session's goal has its row right over the prompt; a finished one stays until the person writes again.
+    const goal = rich && !inlineView && !viewed && state.tuiProfile.goalPlacement === "above" ? state.transcript.goal : undefined
+    const goalOver = goal?.status === "complete" && (state.transcript.blocks().findLast((block) => block.kind === "user_message")?.at ?? 0) > goal.updatedAt
+    const goalOpen = state.goalPrompt?.kind === "summary" ? state.goalPrompt : undefined
+    const goalDrawn = goal && (!goalOver || goalOpen) ? goalLineRows({ goal, now: now(), width: width - PROMPT_MARGIN - (agentsPet ? agentsPet.cols : 0), inset: PROMPT_MARGIN, glyphs: g, ascii: asciiGlyphs(), ...(goalOpen ? { open: true, pick: goalOpen.pick, room: Math.max(2, Math.min(10, height - 20)) } : {}) }) : undefined
+    const goalRows = goalDrawn?.rows ?? []
+    const dockRoom = height - agentRows.length - goalRows.length - topbar.length - fixedAbove.length - extAbove.length - commentRows.above.length - (findRow ? 1 : 0) - (working ? 1 : 0) - below.length - popup.length - promptTop.length - frameBottom.length - cardRows - 3
     // While the compaction panel hosts the scratchpad the dock stays out of its way: one editor, one place.
     const dock: Line[] = rich && state.dockOpen && dockRoom >= DOCK_HEIGHT && !(compactionLive.visible() && compactionLive.mode() === "scratchpad") ? [...dockRows(width, dockRoom), []] : []
     if (!dock.length) { state.scratchArea = undefined; state.scratchCursor = undefined }
     // The compaction panel takes what is left once the prompt, the footer and six rows of transcript are kept.
-    const live = compactionLive.rows({ indicator: workingBuilt !== undefined, width, room: height - agentRows.length - topbar.length - fixedAbove.length - dock.length - (findRow ? 1 : 0) - (working ? 1 : 0) - extAbove.length - commentRows.above.length - below.length - popup.length - promptTop.length - frameBottom.length - cardRows - 7 })
+    const live = compactionLive.rows({ indicator: workingBuilt !== undefined, width, room: height - agentRows.length - goalRows.length - topbar.length - fixedAbove.length - dock.length - (findRow ? 1 : 0) - (working ? 1 : 0) - extAbove.length - commentRows.above.length - below.length - popup.length - promptTop.length - frameBottom.length - cardRows - 7 })
     if (live?.scratch) {
       state.scratchArea = { top: dock.length + live.scratch.top, left: live.scratch.left, width: live.scratch.width, rows: live.scratch.rows, first: live.scratch.first }
       state.scratchCursor = live.scratch.cursor ? { row: dock.length + live.scratch.cursor.row, col: live.scratch.cursor.col } : undefined
     }
-    const above: Line[] = [...fixedAbove, ...dock, ...(live?.rows ?? []), ...(working ? [working] : []), ...agentRows, ...extAbove, ...commentRows.above, ...(findRow ? [findRow.row] : [])]
+    const above: Line[] = [...fixedAbove, ...dock, ...(live?.rows ?? []), ...(working ? [working] : []), ...agentRows, ...goalRows, ...extAbove, ...commentRows.above, ...(findRow ? [findRow.row] : [])]
     // Reserve chrome first: a multiline prompt must not push the tray or footer off a short terminal.
     const editorRows = Math.max(1, Math.min(MAX_EDITOR_ROWS, height - topbar.length - above.length - popup.length - promptTop.length - frameBottom.length - below.length - cardRows - 1))
     state.promptView = promptWindow({ previous: state.promptView, cursorAt, cursor: editor.cursorOffset, rows: editorRows, total: visual.length })
@@ -564,7 +573,7 @@ export function createChatRows(ctx: AppContext, actions: {
     // Where the rows over the prompt start: under the body, or under the logo when the home lifted the prompt.
     const bodyEnd = lifted ? topbar.length + lifted.above : topbar.length + body.length + sheet.length
     if (!inlineView) {
-      const commentTop = fixedAbove.length + dock.length + (live?.rows.length ?? 0) + agentRows.length + (working ? 1 : 0) + extAbove.length
+      const commentTop = fixedAbove.length + dock.length + (live?.rows.length ?? 0) + agentRows.length + (working ? 1 : 0) + goalRows.length + extAbove.length
       const belowTop = rows.length - below.length + (!minimal && preset === "minimal" ? 1 : 0)
       comments.place({ rows, rule: bodyEnd + above.length + popup.length, ...(commentRows.chip !== undefined ? { chip: bodyEnd + commentTop + commentRows.chip } : {}), ...(commentRows.below.length ? { below: belowTop } : {}), width })
     }
@@ -594,6 +603,7 @@ export function createChatRows(ctx: AppContext, actions: {
     state.agentsArea = state.tuiProfile.showTasks && stripRows.length && stripRows === stripBuilt
       ? { top: bodyEnd + fixedAbove.length + dock.length + (live?.rows.length ?? 0) + (working ? 1 : 0), ids: strip.ids }
       : undefined
+    state.goalArea = goalDrawn ? { top: bodyEnd + fixedAbove.length + dock.length + (live?.rows.length ?? 0) + (working ? 1 : 0) + agentRows.length, hits: goalDrawn.hits, open: goalOpen !== undefined } : undefined
     state.homeArea = home && !inlineBody && !cleared && homeHits.length ? { top: topbar.length, hits: homeHits } : undefined
     const requestTop = asking ? bodyEnd + above.length + popup.length + promptTop.length : bodyEnd + asciiMascot.length
     state.requestArea = request ? { top: requestTop, hits: request.hits, kind: request.kind } : undefined
@@ -608,7 +618,7 @@ export function createChatRows(ctx: AppContext, actions: {
     const cursorRow = bodyEnd + above.length + popup.length + promptTop.length + Math.max(0, Math.min(shown.length - 1, cursorAt - firstRow))
     const current = visual[cursorAt]!
     const before = graphemes(current.text).slice(0, editor.cursorOffset - current.start).join("")
-    const placements = drawPet({ rows, bottom: topbar.length + body.length, floor: sheet.length === 0 && above.length === (working ? 1 : 0) + agentRows.length ? bodyEnd + above.length : topbar.length + body.length, top: topbar.length, width, shown: petShown && !lifted && !(home && homeMascot.drawn) })
+    const placements = drawPet({ rows, bottom: topbar.length + body.length, floor: sheet.length === 0 && above.length === (working ? 1 : 0) + agentRows.length + goalRows.length ? bodyEnd + above.length : topbar.length + body.length, top: topbar.length, width, shown: petShown && !lifted && !(home && homeMascot.drawn) })
     // The start screen's pet mascot, where the terminal draws pictures: over the blank cells the home reserved for it.
     if (home && !inlineBody && !cleared) placements.push(...homeMascot.placement(topbar.length).filter((placement) => placement.row + placement.rows <= topbar.length + body.length))
     if (!inlineBody && !home && !cleared) placements.push(...emojiGate.placements(topbar.length + padTop))

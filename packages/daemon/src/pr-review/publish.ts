@@ -287,13 +287,16 @@ export const fixedMarker = (id: string) => `<!-- mendcode:fixed=${id} -->`
  * Review threads whose first comment carries a finding marker, by finding id (GraphQL: REST has no thread ids). `replied`: the
  * thread already holds the reply saying the finding is fixed.
  */
-async function threadsByFinding(gh: GhCall, repo: string, number: number): Promise<Map<string, { id: string; resolved: boolean; replied: boolean }>> {
+async function threadsByFinding(gh: GhCall, repo: string, number: number): Promise<Map<string, { id: string; resolved: boolean; replied: boolean }> & { whole?: boolean }> {
   const [owner, name] = repo.split("/")
-  const query = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{id isResolved comments(first:1){nodes{body}} replies:comments(last:20){nodes{body}}}}}}}"
+  const query = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved comments(first:1){nodes{body}} replies:comments(last:20){nodes{body}}}}}}}"
   const done = await gh({ argv: ["api", "graphql", "--input", "-"], stdin: JSON.stringify({ query, variables: { owner, name, number } }) }).catch(() => ({ code: -1, out: "" }))
-  const nodes = (json(done.out) as { data?: { repository?: { pullRequest?: { reviewThreads?: { nodes?: unknown[] } } } } } | undefined)?.data?.repository?.pullRequest?.reviewThreads?.nodes
-  const threads = new Map<string, { id: string; resolved: boolean; replied: boolean }>()
+  const page = (json(done.out) as { data?: { repository?: { pullRequest?: { reviewThreads?: { nodes?: unknown[]; pageInfo?: { hasNextPage?: unknown } } } } } } | undefined)?.data?.repository?.pullRequest?.reviewThreads
+  const nodes = page?.nodes
+  const threads: Map<string, { id: string; resolved: boolean; replied: boolean }> & { whole?: boolean } = new Map()
   if (done.code !== 0 || !Array.isArray(nodes)) return threads
+  // Every thread there is was read: a finding without one never had it (its comment was refused, or it was told in the body).
+  threads.whole = page?.pageInfo?.hasNextPage === false
   type Bodies = { nodes?: Array<{ body?: unknown }> }
   for (const node of nodes as Array<{ id?: unknown; isResolved?: unknown; comments?: Bodies; replies?: Bodies }>) {
     const body = node.comments?.nodes?.[0]?.body
@@ -316,7 +319,11 @@ async function resolveThreads({ gh, repo, number, ids, state, head }: { gh: GhCa
   let resolved = 0
   for (const id of open) {
     const thread = threads.get(id)
-    if (!thread) continue
+    if (!thread) {
+      // Nothing to close on GitHub; left open here, it would hold the review red for good.
+      if (threads.whole && state.published[id]!.commentId === undefined) state.published[id] = { ...state.published[id], resolved: true }
+      continue
+    }
     if (!thread.resolved) {
       const answer = await resolveThread(gh, thread.id)
       if (answer.code !== 0 && !thread.replied && !await replyFixed({ gh, repo, number, id, commentId: state.published[id]!.commentId, head })) continue
@@ -425,19 +432,26 @@ export async function publishThroughProvider({ provider, repo, number, result, p
   return failed(`${name} refused the review (${sent.reason.slice(0, 300)}); nothing was posted`, {})
 }
 
-/** Resolves the threads of `ids` the adapter finds by their finding marker and records it in `state`; how many it resolved. */
+/**
+ * Resolves the threads of `ids` the adapter finds by their finding marker and records it in `state`; how many it resolved. A fixed
+ * finding with nothing to resolve (it never had a thread, or the forge cannot close one) is recorded too: else it stays open for good.
+ */
 async function resolveThroughProvider({ provider, repo, number, ids, state }: { provider: ReviewProvider; repo: string; number: number; ids: readonly string[]; state: ReviewState }) {
   const open = ids.filter((id) => state.published[id] && !state.published[id]!.resolved)
-  if (!open.length || !provider.capabilities.resolveThreads || !provider.threads || !provider.resolve) return 0
+  if (!open.length) return 0
+  const close = (id: string) => { state.published[id] = { ...state.published[id], resolved: true } }
+  if (!provider.capabilities.resolveThreads || !provider.threads || !provider.resolve) { open.forEach(close); return 0 }
+  // Undefined when they could not all be read: then a missing thread says nothing.
+  const listed = await provider.threads({ repo, number }).catch(() => undefined)
   const threads = new Map<string, { id: string; resolved: boolean }>()
-  for (const thread of await provider.threads({ repo, number }).catch(() => undefined) ?? []) {
+  for (const thread of listed ?? []) {
     const id = /<!-- mendcode:f=([0-9a-f]{40}) -->/.exec(thread.body)?.[1]
     if (id) threads.set(id, thread)
   }
   let resolved = 0
   for (const id of open) {
     const thread = threads.get(id)
-    if (!thread) continue
+    if (!thread) { if (listed) close(id); continue }
     if (!thread.resolved) {
       if (!await provider.resolve({ repo, number, discussion: thread.id }).catch(() => false)) continue
       resolved++

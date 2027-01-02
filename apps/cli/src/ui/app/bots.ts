@@ -175,7 +175,7 @@ export async function runBotCommand(ctx: AppContext, args: string, options: { fr
     if (!listed.ok) return fail(strip(listed.error.message))
     const report = listed.result as BotListReport
     const { botPromptOf, deleteBotForm, editBotForm, newBotForm } = await import("../../view/bot-form")
-    const common = { models: await modelIds(ctx), taken: report.bots.map((bot) => bot.name), editor: Boolean(env.VISUAL?.trim() || env.EDITOR?.trim()), returnTo: from }
+    const common = { models: await modelIds(ctx), taken: report.bots.map((bot) => bot.name), teams: [...new Set(report.bots.flatMap((bot) => bot.identity.team ?? []))].sort((a, b) => a.localeCompare(b)), editor: Boolean(env.VISUAL?.trim() || env.EDITOR?.trim()), returnTo: from }
     if (words.kind === "new") {
       if (!words.generate) return openBotForm(ctx, newBotForm({ ...common, name: words.name ?? "" }))
       if (!directory) return say("a description needs a project directory for the model to work in", "warning")

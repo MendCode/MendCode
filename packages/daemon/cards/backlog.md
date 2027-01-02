@@ -1,5 +1,5 @@
 ---
-summary: project backlog: the user's own pending items, kept across sessions
+summary: the user's own pending items, kept across sessions
 docs: sidebar, automation, permissions
 aliases: pending, later, left-undone, to-do, todo-list, follow-up
 ---

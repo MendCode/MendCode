@@ -269,5 +269,5 @@ test("a session whose agent names a Claude Code model sends its turns to Claude 
   expect(h.store().sessionModel(session)).toEqual({ model: "gpt-6-luna" })
   expect(await h.client.send({ type: "session.agent.set", sessionId: session, agent: "luna-bot" })).toMatchObject({ ok: true })
   await h.say(session, "and now")
-  expect(h.seen[1]!.selection?.model).toBeUndefined()
+  expect(h.seen[1]!.selection?.model).toEqual({ model: "gpt-6-luna" })
 })

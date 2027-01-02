@@ -131,6 +131,14 @@ export interface ModelProvider {
  * or unfinished stream). Both are retried until the user cancels.
  */
 export class RetryableProviderError extends Error {
+  hostUnreachable?: boolean
+  /** Display only: a clean EOF before completion still uses transient retry policy. */
+  incompleteStream?: boolean
+  static incomplete(providerId: string, clean: boolean) {
+    const failure = new RetryableProviderError(`[PROVIDER]: ${providerId} stream ended without completion`)
+    if (clean) failure.incompleteStream = true
+    return failure
+  }
   constructor(
     message: string,
     readonly retryAfterMs?: number,
