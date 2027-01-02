@@ -31,6 +31,8 @@ export function createGoal(ctx: AppContext) {
     if (input.remote && goal.objectiveFile) return say("goal file editing disabled while remote", "warning")
     const text = await goalObjectiveText(goal)
     state.goalPrompt = undefined
+    // Edit again while editing: the prompt holds the objective, not the message that waits for its end.
+    if (state.editingGoal) return requestFrame()
     state.editingGoal = { draft: editor.text }
     editor.replaceAll(text)
     state.notice = "editing the goal · enter saves · esc cancels · ctrl+j new line"

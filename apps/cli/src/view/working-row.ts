@@ -263,7 +263,18 @@ export function renderWorkingRow(input: {
     if (inline && part === "interrupt") flushGroup()
     add(found.text, found.fg)
   }
-  if (input.retry?.offlineSince !== undefined) {
+  if (input.retry?.unresponsive) {
+    const seconds = Math.max(0, Math.ceil((input.retry.nextAt - input.now) / 1000))
+    const waited = formatElapsed(Math.max(0, input.now - input.retry.unresponsive.since))
+    const tail = seconds > 0 ? `  [retrying in ${seconds}s]` : "  [retrying]"
+    const ending = ` not answering · ${waited}`
+    const room = Math.max(0, input.width - input.margin - textWidth(`${input.spinner} `) - textWidth(ending) - textWidth(tail))
+    const provider = truncateEnd(input.retry.unresponsive.provider, room)
+    spans.push({ text: `${input.spinner} ${provider}${ending}`, fg: "warning" }, { text: tail, fg: "muted" })
+    gap = separator
+    for (const part of parts) draw(part, false)
+    flushGroup()
+  } else if (input.retry?.offlineSince !== undefined) {
     // The connection is down (offline, asleep): the turn is waiting, not failing, so the tone is a warning.
     const seconds = Math.max(0, Math.ceil((input.retry.nextAt - input.now) / 1000))
     const waited = formatElapsed(Math.max(0, input.now - input.retry.offlineSince))
