@@ -303,16 +303,19 @@ describe("OpenAI Responses adapter", () => {
       try { await body() } finally { jest.useRealTimers() }
     })
 
-    virtual("default headers and native compact both give large bodies extra time and still time out", async () => {
+    virtual("a large body gets extra time for its headers and still times out; native compact waits for its caller", async () => {
       const { fetch, signals } = backend(["hang"])
       const p = createResponsesProvider({ id: "openai", model: "m", baseUrl: "https://api.openai.com/v1", fetch, headers: async () => ({}) })
       const input = { ...request(), messages: [{ role: "user" as const, content: "x".repeat(1024 * 1024) }] }
-      const stream = run(p.stream(input)), compact = p.compact!(input).catch(e => e)
+      const caller = new AbortController()
+      const stream = run(p.stream(input)), compact = p.compact!({ ...input, signal: caller.signal }).catch(e => e)
       await advance(IDLE_MS + 1000)
       expect(signals.map(s => s.aborted)).toEqual([false, false])
       await advance(20_000)
-      expect(signals.map(s => s.aborted)).toEqual([true, true])
-      expect(stream.done).toBe(true); expect(await compact).toBeInstanceOf(Error)
+      expect(signals.map(s => s.aborted)).toEqual([true, false])
+      expect(stream.done).toBe(true)
+      caller.abort()
+      expect(signals[1]!.aborted).toBe(true); expect(await compact).toBeInstanceOf(Error)
     })
 
     virtual("large uploads get time for the actual wire bytes without delaying a small neighbor", async () => {
