@@ -406,7 +406,7 @@ describe("peers", () => {
     observe({ type: "turn.started", queueId: "que_0" })
     const replies: string[] = []
     for (let index = 0; index < MAX_WAITING_PER_SESSION; index++) {
-      await peers.receive({ from: `ses_hub${index}`, title: "hub", permission: "full", machine: "hub", to: target, text: "hello" }, (reply) => replies.push(reply.answer))
+      await peers.receive({ from: "ses_hub", title: "hub", permission: "full", machine: "hub", to: target, text: `hello ${index}` }, (reply) => replies.push(reply.answer))
     }
     observe({ type: "item.started", itemId: "before", kind: "agent_message" })
     observe({ type: "item.completed", itemId: "before", text: "said before reading" })
@@ -418,6 +418,29 @@ describe("peers", () => {
     observe({ type: "turn.completed" })
     expect(replies).toEqual(["answer to both", "answer to both"])
     expect(await peers.receive({ from: "ses_late", title: "hub", permission: "full", machine: "hub", to: target, text: "again" }, () => {})).toEqual({ ok: true })
+  })
+
+  test("a removed message of another machine gets no later answer, and a running turn outlasts the recent ones", async () => {
+    let next = 0
+    const peers = createPeers({ clock: { now: () => 0 } as never, sessions: () => [], info: () => ({ title: "t", directory: "/work/app" }), state: () => "idle", authority: () => "ask", notify: async () => `que_${++next}` as never })
+    const to = "ses_target" as SessionId
+    const replies: string[][] = []
+    const send = (from: string) => peers.receive({ from, title: "hub", permission: "full", machine: "hub", to, text: "hello" }, (reply) => replies.push([from, reply.ended, reply.answer]))
+    const see = (event: object, sessionId: string = to) => peers.observe({ sessionId, turnId: "turn_1", ...event } as never)
+    see({ type: "turn.started", queueId: "que_0" })
+    await send("ses_gone")
+    see({ type: "queue.changed", queue: [] })
+    await Bun.sleep(0)
+    expect(replies.map(([from, ended]) => [from, ended])).toEqual([["ses_gone", "refused"]])
+    for (let n = 0; n < 201; n++) see({ type: "turn.started", turnId: `other_${n}`, queueId: `que_other_${n}` }, "ses_other")
+    await send("ses_read")
+    see({ type: "item.started", itemId: "read", kind: "user_message", meta: { notice: true } })
+    see({ type: "item.completed", itemId: "read", text: "hello" })
+    see({ type: "queue.changed", queue: [] })
+    see({ type: "item.started", itemId: "after", kind: "agent_message" })
+    see({ type: "item.completed", itemId: "after", text: "the answer" })
+    see({ type: "turn.completed" })
+    expect(replies.slice(1)).toEqual([["ses_read", "completed", "the answer"]])
   })
 
   /** Two chats of one project, the first writing to the second; `unread` is the answer that waits in its queue. */

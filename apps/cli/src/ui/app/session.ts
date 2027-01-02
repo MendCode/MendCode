@@ -39,6 +39,8 @@ export function createSession(ctx: AppContext, actions: {
   loadProjectLists(): Promise<void>
   keepDiscarded(options: { track?: boolean }): Promise<void>
   openTranscript(): Promise<void>
+  /** Gives the prompt back what a question card set aside, before the chat is left (requests.ts). */
+  releasePrompt(): void
   /** Asks for a chat's opening window ahead of the open that takes it (paging.ts). */
   preloadWindow(sessionId: SessionId): void
   /** Asks for the open chat's sub-agents and holds its frame (capped) until they, `also` and its history are in (app.ts). */
@@ -233,7 +235,8 @@ export function createSession(ctx: AppContext, actions: {
   /** The folder `next` works in, asked for only when no list on hand has it. */
   async function folderOf(next: SessionId, detail: Promise<import("@mendcode/client").CommandReply>): Promise<string | undefined> {
     // The sidebar's bots and other projects already know the folder of the chats they list: no request before the switch.
-    const folder = (state.sessions.find((listed) => listed.sessionId === next) ?? state.sidebarBots?.sessions().find((listed) => listed.sessionId === next))?.directory
+    // Live rows only: a row kept from the last run may name a folder the chat has left.
+    const folder = state.sessions.find((listed) => listed.sessionId === next)?.directory ?? state.sidebarBots?.folderOf(next)
     if (folder) return folder
     const reply = await detail
     return reply.ok ? (reply.result?.session as SessionSummary | undefined)?.directory : undefined
@@ -288,6 +291,8 @@ export function createSession(ctx: AppContext, actions: {
 
   /** Counts the switches asked for: one that waited for its chat's folder while another was asked for (or the open chat again) goes nowhere. */
   let switches = 0
+  /** Counts the chats moved to: choosing the open one again is no new stay, so its late detail still counts. */
+  let stays = 0
   async function switchSession(next: SessionId) {
     const asked = ++switches
     if (next === state.sessionId) return
@@ -311,6 +316,7 @@ export function createSession(ctx: AppContext, actions: {
     }
     // The prompt is the leaving session's draft: saved now (a pending save goes out too), and emptied below so the next one starts with its own.
     const promptOwned = !input.remote?.readOnly && !state.editingScratch && !state.editingGoal && state.editingMemory === undefined && !state.planDraft
+    if (promptOwned) actions.releasePrompt()
     // With a sub-agent's thread open, the prompt on screen is the thread's: the conversation's, set aside, is the draft.
     const leaving = state.agentMainPrompt ?? { text: editor.text, attachments: state.attachments, pastes: state.pastes }
     // The draft holds the pastes' text, as every draft does; coming back, the chips are rebuilt from the terminal's memory of them.
@@ -348,6 +354,7 @@ export function createSession(ctx: AppContext, actions: {
     const back = kept.take(next)
     if (left) kept.keep(previousSession, left)
     state.sessionId = next
+    const stay = ++stays
     // One of the family draws the list the chat left showed, which is live; any other chat's comes with its first frame (below).
     state.liveTasks = family?.liveTasks
     // The model is the chat's own: with no answer yet none is named, never the one of the chat left.
@@ -413,7 +420,7 @@ export function createSession(ctx: AppContext, actions: {
     const model = loadEffectiveModel()
     // The daemon's mode goes on whichever transcript ends up on screen: a kept one takes the placeholder's place below.
     let held: SessionSummary | undefined
-    const seed = () => { if (held && asked === switches) state.transcript.seedState(held) }
+    const seed = () => { if (held && stay === stays) state.transcript.seedState(held) }
     const mode = detail.then((reply) => {
       if (reply.ok && reply.result?.session) held = reply.result.session as SessionSummary
       seed()
@@ -635,6 +642,19 @@ export function createSession(ctx: AppContext, actions: {
     await reloadSessions()
   }
 
+  /** The open folder's list. A failed ask is left in `state.folderRetry` for the sidebar to run on its own backoff. */
+  async function loadFolderList(): Promise<void> {
+    const sessionId = state.sessionId
+    const folder = input.directory
+    state.folderRetry = undefined
+    const reply = await input.send({ type: "session.list", limit: 50, archived: true, hideEmpty: true, ...(folder ? { directory: folder } : {}) })
+    if (!reply.ok) return void (state.folderRetry = loadFolderList)
+    if (sessionId !== state.sessionId) return
+    replaceSessions(folder, (reply.result?.sessions as SessionSummary[] | undefined) ?? [])
+    for (const listed of state.sessions) if (!state.agentTitles.get(listed.sessionId)?.trim()) state.agentTitles.set(listed.sessionId, listed.title)
+    requestFrame()
+  }
+
   /** The session's title for the top bar and the terminal title; later changes arrive with `session.activity`. */
   async function loadTitle(options: { detail?: Promise<import("@mendcode/client").CommandReply>; listed?: boolean } = {}) {
     const sessionId = state.sessionId
@@ -648,15 +668,10 @@ export function createSession(ctx: AppContext, actions: {
     // A switch within the same folder to a session the list already holds: the list is current (activity pushes keep it so), so it is
     // not read again on every switch.
     if (!options.listed) {
-      const folder = input.directory
-      const reply = await input.send({ type: "session.list", limit: 50, archived: true, hideEmpty: true, ...(folder ? { directory: folder } : {}) })
+      await loadFolderList()
       if (sessionId !== state.sessionId) return
-      if (reply.ok) {
-        replaceSessions(folder, (reply.result?.sessions as SessionSummary[] | undefined) ?? [])
-        for (const listed of state.sessions) if (!state.agentTitles.get(listed.sessionId)?.trim()) state.agentTitles.set(listed.sessionId, listed.title)
-        parentFromList()
-      }
-    } else parentFromList()
+    }
+    parentFromList()
     // A chat of another folder is known as a hub's only once its folder's list is in: its background work is asked then.
     void actions.agentShellsForChat()
     const detail = await (options.detail ?? input.send({ type: "session.get", sessionId }))

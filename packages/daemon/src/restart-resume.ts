@@ -39,8 +39,8 @@ export function createRestartResume(deps: {
   lost?(): Promise<Map<string, string>>
   /** The session has its `lost` text: until then it is kept, so a daemon that stops first tells it next time. */
   lostTold?(sessionId: string): void
-  /** Tells a session that is not resumed what the stop killed in it. */
-  tellLost?(sessionId: SessionId, text: string): Promise<unknown>
+  /** Tells a session that is not resumed what the stop killed in it; false when it could not be queued. */
+  tellLost?(sessionId: SessionId, text: string): Promise<boolean>
 }) {
   let stopped = false
   /** Sessions this daemon resumed and the attempt each is on; forgotten when the resumed turn ends in any way but a shutdown. */
@@ -127,8 +127,10 @@ export function createRestartResume(deps: {
       for (const [sessionId, text] of lost) {
         if (stopped) return
         try {
-          if (deps.store.hasSession(sessionId as SessionId)) await deps.tellLost?.(sessionId as SessionId, text)
+          // A full queue refuses it: kept, and offered once more at the next start.
+          const refused = deps.store.hasSession(sessionId as SessionId) && (await deps.tellLost?.(sessionId as SessionId, text)) === false
           if (stopped) return
+          if (refused) continue
           deps.lostTold?.(sessionId)
         } catch { /* kept for the next start */ }
       }

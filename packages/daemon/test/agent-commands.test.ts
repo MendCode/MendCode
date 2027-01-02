@@ -363,6 +363,33 @@ test("recovery gives a message read mid-turn only what was written after it was 
   }
 })
 
+test("a running turn with no message yet outlasts the recent ones and still answers what it reads", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "mend-b31-long-"))
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
+  const store = openStore({ dir })
+  cleanup.push(() => store.close())
+  const ids = createIdFactory()
+  const [source, target] = [ids("session"), ids("session")]
+  for (const id of [source, target]) store.createSession({ id, directory: "/work/b31", title: "Chat" })
+  const queueId = ids("queue")
+  const commands = createAgentCommands({ store, clock: realClock, control: async () => ({ paused: false, cancelledTurn: false, cancelledChildren: 0 }), id: () => ids("command"), changed: () => {}, mask: (_id, text) => text, notify: async () => queueId, submit: async () => queueId })
+  const turnId = ids("turn")
+  const base = { sessionId: target, seq: 1, at: Date.now() }
+  commands.observe({ ...base, type: "turn.started", turnId, queueId: ids("queue") })
+  for (let index = 0; index < 201; index++) commands.observe({ ...base, sessionId: source, type: "turn.started", turnId: ids("turn"), queueId: ids("queue") })
+  const command = await commands.create(source, target, { kind: "peer_message", text: "Which port?" })
+  const say = (kind: "user_message" | "agent_message", text: string) => {
+    const itemId = ids("item")
+    commands.observe({ ...base, type: "item.started", turnId, itemId, kind, ...(kind === "user_message" ? { meta: { notice: true } } : {}) })
+    commands.observe({ ...base, type: "item.completed", itemId, status: "ok", text })
+  }
+  say("user_message", "Which port?")
+  commands.observe({ ...base, type: "queue.changed", queue: [] })
+  say("agent_message", "Port 4100")
+  commands.observe({ ...base, type: "turn.completed", turnId })
+  expect(store.agentCommands.get(command.commandId)).toMatchObject({ state: "completed", result: "Port 4100" })
+})
+
 test("dropping an accepted queued command fails it and frees target capacity", async () => {
   const h = await boot()
   const source = await h.create("Source")

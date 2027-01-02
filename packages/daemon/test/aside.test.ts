@@ -350,6 +350,25 @@ describe("what the side chat may do", () => {
     await h.client.send({ type: "session.aside.clear", sessionId: h.sessionId })
     await answer
   })
+
+  test("full access lowered to smart in the middle of an answer leaves the side chat asking too", async () => {
+    const h = await watched()
+    await h.mode("full")
+    const answer = h.ask("/hang")
+    await until(() => h.turns.length === 1)
+    await h.mode("smart")
+    await until(() => h.turns[0]!.permission() === "ask")
+    await h.client.send({ type: "session.aside.clear", sessionId: h.sessionId })
+    await answer
+  })
+
+  test("an idea told to a side chat with full access opens no hidden Blueprint", async () => {
+    const h = await watched()
+    await h.client.send({ type: "settings.set", patch: { tier: "balanced" } })
+    await h.mode("full")
+    await h.ask("I have an idea")
+    expect(h.turns.at(-1)).toMatchObject({ mode: "full", readOnly: false })
+  })
 })
 
 test("the side chat runs the session's model; `small` answers only when nothing else can", () => {

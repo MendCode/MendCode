@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { createIdFactory, type MemoryEntry } from "@mendcode/protocol"
 import { consolidateMemory } from "../src/memory-consolidation"
+import { CONFLICT_REASON } from "../src/memory-duplicates"
 
 const ids = createIdFactory()
 const memory = (text: string, patch: Partial<MemoryEntry> = {}): MemoryEntry => ({ memoryId: ids("memory"), scope: "project", directory: "/repo", category: "commands", source: "agent", status: "pending", createdAt: 0, updatedAt: 0, text, details: { confidence: .95, durability: .9, changeRisk: .1 }, ...patch })
@@ -58,4 +59,18 @@ describe("B19 deterministic consolidation", () => {
     expect(result.archived).toBe(0)
     expect(h.entries().find((entry) => entry.memoryId === second.memoryId)).toMatchObject({ status: "pending", text: "Changed while applying" })
   })
+})
+
+test("an opposite rule saved after a proposal was queued keeps that proposal waiting", async () => {
+  const h = harness([memory("Run tests before release"), memory("Never run tests before release", { status: "saved", source: "user" })])
+  const result = await consolidateMemory({ ...h, policy: "auto-consolidate", limit: 50 })
+  expect(result).toMatchObject({ applied: 0, archived: 0, pendingAfter: 1, decisions: [{ outcome: "kept", by: "host" }] })
+})
+
+test("a protected conflict takes no place in the batch", async () => {
+  const saved = memory("Never run the linter", { status: "saved" })
+  const h = harness([saved, memory("Always run the linter", { kind: "update", targetId: saved.memoryId, reason: CONFLICT_REASON }), memory("Use pnpm to install packages", { createdAt: 1 })])
+  const result = await consolidateMemory({ ...h, policy: "auto-consolidate", limit: 1 })
+  expect(h.applied).toEqual(["Use pnpm to install packages"])
+  expect(result.decisions.map((decision) => decision.outcome)).toEqual(["applied", "kept"])
 })

@@ -1,4 +1,5 @@
 import type { ProviderModel, ProviderType } from "@mendcode/protocol"
+import { classifyConnectionError } from "./connection-error"
 import { outboundEndpoint } from "./endpoint-policy"
 import { OPENCODE_SESSION_HEADER, withSessionHeader } from "./gateway-presets"
 import { createChatCompletionsProvider } from "./openai-compatible"
@@ -59,7 +60,7 @@ export function createZenProvider(input: { provider: ResolvedProvider; fetch?: F
       try { yield* adapter.stream({ ...request, fetch: doFetch }) } catch (error) {
         const message = scrub(error instanceof Error ? error.message : String(error), [key])
         if (isFreeTierRefusal(message)) throw new Error(ZEN_FREE_TIER_REFUSAL)
-        if (error instanceof RetryableProviderError) throw new RetryableProviderError(message, error.retryAfterMs, error.kind)
+        if (error instanceof RetryableProviderError) throw classifyConnectionError(error, message)
         throw new Error(message)
       }
     },

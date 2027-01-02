@@ -1,3 +1,4 @@
+import { stderrLog } from "./logging"
 import { createHash } from "node:crypto"
 import { MAX_SYNC_BLOB_CHUNK_BYTES, type SessionEvent, type SyncBlobPutInput } from "@mendcode/protocol"
 import type { Store } from "@mendcode/store"
@@ -13,7 +14,7 @@ function available(store: Reader, sha256: string) {
   if (!store.hasBlob(sha256)) return undefined
   try { return store.readBlob(sha256) } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
-    console.warn(`[STORE]: unreadable blob ${sha256.slice(0, 12)} omitted from sync`)
+    stderrLog("warn", `[STORE]: unreadable blob ${sha256.slice(0, 12)} omitted from sync`)
     return undefined
   }
 }
@@ -21,12 +22,23 @@ function available(store: Reader, sha256: string) {
 /** Never change a content address. A PNG packed before sync was enabled may only exist locally. */
 export function transferable(store: Reader, ref: { sha256: string; bytes: number; mime: string }) {
   try { return store.originalBlobBytes(ref.sha256) === undefined || store.blobStored(ref.sha256, ref.bytes, true) }
-  catch { console.warn(`[STORE]: unreadable image ${ref.sha256.slice(0, 12)} omitted from sync`); return false }
+  catch { stderrLog("warn", `[STORE]: unreadable image ${ref.sha256.slice(0, 12)} omitted from sync`); return false }
+}
+
+/**
+ * An event as it leaves this machine: an older MendCode of the same protocol version refuses a whole batch over a key it does not know,
+ * and the service tiers only serve the machine that recorded them.
+ */
+export function withoutTiers(event: SessionEvent): SessionEvent {
+  if (event.type !== "usage.recorded" || !event.tiers) return event
+  const { tiers: _, ...known } = event
+  return known
 }
 
 export function syncEvents(store: Reader, events: readonly SessionEvent[]): SessionEvent[] {
   const keep = (ref: { sha256: string; bytes: number; mime: string }) => transferable(store, ref)
   return events.map((event) => {
+    if (event.type === "usage.recorded") return withoutTiers(event)
     if (event.type === "queue.added") return { ...event, attachments: event.attachments.filter(keep) }
     if (event.type === "message.revised") {
       const snapshot = { ...event.snapshot }
@@ -65,7 +77,7 @@ export function createBlobStaging(store: Reader & Pick<Store, "putBlob">) {
         body = available(store, sha256)
         if (!body) return undefined
         if (createHash("sha256").update(body).digest("hex") !== sha256 || body.length !== metadata.bytes) {
-          console.warn(`[STORE]: blob ${sha256.slice(0, 12)} omitted from sync: original SHA or size unavailable`)
+          stderrLog("warn", `[STORE]: blob ${sha256.slice(0, 12)} omitted from sync: original SHA or size unavailable`)
           return undefined
         }
       }
