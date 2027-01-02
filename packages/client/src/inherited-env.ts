@@ -31,9 +31,11 @@ export const TERMINAL_PANE_ENV = [
 /**
  * Names a user may also set, dropped only with the value Claude Code gives them: `AI_AGENT` names Claude Code (`claude-code_<version>_agent`),
  * and in a shell carrying `CLAUDECODE` the `GIT_EDITOR=true` it forces (a commit without `-m` would end empty) and the `TRACEPARENT` of that
- * one tool call's span.
+ * one tool call's span. `CLAUDE_ENV_FILE` goes when it is the script a MendCode daemon wrote for its own Claude Code
+ * (engine-claude `environment-refresh.ts`): the next daemon reuses that path, and a script that sources itself never ends.
  */
-const OWNED_VALUE_ENV = ["AI_AGENT", "GIT_EDITOR", "TRACEPARENT"] as const
+const OWNED_VALUE_ENV = ["AI_AGENT", "GIT_EDITOR", "TRACEPARENT", "CLAUDE_ENV_FILE"] as const
+const MENDCODE_ENV_FILE = /[\\/]mendcode-claude-env-[^\\/]+[\\/]env\.sh$/
 
 /** Every name this module can drop: the only names a log line about it may carry. */
 export const DROPPABLE_ENV: ReadonlySet<string> = new Set([...HOST_SESSION_ENV, ...TERMINAL_PANE_ENV, ...OWNED_VALUE_ENV])
@@ -48,6 +50,7 @@ export function hostSessionEnvNames(environment: NodeJS.ProcessEnv, { pane = tru
     const value = environment[name]
     if (value === undefined) return false
     if (name === "AI_AGENT") return /^claude-code[_/]/.test(value)
+    if (name === "CLAUDE_ENV_FILE") return MENDCODE_ENV_FILE.test(value)
     if (name === "GIT_EDITOR") return fromClaudeShell && value === "true"
     return fromClaudeShell
   }

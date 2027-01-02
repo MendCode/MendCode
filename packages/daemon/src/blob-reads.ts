@@ -1,3 +1,10 @@
+/** BlobRef.bytes describes the original. Only the decoded body determines offsets, EOF and HTTP length. */
+export function blobPart(body: Buffer, offset: number, limit: number) {
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > body.length) return undefined
+  const chunk = body.subarray(offset, offset + limit)
+  return { bytes: body.length, offset, data: chunk.toString("base64"), done: offset + chunk.length === body.length }
+}
+
 /**
  * The blobs `attachment.read` is serving chunk by chunk, held between chunks: a 4 MB screenshot is about 40 chunks, and reading
  * (and, with privacy on, unsealing) the whole file again for each one cost more than sending it. A blob leaves when its last chunk
@@ -14,23 +21,19 @@ export function createBlobReads({ read, keep = 3, ttlMs = 3_000 }: { read(sha256
   }
 
   return {
-    /** `length` bytes of the blob from `offset`; the chunk that reaches its end lets the blob go. */
-    chunk(sha256: string, offset: number, length: number): Buffer {
-      let entry = held.get(sha256)
-      if (entry) {
-        clearTimeout(entry.timer)
-        held.delete(sha256)
-      } else {
-        const bytes = read(sha256)
-        if (offset + length >= bytes.length) return bytes.subarray(offset, offset + length)
-        entry = { bytes, timer: undefined as never }
+    /** A restored image can be either longer or shorter than the attachment in the event. */
+    async partAsync(sha256: string, offset: number, limit: number, load: (sha: string) => Promise<Buffer>) {
+      return this.part(sha256, offset, limit, held.get(sha256)?.bytes ?? await load(sha256))
+    },
+    part(sha256: string, offset: number, limit: number, body = held.get(sha256)?.bytes ?? read(sha256)) {
+      const part = blobPart(body, offset, limit)
+      drop(sha256)
+      if (part && !part.done && keep > 0) {
+        const timer = setTimeout(() => drop(sha256), ttlMs)
+        timer.unref?.()
+        held.set(sha256, { bytes: body, timer })
+        while (held.size > keep) drop(held.keys().next().value!)
       }
-      const part = entry.bytes.subarray(offset, offset + length)
-      if (offset + length >= entry.bytes.length) return part
-      entry.timer = setTimeout(() => drop(sha256), ttlMs)
-      entry.timer.unref?.()
-      held.set(sha256, entry)
-      while (held.size > keep) drop(held.keys().next().value!)
       return part
     },
     get size() {

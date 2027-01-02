@@ -1,5 +1,5 @@
 import type { MemoryEntry, Settings } from "@mendcode/protocol"
-import { normalizeMemoryText, saysAllOf } from "./memory-duplicates"
+import { literalArguments, normalizeMemoryText, saysAllOf } from "./memory-duplicates"
 
 /** Days an agent proposal waits in Pending before it expires (`memoryPendingDays`). */
 export const PENDING_EXPIRY_DAYS = 14
@@ -13,7 +13,7 @@ export function expiredPending(entries: MemoryEntry[], input: { now: number; day
   if (days <= 0) return []
   const cutoff = input.now - days * 86_400_000
   return entries
-    .filter((entry) => entry.status === "pending" && entry.source === "agent" && !entry.details?.action && entry.createdAt < cutoff)
+    .filter((entry) => entry.status === "pending" && entry.source === "agent" && !entry.pinned && !entry.details?.action && entry.createdAt < cutoff)
     .map((entry) => ({ memoryId: entry.memoryId, action: entry.kind === "update" || entry.kind === "archive" ? "delete" as const : "archive" as const }))
 }
 
@@ -23,7 +23,8 @@ export function memoryMaintenance(entries: MemoryEntry[], policy: Settings["memo
   const duplicates: Array<{ memoryId: MemoryEntry["memoryId"]; canonicalId: MemoryEntry["memoryId"] }> = []
   for (const entry of [...entries].filter((memory) => memory.status !== "archived").sort((a, b) => Number(b.source === "user" || b.pinned === true) - Number(a.source === "user" || a.pinned === true) || Number(b.status === "saved") - Number(a.status === "saved") || a.createdAt - b.createdAt || a.memoryId.localeCompare(b.memoryId))) {
     if (entry.kind === "update" || entry.kind === "archive") continue
-    const text = normalizeMemoryText(entry.text)
+    // The same identity extraction uses: "-5" and "5", or "MAIN" and "main", are two facts.
+    const text = normalizeMemoryText(entry.text) + literalArguments(entry.text)
     const key = JSON.stringify([entry.scope, entry.profile ?? "", entry.directory ?? "", entry.sessionId ?? "", text])
     const canonical = retained.get(key)
     if (canonical && entry.source === "agent" && !entry.pinned) duplicates.push({ memoryId: entry.memoryId, canonicalId: canonical.memoryId })

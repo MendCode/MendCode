@@ -181,7 +181,12 @@ test("idle bridge children share the cumulative spawn and depth budget", async (
   const grandchild = h.daemon.store.listSessions({ directory: h.project, roots: false }).find((session) => session.parentId === child.sessionId)!
   await h.say(grandchild.sessionId)
   expect(results[2]).toBe("no bridge")
-  h.daemon.store.meta.set(`orchestration.spawns:${parent}`, "256")
+  // Spent inside the turn: the message that starts it would start the budget again.
+  h.run(async (turn) => {
+    h.daemon.store.meta.set(`orchestration.spawns:${parent}`, `256 ${h.daemon.store.sessionSummary(parent)!.lastHumanAt ?? 0}`)
+    results.push(await h.invoke(turn, "thread_create", { title: "idle" }))
+    return { status: "ok" }
+  })
   await h.say(parent)
   expect(results[3].result.isError).toBe(true)
   expect(results[3].result.content[0].text).toContain("accumulated-spawn")

@@ -28,6 +28,8 @@ export type TaskPort = {
   nests?(sessionId: SessionId): boolean
   /** Whether this session may only read: a shell command that is not on the read-only list is refused, in every permission mode (`/btw`). */
   readOnly?(sessionId: SessionId): boolean
+  /** Whether the user talks to this child session directly (`/btw` beside a session with full access): their own question may choose which app the computer tools drive. */
+  personal?(sessionId: SessionId): boolean
   /** The parent of a child launched with `fork: true`, whose first turn starts from that parent's context. */
   forkOf?(sessionId: SessionId): SessionId | undefined
 }
@@ -86,7 +88,7 @@ export type EngineEvent =
   | { type: "item.started"; itemId: ItemId; kind: ItemKind; meta?: Record<string, string | number | boolean> }
   | { type: "item.delta"; itemId: ItemId; text: string; input?: import("@mendcode/protocol").ToolInputProgress }
   | { type: "item.completed"; itemId: ItemId; status: ItemStatus; text?: string; toolInput?: string; blob?: BlobRef; attachments?: BlobRef[]; render?: RenderNode; meta?: Record<string, string | number | boolean> }
-  | { type: "usage"; provider: string; model: string; input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number; costMicros?: number; profile?: import("@mendcode/protocol").RequestProfile; thinkingDropped?: true; cacheTtl?: "1h"; context?: number; contextWindow?: number; contextApprox?: true; partial?: true; compactAt?: number }
+  | { type: "usage"; provider: string; model: string; input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number; costMicros?: number; profile?: import("@mendcode/protocol").RequestProfile; thinkingDropped?: true; cacheTtl?: "1h"; tiers?: [string | null, string | null]; context?: number; contextWindow?: number; contextApprox?: true; partial?: true; compactAt?: number }
   /**
    * Output tokens the provider has reported so far for the turn that no `usage` has recorded yet (a call still streaming, or every call of an
    * engine that records one usage at the end). Shown live and never stored; the `usage` that records them replaces it. Never an estimate:
@@ -117,13 +119,13 @@ export type TurnInput = {
    * Daemon-owned, process-only MCP configuration. Never accepted from a protocol client or persisted. `instructions`: the server's
    * MCP instructions, for an engine whose program keeps them out of its model's prompt (Codex).
    */
-  externalMcp?: { args: string[]; servers?: Array<{ type: "http"; name: string; url: string; headers: Array<{ name: string; value: string }> }>; instructions?: string; cwd: string; scrub(text: string): string; waiting?(): boolean; stream?(): { push(text: string): string; flush(): string } } | undefined
+  externalMcp?: { args: string[]; servers?: Array<{ type: "http"; name: string; url: string; headers: Array<{ name: string; value: string }> }>; instructions?: string; cwd: string; scrub(text: string): string; waiting?(): boolean; /** A process started with `args` holds their token: it stays good until the returned call. */ keep?(): () => void; stream?(): { push(text: string): string; flush(): string } } | undefined
   sessionId: SessionId
   turnId: TurnId
   text: string
   attachments: BlobRef[]
   /** Original user authority, before file expansion or synthetic notices. */
-  authority?: { sourceId: string; text: string; synthetic?: boolean; /** Every message of the turn was typed in the user's own local terminal (not remote, a peer, a script or a session's shell). Never persisted. */ attended?: boolean }
+  authority?: { sourceId: string; text: string; synthetic?: boolean; /** The pasted texts of a message that is nothing else (`onlyPasted`): they tell the user's language, never a permission. */ pasted?: string; /** Every message of the turn was typed in the user's own local terminal (not remote, a peer, a script or a session's shell). Never persisted. */ attended?: boolean }
   selection?: { model?: import("@mendcode/protocol").ModelChoice | undefined; agent?: string | undefined } | undefined
   /** Narrowing options of this turn only (`noReply`, `excludeTools`, `format`); the daemon refuses them for engines that cannot honour them. */
   turnOptions?: import("@mendcode/protocol").TurnOptions | undefined
@@ -134,6 +136,11 @@ export type TurnInput = {
    * plan mode only keeps it read-only, so an engine that tells its model about plan mode sends no plan note for it.
    */
   readOnlyRun?: true
+  /**
+   * With `readOnlyRun`, for a chat that thinks an idea through (docs/blueprints.md): an engine whose own allow rules would let a tool
+   * run without asking checks every call, so "always allow" does not build anything while the draft is open.
+   */
+  strictReadOnly?: true
   /** Frozen workflow restrictions supplied by the daemon, never by a user.submit payload. */
   workflow?: {
     execution: import("@mendcode/protocol").WorkflowTaskExecution
@@ -209,7 +216,8 @@ export interface EnginePort {
   /** Optional: runs the user's own `!command` (`input.text`) without a model call; engines without it reject shell mode. */
   runShell?(input: TurnInput): Promise<TurnOutcome>
   /** Checked after each turn; compaction then runs inside the same turn, before the queue advances (I2, I5). */
-  needsCompaction(sessionId: SessionId): boolean
+  /** `model`: the one the host named for that turn, so a router asks the engine that ran it. */
+  needsCompaction(sessionId: SessionId, model?: import("@mendcode/protocol").ModelChoice): boolean
   /** Optional read-only breakdown of what fills the session's context (`/context`). */
   contextReport?(sessionId: SessionId): Promise<ContextReport>
   /**

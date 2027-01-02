@@ -1,6 +1,6 @@
 import { redactSecrets, type SessionEvent, type SessionId } from "@mendcode/protocol"
 import { SUMMARY_PREFIX } from "@mendcode/engine-native"
-import type { Store } from "@mendcode/store"
+import type { SessionStats, Store } from "@mendcode/store"
 import { canonicalDir, type PeerPort, type ThreadPort, type ThreadResult } from "@mendcode/tools"
 import type { Clock } from "@mendcode/kernel"
 import { excerpt } from "./session-recall"
@@ -74,6 +74,8 @@ const defang = (text: string) => text.replaceAll("</thread-snapshot", "<\\/threa
 
 type ThreadsInput = {
   clock: Clock
+  /** A session's figures, read off the daemon's loop when they are long; without it they are read from `store`. */
+  stats?(sessionId: SessionId): Promise<SessionStats | undefined>
   store: Pick<Store, "sessionInfo" | "sessionAgent" | "listSessions" | "recall" | "engineMessages" | "sessionTree" | "sessionStats">
   peers(sessionId: SessionId): PeerPort
   /** True while the session has a turn running, a request pending or messages queued. */
@@ -456,11 +458,11 @@ export function createThreads(input: ThreadsInput) {
           })
           return { ok: true, output: [...lines, ...foreign].join("\n") }
         },
-        stats(request) {
+        async stats(request) {
           const own = !request.sessionId || request.sessionId === from || from.toLowerCase().endsWith(request.sessionId.toLowerCase())
           const resolved = own ? { ok: true as const, id: from } : resolve(from, request.sessionId!)
           if (!resolved.ok) return resolved
-          const stats = store.sessionStats.get(resolved.id, input.clock.now())
+          const stats = await (input.stats?.(resolved.id) ?? store.sessionStats.get(resolved.id, input.clock.now()))
           return stats ? { ok: true, output: sessionStatsText(stats) } : { ok: false, message: "the session is gone" }
         },
         read: (request) => deviceAnswer(request.sessionId) ?? (foreignRef(request.sessionId) ? (request.offset ? { ok: false, message: "offset reads a message of a session of this project; another program's chat is read in pages that cut each message at 1500 characters" } : foreignPage(from, request)) : writtenAnswer(request.sessionId) ?? target(request.sessionId, (id, title) => {

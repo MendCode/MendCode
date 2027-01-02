@@ -1,15 +1,31 @@
 import { modelParameters } from "./model-parameters"
+import { fastFor } from "@mendcode/protocol/wire"
 import { cacheHash } from "./cache-policy"
 import { chunkBuffers } from "./chunk-buffers"
 import { fingerprint, NativeCompactionError } from "./compaction-checkpoint"
-import { redactSecrets, type ReasoningEffort } from "@mendcode/protocol"
+import { OPENAI_SHORT_PAUSE, redactSecrets, type ReasoningEffort } from "@mendcode/protocol"
 import { orderedParts, withoutUnsupportedImages } from "./history"
-import { isNetworkError, isQuotaBody, isTlsError, probeUrl } from "./network-wait"
+import { classifyConnectionError } from "./connection-error"
+import { backoffMs, isHostUnreachable, isNetworkError, isQuotaBody, probeUrl } from "./network-wait"
+import { createNoticeGuard, providerPause, type createProviderPause } from "./provider-pause"
 import { RetryableProviderError, type RequestDocument, type RequestImage, type HostedTool, type HostedToolEvent, type ModelEvent, type ModelMessage, type ModelProvider, type ModelRequest, type ToolSpec } from "./provider"
 import { TOOL_SEARCH_NAME, TOOL_SEARCH_WIRE_NAME } from "./tool-discovery"
 import { splitSystem } from "./system-split"
+import { prepareRequest } from "./request-memory"
+
+const tierName = (value: unknown) => typeof value === "string" && /^[a-z0-9_-]{1,32}$/.test(value) ? value : null
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>
+
+/** An extension or a login can wait indefinitely or call the provider again. Neither owns a permit. */
+async function interruptible<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted()
+  const cancelled = Promise.withResolvers<never>()
+  const abort = () => cancelled.reject(signal.reason)
+  signal.addEventListener("abort", abort, { once: true })
+  try { return await Promise.race([run(), cancelled.promise]) }
+  finally { signal.removeEventListener("abort", abort) }
+}
 
 const functionTool = (tool: ToolSpec) => ({ type: "function", name: tool.name === TOOL_SEARCH_NAME ? TOOL_SEARCH_WIRE_NAME : tool.name, description: tool.description, parameters: tool.parameters, strict: false })
 
@@ -89,6 +105,32 @@ function toResponsesTools(tools: ToolSpec[], hosted: HostedTool[] = [], clientSe
 
 /** The backend refused a request that used client-executed tool search; the same call is sent again with the search as a plain function. */
 class SearchShapeRejected extends Error {}
+class EmptyBadRequest extends Error {}
+/** A 400 about the tier itself. The parameter the error names decides; a request merely echoed back says nothing. */
+function refusesTier(raw: string) {
+  const names = (text: unknown) => typeof text === "string" && /\bservice_tier\b/i.test(text)
+  try {
+    const body = JSON.parse(raw)
+    const error = body?.error as string | { param?: unknown; message?: unknown } | undefined
+    if (typeof error === "string") return names(error)
+    if (error?.param) return error.param === "service_tier"
+    // Without an error object only the body's own words count, never the echoed request.
+    return error ? names(error.message) : names(body?.message) || names(body?.detail)
+  } catch { /* Not JSON: only the text is there. */ }
+  return names(raw)
+}
+
+class TierRejected extends Error {}
+
+function badRequestKind(raw: string) {
+  try {
+    const body = JSON.parse(raw), error = body?.error
+    if (!error) return
+    if (body.status === 400 && Object.keys(body).length === 2 && Object.keys(error).length === 4 &&
+        error.message === "Bad Request" && error.type === null && error.code === null && error.param === null) return "empty"
+    return "structured"
+  } catch { return }
+}
 /** Sessions remembered as refused; the oldest is forgotten past this many. */
 const MAX_REJECTED_SEARCH_SESSIONS = 256
 
@@ -163,6 +205,8 @@ export function idleWatchdog(parent: AbortSignal, idleMs: number, firstMs = idle
   arm(shorter(firstMs))
   return {
     signal: controller.signal,
+    // A POST may still be uploading well past the response stream's idle timeout.
+    upload: (ms: number) => arm(ms),
     touch,
     stalled: () => stalledIn !== undefined,
     /** The wait that ran out, when one did. */
@@ -233,7 +277,9 @@ export async function* sseData(body: ReadableStream<Uint8Array>, signal: AbortSi
       const { value, done } = await reader.read().catch((error: unknown) => {
         if (signal.aborted) return { value: undefined, done: true as const }
         // A connection that drops mid-answer is a network failure, not a broken response.
-        throw new RetryableProviderError(`[PROVIDER]: stream interrupted: ${error instanceof Error ? error.message : String(error)}`, undefined, isNetworkError(error) ? "network" : "transient")
+        const failure = new RetryableProviderError(`[PROVIDER]: stream interrupted: ${error instanceof Error ? error.message : String(error)}`, undefined, isNetworkError(error) ? "network" : "transient")
+        if (isHostUnreachable(error)) failure.hostUnreachable = true
+        throw failure
       })
       if (done) break
       onChunk(value.byteLength)
@@ -265,16 +311,17 @@ export async function* sseData(body: ReadableStream<Uint8Array>, signal: AbortSi
   }
 }
 
-/** The wait a 429/5xx asks for: `retry-after-ms`, `retry-after` in seconds, or `retry-after` as an HTTP date (capped at 10 minutes). */
+/** Honor a rate limit in full. Keep the ten-minute cap for other transient errors. */
 export function retryAfter(response: Response) {
+  const cap = response.status === 429 ? Number.MAX_SAFE_INTEGER : 600_000
   const ms = Number(response.headers.get("retry-after-ms"))
-  if (Number.isFinite(ms) && ms > 0) return Math.min(ms, 600_000)
+  if (Number.isFinite(ms) && ms > 0) return Math.min(ms, cap)
   const header = response.headers.get("retry-after")
   if (!header) return undefined
   const seconds = Number(header)
-  if (Number.isFinite(seconds)) return seconds > 0 ? Math.min(seconds * 1_000, 600_000) : undefined
+  if (Number.isFinite(seconds)) return seconds > 0 ? Math.min(seconds * 1_000, cap) : undefined
   const date = Date.parse(header)
-  return Number.isFinite(date) && date > Date.now() ? Math.min(date - Date.now(), 600_000) : undefined
+  return Number.isFinite(date) && date > Date.now() ? Math.min(date - Date.now(), cap) : undefined
 }
 
 /**
@@ -310,6 +357,9 @@ export function createResponsesProvider(options: {
   routingHeader?: boolean
   /** Read per request: `priority` adds `service_tier: "priority"` (the `/fast` toggle); an explicit `service_tier` parameter still wins. */
   serviceTier?(): "priority" | undefined
+  fastSettings?(): import("@mendcode/protocol").Settings
+  allowsPriority?(model: string): boolean
+  tierRejected?(model: string): void
   /** Hosted tools the host supports; the others a request asks for are left out. All by default. */
   hostedTools?: readonly HostedTool[]
   /** Set for API-key hosts: a 401/403 becomes a clear `[AUTH]` error that names the key instead of a bare status, and an empty tool list sends no tool policy. */
@@ -337,10 +387,21 @@ export function createResponsesProvider(options: {
    * sends it. The memory block stays in `instructions` so a new memory does not end the cached conversation (docs/prompt-cache.md).
    */
   systemAsDeveloper?: boolean
+  pace?: { pacer?: ReturnType<typeof createProviderPause>; account?(): string | undefined; log?(message: string): void }
 }): ModelProvider {
   const doFetch: Fetch = options.fetch ?? ((url, init) => fetch(url, init))
+  let refusedPriority: Set<string> | undefined
   const responsesUrl = `${options.baseUrl.replace(/\/$/, "")}/responses`
+  const connectionError = (error: unknown) => classifyConnectionError(error, `[PROVIDER]: ${options.id} ${error instanceof Error ? error.message : String(error)}`)
+  const guard = createNoticeGuard()
+  const notifyHeaders = (headers: Headers) => guard("headers", () => options.onResponseHeaders?.(headers), options.pace?.log ?? ((message) => console.warn(message)))
   const idleMs = options.idleTimeoutMs ?? DEFAULT_STREAM_IDLE_MS
+  // 1.6 MB/s shared by 19 uploads is ~82 KiB/s each. Allow 64 KiB/s for large bodies.
+  function uploadMs(json: string, base: number) {
+    const bytes = Buffer.byteLength(json)
+    const header = base > 0 ? Math.min(base, idleMs || base) : idleMs
+    return bytes < 512 * 1024 || !header ? header : header + Math.min(600_000, Math.ceil(bytes / 65536 * 1000))
+  }
   const maxSilentBytes = options.maxSilentStreamBytes ?? MAX_SILENT_STREAM_BYTES
   const nativeOrigin = options.baseUrl.replace(/\/+$/, "")
   const supportsNative = options.nativeCompaction ?? (nativeOrigin === "https://api.openai.com/v1" || nativeOrigin === "https://chatgpt.com/backend-api/codex")
@@ -348,6 +409,26 @@ export function createResponsesProvider(options: {
   const rejectedSearch = new Set<string>()
   /** Conversations whose request ran out of the header deadline, and how many times: each one doubles the deadline of that conversation's later requests. */
   const slowHeaders = new Map<string, number>()
+  const pacer = options.pace?.pacer ?? providerPause
+  /** Public account identity and credential category only: no key/token enters the binding. */
+  const bindingOf = (model: string, headers: Headers) => fingerprint({ provider: options.id, origin: nativeOrigin, model, account: headers.get("chatgpt-account-id") ?? "api", protocol: "responses-v1" })
+  /** A native checkpoint belongs to one account: a login switched since it was read (a pause can be long) never receives it. */
+  function checkAccount(request: Pick<ModelRequest, "nativeContext" | "nativeBinding">, model: string, auth: Record<string, string>) {
+    if (request.nativeContext?.length && request.nativeBinding && bindingOf(model, new Headers(auth)) !== request.nativeBinding) throw new NativeCompactionError("stale", "The account changed while the request waited; nothing was sent. Send it again")
+  }
+  /** The login of a request about to leave, read again after every pause: a token expires and an account changes while it waits. */
+  async function admit(request: ModelRequest, read: () => Promise<Record<string, string>>, waiting?: (on: boolean) => void) {
+    for (;;) {
+      const auth = await read()
+      const account = options.pace && (new Headers(auth).get("chatgpt-account-id") || options.pace.account?.())
+      const key = account ? fingerprint({ account }) : undefined
+      const pause = key ? pacer.wait(key, request.signal, request.onProviderWait, options.pace?.log) : undefined
+      if (!pause) return { auth, key }
+      waiting?.(true)
+      await pause
+      waiting?.(false)
+    }
+  }
   return {
     id: options.id,
     model: options.model,
@@ -363,11 +444,14 @@ export function createResponsesProvider(options: {
       const hostedTools = options.hostedTools ? request.hostedTools?.filter((tool) => options.hostedTools!.includes(tool)) : request.hostedTools
       const discovery = request.tools.some((tool) => tool.name === TOOL_SEARCH_NAME)
       const searchSession = `${request.conversationId ?? ""}\n${model}`
-      const messages = withoutUnsupportedImages(request.messages, options.takesImages?.(model) ?? true)
-      /** The body and its cache key, with the search as the API's own tool (`client`) or as a plain function. */
-      const prepare = async (client: boolean) => {
-        const search = client ? searchLoads(request.tools, messages) : undefined
-        const tools = toResponsesTools(search?.listed ?? request.tools, hostedTools, client)
+      // Kept apart from the request, which lets go of its history before the login is read.
+      const checkpoint = { ...(request.nativeContext?.length ? { nativeContext: [{}] } : {}), ...(request.nativeBinding ? { nativeBinding: request.nativeBinding } : {}) }
+      const build = (client: boolean) => {
+        const messages = withoutUnsupportedImages(request.messages, options.takesImages?.(model) ?? true)
+        // Detach frozen schemas before search splits the listed tools from the deferred ones.
+        const specs = request.transformBody ? request.tools.map((tool) => Object.isFrozen(tool.parameters) ? { ...tool, parameters: structuredClone(tool.parameters) } : tool) : request.tools
+        const search = client ? searchLoads(specs, messages) : undefined
+        const tools = toResponsesTools(search?.listed ?? specs, hostedTools, client)
         const system = options.systemAsDeveloper && request.system ? splitSystem(request.system) : undefined
         const built: Record<string, unknown> = {
           model,
@@ -383,47 +467,137 @@ export function createResponsesProvider(options: {
           store: false,
           ...(request.cacheMode !== "off" && request.cacheKey ? { prompt_cache_key: request.cacheKey } : {}),
           ...(effort ? { reasoning: { effort, summary: "auto" } } : {}),
-          ...((request.fast ?? options.serviceTier?.() === "priority") ? { service_tier: "priority" } : {}),
         }
-        const configured = modelParameters(built, request)
-        const body = (await request.transformBody?.(configured)) ?? configured
+        const body = modelParameters(built, request)
+        const settings = options.fastSettings?.() ?? { fastGpt: false, serviceTier: options.serviceTier?.() === "priority" ? "fast" : undefined }
+        if (fastFor(settings, { id: model, provider: options.id }, request.fast, body.service_tier) && (settings.fastGpt || body.service_tier === undefined)) body.service_tier = "priority"
+        return body
+      }
+      const finishBody = (body: Record<string, unknown>) => {
         for (const field of options.unsupportedFields ?? []) delete body[field]
+        const sentModel = String(body.model)
+        if ((body.service_tier === "priority" || body.service_tier === "fast") && (!fastFor({}, { id: sentModel, provider: options.id }, true) || refusedPriority?.has(sentModel) || options.allowsPriority?.(sentModel) === false)) delete body.service_tier
         const key = request.cacheKeyForBody?.(body)
         if (request.cacheKeyForBody) { if (key) body.prompt_cache_key = key; else delete body.prompt_cache_key }
         if (request.cacheMode === "off") delete body.prompt_cache_key
-        return { body, key }
+        try { return { key, sentModel, tier: tierName(body.service_tier), json: JSON.stringify(body) } }
+        catch (error) { throw connectionError(error) }
       }
       // The header deadline fits a request the host answers at once. One it cannot answer that fast (a body of several megabytes of images, a
       // loaded connection) would run out of the same deadline on every retry and never end, so each time it does the conversation gets twice as long, up to the idle limit.
-      const firstMs = options.headerTimeoutMs !== undefined ? options.headerTimeoutMs * 2 ** Math.min(slowHeaders.get(searchSession) ?? 0, 8) : idleMs
+      const baseMs = options.headerTimeoutMs !== undefined ? options.headerTimeoutMs * 2 ** Math.min(slowHeaders.get(searchSession) ?? 0, 8) : idleMs
+      let firstMs = baseMs
       const firstEventMs = options.firstEventTimeoutMs ?? idleMs
-      let watchdog = idleWatchdog(request.signal, idleMs, firstMs, firstEventMs)
-      const stalled = () => watchdog.stalled() && !request.signal.aborted
+      let watchdog: ReturnType<typeof idleWatchdog> | undefined
+      const stalled = () => watchdog?.stalled() && !request.signal.aborted
       const ownDeadline = (ms: number) => ms > 0 && (idleMs <= 0 || ms < idleMs)
       const seconds = (ms: number) => `${Math.round(ms / 1_000)}s`
       const stalledError = () => {
-        const phase = watchdog.stalledIn()
+        const phase = watchdog?.stalledIn()
         // A deadline of its own names itself and is retried at once: the wait already happened, and the next request is usually answered in a second or two.
-        const deadline = phase === "request" && ownDeadline(firstMs)
+        const deadline = phase === "request" && ownDeadline(baseMs)
           ? `did not answer the request in ${seconds(firstMs)}`
           : phase === "headers" && ownDeadline(firstEventMs)
             ? `sent no event in ${seconds(firstEventMs)} after answering`
             : undefined
-        if (phase === "request" && ownDeadline(firstMs)) {
+        if (phase === "request" && ownDeadline(baseMs)) {
           if (!slowHeaders.has(searchSession) && slowHeaders.size >= MAX_REJECTED_SEARCH_SESSIONS) slowHeaders.delete(slowHeaders.keys().next().value!)
           slowHeaders.set(searchSession, (slowHeaders.get(searchSession) ?? 0) + 1)
         }
         return new RetryableProviderError(`[PROVIDER]: ${options.id} ${deadline ?? `no data for ${seconds(idleMs)}`}, stream stalled`, undefined, "network", deadline !== undefined)
       }
       const progress = { silentBytes: 0 }
-      const send = async function* (client: boolean): AsyncIterable<ModelEvent> {
-        const { body, key } = await prepare(client)
-        // The backend routes by the session_id header (measured: the body key alone did not reuse the cache).
+      // Unpaced calls freeze the route before login. Paced calls wait before building anything.
+      const prepare = async (client: boolean, signal: AbortSignal) => {
+        const configured = build(client)
+        const body = await interruptible(signal, () => request.transformBody!(configured)) ?? configured
+        signal.throwIfAborted()
+        return finishBody(body)
+      }
+      const login = async (signal: AbortSignal) => request.headers?.authorization ? request.headers : { ...await interruptible(signal, () => options.headers()), ...request.headers }
+      let fresh: Bun.FetchSession | undefined
+      const retry = request.badRequestRetry ?? { used: false }
+      let replay: ReturnType<typeof finishBody> | undefined
+      let admitted: Awaited<ReturnType<typeof admit>> | undefined
+      /** For when nothing will be built from the request again: its history and tools must not live as long as the answer streams. */
+      const letGo = () => {
+        request.releaseAttachments?.()
+        const { nativeContext: _context, releaseAttachments: _release, ...kept } = request
+        request = { ...kept, system: "", messages: [], tools: [] }
+      }
+      const dispatch = async (client: boolean, signal: AbortSignal) => {
+        signal.throwIfAborted()
+        const wire = replay ?? (request.transformBody ? await prepare(client, signal) : finishBody(build(client)))
+        const { key, sentModel, json } = wire
+        if (!client) letGo()
+        replay = !retry.used && (options.id === "openai" || options.id === "chatgpt") ? wire : undefined
         const routeKey = key ?? request.cacheKey
         const routing = request.cacheMode !== "off" && routeKey && options.routingHeader !== false ? { session_id: routeKey } : {}
-        for await (const event of streamEvents(body, routing, watchdog, progress, discovery, client, request.headers, request.fetch)) {
+        let auth = admitted?.auth ?? await login(signal)
+        if (signal.aborted) return undefined
+        // The body hook can outlast another request's 429, so the pause is asked again where the request leaves.
+        const late = admitted?.key ? pacer.wait(admitted.key, request.signal, request.onProviderWait, options.pace?.log) : undefined
+        if (late) {
+          watchdog?.dispose()
+          acquiring = true; await late; acquiring = false
+          admitted = await admit(request, () => login(request.signal), (on) => { acquiring = on })
+          auth = admitted.auth
+          watchdog = idleWatchdog(request.signal, idleMs, baseMs, firstEventMs)
+          signal = watchdog.signal
+        }
+        checkAccount(checkpoint, model, auth)
+        firstMs = uploadMs(json, baseMs)
+        watchdog?.upload(firstMs)
+        try {
+          const pending = (request.fetch ?? doFetch)(responsesUrl, {
+            method: "POST",
+            headers: { "content-type": "application/json", accept: "text/event-stream", ...routing, ...auth },
+            ...(fresh ? { session: fresh, keepalive: false } : {}),
+            body: json, signal,
+          })
+          return { pending: pending.then(response => {
+            if (response.status !== 400) replay = undefined
+            if (client && response.status !== 400 && response.status !== 422) letGo()
+            return response
+          }), model: sentModel, tier: wire.tier }
+        } catch (error) {
+          if (signal.aborted) return undefined
+          throw connectionError(error)
+        }
+      }
+      let acquiring = false
+      const attempt = async function* (client: boolean): AsyncIterable<ModelEvent> {
+        admitted = options.pace ? await admit(request, () => login(request.signal), (on) => { acquiring = on }) : undefined
+        if (request.signal.aborted) return
+        firstMs = baseMs
+        watchdog = idleWatchdog(request.signal, idleMs, firstMs, firstEventMs)
+        const dispatched = await dispatch(client, watchdog.signal)
+        if (dispatched === undefined) return
+        for await (const event of streamEvents(dispatched.pending, dispatched.model, dispatched.tier, watchdog!, progress, discovery, client, admitted?.key, request.retryAttempt ?? 0)) {
           progress.silentBytes = 0
           yield event
+        }
+      }
+      // A bare 400 before any SSE data is not evidence against the tool schema.
+      // Replay the exact serialized bytes; never run a stateful transform a second time.
+      const send = async function* (client: boolean): AsyncIterable<ModelEvent> {
+        try { yield* attempt(client) } catch (error) {
+          if (!replay || retry.used || request.signal.aborted) throw error
+          if (error instanceof TierRejected) {
+            // Only a refused priority turns fast off; another tier is dropped from this call alone.
+            if (replay.tier === "priority") {
+              ;(refusedPriority ??= new Set()).add(replay.sentModel)
+              options.tierRejected?.(replay.sentModel)
+            }
+            const body = JSON.parse(replay.json)
+            delete body.service_tier
+            replay = { ...replay, json: JSON.stringify(body), tier: null }
+          } else if (!(error instanceof EmptyBadRequest)) throw error
+          retry.used = true
+          watchdog?.dispose()
+          watchdog = undefined
+          fresh = new Bun.FetchSession()
+          yield* attempt(client)
         }
       }
       try {
@@ -431,10 +605,11 @@ export function createResponsesProvider(options: {
           yield* send(clientToolSearch && discovery && !rejectedSearch.has(searchSession))
         } catch (error) {
           if (!(error instanceof SearchShapeRejected)) throw error
+          replay = undefined
           // Refused before any event: the same call again with the plain function, once. The session is only remembered when that one is
           // answered, so a request refused for another reason (it fails again here, with its own error) does not switch the shape.
-          watchdog.dispose()
-          watchdog = idleWatchdog(request.signal, idleMs, firstMs, firstEventMs)
+          watchdog?.dispose()
+          watchdog = undefined
           let answered = false
           for await (const event of send(false)) {
             if (!answered) {
@@ -446,9 +621,11 @@ export function createResponsesProvider(options: {
           }
         }
       } catch (error) {
+        if (request.signal.aborted && acquiring === false) return
         throw stalled() ? stalledError() : error
       } finally {
-        watchdog.dispose()
+        watchdog?.dispose()
+        fresh?.close()
       }
       if (stalled()) throw stalledError()
     },
@@ -456,26 +633,38 @@ export function createResponsesProvider(options: {
     async nativeBinding(model) {
       if (!supportsNative) return undefined
       const headers = await options.headers()
-      // Public account identity and credential category only: no key/token enters the binding.
-      return fingerprint({ provider: options.id, origin: nativeOrigin, model: model ?? options.model, account: headers["chatgpt-account-id"] ?? "api", protocol: "responses-v1" })
+      return bindingOf(model ?? options.model, new Headers(headers))
     },
     async compact(request) {
       if (!supportsNative) throw new NativeCompactionError("unsupported", "No native adapter for this origin")
-      const auth = await options.headers()
+      const { auth, key } = await admit(request, () => interruptible(request.signal, () => options.headers())).catch((error: unknown) => {
+        if (request.signal.aborted) throw new NativeCompactionError("cancelled", "Native compaction transport failed")
+        throw error
+      })
+      checkAccount(request, request.model ?? options.model, auth)
       let response: Response
       try {
-        response = await doFetch(`${responsesUrl}/compact`, {
-          method: "POST", redirect: "error",
-          headers: { "content-type": "application/json", accept: "application/json", ...auth },
-          body: JSON.stringify({ model: request.model ?? options.model, instructions: request.system, input: [...(request.nativeContext ?? []), ...toResponsesInput(withoutUnsupportedImages(request.messages, options.takesImages?.(request.model ?? options.model) ?? true))], store: false }),
-          signal: request.signal,
+        const { pending } = await prepareRequest(request.signal, () => {
+          const body = JSON.stringify({ model: request.model ?? options.model, instructions: request.system, input: [...(request.nativeContext ?? []), ...toResponsesInput(withoutUnsupportedImages(request.messages, options.takesImages?.(request.model ?? options.model) ?? true))], store: false })
+          return { pending: doFetch(`${responsesUrl}/compact`, {
+            method: "POST", redirect: "error",
+            headers: { "content-type": "application/json", accept: "application/json", ...auth },
+            // Not a stream: its headers come with the checkpoint, so only the caller's deadline applies.
+            body, signal: request.signal,
+          }) }
         })
+        response = await pending
       } catch {
         throw new NativeCompactionError(request.signal.aborted ? "cancelled" : "http", "Native compaction transport failed")
       }
-      options.onResponseHeaders?.(response.headers)
+      notifyHeaders(response.headers)
       if (!response.ok) {
-        await response.body?.cancel()
+        if (key && response.status === 429) {
+          // The header wait is over, so the body needs its own cancel: a 429 that never ends would hold the compaction.
+          const text = await new Response(response.body?.pipeThrough(new TransformStream(), { signal: request.signal })).text().catch(() => "")
+          if (request.signal.aborted) throw new NativeCompactionError("cancelled", "Native compaction cancelled")
+          if (!isQuotaBody(text)) pacer.limited(key, retryAfter(response) ?? backoffMs(request.retryAttempt ?? 0))
+        } else await response.body?.cancel()
         throw new NativeCompactionError("http", `Native compaction failed (${response.status})`, response.status)
       }
       if (!response.body) throw new NativeCompactionError("malformed", "Native compaction returned no body")
@@ -511,47 +700,43 @@ export function createResponsesProvider(options: {
     },
   }
 
-  /** A connection failure is a network wait; a certificate problem never heals; anything else is worth another try. */
-  function connectionError(error: unknown) {
-    const message = `[PROVIDER]: ${options.id} ${error instanceof Error ? error.message : String(error)}`
-    if (isTlsError(error)) return new Error(message)
-    return new RetryableProviderError(message, undefined, isNetworkError(error) ? "network" : "transient")
-  }
-
   /** One request and its SSE stream, cancelled by the watchdog's signal (the caller tells a stall from a user cancel). */
-  async function* streamEvents(body: Record<string, unknown>, routing: Record<string, string>, watchdog: ReturnType<typeof idleWatchdog>, progress: { silentBytes: number }, discovery: boolean, clientSearch: boolean, pluginHeaders?: Record<string, string>, pluginFetch?: Fetch): AsyncIterable<ModelEvent> {
+  async function* streamEvents(pending: Promise<Response>, model: string, sent: string | null, watchdog: ReturnType<typeof idleWatchdog>, progress: { silentBytes: number }, discovery: boolean, clientSearch: boolean, key?: string, attempt = 0): AsyncIterable<ModelEvent> {
     const { signal } = watchdog
-    // Outside the request's try: a missing or expired login ([AUTH]) stops the turn instead of being retried; a token refresh that
-    // could not reach its server throws a RetryableProviderError of its own, which the engine waits out like any offline call.
-    const auth = pluginHeaders?.authorization ? pluginHeaders : { ...await options.headers(), ...pluginHeaders }
     let response: Response
     try {
-      response = await (pluginFetch ?? doFetch)(responsesUrl, {
-        method: "POST",
-        headers: { "content-type": "application/json", accept: "text/event-stream", ...routing, ...auth },
-        body: JSON.stringify(body),
-        signal,
-      })
+      response = await pending
     } catch (error) {
       if (signal.aborted) return
-      throw connectionError(error)
+      throw classifyConnectionError(error, `[PROVIDER]: ${options.id} ${error instanceof Error ? error.message : String(error)}`)
     }
     watchdog.touch()
-    options.onResponseHeaders?.(response.headers)
+    notifyHeaders(response.headers)
     if (!response.ok || !response.body) {
       // A provider may echo part of a credential in its error body; it is redacted before it reaches logs or the UI.
-      const detail = redactSecrets((await response.text().catch(() => "")).slice(0, 500)).text
+      const raw = await response.text().catch(() => "")
+      const detail = redactSecrets(raw.slice(0, 500)).text
       if (options.authHint && (response.status === 401 || response.status === 403)) throw new Error(`[AUTH]: ${options.id} ${response.status} ${options.authHint} ${detail}`.trim())
       const message = `[PROVIDER]: ${options.id} ${response.status} ${detail}`.trim()
-      if (clientSearch && (response.status === 400 || response.status === 422)) throw new SearchShapeRejected(message)
-      const quota = response.status === 429 && isQuotaBody(detail)
-      if (!quota && (response.status === 408 || response.status === 429 || response.status >= 500)) throw new RetryableProviderError(message, retryAfter(response))
+      const badRequest = response.status === 400 ? badRequestKind(raw) : undefined
+      if (sent && (sent === "priority" || options.tierRejected) && response.status === 400 && refusesTier(raw)) throw new TierRejected(message)
+      if (badRequest === "empty" && (options.id === "chatgpt" || options.id === "openai")) throw new EmptyBadRequest(message)
+      if (clientSearch && (response.status === 422 || (response.status === 400 && (!badRequest || /tool_search/i.test(raw))))) throw new SearchShapeRejected(message)
+      const quota = response.status === 429 && isQuotaBody(raw)
+      if (quota) throw new Error(`${message} (usage limit reached)`)
+      if (key && response.status === 429) {
+        const delay = (options.pace?.pacer ?? providerPause).limited(key, retryAfter(response) ?? backoffMs(attempt))
+        throw new RetryableProviderError(OPENAI_SHORT_PAUSE, delay, "transient", false, true)
+      }
+      if (response.status === 408 || response.status === 429 || response.status >= 500) throw new RetryableProviderError(message, retryAfter(response))
       throw new Error(message)
     }
     let sawToolCall = false
     const reasoning: Record<string, unknown>[] = []
     const runaway = (why: string) => new RetryableProviderError(`[PROVIDER]: ${options.id} ${why}, stream abandoned`)
     const argumentsRanAway = argumentGuard()
+    let clean = true
+    const pendingHosted = new Set<string>()
     /** The function calls being written, by output item id: their arguments stream under the item's id, the call is named by its call id. */
     const writing = new Map<string, { callId: string; name: string }>()
     const onChunk = (bytes: number) => {
@@ -561,14 +746,16 @@ export function createResponsesProvider(options: {
     for await (const data of sseData(response.body, signal, onChunk)) {
       if (data === "[DONE]") break
       if (progress.silentBytes > maxSilentBytes) throw runaway(`${Math.round(progress.silentBytes / 1024)} KB without output`)
-      let event: { type?: string; delta?: string; item_id?: string; item?: Record<string, unknown>; response?: Record<string, unknown>; message?: string; error?: { message?: string } }
+      let event: { type?: string; delta?: string; item_id?: string; item?: Record<string, unknown>; response?: Record<string, unknown>; message?: string; code?: string; error?: { message?: string } }
       try {
         event = JSON.parse(data)
       } catch {
+        clean = false
         continue
       }
       switch (event.type) {
         case "response.function_call_arguments.delta": {
+          clean = false
           const why = event.delta ? argumentsRanAway(event.item_id ?? "", event.delta) : undefined
           if (why) throw runaway(why)
           progress.silentBytes = 0
@@ -584,15 +771,22 @@ export function createResponsesProvider(options: {
           if (event.delta) yield { type: "reasoning", delta: event.delta }
           break
         case "response.output_item.added": {
+          if (event.item?.type === "function_call" || event.item?.type === "tool_search_call") clean = false
           if (event.item?.type === "function_call" && typeof event.item.id === "string" && typeof event.item.call_id === "string" && typeof event.item.name === "string") writing.set(event.item.id, { callId: event.item.call_id, name: event.item.name })
           const hosted = hostedToolEvent(event.item, false)
-          if (hosted) yield hosted
+          if (hosted) {
+            pendingHosted.add(hosted.id)
+            yield hosted
+          }
           break
         }
         case "response.output_item.done": {
           if (options.reasoningState && event.item?.type === "reasoning" && typeof event.item.encrypted_content === "string") reasoning.push(event.item)
           const hosted = hostedToolEvent(event.item, true)
-          if (hosted) yield hosted
+          if (hosted) {
+            pendingHosted.delete(hosted.id)
+            yield hosted
+          }
           if (event.item?.type === "function_call") {
             sawToolCall = true
             const name = String(event.item.name)
@@ -609,17 +803,18 @@ export function createResponsesProvider(options: {
           const usage = event.response?.usage as
             | { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number }; output_tokens_details?: { reasoning_tokens?: number } }
             | undefined
+          const applied = tierName(event.response?.service_tier)
           if (usage) {
             const cached = usage.input_tokens_details?.cached_tokens ?? 0
             yield {
               type: "usage",
-              usage: { input: options.usageInputIncludesCache === "auto" && cached > (usage.input_tokens ?? 0) ? usage.input_tokens ?? 0 : Math.max(0, (usage.input_tokens ?? 0) - cached), output: usage.output_tokens ?? 0, reasoning: usage.output_tokens_details?.reasoning_tokens ?? 0, cacheRead: cached, cacheWrite: 0 },
+              usage: { ...(sent || applied ? { tiers: [sent, applied] as [string | null, string | null] } : {}), input: options.usageInputIncludesCache === "auto" && cached > (usage.input_tokens ?? 0) ? usage.input_tokens ?? 0 : Math.max(0, (usage.input_tokens ?? 0) - cached), output: usage.output_tokens ?? 0, reasoning: usage.output_tokens_details?.reasoning_tokens ?? 0, cacheRead: cached, cacheWrite: 0 },
             }
           }
           if (options.reasoningState) {
             const output = event.response?.output
             const blocks = Array.isArray(output) ? output.filter((item) => item?.type === "reasoning" && typeof item.encrypted_content === "string") : reasoning
-            if (blocks.length) yield { type: "reasoning_state", state: { provider: options.id, model: String(body.model), blocks } }
+            if (blocks.length) yield { type: "reasoning_state", state: { provider: options.id, model, blocks } }
           }
           yield { type: "finish", reason: event.type === "response.incomplete" ? "length" : sawToolCall ? "tool_calls" : "stop" }
           return
@@ -627,10 +822,13 @@ export function createResponsesProvider(options: {
         case "response.failed":
         case "error": {
           const message = event.error?.message ?? (event.response?.error as { message?: string } | undefined)?.message ?? event.message ?? "stream failed"
-          throw new RetryableProviderError(`[PROVIDER]: ${options.id} ${message}`)
+          const detail = redactSecrets(String(message).slice(0, 500)).text
+          if (isQuotaBody(JSON.stringify(event.response?.error ?? event.error ?? [event.code, message]))) throw new Error(`[PROVIDER]: ${options.id} usage limit reached: ${detail}`)
+          throw new RetryableProviderError(`[PROVIDER]: ${options.id} ${detail}`)
         }
       }
     }
-    if (!signal.aborted) throw new RetryableProviderError(`[PROVIDER]: ${options.id} stream ended without completion`)
+    if (signal.aborted) return
+    throw RetryableProviderError.incomplete(options.id, clean && sawToolCall === false && pendingHosted.size === 0)
   }
 }

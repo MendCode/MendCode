@@ -20,7 +20,7 @@ const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0
  * time: not one the previous profile already folded, one this run revises, or one with a revision already waiting. Undefined
  * when the answer had no usable profile (the old one stays).
  */
-function foldProfile(input: { profile: { task: ProfileTask; at: number; save(profile: MemoryProfile): void }; raw: unknown; memories: MemoryEntry[]; revised: Set<string>; revise?: ((entry: { kind: "archive"; targetId: string; text: string; reason: string }) => void) | undefined }) {
+function foldProfile(input: { profile: { task: ProfileTask; at: number; save(profile: MemoryProfile): void }; raw: unknown; memories: MemoryEntry[]; revised: Set<string>; revise?: ((entry: { kind: "archive"; targetId: string; text: string; reason: string }) => ProposalOutcome | void) | undefined }) {
   const next = parseProfile(input.raw, input.profile.task, input.profile.at)
   if (!next) return undefined
   input.profile.save(next)
@@ -31,8 +31,7 @@ function foldProfile(input: { profile: { task: ProfileTask; at: number; save(pro
   for (const id of profileSources(next)) {
     const memory = shown.get(id)
     if (!memory || !input.revise || before.has(id) || input.revised.has(id) || waiting.has(id)) continue
-    input.revise({ kind: "archive", targetId: id, text: memory.text, reason: PROFILE_REASON })
-    folded++
+    if (input.revise({ kind: "archive", targetId: id, text: memory.text, reason: PROFILE_REASON }) !== "dropped") folded++
   }
   return { rules: next.rules.length, folded }
 }
@@ -148,7 +147,8 @@ export async function runDream(input: {
     const outcome = input.revise!(revision) ?? "pending"
     if (outcome === "saved" && revision.keepId) merged++
     proposed.push({ kind: revision.kind, category: clip(target?.category ?? "other", 64), ...(target && target.scope !== "session" ? { scope: target.scope } : {}), text: clip(safe.text, 160), outcome })
-    landed++
+    if (outcome === "dropped") refused.push({ item: safe.text, reason: "automatic review skips this project" })
+    else landed++
   }
   const linked = input.link ? parsed.links.filter((link) => input.link!(link)).length : 0
 

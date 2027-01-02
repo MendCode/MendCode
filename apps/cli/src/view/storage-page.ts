@@ -145,9 +145,28 @@ function worktreeCapNote(report: StorageReport) {
   return used > cap ? `over the cap: ${formatBytes(used)} of ${formatBytes(cap)} · w frees what is safe` : `${formatBytes(used)} of ${formatBytes(cap)}`
 }
 
+export function coldStorageRows({ cold }: StorageReport): { label: string; value: string }[] {
+  if (!cold) return []
+  const rows = []
+  const { sessions, beforeBytes, afterBytes, packedImages, packedClaudeSessions, pendingClaudeSessions, afterDays } = cold
+  const sizes = []
+  if (sessions !== undefined) sizes.push(thousands(sessions))
+  if (beforeBytes !== undefined) sizes.push(`${formatBytes(beforeBytes)} before`)
+  if (afterBytes !== undefined) sizes.push(`${formatBytes(afterBytes)} now`)
+  if (sizes.length) rows.push({ label: "sleeping chats", value: sizes.join(" · ") })
+  if (packedImages !== undefined) rows.push({ label: "images", value: `${thousands(packedImages)} packed` })
+  const claude = []
+  if (packedClaudeSessions !== undefined) claude.push(`${thousands(packedClaudeSessions)} packed`)
+  if (pendingClaudeSessions !== undefined) claude.push(`${thousands(pendingClaudeSessions)} pending`)
+  if (claude.length) rows.push({ label: "Claude chats", value: claude.join(" · ") })
+  if (afterDays !== undefined) rows.push({ label: "auto-pack", value: afterDays === 0 ? "off" : `after ${afterDays} idle ${afterDays === 1 ? "day" : "days"}` })
+  return rows
+}
+
 function settingRows(report: StorageReport, retentionDays: number | undefined, width: number, worktreeGcDays?: number): Line[] {
   return kvList(
     [
+      ...coldStorageRows(report),
       { label: "auto-vacuum", value: report.autoVacuum === "none" ? "none · file never shrinks without a full vacuum" : report.autoVacuum },
       retentionDays
         ? { label: "auto-clean", value: `sessions idle > ${retentionDays} days, daily 03:30` }
@@ -239,7 +258,8 @@ export function renderStoragePage(input: {
     const blobs = { title: "Blobs", body: (w: number) => blobRows(report, w) }
     const maintenance = { title: "Maintenance", body: (w: number) => settingRows(report, retentionDays, w, worktreeGcDays) }
     const panels = tab === 1 ? [[sessions, disk], [blobs, maintenance]] : tab === 2 ? [[blobs, disk], [sessions, maintenance]] : [[disk, sessions], [blobs, maintenance]]
-    const body = [...panelGrid({ width: inner, rows: panels, heights: [Math.max(10, contentRoom - 9), 8] }), ...promptRows]
+    const lower = 8 + Math.min(coldStorageRows(report).length, Math.max(0, contentRoom - 19))
+    const body = [...panelGrid({ width: inner, rows: panels, heights: [Math.max(10, contentRoom - lower - 1), lower] }), ...promptRows]
     return deck({ page: "Storage", ...(status ? { status } : {}), subtitle, summary, tabs: PAGE_TABS, activeTab: tab, body, hints: HINT, width, height })
   }
 
