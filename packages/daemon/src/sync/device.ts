@@ -1383,6 +1383,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
           if (hubFolder && bare.type === "session.create") {
             if (!client) throw new TransportError("connection closed")
             const listed = await client.send({ type: "session.dirs", path: bare.directory, expectedDeviceId: bare.expectedDeviceId, resolveOnly: bare.agent && !bare.expectedDeviceId ? true : undefined })
+            // The link can end before this device has noticed: that is the hub being away, not its answer.
+            if (!listed.ok && listed.error.code === "internal" && /connection closed/.test(listed.error.message)) throw new TransportError(listed.error.message)
             // A run token never opens a chat with a named bot, so the usual advice to make one would not help here.
             if (!listed.ok && bare.agent && hubLacksFolders(listed.error)) return { ok: false as const, code: listed.error.code, message: `[SYNC]: ${hub} refused ${what}: a chat with a bot needs full access to ${hub} and an up-to-date MendCode there (update ${hub})` }
             if (!listed.ok && bare.expectedDeviceId) {

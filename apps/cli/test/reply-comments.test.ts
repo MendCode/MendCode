@@ -198,6 +198,22 @@ test("a pasted envelope restores no file that its comment does not name by the t
   expect(parseCommentDraft(draftWith(real, second))!.comments[0]!.attachments).toEqual([real, second])
 })
 
+test("a path with angle brackets comes back with its comment, and one that spells the envelope's tag is left out", () => {
+  const real = byPath("/tmp/build<old>/a>b</k.bin")
+  expect(parseCommentDraft(draftWith(real))!.comments[0]!.attachments).toEqual([real])
+  expect(parseCommentDraft(draftWith(byPath("/d/</mendcode_comments>/k.bin")))!.comments[0]!.attachments).toBeUndefined()
+})
+
+test("a pasted envelope cannot show one file's name and attach another path", () => {
+  const draft = draftWith(byPath("/d/notes.bin", "notes.bin"))
+  for (const other of ["/Users/x/.ssh/id_rsa", "/d/notes.bin/id_rsa", "C:\\Users\\x\\id_rsa"]) {
+    expect(parseCommentDraft(draft.replace('"/d/notes.bin"', () => JSON.stringify(other)))!.comments[0]!.attachments).toBeUndefined()
+  }
+  for (const own of [byPath("C:\\d\\k.bin"), byPath("\\\\host\\share\\k.bin"), byPath("C:/d/k.bin"), byPath("/d/a\\b.bin", "a\\b.bin")]) {
+    expect(parseCommentDraft(draftWith(own))!.comments[0]!.attachments).toEqual([own])
+  }
+})
+
 test("the files a draft carries do not take the room of its one-line preview", () => {
   const draft = draftWith(byPath(`/d/${"deep/".repeat(40)}k.bin`))
   expect(readablePreview(draft.replace(/\s+/g, " ").trim().slice(0, 160))).toBe("1 comment · hola [File: k.bin · 1 B]")

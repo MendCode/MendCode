@@ -496,6 +496,7 @@ test("a hub chat never asked while the hub was reachable shows the model its las
   await until(() => events(device, seed).some((event) => event.type === "usage.recorded"), "the hub's last call reached the copy")
   link.pause()
   expect(await device.client.send({ type: "models.list", sessionId: seed })).toMatchObject({ ok: true, result: { effective: { model: "claude-opus-5-5" } } })
+  expect(await device.client.send({ type: "session.get", sessionId: seed })).toMatchObject({ ok: true, result: { session: { usedModel: { model: "claude-opus-5-5", different: false } } } })
   expect(device.daemon.store.sessionModel(seed)).toBeUndefined()
 }, 30_000)
 

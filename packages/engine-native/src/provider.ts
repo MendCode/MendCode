@@ -84,6 +84,8 @@ export type ModelRequest = {
   maxOutputTokens?: number
   /** Canonical private Responses items, only replayed to the checkpoint's bound transport. */
   nativeContext?: Record<string, unknown>[]
+  /** The binding `nativeContext` was written for: the adapter checks it against the login the request leaves with. */
+  nativeBinding?: string
   /** Daemon plugin headers; never part of the wire protocol or stored transcript. */
   headers?: Record<string, string>
   /** Optional transport provided by an opted-in daemon auth plugin; never serialized. */
