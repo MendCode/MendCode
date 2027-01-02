@@ -23,12 +23,16 @@ const RESERVED = ["build", "plan"]
 export const MAX_PROMPT = 16_000
 const MAX_AVATAR_PATH = 4_096
 
-export type BotFormRow = "name" | "displayName" | "color" | "shape" | "face" | "avatar" | "prompt" | "editor" | "model" | "permission" | "buttons"
+export type BotFormRow = "name" | "displayName" | "color" | "shape" | "face" | "avatar" | "prompt" | "editor" | "model" | "permission" | "team" | "buttons"
 
 export type BotFormState = {
   mode: "create" | "edit"
   name: string
   displayName?: string
+  /** The team it is listed under. Absent: it has none and none was asked for; "": it leaves the one it had. */
+  team?: string
+  /** The teams the other bots are in, for ←→ on the team row. */
+  teams: readonly string[]
   color: BotColor | "auto"
   shape: BotShape | "auto"
   face: "generated" | "image"
@@ -73,9 +77,9 @@ export type BotFormAction =
   | { type: "save" }
   | { type: "delete"; memory: boolean }
 
-type Common = { models?: readonly string[]; taken?: readonly string[]; editor?: boolean; returnTo?: "chat" | "bot" }
+type Common = { models?: readonly string[]; taken?: readonly string[]; teams?: readonly string[]; editor?: boolean; returnTo?: "chat" | "bot" }
 
-const base = ({ models = [], taken = [], editor = false, returnTo = "chat" }: Common): Omit<BotFormState, "mode" | "name" | "color" | "shape" | "face" | "avatar" | "prompt" | "model" | "permission" | "sessions"> => ({ models, taken, editor, row: 0, button: 0, touched: [], attempted: false, returnTo })
+const base = ({ models = [], taken = [], teams = [], editor = false, returnTo = "chat" }: Common): Omit<BotFormState, "mode" | "name" | "color" | "shape" | "face" | "avatar" | "prompt" | "model" | "permission" | "sessions"> => ({ models, taken, teams, editor, row: 0, button: 0, touched: [], attempted: false, returnTo })
 
 /** A new bot. `draft` is what the model wrote for `-d`: the form shows it to confirm. */
 export function newBotForm({ name = "", draft, ...rest }: Common & { name?: string; draft?: { name: string; displayName?: string; description: string; prompt: string; shape?: BotShape | undefined; color?: BotColor | undefined } }): BotFormState {
@@ -90,7 +94,7 @@ export function newBotForm({ name = "", draft, ...rest }: Common & { name?: stri
 export function editBotForm({ bot, prompt, ...rest }: Common & { bot: BotInfo; prompt: string }): BotFormState {
   const sessions = bot.projects.reduce((sum, project) => sum + project.sessions.length, 0)
   return {
-    ...base(rest), mode: "edit", name: bot.name, displayName: bot.identity.displayName ?? "", color: bot.identity.color ?? "auto", shape: bot.identity.shape ?? "auto", face: bot.identity.avatar ? "image" : "generated", avatar: bot.identity.avatar ?? "",
+    ...base(rest), mode: "edit", name: bot.name, displayName: bot.identity.displayName ?? "", ...(bot.identity.team ? { team: bot.identity.team } : {}), color: bot.identity.color ?? "auto", shape: bot.identity.shape ?? "auto", face: bot.identity.avatar ? "image" : "generated", avatar: bot.identity.avatar ?? "",
     prompt, model: bot.model ?? "", permission: bot.permission ?? (bot.permissionRules ? undefined : "smart"), sessions, file: bot.file, row: 1,
   }
 }
@@ -104,7 +108,7 @@ export function deleteBotForm(input: Common & { bot: BotInfo; prompt?: string })
 export const botPromptOf = (text: string): string => text.replace(/^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "").trim()
 
 export function botFormRows(form: BotFormState): BotFormRow[] {
-  return ["name", "color", "shape", "face", ...(form.face === "image" ? ["avatar" as const] : []), "prompt", ...(form.editor ? ["editor" as const] : []), "model", "permission", "displayName", "buttons"]
+  return ["name", "color", "shape", "face", ...(form.face === "image" ? ["avatar" as const] : []), "prompt", ...(form.editor ? ["editor" as const] : []), "model", "permission", "displayName", "team", "buttons"]
 }
 const rowAt = (form: BotFormState): BotFormRow => {
   const rows = botFormRows(form)
@@ -125,6 +129,7 @@ export function botFormProblems(form: BotFormState): Partial<Record<BotFormRow, 
     }
   }
   if (form.displayName && (form.displayName.length > 40 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(form.displayName))) problems.displayName = "at most 40 characters, without controls or line breaks"
+  if (form.team && (form.team.trim().length > 40 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(form.team))) problems.team = "at most 40 characters, without controls or line breaks"
   if (form.face === "image") {
     const path = form.avatar.trim()
     if (!path) problems.avatar = "name a .png or .webp file, or use the generated face"
@@ -142,6 +147,8 @@ export function botSaveFields(form: BotFormState) {
   return {
     name: form.mode === "create" && !BOT_NAME.test(form.name) ? agentName(form.name) : form.name, create: form.mode === "create", prompt: form.prompt,
     ...((form.displayName || (form.mode === "create" && !BOT_NAME.test(form.name) ? form.name : "")) ? { displayName: form.displayName || form.name } : {}),
+    // Empty says "leave the team", which only a bot that exists can do.
+    ...(form.team?.trim() || (form.team !== undefined && form.mode === "edit") ? { team: form.team.trim() } : {}),
     ...(form.permission ? { permission: form.permission } : {}),
     ...(form.description !== undefined ? { description: form.description } : {}),
     ...(form.shape !== "auto" ? { shape: form.shape } : {}), ...(form.color !== "auto" ? { color: form.color } : {}),
@@ -154,7 +161,7 @@ const UP = new Set(["\x1b[A", "\x1bOA", "\x1b[Z"])
 const DOWN = new Set(["\x1b[B", "\x1bOB", "\t"])
 const LEFT = new Set(["\x1b[D", "\x1bOD"])
 const RIGHT = new Set(["\x1b[C", "\x1bOC"])
-const TEXT_ROWS = new Set<BotFormRow>(["name", "displayName", "avatar", "prompt"])
+const TEXT_ROWS = new Set<BotFormRow>(["name", "displayName", "team", "avatar", "prompt"])
 const TEXT_LIMIT: Partial<Record<BotFormRow, number>> = { name: 64, avatar: MAX_AVATAR_PATH, prompt: MAX_PROMPT + 200 }
 
 function cycle<T>(list: readonly T[], current: T, direction: 1 | -1): T {
@@ -175,13 +182,15 @@ function change(form: BotFormState, row: BotFormRow, direction: 1 | -1): BotForm
     case "face": return { ...next, face: form.face === "generated" ? "image" : "generated" }
     case "model": return { ...next, model: cycle(["", ...form.models], form.model, direction) }
     case "permission": return { ...next, permission: cycle(BOT_PERMISSIONS, form.permission ?? "smart", direction) }
+    // The empty one is "no team"; a name no other bot has counts as it.
+    case "team": return form.teams.length ? { ...next, team: cycle(["", ...form.teams], form.teams.includes(form.team ?? "") ? form.team! : "", direction) } : form
     case "buttons": return { ...form, button: (form.button + direction + botFormButtons(form).length) % botFormButtons(form).length }
     default: return form
   }
 }
 
 function typed(form: BotFormState, row: BotFormRow, update: (value: string) => string): BotFormState {
-  const key = row === "name" ? "name" : row === "displayName" ? "displayName" : row === "avatar" ? "avatar" : "prompt"
+  const key = row === "name" || row === "displayName" || row === "team" || row === "avatar" ? row : "prompt"
   return { ...touch(form, row), [key]: update(form[key] ?? "").slice(0, TEXT_LIMIT[row] ?? 200) }
 }
 
@@ -224,6 +233,7 @@ export function botFormKey(form: BotFormState, key: string): { form: BotFormStat
   if (row === "editor" && key === "\r") return { form: { ...form, busy: "editing…" }, action: { type: "editor" } }
   if (key === "\r") return move(form.row + 1)
   if (row === "name" && form.mode === "edit") return { form, action: NONE }
+  if (row === "team" && (LEFT.has(key) || RIGHT.has(key))) return { form: change(form, row, RIGHT.has(key) ? 1 : -1), action: NONE }
   if (TEXT_ROWS.has(row)) {
     if (key === "\x7f" || key === "\b") return { form: typed(form, row, (value) => value.slice(0, -1)), action: NONE }
     if (key === "\x15") return { form: typed(form, row, () => ""), action: NONE }
@@ -236,7 +246,7 @@ export function botFormKey(form: BotFormState, key: string): { form: BotFormStat
   return { form, action: NONE }
 }
 
-const LABEL: Record<BotFormRow, string> = { name: "Identifier", displayName: "Display name", color: "Color", shape: "Shape", face: "Face", avatar: "Image", prompt: "Personality", editor: "", model: "Model", permission: "Permission", buttons: "" }
+const LABEL: Record<BotFormRow, string> = { name: "Identifier", displayName: "Display name", team: "Team", color: "Color", shape: "Shape", face: "Face", avatar: "Image", prompt: "Personality", editor: "", model: "Model", permission: "Permission", buttons: "" }
 const LABEL_WIDTH = 13
 /** The word for each theme color role, as `/bot new -d a calm green reviewer` reads it. */
 export const COLOR_WORD: Record<BotColor, string> = { primary: "primary", secondary: "gray", accent: "purple", success: "green", warning: "amber", error: "red", info: "blue" }
@@ -244,6 +254,7 @@ export const COLOR_WORD: Record<BotColor, string> = { primary: "primary", second
 function hintFor(form: BotFormState, row: BotFormRow): string {
   switch (row) {
     case "displayName": return "optional; capitals, spaces and accents; at most 40 characters"
+    case "team": return `optional; bots of one team fold together in the list${form.teams.length ? "; ← → picks one you have" : ""}`
     case "name": return form.mode === "edit" ? "the identifier stays; Display name changes how it appears" : "capitals and accents become a display name; a lowercase identifier is derived"
     case "color": return form.color === "auto" ? "auto takes the color from the name; ← → picks one" : `${form.color} in your theme`
     case "shape": return form.shape === "auto" ? "auto takes the shape from the name; ← → picks one" : "the outline of its face"
@@ -268,6 +279,7 @@ function valueSpans({ form, row, on, room, ascii }: { form: BotFormState; row: B
   }
   switch (row) {
     case "displayName": return text(form.displayName ?? "", "optional")
+    case "team": return text(form.team ?? "", "none")
     case "name": return form.mode === "edit" ? [{ text: form.name, fg: "text" }, { text: "  (fixed)", fg: "muted" }] : text(form.name, "required")
     case "color": {
       const look = faceLook({ name: form.name || "bot", shape: undefined, color: form.color === "auto" ? undefined : form.color })

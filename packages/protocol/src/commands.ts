@@ -446,7 +446,8 @@ export const DraftSet = lazySchema(() => z.strictObject({
   type: z.literal("draft.set"),
   sessionId: SessionId,
   text: z.string().max(MAX_DRAFT_CHARS),
-  attachments: z.array(BlobRef).max(16).optional(),
+  /** As many as a message carries (`user.submit`). */
+  attachments: z.array(BlobRef).max(32).optional(),
 }))
 
 /** Ack result: `{ draft?: { text, attachments, updatedAt } }`, absent when the session has none. */
@@ -1547,6 +1548,16 @@ export const LoopInterpret = lazySchema(() => z.strictObject({ ...base, type: z.
  * chat with no turn yet, so the session's own model writes the brief.
  */
 export const TodayOpen = lazySchema(() => z.strictObject({ ...base, type: z.literal("today.open"), directory: z.string().min(1).max(4096).optional() }))
+/**
+ * Blueprints (docs/blueprints.md): the project's drafts, newest first, and the one open in `sessionId`. `openOnly` leaves the list out.
+ * Ack: `BlueprintList`.
+ */
+export const BlueprintListCommand = lazySchema(() => z.strictObject({ ...base, type: z.literal("blueprint.list"), directory: z.string().min(1).max(4096).optional(), sessionId: SessionId.optional(), openOnly: z.boolean().optional() }))
+/**
+ * What a draft's buttons do in a chat: `start` and `resume` open one (the chat then only reads), `close` puts the chat back as it was
+ * and keeps the document, `plan` and `build` end the draft and send the request. `permission` is what a build runs with.
+ */
+export const BlueprintAct = lazySchema(() => z.strictObject({ ...base, type: z.literal("blueprint.act"), sessionId: SessionId, action: z.enum(["start", "resume", "close", "plan", "build"]), path: z.string().min(1).max(200).optional(), permission: z.enum(["ask", "edits", "smart", "full"]).optional() }))
 
 /** Read-only. Ack: `{ templates: LoopTemplateInfo[] }`. */
 export const LoopTemplates = lazySchema(() => z.strictObject({ ...base, type: z.literal("loop.templates") }))
@@ -2192,6 +2203,8 @@ export const COMMAND_SCHEMAS = {
   "loop.templates": LoopTemplates,
   "loop.interpret": LoopInterpret,
   "today.open": TodayOpen,
+  "blueprint.list": BlueprintListCommand,
+  "blueprint.act": BlueprintAct,
   "workflow.start": WorkflowStart,
   "workflow.list": WorkflowList,
   "workflow.get": WorkflowGet,
