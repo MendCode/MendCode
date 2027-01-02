@@ -311,6 +311,15 @@ describe("peers", () => {
     const result = (value: string) => fitAnswer(`${"a".repeat(1_500)}${value}${"b".repeat(7_496)}`)
     expect(carriesAnswer(peerReply({ to: "ses_worker" as SessionId, title: "w", answer: result("PASS"), ended: "completed" }), result("PASS"))).toBe(true)
     expect(carriesAnswer(peerReply({ to: "ses_worker" as SessionId, title: "w", answer: result("PASS"), ended: "completed" }), result("FAIL"))).toBe(false)
+    // A cut that falls inside an emoji keeps one character less: the other answer, with its own first character, is still another one.
+    const log = "b".repeat(7_839)
+    const passed = fitAnswer(`${"a".repeat(1_500)}P${log}`), inside = fitAnswer(`${"a".repeat(1_500)}😀${log}`)
+    expect(passed.endsWith(`P${log}`) && inside.endsWith(`\n\n${log}`)).toBe(true)
+    expect(carriesAnswer(peerReply({ to: "ses_worker" as SessionId, title: "w", answer: passed, ended: "completed" }), inside)).toBe(false)
+    expect(carriesAnswer(peerReply({ to: "ses_worker" as SessionId, title: "w", answer: inside, ended: "completed" }), passed)).toBe(false)
+    // A secret hidden after the cut in one and before it in the other moves where the text starts: still one answer.
+    const hidden = `${"log line ".repeat(3_000)}the key is ‹secret:1› and it works.`
+    expect(carriesAnswer(peerReply({ to: "ses_worker" as SessionId, title: "w", answer: fitAnswer(hidden), ended: "completed" }), fitAnswer(hidden.replace("‹secret:1›", "[redacted:peer-secret]")))).toBe(true)
     state.unread = "que_answer2"
     expect(await tell("which port?")).toMatchObject({ ok: false })
   })
