@@ -458,3 +458,20 @@ test("a kept process's earlier token is scrubbed from what the next turn's lease
   expect(reply.result.content[0].text).toBe("seen [redacted]")
   next.release()
 })
+
+test("the token a kept process holds answers its session's later turns past the hour, until the process ends", async () => {
+  const { clock, service } = longTurnService()
+  const session = ids("session")
+  const first = bridgedTurn(service, session)
+  const token = first.lease.servers[0]!.headers[0]!.value
+  const drop = first.lease.keep()
+  first.lease.release()
+  clock.advance(3 * 60 * 60_000)
+  // Without a live turn of the session it answers nothing.
+  const other = bridgedTurn(service)
+  expect((await other.list(token)).status).toBe(401)
+  const next = bridgedTurn(service, session)
+  expect((await next.list(token)).status).toBe(200)
+  drop()
+  expect((await next.list(token)).status).toBe(401)
+})

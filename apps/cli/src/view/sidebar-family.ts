@@ -24,12 +24,12 @@ const FAMILY = "family:"
 export const familyKey = (id: string) => `${FAMILY}${id}`
 export const familyOfKey = (key: string): string | undefined => key.startsWith(FAMILY) ? key.slice(FAMILY.length) : undefined
 
-/** `parents`: whether a session can have children here, because the list draws it (or draws the one it is under). */
-export function familiesOf<S extends FamilyMember>(sessions: readonly S[], parents: (id: SessionId) => boolean): Families<S> {
+/** `parents`: whether a session can hold this child here: the list draws it (or draws the one it is under), and the child has no better place. */
+export function familiesOf<S extends FamilyMember>(sessions: readonly S[], parents: (id: SessionId, child: S) => boolean): Families<S> {
   const above = new Map<string, string>()
   for (const session of sessions) {
     const parent = session.launchedBy ?? session.parentId
-    if (parent !== undefined && parent !== session.sessionId && parents(parent)) above.set(session.sessionId, parent)
+    if (parent !== undefined && parent !== session.sessionId && parents(parent, session)) above.set(session.sessionId, parent)
   }
   const rooted = (id: string) => {
     let at: string | undefined = id

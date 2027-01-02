@@ -13,7 +13,7 @@ import { COMPAT, compatEnvelope } from "./compat"
 import { isScriptFile, parseRunArguments } from "./view/workflow-script"
 import { relativeTime } from "./view/session-list"
 import { labelString, sessionLabel } from "./view/session-label"
-import { formatBytes } from "./view/storage-page"
+import { coldStorageRows, formatBytes } from "./view/storage-page"
 import { compact } from "./view/usage-page"
 import { auxiliaryLabel, auxiliaryOrder, auxiliaryTotals, callCount } from "./view/usage-auxiliary"
 import { statsText } from "./stats"
@@ -112,7 +112,7 @@ export type Automation = Common &
     | { kind: "workflow.control"; id: string; action: "pause" | "resume" | "stop" | "verify" | "delete" | "retry" | "accept" | "approve" | "reject"; taskId?: string; reason?: string; wait?: true; timeoutMs?: number }
     | { kind: "usage" | "stats"; days?: number; tools?: number; models?: true | number; scope?: "global" | "project" | "directory"; project?: string; waste?: true }
     | { kind: "usage.recover"; session: string; engine: "claude" | "codex" | "pi"; action: "preview" | "apply" | "undo"; file?: string; fingerprint?: string }
-    | { kind: "storage"; clean: boolean; olderThanDays?: number; dryRun: boolean; vacuum: boolean; compact: boolean; offline?: boolean; moveDir?: { from: string; to: string }; deltaIdleDays?: number; worktrees: boolean; worktreeIdleDays?: number }
+    | { kind: "storage"; clean: boolean; olderThanDays?: number; dryRun: boolean; vacuum: boolean; compact: boolean; offline?: boolean; thaw?: boolean; moveDir?: { from: string; to: string }; deltaIdleDays?: number; worktrees: boolean; worktreeIdleDays?: number }
     | { kind: "profile.list" }
     | { kind: "recipe.list" }
     | { kind: "area.list" }
@@ -398,7 +398,8 @@ function tokenize(argv: string[]) {
     const name = rawName!
     const packageAuthoring = ["profile", "profiles", "package", "packages", "marketplace"].includes(positionals[0] ?? "") && ["create", "update"].includes(positionals[1] ?? "") || positionals[0] === "control-plane" && ["profiles", "packages", "marketplace"].includes(positionals[1] ?? "") && ["create", "update"].includes(positionals[2] ?? "")
     const packageVersion = name === "version" && positionals[0] === "control-plane" && positionals[1] === "project" && positionals[2] === "package-set"
-    if (name === "version" && packageAuthoring) {
+    if (name === "thaw" && positionals[0] === "storage" && inline === undefined) flags.set(name, true)
+    else if (name === "version" && packageAuthoring) {
       const value = inline ?? argv[++i]
       if (!value || value.startsWith("--")) return bad("--version needs a value")
       flags.set(name, value)
@@ -689,6 +690,10 @@ export function parseAutomation(argv: string[]): ParseResult {
   }
 
   if (name === "storage") {
+    if (flags.has("thaw")) {
+      if (sub || repeated.size || [...flags.keys()].some(key => !["thaw", "dir", "format", "json"].includes(key))) return bad("--thaw cannot be combined with other storage actions")
+      return ok({ kind: "storage", thaw: true, offline: true, clean: false, dryRun: false, vacuum: false, compact: false, worktrees: false })
+    }
     const olderThan = str("older-than")
     const days = olderThan === undefined ? undefined : /^(\d+)d?$/.exec(olderThan)?.[1]
     if (olderThan !== undefined && days === undefined) return bad("--older-than needs a number of days like 90d")
@@ -1272,6 +1277,7 @@ export function storageText(report: StorageReport, now: number) {
     `orphaned blobs: ${compact(report.orphanBlobs)} (${formatBytes(report.orphanBytes)})`,
     `${compact(report.sessions)} sessions · ${compact(report.events)} events`,
   ]
+  for (const row of coldStorageRows(report)) lines.push(`${row.label}: ${row.value}`)
   if (report.turns) lines.push(`per turn: ${formatBytes(Math.round(report.eventBytes / report.turns))} of events · ${compact(report.turns)} turns`)
   if (report.eventTypes?.length) lines.push(`events by size: ${report.eventTypes.slice(0, 4).map((entry) => `${entry.type} ${formatBytes(entry.bytes)} (${compact(entry.count)})`).join(" · ")}`)
   if (report.snapshotBytes !== undefined) lines.push(`undo snapshots: ${formatBytes(report.snapshotBytes)} · ${compact(report.snapshotObjects ?? 0)} shared objects for ${compact(report.snapshotRefs ?? 0)} references`)
@@ -2129,6 +2135,7 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
     }
 
     case "storage": {
+      if (command.thaw) return fail("[COLD]: --thaw requires the local offline launcher")
       if (!command.clean) {
         if (command.worktrees) {
           const reply = await daemon({ type: "storage.worktrees", ...(command.worktreeIdleDays === undefined ? {} : { idleDays: command.worktreeIdleDays }) })

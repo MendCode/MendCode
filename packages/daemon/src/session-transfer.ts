@@ -90,12 +90,12 @@ export async function readSessionSource(source: string, directory: string, reque
 type ImportInput = { source?: string | undefined; directory: string; from?: "auto" | "mendcode" | ForeignKind | undefined; latest?: boolean | undefined }
 
 /** The value to validate and the tool it came from: native JSON or URL as before, a Claude Code / Codex file, or the newest of a project. */
-async function resolveSource(input: ImportInput, homes: Required<ForeignHomes>, now: number): Promise<{ raw: unknown; origin: "mendcode" | ForeignKind }> {
+async function resolveSource(input: ImportInput, homes: Required<ForeignHomes>, now: number, restore?: import("./session-import-source").BeforeResume, logs?: Store["cold"]["claudeLogs"]): Promise<{ raw: unknown; origin: "mendcode" | ForeignKind }> {
   const from = input.from ?? "auto"
   if (input.latest) {
     if (from === "mendcode") throw new Error("latest reads Claude Code or Codex sessions, not mendcode-session JSON")
-    for (const candidate of latestCandidates({ directory: input.directory, from, homes })) {
-      const { text, mtime } = await readRegular(candidate.file)
+    for (const candidate of latestCandidates({ directory: input.directory, from, homes, logs })) {
+      const { text, mtime } = await readRegular(candidate.file, undefined, candidate.kind === "claude-code" ? restore : undefined)
       const transcript = foreignTranscript(candidate.kind, text, { fallbackAt: mtime, now })
       if (transcript.turns.length) return { raw: transcript, origin: candidate.kind }
     }
@@ -106,7 +106,9 @@ async function resolveSource(input: ImportInput, homes: Required<ForeignHomes>, 
     if (from !== "auto" && from !== "mendcode") throw new Error(`${from} transcripts are local JSONL files, not URLs`)
     return { raw: JSON.parse(await readSessionSource(input.source, input.directory)), origin: "mendcode" }
   }
-  const { text, mtime } = await readRegular(path.resolve(input.directory, input.source))
+  const file = path.resolve(input.directory, input.source)
+  const claude = from === "claude-code" || (from === "auto" && file.startsWith(path.resolve(homes.claude, "projects") + path.sep))
+  const { text, mtime } = await readRegular(file, undefined, claude ? restore : undefined)
   const translated = translate({ text, from, mtime, now })
   if ("native" in translated) {
     if (Buffer.byteLength(text) > SESSION_IMPORT_MAX_BYTES) throw new Error(`Import exceeds ${SESSION_IMPORT_MAX_BYTES} bytes`)
@@ -116,12 +118,12 @@ async function resolveSource(input: ImportInput, homes: Required<ForeignHomes>, 
   return { raw: translated.transcript, origin: translated.kind }
 }
 
-export function createSessionTransfer(ctx: { store: Store; ids?: ReturnType<typeof createIdFactory>; homes?: ForeignHomes; now?: () => number }) {
+export function createSessionTransfer(ctx: { store: Store; ids?: ReturnType<typeof createIdFactory>; homes?: ForeignHomes; now?: () => number; restore?: import("./session-import-source").BeforeResume }) {
   const ids = ctx.ids ?? createIdFactory()
   return {
     async import(input: ImportInput): Promise<Outcome<SessionImportResult>> {
       try {
-        const resolved = await resolveSource(input, { ...defaultHomes(), ...ctx.homes }, (ctx.now ?? Date.now)())
+        const resolved = await resolveSource(input, { ...defaultHomes(), ...ctx.homes }, (ctx.now ?? Date.now)(), ctx.restore, ctx.restore ? ctx.store.cold.claudeLogs : undefined)
         const now = (ctx.now ?? Date.now)()
         // MendCode v1's export JSON is read like another agent's transcript: translated, then validated and redacted as a native file.
         const v1 = isV1Export(resolved.raw) ? v1ExportTranscript(resolved.raw, { fallbackAt: now, now }) : undefined

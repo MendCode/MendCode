@@ -369,6 +369,17 @@ const automationApi = async () => automationModule ?? await import("./automation
 if (automation.ok === true && automation.command.kind === "storage" && automation.command.offline) {
   if (remoteAttach) { process.stderr.write("error: offline storage compaction is local-only\n"); process.exit(64) }
   if (!automation.command.dryRun) refuseFromSession(arg("dir"), "rewrites the stored sessions")
+  if (automation.command.thaw) {
+    try {
+      const { thawStorage } = await import("../../../packages/daemon/src/storage-thaw")
+      const restored = await thawStorage(path.resolve(automation.command.dir ?? envDataDir()))
+      process.stdout.write(wantsJson ? `${JSON.stringify(restored)}\n` : `Restored ${restored.messages} messages, ${restored.images} images, ${restored.claude} Claude chats. New packing is off.\n`)
+      process.exit(0)
+    } catch (error) {
+      process.stderr.write(`[COLD]: ${error instanceof Error ? error.message : "restore failed"}\n`)
+      process.exit(1)
+    }
+  }
   if (automation.command.moveDir) {
     try {
       const { moveStoredDirectories } = await import("@mendcode/daemon/move-session-dirs")

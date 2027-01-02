@@ -13,6 +13,11 @@ export function userQueue<Entry extends { preview: string; notice?: true }>(queu
   return queue.filter((entry) => !internalQueued(entry))
 }
 
+export function sendNowQueue<Entry extends { preview: string; notice?: true }>(queue: readonly Entry[], running: boolean): Entry | undefined {
+  const visible = userQueue(queue)
+  return visible.find((entry) => !entry.notice) ?? (running ? undefined : visible[0])
+}
+
 /** What drop and edit can still act on: the user's queue minus the messages the engine already holds (they only wait for its tool to end). */
 export function takeableQueue<Entry extends { preview: string; notice?: true; handed?: true }>(queue: readonly Entry[]): Entry[] {
   return userQueue(queue).filter((entry) => !entry.handed)

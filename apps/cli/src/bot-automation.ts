@@ -18,10 +18,10 @@ type Context = {
 }
 
 /** The bots, waiting for the apps they live in; a daemon that does not know `fresh` or `bot` gets the plain question. */
-async function bots(ctx: Context, bot?: string): Promise<{ ok: true; report: BotListReport } | Extract<Reply, { ok: false }>> {
-  const fresh = await ctx.request({ type: "bot.list", fresh: true, ...(bot ? { bot } : {}) })
-  const reply = fresh.ok || fresh.code === "forbidden" ? fresh : await ctx.request({ type: "bot.list" })
+function bots(ctx: Context, command: Extract<CommandInput, { type: "bot.list" }>, fallback = false): Promise<{ ok: true; report: BotListReport } | Extract<Reply, { ok: false }>> {
+  return ctx.request(command).then((fresh) => fresh.ok || fresh.code === "forbidden" || fallback === false ? fresh : ctx.request({ type: "bot.list" })).then((reply) => {
   return reply.ok ? { ok: true, report: reply.result as unknown as BotListReport } : reply
+  })
 }
 
 /** A session's status while it works, waits for the user or holds a queue for them; any other (`completed`, `failed`, `idle`…) is at rest. */
@@ -45,21 +45,21 @@ const newestChat = (bot: BotView) => [
 /** `bot list|show|send|read`: loaded by the first of them, never by another command. */
 export async function runBotAutomation(ctx: Context, command: BotAutomation & Common): Promise<number> {
   if (command.kind === "agent.bots" && !command.name) {
-    const listed = await bots(ctx)
+    const listed = await bots(ctx, { type: "bot.list", fresh: true }, true)
     if (!listed.ok) return ctx.fail(listed.message, 1, listed.code)
     return ctx.result(listed.report as unknown as Record<string, unknown>, botListText(listed.report, ctx.now()))
   }
   const name = command.name!
   // What is known already says which bot is meant; then only that one's chats are read again where it lives.
-  const known = await ctx.request({ type: "bot.list" })
+  const known = await bots(ctx, { type: "bot.list" })
   if (!known.ok) return ctx.fail(known.message, 1, known.code)
-  let report = known.result as unknown as BotListReport
+  let report = known.report
   let found = findBot(report, name)
   // A message waits for the whole list: a bot still on its way may be the one named.
   if (command.kind !== "agent.bot-send" && !found?.own || command.kind === "agent.bot-send" && (!found || report.refreshing)) {
-    const asked = await bots(ctx, found?.id)
-    if (!asked.ok) return ctx.fail(asked.message, 1, asked.code)
-    report = asked.report
+    const response = await bots(ctx, { type: "bot.list", fresh: true, ...(found?.id ? { bot: found.id } : {}) }, true)
+    if (response.ok === false) return ctx.fail(response.message, 1, response.code)
+    report = response.report
     found = findBot(report, name)
   }
   if (!found) {
@@ -67,7 +67,22 @@ export async function runBotAutomation(ctx: Context, command: BotAutomation & Co
     if (several.length > 1) return ctx.fail(`${name} names ${several.length} bots: ${several.map((bot) => bot.id ?? bot.name).join(", ")}`, 1, "ambiguous")
     return ctx.fail(`No bot named ${name}; ${PROGRAM_NAME} bot list shows them`, 1, "not_found")
   }
-  if (command.kind === "agent.bots") return ctx.result(found as unknown as Record<string, unknown>, botShowText(found, ctx.now()))
+  if (command.kind === "agent.bots") {
+    const refreshed = found
+    const diagnostic = await bots(ctx, { type: "bot.list", showModelFor: found.own ? found.name : found.id })
+    if (diagnostic.ok === false && (diagnostic.code === "invalid_command") === false) return ctx.fail(diagnostic.message, 1, diagnostic.code)
+    if (diagnostic.ok) {
+      report = diagnostic.report
+      found = findBot(report, name)
+      if (found === undefined) {
+        const several = resolveBot(report, name)
+        if (several.length > 1) return ctx.fail(`${name} names ${several.length} bots: ${several.map((bot) => bot.id ?? bot.name).join(", ")}`, 1, "ambiguous")
+        return ctx.fail(`No bot named ${name}; ${PROGRAM_NAME} bot list shows them`, 1, "not_found")
+      }
+      if (found.own == null && refreshed.own == null && found.id === refreshed.id && found.origin === refreshed.origin) found = { ...refreshed, projects: found.projects }
+    }
+    return ctx.result({ ...found }, botShowText(found, ctx.now()))
+  }
 
   if (command.kind === "agent.bot-read") {
     const chat = command.chat ?? newestChat(found)

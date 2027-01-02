@@ -55,6 +55,9 @@ export function createEngineHistory(db: Database) {
     prefixes: db.query<{ session_id: string; engine: string; upto: number; parent_id: string }, [number]>("SELECT session_id, engine, upto, parent_id FROM engine_prefix ORDER BY session_id LIMIT ?"),
   }
 
+  function inheritCold(parent: string, child: string) {
+    db.query("INSERT OR IGNORE INTO meta(key,value) SELECT ?,value FROM meta WHERE key=?").run(`cold.group:${child}`, `cold.group:${parent}`)
+  }
   const prefixOf = (sessionId: string, engine: string): Prefix | undefined => {
     const row = q.prefix.get(sessionId, engine)
     return row ? { parent: row.parent_id, upto: row.upto } : undefined
@@ -91,6 +94,7 @@ export function createEngineHistory(db: Database) {
     if (!children.length) return
     const tail = rows(sessionId, engine, from)
     for (const child of children) {
+      inheritCold(sessionId, child.session_id)
       for (const row of tail) if (row.idx < child.upto) q.insert.run(child.session_id, engine, row.idx, row.payload)
       if (from > 0) q.setPrefix.run(child.session_id, engine, sessionId, from)
       else q.dropPrefix.run(child.session_id, engine)
@@ -126,7 +130,10 @@ export function createEngineHistory(db: Database) {
       const own = prefixOf(sessionId, engine)
       const base = own?.upto ?? 0
       const keep = Math.min(base, heir.upto)
-      if (heir.upto > base) q.handOver.run(heir.session_id, sessionId, engine, base, heir.upto)
+      if (heir.upto > base) {
+        inheritCold(sessionId, heir.session_id)
+        q.handOver.run(heir.session_id, sessionId, engine, base, heir.upto)
+      }
       if (own && keep > 0) q.setPrefix.run(heir.session_id, engine, own.parent, keep)
       else q.dropPrefix.run(heir.session_id, engine)
       for (const other of children.slice(1)) q.repoint.run(anchor(heir.session_id, engine, other.upto), other.session_id, engine)

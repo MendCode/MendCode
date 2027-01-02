@@ -308,6 +308,10 @@ Use `/fast [on|off|status]` for this terminal's session only; no argument toggle
 
 ### Scope and defaults
 
+`/fast all on` sets `fastGpt` (off by default). It overrides even a session's off or an explicit tier on supported ChatGPT, OpenAI and Codex calls, including sub-agents and workflows. It never changes Claude. `/fast all off` removes only this override; prior choices and defaults still apply. Priority can cost more. Turn off any extension forcing priority independently.
+
+Budget twice the plan quota for Fast. `⚡?` means requested, not confirmed. Only a matching `priority` response on the last native call for the current model removes the question mark. `/fast status` separates **requested** from **answered**: `default` or no tier means “fast requested, unconfirmed”. `task`, `delegate_task` and `task_status` describe the child's request at launch, not a receipt. [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) can report a different `service_tier`.
+
 The choice is saved with the session's model choice (`fast` in `session.model.set`). A session without a model of its own takes the current one.
 
 The choice stays when `/model` changes the model. Other terminals and sessions are unaffected.
@@ -318,11 +322,11 @@ The choice stays when `/model` changes the model. Other terminals and sessions a
 
 | Engine or provider | Behavior | Toggle takes effect |
 |---|---|---|
-| `openai` API-key provider and the Codex-style ChatGPT subscription backend | Native engine adds `service_tier: "priority"` to Responses requests | Next call; read per request |
+| `openai` API-key provider and both ChatGPT sign-in routes | Native engine requests `service_tier: "priority"` on Responses calls | Next call; read per request |
 | Codex | `codex app-server` starts with `-c service_tier="fast"` (developers.openai.com/codex/speed); Codex asks for `priority` with the ChatGPT sign-in | Next process |
 | Claude Code on Opus 5.5, Opus 5 or Opus 4.8 | Process starts with its own fast mode: `--settings '{"fastMode": true}'` (docs/claude-code.md) | Next process |
 
-The default Sign in with ChatGPT route does not support priority and drops `service_tier`. Other providers, including custom `openai`-typed endpoints, never receive the fast-mode field. On supported routes, a model or variant `parameters.service_tier` still wins.
+On [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations), a fresh `/v1/models` list that excludes `priority` from a model's `service_tiers` disables the request. Missing or stale data allows a request, never confirms it. A 400 naming `service_tier` uses the single retry without the field, warns once and disables priority for that model until restart. Other providers, including custom `openai`-typed endpoints, never receive the fast-mode field. A model or variant `parameters.service_tier` wins unless `/fast all on` overrides it.
 
 The setting does not reach pi, ACP, other Claude models or other providers. With `/fast` on, their mark reads `n/a` (`fast n/a` in muted text); `/fast` and `/fast status` name the model and say why.
 

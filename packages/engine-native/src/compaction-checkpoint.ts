@@ -34,7 +34,7 @@ export async function checkpointContext(provider: ModelProvider, request: Pick<M
   const binding = await provider.nativeBinding?.(request.model)
   const contract = fingerprint({ system: request.system, tools: request.tools, model: request.model ?? provider.model, parameters: request.parameters, effort: request.effort })
   if (binding !== native.binding || contract !== native.fingerprint) return { messages: pairToolCalls(portableHistory(request.messages)) }
-  return { messages: pairToolCalls(request.messages.slice(1)), nativeContext: native.output }
+  return { messages: pairToolCalls(request.messages.slice(1)), nativeContext: native.output, nativeBinding: native.binding }
 }
 
 export class NativeCompactionError extends Error {
@@ -45,18 +45,22 @@ export class NativeCompactionError extends Error {
 }
 
 /** A deadline also settles adapters/fakes that ignore abort; late results can never install a checkpoint. */
-export async function compactionDeadline<T>(signal: AbortSignal, milliseconds: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+export async function compactionDeadline<T>(signal: AbortSignal, milliseconds: number, work: (signal: AbortSignal, extend: (ms: number) => void) => Promise<T>): Promise<T> {
   const scope = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   let abort = () => {}
+  let extend = (_ms: number) => {}
   const stopped = new Promise<never>((_, reject) => {
     abort = () => { scope.abort(); reject(new NativeCompactionError("cancelled", "Compaction cancelled")) }
     signal.addEventListener("abort", abort, { once: true })
-    timer = setTimeout(() => { scope.abort(); reject(new NativeCompactionError("timeout", "Compaction timed out")) }, milliseconds)
+    let until = Date.now() + milliseconds
+    const arm = () => setTimeout(() => { scope.abort(); reject(new NativeCompactionError("timeout", "Compaction timed out")) }, until - Date.now())
+    timer = arm()
+    extend = (ms) => { if (scope.signal.aborted) return; clearTimeout(timer); until += ms; timer = arm() }
   })
   try {
     if (signal.aborted) throw new NativeCompactionError("cancelled", "Compaction cancelled")
-    return await Promise.race([work(scope.signal), stopped])
+    return await Promise.race([work(scope.signal, extend), stopped])
   } finally {
     clearTimeout(timer)
     signal.removeEventListener("abort", abort)

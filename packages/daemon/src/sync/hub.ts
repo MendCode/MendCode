@@ -1,9 +1,9 @@
-import { MAX_SYNC_BLOB_CHUNK_BYTES, SYNC_CHANGES_PAGE, SYNC_MEMORY_PAGE, type SessionEvent, type SessionId, type SyncPeerInput } from "@mendcode/protocol"
+import { SYNC_CHANGES_PAGE, SYNC_MEMORY_PAGE, type SessionEvent, type SessionId, type SyncPeerInput } from "@mendcode/protocol"
 import type { Store, SyncLease, SyncState } from "@mendcode/store"
 import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
-import { PORTABLE_SETTINGS } from "../config-bundle/classify"
-import { createBlobStaging } from "../sync-blobs"
+import { PORTABLE_SETTINGS, SYNCED_SETTINGS } from "../config-bundle/classify"
+import { createBlobStaging, withoutTiers } from "../sync-blobs"
 import { blobRefs, canonical, parseSyncEvents, settledPrefix, startsInsideTurn, syncedMessages, SyncRefusal, withDirectory } from "./ingest"
 import { createHubHealth } from "./health"
 import { applyMemory, memoryToWire } from "./memories"
@@ -136,8 +136,8 @@ export function createHub(ports: SyncPorts, state: SyncState) {
     // newest events is in conflict: someone else wrote the session.
     if (input.base !== hubLast) {
       const stored = input.base < hubLast ? store.projectSync.sessionHistory(input.sessionId, input.base) : undefined
-      const resent = new Map(incoming.map((event) => [event.seq, canonical(event)]))
-      if (!stored || stored.hasMore || stored.events.some((event) => resent.get(event.seq) !== canonical(event))) throw new SyncRefusal("conflict", `the hub's copy moved on (seq ${hubLast}, the device saw ${input.base})`)
+      const resent = new Map(incoming.map((event) => [event.seq, canonical(withoutTiers(event))]))
+      if (!stored || stored.hasMore || stored.events.some(event => resent.get(event.seq) !== canonical(withoutTiers(event)))) throw new SyncRefusal("conflict", `the hub's copy moved on (seq ${hubLast}, the device saw ${input.base})`)
     }
     const fresh = incoming.filter((event) => event.seq > hubLast)
     if (!fresh.length) return { lastSeq: hubLast, stored: 0, epoch: leases.get(input.sessionId)?.epoch ?? 0 }
@@ -317,12 +317,13 @@ export function createHub(ports: SyncPorts, state: SyncState) {
         if (head.parent_id && !childReadable(sessionId, runScope)) continue
         const page = store.projectSync.sessionHistory(sessionId, after)!
         if (!page.events.length) continue
+        const events = page.events.map(withoutTiers)
         if (oneReply) {
-          const size = Buffer.byteLength(JSON.stringify(page.events))
+          const size = Buffer.byteLength(JSON.stringify(events))
           if (out.length && bytes + size > TAIL_REPLY_BYTES) continue
           bytes += size
         }
-        out.push({ sessionId, from: after, events: page.events, hasMore: page.hasMore, lastSeq: page.lastSeq })
+        out.push({ sessionId, from: after, events, hasMore: page.hasMore, lastSeq: page.lastSeq })
       }
       return out
     }
@@ -436,7 +437,7 @@ export function createHub(ports: SyncPorts, state: SyncState) {
       case "history": {
         readable(input.sessionId, runScope)
         const page = store.projectSync.sessionHistory(input.sessionId, input.after)!
-        return { events: page.events, hasMore: page.hasMore, lastSeq: page.lastSeq }
+        return { events: page.events.map(withoutTiers), hasMore: page.hasMore, lastSeq: page.lastSeq }
       }
       case "tail": return tail(holder, input, runScope, gone, frame)
       case "push": return push(holder, input)
@@ -469,13 +470,10 @@ export function createHub(ports: SyncPorts, state: SyncState) {
         return (uploads ??= (await import("./uploads")).createUploads(ports.dir)).put(holder, input)
       }
       case "blob-read": {
-        const info = state.blobInfo(input.input.sha256)
-        if (!info || !existsSync(store.blobPath(input.input.sha256))) throw new SyncRefusal("invalid", "no such blob on the hub")
-        const offset = input.input.offset
-        if (offset > info.bytes) throw new SyncRefusal("invalid", "offset is past the end of the blob")
-        const length = Math.min(MAX_SYNC_BLOB_CHUNK_BYTES, info.bytes - offset)
-        const data = store.readBlob(input.input.sha256).subarray(offset, offset + length)
-        return { sha256: input.input.sha256, mime: info.mime, bytes: info.bytes, offset, data: data.toString("base64"), done: offset + length >= info.bytes }
+        const part = await staging.read(input.input, (sha) => state.blobInfo(sha))
+        if (part === undefined) throw new SyncRefusal("invalid", "no such blob on the hub")
+        if (part === null) throw new SyncRefusal("invalid", "offset is past the end of the blob")
+        return part
       }
       case "memories": {
         const changes = state.changes("memory", input.after, SYNC_MEMORY_PAGE)
@@ -490,7 +488,7 @@ export function createHub(ports: SyncPorts, state: SyncState) {
       }
       case "settings": {
         const settings = store.settings.get() as Record<string, unknown>
-        return { values: Object.fromEntries(Object.entries(settings).filter(([key]) => PORTABLE_SETTINGS.has(key))) }
+        return { values: Object.fromEntries(Object.entries(settings).filter(([key]) => SYNCED_SETTINGS.has(key))) }
       }
       case "settings-put": {
         const refused = Object.keys(input.patch).filter((key) => !PORTABLE_SETTINGS.has(key))

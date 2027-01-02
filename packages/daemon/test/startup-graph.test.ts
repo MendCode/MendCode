@@ -45,6 +45,8 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
     "restart-drain", "reply-language", "workflow-trigger", "workflow-estimate",
     // Overlap notes: the tracker loads with the first shell or edit call while the feature is on.
     "repo-overlap",
+    // The load watch loads with the first turn.
+    "host-load",
     // Memory review loads at the first turn with generation on, a waiting job or the Extraction tab.
     "memory-extraction",
     // Experimental bots (off by default): the service loads with the first bot command, the memory reader with the first turn that runs with the flag on.
@@ -81,6 +83,8 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   expect(inputs.has("apps/cli/src/ui/app/ports.ts")).toBe(false)
   expect(inputs.has("apps/cli/src/view/ports.ts")).toBe(false)
   expect(inputs.has("packages/store/src/sync-state.ts")).toBe(false)
+  // The count of chats and sub-agents loads with the first `usage.query`.
+  for (const file of ["packages/store/src/usage-launched.ts", "packages/daemon/src/usage-launched.ts"]) expect(inputs.has(file), file).toBe(false)
   // A daemon replacing another (`--after-pid`, a terminal switching to a new build) loads its wait only then.
   expect(inputs.has("packages/program/src/handover.ts")).toBe(false)
   // Domain mode (off by default): the gateway package loads only for `gateway …`, device pairing for `remote login|logout`
@@ -116,6 +120,8 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   expect(inputs.has("packages/daemon/src/session-places.ts")).toBe(false)
   // /today's controller loads with its first command; the daemon's brief, rules and file with the first `today.open` or Today turn.
   for (const file of ["apps/cli/src/ui/app/today.ts", "packages/daemon/src/today.ts"]) expect(inputs.has(file), file).toBe(false)
+  // A Blueprint's panel loads with the first draft or `/blueprints`; its documents with the first one read or written.
+  for (const file of ["apps/cli/src/ui/app/blueprints.ts", "apps/cli/src/view/blueprint-panel.ts", "packages/daemon/src/blueprint-draft.ts", "packages/daemon/src/blueprint-commands.ts"]) expect(inputs.has(file), file).toBe(false)
   // /marketplace's controller, keys and drawing load with the page; what a profile would take over loads with the first preview.
   for (const file of ["apps/cli/src/view/marketplace-page.ts", "apps/cli/src/ui/app/marketplace-controller.ts", "apps/cli/src/ui/app/marketplace-takeover.ts", "apps/cli/src/extensions/activation.ts"]) expect(inputs.has(file), file).toBe(false)
   // The pet system and the built-in MendGirl (module and sheet) load with the pet list or a chosen pet, never at start.

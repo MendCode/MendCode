@@ -218,6 +218,7 @@ test("images of compacted turns return with the summary, newest ten, none alread
   expect(saved[1]).toEqual(session[2])
   expect(resumeImageRefs(session.slice(0, 2), session.slice(2))).toHaveLength(10)
   expect(resumeImageRefs([user("a", [image(1, 15 * 1024 * 1024), image(2, 15 * 1024 * 1024)])], [])).toHaveLength(1)
+  expect(resumeImageRefs([user("a", [image(1), image(2)])], [], () => 15 * 1024 ** 2)).toHaveLength(1)
   expect(imageAttachmentContext(session)[0]).toContain("sha256")
 })
 
