@@ -184,6 +184,8 @@ A background sub-agent (`run_in_background`) keeps filling its thread after the 
 
 Its call says `running in the background` instead of Claude Code's note to its model. It stays in the Agents strip, including during later turns, while Claude Code still runs it.
 
+When it ends, the chat shows one row at that moment, in time order among the tool calls, the same one a MendCode sub-agent leaves ([agents.md](agents.md#finished-row-in-the-chat)): `✓ Task Audit the settings page  Opus 5.6  Found two unused exports…  1m 12s`. A click opens its thread. One that is sent a message after it ended gets another row (`run 2`) when it ends again. A sub-agent the turn waits for has no such row: its call ends right there.
+
 A sub-agent launched before the daemon restarted, and started again later by a message, gets a new thread in the turn that woke it, named by the agent's description, and its work shows there as it runs.
 
 A message the main agent sends to a sub-agent (`SendMessage`) shows in that sub-agent's thread as soon as it is sent. A running agent reads it at its next step; Claude Code does not cut a step short, so during a long step (such as the agent summarizing its own history) the message waits.

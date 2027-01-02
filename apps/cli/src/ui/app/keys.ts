@@ -721,6 +721,12 @@ export function createKeys(ctx: AppContext, actions: {
       if (state.requestArea && hit) return state.requestArea.kind === "approval" ? pickApproval(hit.index) : pickQuestion(hit.index)
       const chip = state.sendChipArea
       if (chip && click.row === chip.row && click.col >= chip.from && click.col < chip.to) return promoteQueued()
+      const goalHit = state.goalArea?.hits.findLast((hit) => click.row === state.goalArea!.top + hit.row && click.col >= hit.from && click.col < hit.to)
+      if (goalHit && goalHit.action !== "toggle") return actions.goalAction(goalHit.action)
+      if (goalHit) {
+        state.goalPrompt = state.goalArea!.open ? undefined : { kind: "summary" }
+        return requestFrame()
+      }
       const goalButton = state.goalPrompt && state.goalButtons?.row === click.row ? state.goalButtons.regions.find((region) => click.col >= region.from && click.col < region.to) : undefined
       if (goalButton) return actions.goalAction(goalButton.action)
       if (await actions.limitClick(click.row, click.col)) return
