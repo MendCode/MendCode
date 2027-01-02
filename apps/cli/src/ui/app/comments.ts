@@ -575,10 +575,12 @@ export function createComments(ctx: AppContext, actions: {
     const composing = store.composing
     const files = store.list.map((comment) => draftRefs(comment.attachments ?? [], comment.text))
     // While a comment is typed the prompt's own files are aside with its text; the comment's come from the editor.
-    const base = { comments: store.list, parked: store.parked, lastItemId: newestAnswer()?.itemId, files, ...(composing ? { aside: draftRefs(composing.saved.attachments, composing.saved.text) } : {}) }
-    if (!composing) return base
+    // In a sub-agent's thread the comment replaced the thread's prompt: the draft is the conversation's, set aside.
+    const saved = composing && (state.agentMainPrompt ?? composing.saved)
+    const base = { comments: store.list, parked: store.parked, lastItemId: newestAnswer()?.itemId, files, ...(saved ? { aside: draftRefs(saved.attachments, saved.text) } : {}) }
+    if (!composing || !saved) return base
     // A comment on one passage travels in the envelope. A numbered decision has no passage of its own: its words join the prompt it replaced.
-    const aside = expandPastes(composing.saved.text, livePastes(composing.saved.pastes, composing.saved.text))
+    const aside = expandPastes(saved.text, livePastes(saved.pastes, saved.text))
     const { text: typed, spans } = layoutPastes(editor.text, livePastes(state.pastes, editor.text))
     if (composing.decide) return { ...base, draft: [aside, typed].filter((part) => part.trim() !== "").join("\n\n") }
     const edit = composing.editId === undefined ? -1 : store.list.findIndex((comment) => comment.id === composing.editId)

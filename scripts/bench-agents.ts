@@ -9,6 +9,7 @@ import { processStats } from "./perf-proc"
 
 const ROOT = path.join(import.meta.dir, "..")
 const positive = z.number().int().positive().safe()
+const PER_PARENT = 64
 
 export function parseArgs(args: string[]) {
   if (args.length !== 2 || args[0] !== "--agents" || !/^\d+(,\d+)*$/.test(args[1] ?? "")) throw new Error("usage: --agents N[,N...]")
@@ -107,22 +108,30 @@ async function measure(requested: number) {
     await safe(() => client!.connect())
     const send = async (command: Parameters<ReturnType<typeof createClient>["send"]>[0]) => { const result = await safe(() => client!.send(command)); if (!result.ok) throw new Error(`${command.type}: ${result.error.code}: ${result.error.message}`); return result.result }
     await send({ type: "providers.set", provider: "bench", providerType: "openai-compatible", baseUrl: `http://127.0.0.1:${server.port}/v1`, apiKey: "test", enabled: true, models: [{ id: "bench" }] })
-    const created = await send({ type: "session.create", directory: project })
-    const sessionId = z.string().parse(created?.sessionId) as SessionId
-    await send({ type: "session.permission.set", sessionId, mode: "full" })
-    await send({ type: "session.model.set", sessionId, choice: { model: "bench:bench" } })
+    // The daemon runs 4 children of a parent unless told otherwise, and never more than 64: larger samples use several parents.
+    const limit = Math.min(requested, PER_PARENT)
+    await send({ type: "settings.set", patch: { subagentMaxChildren: limit, subagentMaxDescendants: limit } })
+    const parents: SessionId[] = []
+    for (let i = 0; i < Math.ceil(requested / PER_PARENT); i++) {
+      const created = await send({ type: "session.create", directory: project })
+      const sessionId = z.string().parse(created?.sessionId) as SessionId
+      await send({ type: "session.permission.set", sessionId, mode: "full" })
+      await send({ type: "session.model.set", sessionId, choice: { model: "bench:bench" } })
+      parents.push(sessionId)
+    }
     const idle = processStats(child.pid); if (!idle) throw new Error("daemon stats unavailable")
     idleMB = idle.rssMB
     for (let i = 0; i < requested; i++) {
       const marker = `benchmark-agent-${i}`
       try {
-        const result = await send({ type: "task.run", sessionId, input: { description: "Benchmark", prompt: `Wait ${marker}`, background: true } })
+        const result = await send({ type: "task.run", sessionId: parents[Math.floor(i / PER_PARENT)]!, input: { description: "Benchmark", prompt: `Wait ${marker}`, background: true } })
         ids.set(marker, z.object({ task: z.object({ taskId: z.string() }) }).parse(result).task.taskId)
       } catch (error) { if (error instanceof SafetyError) throw error; errors.push(String(error)); break }
     }
     const running = async () => {
-      const result = await send({ type: "task.list", sessionId })
-      return z.array(z.object({ taskId: z.string(), state: z.string() })).parse(result?.tasks).filter((task) => task.state === "running")
+      const tasks: { taskId: string; state: string }[] = []
+      for (const sessionId of parents) tasks.push(...z.array(z.object({ taskId: z.string(), state: z.string() })).parse((await send({ type: "task.list", sessionId }))?.tasks))
+      return tasks.filter((task) => task.state === "running")
     }
     while (true) {
       const tasks = await running()
@@ -141,7 +150,7 @@ async function measure(requested: number) {
       else errors.push("incomplete workload during sampling")
     }
     const stopStart = performance.now()
-    await send({ type: "session.control", sessionId, action: "stop" })
+    for (const sessionId of parents) await send({ type: "session.control", sessionId, action: "stop" })
     while ((await running()).length) await safe(() => Bun.sleep(50))
     stopMs = performance.now() - stopStart
   } catch (error) {

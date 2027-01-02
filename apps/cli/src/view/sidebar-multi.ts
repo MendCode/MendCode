@@ -397,7 +397,9 @@ function rankedChats(input: MultiInput): MultiInput {
 }
 
 function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
-  const recentView = !!(raw.recent && raw.tabStyle && !raw.icons && !raw.activeOnly && !raw.newChatLabel && raw.newChat !== "row" && (raw.buttons ?? SIDEBAR_BUTTONS_DEFAULT) === SIDEBAR_BUTTONS_DEFAULT)
+  const recentView = !!(raw.recent && raw.tabStyle && !raw.icons && !raw.activeOnly && !raw.newChatLabel && raw.newChat !== "row" && (raw.buttons ?? SIDEBAR_BUTTONS_DEFAULT) === SIDEBAR_BUTTONS_DEFAULT
+    // An extension's top row stands where the tabs are: with no All to go back to, Recent filters nothing.
+    && !raw.top?.({ label: "", style: "button", working: 0, waiting: 0, spinner: "", selected: false, showWorking: false, active: 0, activeOnly: false }, { width: (raw.width ?? SIDEBAR_WIDTH) - 1 - PAD_X - 2 }))
   const whole = rankedChats(canonicalized(recentView ? { ...raw, activeOnly: true } : raw))
   // What is tucked away or waits in Later stands in its group at the end, nowhere else.
   const input: MultiInput = whole.sessions.some(isAway) ? { ...whole, sessions: whole.sessions.filter((session) => !isAway(session)) } : whole
@@ -590,7 +592,8 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       const titleRoom = away ? free - textWidth(away) - 2 : free
       const strong = current || session.sessionId === picked
       const original = rowLabel(session, { untitled: "Untitled session", marker: "Draft", ascii: input.ascii })
-      const label = recentView && session.today ? { ...original, text: "Today" } : original
+      // Only this day's daily chat is "Today"; an earlier day's keeps the title that dates it.
+      const label = recentView && session.today && !((session.createdAt ?? input.now) < new Date(input.now).setHours(0, 0, 0, 0)) ? { ...original, text: "Today" } : original
       // Quiet: titles read in the body color and break at a word; classic: idle titles are muted and cut at the cell.
       const title = quiet
         ? labelSpans({ ...label, text: truncateWords(label.text, titleRoom - (label.glyph ? textWidth(`${label.glyph} `) : label.marker ? textWidth(`${label.marker} · `) : 0)) }, titleRoom, { fg: strong || !idle ? "text" : "body", bold: strong })
@@ -1015,7 +1018,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       const loose = chatsIn(input.directory)
       if (input.activeOnly && !loose.length) continue
       blankBetween()
-      if (!input.icons) heading("Sessions", loose.length)
+      if (!input.icons) heading("Sessions", loose.length, false, input.loading?.projects === true)
       if (!loose.length && !input.icons) push([{ text: "No sessions yet", fg: "muted" }])
       sessionRows(plan(loose), "")
     }
