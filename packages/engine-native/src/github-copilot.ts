@@ -1,4 +1,5 @@
 import type { ProviderModel } from "@mendcode/protocol"
+import { classifyConnectionError } from "./connection-error"
 import { createChatCompletionsProvider } from "./openai-compatible"
 import { createResponsesProvider } from "./openai-responses"
 import { COPILOT_HEADERS, copilotUrl } from "./github-copilot-auth"
@@ -54,7 +55,7 @@ export function createCopilotProvider(input: { provider: ResolvedProvider; fetch
         : createChatCompletionsProvider({ ...common, baseUrl, apiKey: () => key, requireKey: true, headers })
       try { yield* adapter.stream(request) } catch (error) {
         const message = scrub(error instanceof Error ? error.message : String(error), [key])
-        if (error instanceof RetryableProviderError) throw new RetryableProviderError(message, error.retryAfterMs, error.kind)
+        if (error instanceof RetryableProviderError) throw classifyConnectionError(error, message)
         throw new Error(message)
       }
     },

@@ -12,7 +12,7 @@ import { relativeTime, truncateEnd } from "./session-list"
 import { botStateMark, shownState, STATE_FG, STATE_WORD, type ShownState } from "./bot-state-mark"
 import { hubBadge, hubSign, labelSpans, rowLabel, sessionActivityAt, sessionOrderAt } from "./session-label"
 import { buttonId, isAway, isButtonId, ICON_SIDEBAR_WIDTH, markSymbol, projectSessions, restingWorkflow, SIDEBAR_WIDTH, sessionMark, untilLabel, waitsOnYou, type SessionMark } from "./sidebar"
-import { agentsSpans, elapsedLabel, isCompacting, prSpans } from "./sidebar-marks"
+import { agentsSpans, elapsedLabel, goalMark, isCompacting, prSpans } from "./sidebar-marks"
 import { familiesOf, familyKey, FAMILY_PREVIEW, type Families } from "./sidebar-family"
 import { FRESH_MS, OPEN_MS, projectListsSession, rankProjects, typedFamilies, typedWithin, type SidebarProjectsFrom } from "./sidebar-projects"
 import { sidebarWindowStart, type SidebarScroll } from "./sidebar-window"
@@ -28,7 +28,7 @@ import { lineWidth, textWidth, wrap } from "./wrap"
  *
  * Every row that can be picked has an id: a session's own id, `group:<directory>` or `bot:<name>`.
  */
-export type MultiSession = Pick<SessionSummary, "sessionId" | "title" | "state" | "queued" | "updatedAt" | "directory"> & Partial<Pick<SessionSummary, "archivedAt" | "lifecycle" | "draft" | "parentId" | "tool" | "paused" | "lastSeq" | "agent" | "model" | "since" | "pending" | "pendingKind" | "origin" | "lastHumanAt" | "agents" | "compacting" | "named" | "createdAt" | "hub" | "launchedBy" | "later" | "backAt">> & { /** A bot's chat known only from the bot list: where it stands in the order (see `sessionOrderAt`). */ orderAt?: number | undefined }
+export type MultiSession = Pick<SessionSummary, "sessionId" | "title" | "state" | "queued" | "updatedAt" | "directory"> & Partial<Pick<SessionSummary, "archivedAt" | "goal" | "lifecycle" | "draft" | "parentId" | "tool" | "paused" | "lastSeq" | "agent" | "model" | "since" | "pending" | "pendingKind" | "origin" | "lastHumanAt" | "agents" | "compacting" | "named" | "createdAt" | "hub" | "launchedBy" | "later" | "backAt">> & { /** A bot's chat known only from the bot list: where it stands in the order (see `sessionOrderAt`). */ orderAt?: number | undefined }
 
 /**
  * The rows held still while the pointer or the selection is in the list (docs/sidebar.md "A list that holds still"). The first
@@ -157,6 +157,9 @@ const FOLDED_BOTS = 8
 /** The foldable row of the bots of one other app: `xgroup:<origin>` (also its key in `open`), with `:cloud` for the ones in the user's cloud account. */
 const XGROUP = "xgroup:"
 export const isExternalGroupId = (id: string) => id.startsWith(XGROUP)
+/** The same foldable row for a team of the user's own bots: `xgroup:team/<team>` (an origin never holds a slash). */
+const TEAM = `${XGROUP}team/`
+export const isTeamId = (id: string) => id.startsWith(TEAM)
 export const isExternalBotId = (id: string) => id.startsWith(EXTERNAL_BOT)
 export const externalBotId = (bot: { origin: string; id: string }) => `${EXTERNAL_BOT}${bot.origin}:${bot.id}`
 /** The connector and bot an `xbot:` row names (an origin never holds a colon). */
@@ -439,7 +442,15 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     return holds
   }
   // The icons column has no families: a chat started from another one is told on that one's icon.
-  const families = familiesOf(input.sessions, canHold)
+  /** A chat of one of the user's bots that another bot, or no bot, started stands under its own bot: that is who works on it. */
+  const underOwnBot = (session: MultiSession): boolean => {
+    if (!botsShown || session.parentId || session.launchedBy === undefined) return false
+    const host = hostOf(session)
+    if (host === undefined || !botNames.has(host)) return false
+    const starter = known.get(session.launchedBy)
+    return (starter ? hostOf(starter) : botOf.get(session.launchedBy)) !== host
+  }
+  const families = familiesOf(input.sessions, (id, child) => !underOwnBot(child) && canHold(id))
   const byHost = new Map<string, MultiSession[]>()
   for (const session of input.sessions) {
     if (families.attached.has(session.sessionId)) continue
@@ -475,9 +486,10 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
   const keep = (session: MultiSession) => !input.activeOnly || holds(session) || familyOf(session).some((member) => {
     const state = mark(member)
     const visit = input.visits?.get(member.sessionId)
-    const conversation = !recentView && member.lastHumanAt !== undefined && !member.parentId ? sessionActivityAt(member) : 0
+    // Visits are this terminal's own and end with it; what a person wrote comes with the session, so Recent is still there after a restart.
+    const conversation = member.lastHumanAt === undefined || member.parentId ? 0 : !recentView ? sessionActivityAt(member) : member.lastHumanAt <= input.now ? member.lastHumanAt : 0
     const recent = Math.max(visit?.at ?? 0, conversation)
-    return state === "unread" || busyMark(state) || (recent > 0 && recent <= input.now && input.now - recent < 60 * 60_000)
+    return state === "unread" || busyMark(state) || (recent > 0 && recent <= input.now && input.now - recent < (recentView ? FRESH_MS : 60 * 60_000))
   })
   const projectInput: MultiInput = botsShown || families.attached.size || input.activeOnly ? { ...input, sessions: input.sessions.filter((session) => !families.attached.has(session.sessionId) && !(botsShown && ofBot(session)) && keep(session)) } : input
   const lastUsed = (session: MultiSession) => Math.max(...familyOf(session).map(sessionActivityAt))
@@ -560,7 +572,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       // Folded, the row counts the chats under it, in the color of the most urgent; open, they are right there. With no row of theirs, the count of its sub-agents at work stands.
       const kids: Line = fold === "folded" ? [{ text: ` ${mk.child}${row.under.length}`, fg: row.under.some((member) => waitsOnYou(mark(member))) ? "warning" : row.under.some(isBusy) ? "primary" : "muted" }] : fold === "open" ? [] : agentsSpans(session, input.ascii)
       if (count > 1) kids.unshift({ text: ` ${count}`, fg: symbol(value).fg ?? "muted" })
-      const metaOf = (withNumber: boolean): Line => quiet ? [...remote, clock, ...kids, ...(pr ? prSpans(pr, withNumber) : [])] : [clock, ...remote, ...kids, ...(pr ? prSpans(pr, withNumber) : [])]
+      const metaOf = (withNumber: boolean): Line => quiet ? [...goalMark(session, input.ascii), ...remote, clock, ...kids, ...(pr ? prSpans(pr, withNumber) : [])] : [...goalMark(session, input.ascii), clock, ...remote, ...kids, ...(pr ? prSpans(pr, withNumber) : [])]
       const used = textWidth(branch) + 2
       // The PR state word keeps its place; when the title would be left with under ten cells the number goes first.
       const meta = pr && inner - used - lineWidth(metaOf(true)) - 2 < 10 ? metaOf(false) : metaOf(true)
@@ -580,7 +592,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       // Quiet: an idle row has no mark at all; only a state worth seeing (working, waiting, unread, failed) takes the cell.
       const markCells: Span = quiet && (value === "idle" || value === "settled") ? { text: "  " } : { ...symbol(value), text: `${symbol(value).text} ` }
       // The arrow of a folded family takes the cells before the mark, which an open one leaves blank (a click there folds it).
-      const before: Span = fold === "folded" && depth === 0 && indent ? { text: `${mk.fold} ${indent.slice(2)}`, fg: "muted" } : { text: branch, fg: "muted" }
+      const before: Span = fold === "folded" && depth === 0 && indent ? { text: `${indent.slice(0, -2)}${mk.fold} `, fg: "muted" } : { text: branch, fg: "muted" }
       push(spread([before, markCells, ...title], [...named, ...meta], inner), session.sessionId, undefined, fold ? { col: Math.max(0, textWidth(branch) - 2), open: fold === "open" } : undefined, { holds: fold === "folded" && !current && row.under.some((member) => member.sessionId === input.current) })
     }
   }
@@ -642,8 +654,8 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
    * A bot's own row, shaped as a project's: the fold arrow, its icon and name, then its state, how many chats it has here and the `+`.
    * The name is never cut while the state's word can give way to its mark alone.
    */
-  const botRow = ({ id, name, made, state, origin = "", total, open, holds, pickable }: { id: string; name: string; made: BotIcon; state: ShownState; origin?: string; total: number; /** Absent, the bot has nothing to fold. */ open?: boolean | undefined; holds?: boolean; /** False for a bot that cannot be chatted with: a plain line. */ pickable: boolean }) => {
-    const fold: Span = { text: open === undefined ? "  " : `${open ? mk.unfold : mk.fold} `, fg: "muted" }
+  const botRow = ({ id, name, made, state, origin = "", total, open, holds, pickable, branch = "" }: { /** In a team, the tree's sign before the row; the fold arrow then stands on its line. */ branch?: string; id: string; name: string; made: BotIcon; state: ShownState; origin?: string; total: number; /** Absent, the bot has nothing to fold. */ open?: boolean | undefined; holds?: boolean; /** False for a bot that cannot be chatted with: a plain line. */ pickable: boolean }) => {
+    const fold: Span = { text: `${branch}${open === undefined ? branch ? mk.rule : " " : open ? mk.unfold : mk.fold} `, fg: "muted" }
     const iconCells: Span = { text: input.ascii ? `${made.text} ` : made.text, fg: made.fg }
     const ends = pickable ? plusFor(id) : { line: [], on: false }
     const rightOf = (word: boolean): Line => [{ text: `${botStateMark(state, mk)}${word ? ` ${STATE_WORD[state]}` : ""}`, fg: STATE_FG[state] }, ...(total ? [{ text: `  ${total}`, fg: "muted" as const }] : []), ...ends.line]
@@ -652,20 +664,20 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
     const right = quiet ? compact : textWidth(name) <= roomOf(rightOf(true)) ? rightOf(true) : rightOf(false)
     const room = roomOf(right)
     const from = origin && textWidth(name) + textWidth(origin) + 2 <= room ? [{ text: `  ${origin}`, fg: "muted" as const }] : []
-    push(spread([fold, iconCells, { text: wholeParts(name, Math.max(3, room)), fg: pickable ? "text" : "muted", bold: pickable && (quiet || open === true || id === picked) }, ...from], right, inner), pickable ? id : undefined, made.image ? { col: 2, at: made.image } : undefined, open === undefined ? undefined : { col: 0, open }, { holds: holds === true, plus: ends.on })
+    push(spread([fold, iconCells, { text: wholeParts(name, Math.max(3, room)), fg: pickable ? "text" : "muted", bold: pickable && (quiet || open === true || id === picked) }, ...from], right, inner), pickable ? id : undefined, made.image ? { col: lineWidth([fold]), at: made.image } : undefined, open === undefined ? undefined : { col: textWidth(branch), open }, { holds: holds === true, plus: ends.on })
   }
   /** The chats under a bot's open row: the same preview and `+ N more` row as a project's group. */
-  const botChats = (host: string, chats: readonly MultiSession[]) => {
+  const botChats = (host: string, chats: readonly MultiSession[], indent = "  ") => {
     const key = hostKey(host)
     const limit = input.activeOnly ? chats.length : input.previewCount ?? DEFAULT_PREVIEW
     const more = input.expanded?.has(key) === true ? Number.POSITIVE_INFINITY : input.revealed?.get(key) ?? 0
     const collapsed = preview(chats, limit, holds)
     const rows = only ? chats.filter((session) => only.has(session.sessionId)) : more > 0 ? reveal(chats, collapsed, more) : collapsed
-    sessionRows(plan(rows), "  ", true)
+    sessionRows(plan(rows), indent, true)
     const hidden = chats.length - rows.length
     if (hidden > 0 || (more > 0 && chats.length > limit)) {
       const id = `${BOT_MORE}${host}`
-      push([{ text: "    " }, { text: hidden > 0 ? `${quiet ? "" : "+ "}${hidden} more` : "show less", fg: "muted", bold: id === picked }], id)
+      push([{ text: `${indent}  `, fg: "muted" }, { text: hidden > 0 ? `${quiet ? "" : "+ "}${hidden} more` : "show less", fg: "muted", bold: id === picked }], id)
     }
   }
   const holdsOpen = (chats: readonly MultiSession[]) => chats.some(holds)
@@ -832,17 +844,41 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       blankBetween()
       if (!input.icons) heading("Bots", bots.bots.length + bots.external.length, input.stale?.bots === true || bots.external.some((bot) => bot.stale === true))
       if (!bots.bots.length && !bots.external.length && !input.icons) push([{ text: "No bots · /bot new <name>", fg: "muted" }])
-      for (const bot of bots.bots) {
+      /** `inTeam`: the row hangs from its team's by the tree of the chats' families, and leaves out the team its name repeats. */
+      const ownBot = (bot: BotListReport["bots"][number], inTeam?: { last: boolean }) => {
         const id = `${BOT}${bot.name}`
         const name = bot.identity.displayName ?? bot.name
         names.set(id, name)
         const made = icon(bot, id)
-        if (input.icons) { push([{ text: input.ascii ? `${made.text} ` : made.text, fg: made.fg }, { text: botStateMark(bot.state, mk), fg: STATE_FG[bot.state] }], id, made.image ? { col: 0, at: made.image } : undefined); continue }
+        if (input.icons) return push([{ text: input.ascii ? `${made.text} ` : made.text, fg: made.fg }, { text: botStateMark(bot.state, mk), fg: STATE_FG[bot.state] }], id, made.image ? { col: 0, at: made.image } : undefined)
         const chats = chatsOf(bot.name, bot.projects)
         const autoOpen = !quiet || input.activeOnly || busyState(bot) || holdsOpen(chats) || chats.some(chat => isBusy(chat) || mark(chat) === "unread")
         const open = chats.length ? input.open.get(hostKey(bot.name)) ?? autoOpen : undefined
-        botRow({ id, name, made, state: bot.state, origin: bot.identity.origin, total: chats.length, open, holds: open === false && holdsOpen(chats), pickable: true })
-        if (open) botChats(bot.name, chats)
+        const prefix = inTeam ? `${bot.identity.team} · ` : ""
+        const own = prefix && name.toLowerCase().startsWith(prefix.toLowerCase()) ? name.slice(prefix.length).trim() || name : name
+        botRow({ id, name: own, made, state: bot.state, total: chats.length, open, holds: open === false && holdsOpen(chats), pickable: true, ...(inTeam ? { branch: inTeam.last ? mk.branchLast : mk.branch } : { origin: bot.identity.origin }) })
+        if (open) botChats(bot.name, chats, inTeam ? `${inTeam.last ? " " : mk.track}  ` : undefined)
+      }
+      // The bots with no team first, as they come; then each team as one foldable row, by name. The icons column has no room for groups.
+      const teams = new Map<string, BotListReport["bots"][number][]>()
+      for (const bot of bots.bots) {
+        const key = input.icons ? undefined : bot.identity.team?.toLowerCase()
+        if (key === undefined) ownBot(bot)
+        else teams.set(key, [...(teams.get(key) ?? []), bot])
+      }
+      for (const [key, members] of [...teams].sort(([a], [b]) => a.localeCompare(b))) {
+        const groupId = `${TEAM}${key}`
+        const team = members[0]!.identity.team!
+        const working = members.filter((bot) => bot.state === "working").length
+        // A held list keeps the rows it has: a team that starts or stops working meanwhile neither opens nor folds under the pointer.
+        const open = only ? members.some((bot) => only.has(`${BOT}${bot.name}`)) : input.open.get(groupId) ?? (input.activeOnly === true || working > 0)
+        names.set(groupId, `${team} bots`)
+        // One that waits for you says so before how many work.
+        const told: Line = members.some((bot) => bot.state === "waiting") ? [{ text: STATE_WORD.waiting, fg: STATE_FG.waiting }] : working ? [{ text: `${working} ${input.spinner || mk.running}`, fg: STATE_FG.working }] : []
+        const count = ` ${mk.sep} ${members.length}`
+        const name = truncateName(team, Math.max(1, inner - 3 - textWidth(count) - lineWidth(told)))
+        push(spread([{ text: `${open ? mk.unfold : mk.fold} `, fg: "muted" }, { text: name, fg: "text", bold: open || groupId === picked }, { text: count, fg: "muted" }], told, inner), groupId, undefined, { col: 0, open }, { holds: !open && members.some((bot) => holdsOpen(chatsOf(bot.name, bot.projects))) })
+        if (open) for (const [at, bot] of members.entries()) ownBot(bot, { last: at === members.length - 1 })
       }
       // The bots of another app list under one foldable label per origin: folded, only the ones with a chat that works or was active in the last day show.
       const origins = new Map<string, ExternalBotInfo[]>()

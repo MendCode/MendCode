@@ -10,7 +10,7 @@ import { textWidth, wrap } from "./wrap"
 import { usageWeatherRows } from "./usage-widgets"
 import { wasteTab } from "./usage-waste-tab"
 import { auxiliaryLabel, auxiliaryOrder, auxiliaryTotals, callCount } from "./usage-auxiliary"
-import { cacheHit, costText, harnessRows, modelRows, periodTotals, sumTotals, totalsOf, totalsTable } from "./usage-breakdown"
+import { cacheHit, costText, harnessRows, launchedRows, modelRows, periodTotals, providerRows, sumTotals, totalsOf, totalsTable } from "./usage-breakdown"
 
 /**
  * The /usage tabs as pure row builders over a UsageReport: Overview (dashboard, heatmap, insights),
@@ -159,7 +159,7 @@ export function overviewTab(view: UsageView): Line[] {
   const note = (text: string): Line => [muted(text)]
   const tiles = [
     { title: "Tokens", body: [line(`${compact(sum.tokens)} · ${percent(cache, sum.tokens)} cache`), note(peak ? `Peak ${peak.day} · ${compact(dayTokens(peak))}` : "No token activity")] },
-    { title: "Sessions", body: [line(report.sessions === undefined ? "Unavailable" : thousands(report.sessions)), note(`${activeDays.size} active days`)] },
+    { title: "Sessions", body: [line(report.sessions === undefined ? "Unavailable" : `${thousands(report.sessions)} incl. sub-agents`), note(`${activeDays.size} active days`)] },
     { title: "AI time", body: [line(acts ? duration(acts.aiMs) : "Unavailable"), note(hasLongest ? `${duration(longest ?? 0)} longest recorded` : "Longest response unavailable")] },
     { title: "Prompts / words", body: [line(acts ? `${thousands(acts.prompts)} prompts` : "Unavailable"), note(acts ? `${thousands(acts.words)} words` : "No activity report")] },
   ]
@@ -446,6 +446,8 @@ export function modelsTab(view: UsageView): Line[] {
     }),
     [],
   ]
+  const providers = providerRows(report)
+  if (providers.length) rows.push(...section({ title: "By provider", subtitle: `${rangeLabel(view.range)} · each call counted once`, body: totalsTable({ head: "provider", rows: providers, total: sumTotals(providers.map((provider) => provider.totals)), width }), width }), [])
   // Calls outside the user's turns (titles, summaries, memory, hooks...): their own section, added to the Tokens tab's totals.
   const auxiliary = report.auxiliary ?? []
   if (auxiliary.length) {
@@ -528,6 +530,8 @@ export function sessionsTab(view: UsageView): Line[] {
     // Too narrow for both on one row, the label takes its own row rather than being cut to a stub.
     rows.push(...(textWidth(longestRow.label) + 1 + textWidth(longestRow.value) <= width ? kvList([longestRow], width) : [[muted(longestRow.label)], [{ text: fitText(longestRow.value, width), fg: "text" }]] as Line[]), [])
   }
+  const launched = launchedRows(report)
+  if (launched) rows.push(...section({ title: "Chats & sub-agents", subtitle: `Opened in the ${rangeLabel(view.range).toLowerCase()}`, body: [...kvList(launched.rows, columnWidth(width)), ...launched.notes.flatMap((text) => wrap(text, width)).map((text): Line => [muted(text)])], width }), [])
   if (!sessions.length) return [...rows, ...section({ title: "Top sessions", subtitle: rangeLabel(view.range), body: empty("No sessions in this range"), width })]
   // The numbers drop from the right (turns, then time) before the title would go under 8 columns.
   const layouts = [

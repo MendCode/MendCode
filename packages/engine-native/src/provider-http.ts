@@ -1,7 +1,9 @@
 import { redactSecrets } from "@mendcode/protocol"
-import { isNetworkError, isQuotaBody, isTlsError } from "./network-wait"
+import { classifyConnectionError } from "./connection-error"
+import { isQuotaBody } from "./network-wait"
 import { DEFAULT_STREAM_IDLE_MS, idleWatchdog, retryAfter } from "./openai-responses"
 import { RetryableProviderError, type ModelEvent } from "./provider"
+import { prepareRequest } from "./request-memory"
 
 /** What the API-key adapters (Anthropic Messages, Chat Completions) share: the POST, its failures and the stall guard. */
 
@@ -18,9 +20,7 @@ export function scrub(text: string, secrets: readonly string[] = []): string {
 /** A connection failure is a network wait; a certificate problem never heals; anything else is worth another try. */
 export function connectionError(providerId: string, error: unknown, secrets: readonly string[] = []) {
   const message = scrub(`[PROVIDER]: ${providerId} ${error instanceof Error ? error.message : String(error)}`, secrets)
-  if (error instanceof RetryableProviderError) return new RetryableProviderError(message, error.retryAfterMs, error.kind)
-  if (isTlsError(error)) return new Error(message)
-  return new RetryableProviderError(message, undefined, isNetworkError(error) ? "network" : "transient")
+  return classifyConnectionError(error, message)
 }
 
 /**
@@ -45,17 +45,25 @@ export class HttpStatusError extends Error {
 }
 
 /** Sends the JSON body; resolves to the streaming response, or undefined when the call was cancelled meanwhile. */
-export async function postStream(input: { providerId: string; url: string; headers: Record<string, string>; body: unknown; doFetch: Fetch; watchdog: Watchdog; secrets?: readonly string[] }): Promise<Response | undefined> {
+export function postStream(input: { providerId: string; url: string; headers: Record<string, string>; body: unknown; doFetch: Fetch; watchdog: Watchdog; secrets?: readonly string[] }): Promise<Response | undefined> {
   const { signal } = input.watchdog
+  const dispatched = prepareRequest(signal, () => ({
+    pending: input.doFetch(input.url, { method: "POST", redirect: "error", headers: { "content-type": "application/json", accept: "text/event-stream", ...input.headers }, body: JSON.stringify(input.body), signal }),
+  }))
+  return waitForStream(dispatched, input.providerId, input.watchdog, input.secrets)
+}
+
+async function waitForStream(dispatched: Promise<{ pending: Promise<Response> }>, providerId: string, watchdog: Watchdog, secrets?: readonly string[]): Promise<Response | undefined> {
+  const { signal } = watchdog
   let response: Response
   try {
-    response = await input.doFetch(input.url, { method: "POST", redirect: "error", headers: { "content-type": "application/json", accept: "text/event-stream", ...input.headers }, body: JSON.stringify(input.body), signal })
+    response = await (await dispatched).pending
   } catch (error) {
     if (signal.aborted) return undefined
-    throw connectionError(input.providerId, error, input.secrets)
+    throw connectionError(providerId, error, secrets)
   }
-  input.watchdog.touch()
-  if (!response.ok || !response.body) throw await httpFailure({ providerId: input.providerId, response, ...(input.secrets ? { secrets: input.secrets } : {}) })
+  watchdog.touch()
+  if (!response.ok || !response.body) throw await httpFailure({ providerId, response, ...(secrets ? { secrets } : {}) })
   return response
 }
 
