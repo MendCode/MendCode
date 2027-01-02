@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
-import { MAX_SYNC_BLOB_CHUNK_BYTES, ProjectRestInfo, RestWorkspaceInfo, SessionEvent, redactEventText, redactSecrets, type ProjectRestInput, type SessionId } from "@mendcode/protocol"
+import { ProjectRestInfo, RestWorkspaceInfo, SessionEvent, redactEventText, redactSecrets, type ProjectRestInput, type SessionId } from "@mendcode/protocol"
 import type { Store } from "@mendcode/store"
 import type { ModelMessage } from "@mendcode/engine-native"
 import { createWorkspaces } from "./workspaces"
@@ -197,7 +197,13 @@ export function createProjectRest(input: {
       return event
     })
     // What is stored must match what is resent, event for event; only the rest is new.
-    for (const event of incoming) if (event.seq <= existing.length && JSON.stringify(existing[event.seq - 1]) !== JSON.stringify(event)) fail("busy", "Session history conflicts with the stored one")
+    for (const event of incoming) {
+      if (event.seq > existing.length) continue
+      const prior = existing[event.seq - 1]!
+      const sent = JSON.stringify(event)
+      // sync-history leaves out images it cannot transfer: that form of the stored event is the same event.
+      if (JSON.stringify(prior) !== sent && JSON.stringify(staging.events([prior])[0]) !== sent) fail("busy", "Session history conflicts with the stored one")
+    }
     const events = incoming.filter((event) => event.seq > existing.length)
     for (const event of events) for (const ref of event.type === "item.completed" ? [...(event.blob ? [event.blob] : []), ...(event.attachments ?? [])] : event.type === "queue.added" ? event.attachments : []) requireBlob(ref)
     const all = [...existing, ...events]
@@ -251,19 +257,16 @@ export function createProjectRest(input: {
   }
   /** A blob an event references must already be in the local store, uploaded through `sync-blob-put`. */
   function requireBlob(ref: { sha256: string; bytes: number }) {
-    const file = input.store.blobPath(ref.sha256)
-    if (!existsSync(file) || input.store.readBlob(ref.sha256).length !== ref.bytes) fail("invalid_command", `Event references blob ${ref.sha256.slice(0, 12)}, which was not uploaded; send it with the blob route first`)
+    if (!staging.stored(ref.sha256, ref.bytes)) fail("invalid_command", `Event references blob ${ref.sha256.slice(0, 12)}, which was not uploaded; send it with the blob route first`)
   }
   const staging = createBlobStaging(input.store)
   const putBlob = (request: Extract<ProjectRestInput, { operation: "sync-blob-put" }>["input"]) => staging.put(request)
   async function readBlob(project: ProjectRestInfo, directory: string, request: Extract<ProjectRestInput, { operation: "sync-blob-read" }>["input"], signal: AbortSignal) {
-    const info = input.store.projectSync.blobInfo(await directories(project, directory, signal), request.sha256)
-    const file = input.store.blobPath(request.sha256)
-    if (!info || !existsSync(file)) fail("target_mismatch", "No such blob in this project")
-    if (request.offset > info.bytes) fail("invalid_command", "Offset is past the end of the blob")
-    const length = Math.min(MAX_SYNC_BLOB_CHUNK_BYTES, info.bytes - request.offset)
-    const buffer = input.store.readBlob(request.sha256).subarray(request.offset, request.offset + length)
-    return { sha256: request.sha256, mime: info.mime, bytes: info.bytes, offset: request.offset, data: buffer.toString("base64"), done: request.offset + length >= info.bytes }
+    const dirs = await directories(project, directory, signal)
+    const part = await staging.read(request, (sha) => input.store.projectSync.blobInfo(dirs, sha))
+    if (part === undefined) fail("target_mismatch", "No such blob in this project")
+    if (part === null) fail("invalid_command", "Offset is past the end of the blob")
+    return part
   }
   async function run(directory: string, request: ProjectRestInput, signal: AbortSignal): Promise<Record<string, unknown>> {
     if (signal.aborted) fail("busy", "Request cancelled")
@@ -345,7 +348,7 @@ export function createProjectRest(input: {
         let history: { events: SessionEvent[]; hasMore: boolean }
         try { history = input.store.projectSync.history(await directories(project, directory, signal), request.cursors) }
         catch { return fail("invalid_command", "Sync history unavailable") }
-        return { events: history.events.map(({ sessionId, seq, type, ...data }) => ({ id: `${sessionId}:${seq - 1}`, aggregate_id: sessionId, seq: seq - 1, type, data })), hasMore: history.hasMore }
+        return { events: staging.events(history.events).map(({ sessionId, seq, type, ...data }) => ({ id: `${sessionId}:${seq - 1}`, aggregate_id: sessionId, seq: seq - 1, type, data })), hasMore: history.hasMore }
       }
       case "sync-replay": return replay(directory, request.input, signal)
       case "sync-blob-put": return putBlob(request.input)

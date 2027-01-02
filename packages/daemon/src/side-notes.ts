@@ -1,4 +1,5 @@
 import type { SessionId } from "@mendcode/protocol"
+import { shiftPlaced } from "@mendcode/protocol/wire"
 import type { QueuedMessage, TurnInput } from "@mendcode/kernel"
 
 /** `queueIds`: the messages it answers. */
@@ -59,7 +60,7 @@ export function createSideNotes() {
           if (!queued && (whileTools ? !options?.whileTools : options?.userOnly)) return undefined
           const note = take(sessionId)
           if (!note) return queued
-          return queued ? { ...queued, text: `${note}\n\n${queued.text}` } : { text: note, attachments: [] }
+          return queued ? { ...queued, text: `${note}\n\n${queued.text}`, attachments: shiftPlaced(queued.attachments, note.length + 2) } : { text: note, attachments: [] }
         },
         ...(onQueued ? { onQueued: (ear: Ear) => { ears.set(sessionId, ear); onQueued(ear) } } : {}),
       }

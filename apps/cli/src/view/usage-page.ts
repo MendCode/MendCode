@@ -90,7 +90,13 @@ export function usagePageKey(state: UsagePageState, key: string, today: string, 
   }
   if (state.tab === SESSIONS) {
     const count = report?.insights?.topSessions.length ?? 0
-    const sessionIndex = Math.max(0, Math.min(Math.max(0, count - 1), state.sessionIndex + Math.sign(scroll)))
+    // A short screen scrolls past what stands above the list: up at the first session goes back over it, about a screen a press,
+    // and down returns. With no session to select, the keys only move the view.
+    if (!count || state.scroll < 0 || scroll < 0 && state.sessionIndex === 0) {
+      const next = Math.max(-MAX_SCROLL, Math.min(count ? 0 : MAX_SCROLL, state.scroll + Math.sign(scroll)))
+      return next === state.scroll ? state : { ...state, scroll: next }
+    }
+    const sessionIndex = Math.max(0, Math.min(count - 1, state.sessionIndex + Math.sign(scroll)))
     return sessionIndex === state.sessionIndex ? state : { ...state, sessionIndex }
   }
   const next = Math.max(0, Math.min(MAX_SCROLL, state.scroll + scroll))
@@ -139,7 +145,7 @@ export function renderUsagePage(input: { report: UsageReport; state: UsagePageSt
   const view: UsageView = { report, days, activity, bounds, range: state.range, mode: state.mode, selectedDay: clampDay(state.selectedDay, bounds), sessionIndex: state.sessionIndex, width: inner, height: room, now, ...(input.clock === undefined ? {} : { clock: input.clock }), ...(input.widgets ? { widgets: input.widgets } : {}), ...(weather ? { weather } : {}), weatherLoading: weatherEnabled && state.weatherLoading === true, glyphs: input.glyphs ?? glyphs(),
     ...(input.waste ? { waste: input.waste } : {}), ...(input.wasteLoading !== undefined ? { wasteLoading: input.wasteLoading } : {}), wasteIndex: state.wasteIndex ?? 0 }
   const body = tab.render(view)
-  const scroll = state.tab === SESSIONS ? Math.max(0, state.sessionIndex * 2 + 7 - room) : state.tab === WASTE ? wasteScroll(body, state, room) : state.scroll
+  const scroll = state.tab === SESSIONS ? sessionsScroll(body, state, room) : state.tab === WASTE ? wasteScroll(body, state, room) : state.scroll
   const start = Math.max(0, Math.min(scroll, Math.max(0, body.length - room)))
   const hints = (compactScreen ? "s Scope   p Project   C Widgets   W Weather   PgDn   Esc Back" : `s Scope   p Project   C Widgets   W Weather   ${hintsFor(state.tab).replace("s Scope   p Project   ", "")}`).split("   ")
   const title: Line = [{ text: compactScreen ? `Usage · ${state.scope}` : "Usage Insights", fg: "primary", bold: true }]
@@ -159,9 +165,22 @@ export function renderUsagePage(input: { report: UsageReport; state: UsagePageSt
   return rows.slice(0, height).map((row) => [{ text: " " }, ...fit(row, inner), { text: " " }])
 }
 
+const selectedRow = (body: Line[]) => body.findIndex((line) => line.some((span) => span.text === "› " && span.fg === "primary"))
+
+/**
+ * The Sessions tab's first row: the selected session, its folder and the panel's edge stay on screen, whatever stands above the list,
+ * moved about a screen a step by `state.scroll`. Steps past either end are forgotten, so the next press back moves at once.
+ */
+function sessionsScroll(body: Line[], state: UsagePageState, room: number): number {
+  const base = Math.max(0, selectedRow(body) + 3 - room)
+  const step = Math.max(1, room - 2)
+  state.scroll = Math.max(-Math.ceil(base / step) || 0, Math.min(Math.ceil(Math.max(0, body.length - room - base) / step), state.scroll))
+  return Math.max(0, base + state.scroll * step)
+}
+
 /** The Waste tab's first row: the selected action a third of the way down (when there is one), moved by PgUp/PgDn. */
 function wasteScroll(body: Line[], state: UsagePageState, room: number): number {
-  const selected = body.findIndex((line) => line.some((span) => span.text === "› " && span.fg === "primary"))
+  const selected = selectedRow(body)
   const base = selected < 0 ? 0 : Math.max(0, selected - Math.floor(room / 3))
   return Math.max(0, base + state.scroll)
 }
