@@ -56,21 +56,30 @@ export function createUsageLaunched(db: Database) {
           const meta = (JSON.parse(payload) as { meta?: { agentEnd?: unknown; agentParent?: unknown } }).meta
           if (meta?.agentEnd === true && typeof meta.agentParent === "string") agents.add(meta.agentParent)
         }
-        // Live rows first: a turn sealed during a pause is then read twice, never missed, and the set keeps each agent once.
-        for (let after = 0;;) {
-          const page = live.all(AGENT_END, id, after, range.from, range.to)
-          for (const row of page) if (row.payload !== null) note(row.payload)
-          if (!page.length) break
-          after = page.at(-1)!.seq
-          await breathe()
+        const scanLive = async () => {
+          for (let after = 0;;) {
+            const page = live.all(AGENT_END, id, after, range.from, range.to)
+            for (const row of page) if (row.payload !== null) note(row.payload)
+            if (!page.length) break
+            after = page.at(-1)!.seq
+            await breathe()
+          }
         }
-        for (const { first } of keys.all(id, range.from, range.to)) {
+        const blocks = () => keys.all(id, range.from, range.to).map((row) => row.first)
+        const sealed = new Set(blocks())
+        // Live rows first: a turn sealed during a pause is then read twice, never missed, and the set keeps each agent once.
+        await scanLive()
+        for (const first of blocks()) {
+          sealed.add(first)
           const data = block.get(id, first)?.data
           for (const row of data ? decodeTurnBlockWith(data, AGENT_END) : []) {
             if (row.type === "item.completed" && row.at >= range.from && row.at < range.to && row.payload.includes(AGENT_END)) note(row.payload)
           }
           await breathe()
         }
+        // A fork unseals a whole chat at once, and its rows may then be behind the live scan: they are read once more.
+        const left = new Set(blocks())
+        if ([...sealed].some((first) => !left.has(first))) await scanLive()
         await breathe()
         count += agents.size
       }
