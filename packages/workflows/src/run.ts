@@ -212,7 +212,7 @@ export function setLatest(run: WorkflowRun, taskId: string, latest: string | und
 
 export type TaskEnd =
   | { outcome: "done"; result: string; output?: WorkflowTask["output"] }
-  | { outcome: "failed"; reason: string; failure?: WorkflowFailureClass }
+  | { outcome: "failed"; reason: string; failure?: WorkflowFailureClass; /** Never retried: the work was done and paid for, its answer could not be kept. */ final?: true }
   /** Transient failure or daemon restart: back to pending while automatic attempts remain. */
   | { outcome: "interrupted"; reason: string }
   /** The user cancelled the task's turn: the task stops and the run pauses (nothing resumes by itself). */
@@ -236,7 +236,7 @@ export function finishTask(run: WorkflowRun, taskId: string, end: TaskEnd & { at
   else if (end.outcome === "failed") {
     const retry = retryPolicy(run, taskId)
     const failure = end.failure ?? "terminal"
-    if (retry && failure !== "budget" && task.attempt < retry.maxAttempts && retry.retryOn.includes(failure))
+    if (retry && !end.final && failure !== "budget" && task.attempt < retry.maxAttempts && retry.retryOn.includes(failure))
       next = { ...base, state: "pending", reason: clip(`retrying after ${failure} failure: ${end.reason}`, MAX_REASON), ...(retry.backoffMs > 0 ? { retryAt: end.at + retry.backoffMs } : {}) }
     else next = { ...base, state: "failed", endedAt: end.at, reason: clip(end.reason, MAX_REASON) }
   } else if (end.outcome === "interrupted")

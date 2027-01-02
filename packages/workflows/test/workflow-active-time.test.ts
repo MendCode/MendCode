@@ -187,6 +187,7 @@ describe("rows stored without activeMs", () => {
 
   test("a run whose tasks really used the cap gets no new time", async () => {
     const { h, run, clock } = await old(900 * MIN, DAY)
+    expect(h.submitted).toHaveLength(0)
     clock.advance(0)
     expect(h.get(run)).toMatchObject({ state: "paused", reason: expect.stringContaining("(900 min)") })
   })

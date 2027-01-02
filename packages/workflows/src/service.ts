@@ -337,6 +337,8 @@ export function createWorkflowService(options: {
       const at = clock.now()
       put({ ...rest, state: "running", startedAt: at, updatedAt: at })
     }
+    // Active time already used up: the deadline, due now, pauses or stops the run before anything more is started.
+    if (deadlines().some((due) => due.workflowId === workflowId && !due.retry && !due.taskId && due.at <= clock.now())) return arm()
     scripts.ensureHost(workflowId)
     for (let run = runs.get(workflowId); run; run = runs.get(workflowId)) {
       if (full.delete(workflowId)) {
@@ -491,7 +493,7 @@ export function createWorkflowService(options: {
         if (current.script) {
           const pass = gate?.status === "pass"
           const unstored = scripts.recordCheck(current, taskId, pass, gate?.detail ?? (pass ? "pass" : `${command} failed`), whole)
-          if (unstored) return finishTask(current, taskId, { outcome: "failed", reason: unstored, failure: "terminal", at: clock.now() })
+          if (unstored) return finishTask(current, taskId, { outcome: "failed", reason: unstored, failure: "terminal", final: true, at: clock.now() })
           return compactScriptTask(finishTask(current, taskId, { outcome: "done", result: `${command}: ${pass ? "pass" : "fail"}`, at: clock.now() }), taskId)
         }
         return finishTask(current, taskId, gate?.status === "pass" ? { outcome: "done", result: `${command}: pass`, at: clock.now() } : { outcome: "failed", reason: gate?.detail ?? `${command} failed`, failure: "quality", at: clock.now() })
@@ -511,7 +513,7 @@ export function createWorkflowService(options: {
         if (end.outcome === "done" && spec?.kind === "agent") {
           const recorded = scripts.recordAgent(latest, live.taskId, live.answer, diff)
           // A journal that cannot take the result would not take it on a retry either.
-          if (!recorded.ok) end = { outcome: "failed", reason: recorded.error, failure: recorded.unstored ? "terminal" : "quality" }
+          if (!recorded.ok) end = { outcome: "failed", reason: recorded.error, failure: recorded.unstored ? "terminal" : "quality", ...(recorded.unstored ? { final: true as const } : {}) }
         }
         change(live.workflowId, (run) => compactScriptTask(finishTask(run, live.taskId, { ...end, at: clock.now() }), live.taskId))
       }

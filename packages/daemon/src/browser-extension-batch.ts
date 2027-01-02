@@ -262,7 +262,7 @@ async function batch(request, job) {
         }
         if (new URL(tab.url).origin!==origin) throw Error('Target changed origin')
         // A click may open another page of the approved site: followed only when the batch says what it waits for there.
-        const moved=!navigation && (s.expect || steps[index]?.op==='wait') && (tab.url!==url || await replaced())
+        const moved=s.op==='click' && (s.expect || steps[index]?.op==='wait') && (tab.url!==url || await replaced())
         if (navigation || moved) {url=undefined;documentId=undefined;result=navigation?'navigation observed':'page opened'}
         // Hidden pages delay their own timers to about a second: keep drawing until what the step started can show.
         else for (const until=Date.now()+Math.min(1500,(deadline-Date.now())/2), gap=share(150); frames.hidden && Date.now()<until;) await frames.wait(gap)

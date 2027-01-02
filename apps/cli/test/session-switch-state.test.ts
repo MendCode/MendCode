@@ -155,6 +155,23 @@ test("an approval that came while the chat was away is in its first frame, and a
   expect(h.screen()).toContain("Allow Run alpha?")
 })
 
+test("typing while the chat left is still on screen shows the one it goes to; nothing is sent to a chat not seen", async () => {
+  const [a, b] = [chatLog("alpha"), chatLog("beta")]
+  const h = await terminal([a, b])
+  h.lags.set(b.sessionId, SLOW)
+  void h.choose(b)
+  await Bun.sleep(60)
+  expect(h.screen()).toContain("alpha answer 1")
+  // Enter alone only shows the chat switched to.
+  await h.app.onKey("\r")
+  expect(h.screen()).not.toContain("alpha answer 1")
+  await h.app.onKey("h")
+  await h.app.onKey("i")
+  expect(h.sentOf("user.submit")).toEqual([])
+  await h.app.onKey("\r")
+  expect(h.sentOf("user.submit")).toMatchObject([{ sessionId: b.sessionId, text: "hi" }])
+})
+
 test("an approval already read but not drawn yet, its chat still waiting for the model, is shown by a key and not answered by it", async () => {
   for (const key of ["\r", "y", "1"]) {
     const [a, b] = [chatLog("alpha"), chatLog("beta")]

@@ -614,3 +614,12 @@ test("a native compaction waiting out a provider pause says so and does not spen
   expect(await h.engine.compact(h.input)).toMatchObject({ compacted: true })
   expect(h.events).toContainEqual(expect.objectContaining({ type: "retrying", delayMs: 200 }))
 })
+
+test("native compaction waits past the streaming header deadline", async () => {
+  const provider = createResponsesProvider({ id: "openai", model: "model", baseUrl: "https://api.openai.com/v1", headers: async () => ({}), headerTimeoutMs: 5, fetch: async (_url, init) => {
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    init.signal?.throwIfAborted()
+    return Response.json({ output: [{ type: "compaction", encrypted_content: "canonical" }] })
+  } })
+  await expect(provider.compact!({ system: "s", messages: [{ role: "user", content: "hi" }], tools: [], signal: new AbortController().signal })).resolves.toBeDefined()
+})
