@@ -335,9 +335,9 @@ describe("show me, skip, resume", () => {
       expect(tour.view().lesson?.id).toBe(lessonIds[i]!)
       expect(tour.view().complete).toBe(false)
       views.length = 0
-      // A new chat may hold its first frame, and a key pressed before its request is on screen only shows it. The tour's real
-      // pauses outlast that hold; this test cuts them short, so it waits the hold out.
-      if (LESSONS[i]!.show(DEFAULT_BINDINGS).some((action) => action.type === "wait" && action.until === "asking")) await Bun.sleep(FIRST_FRAME_HOLD_MS)
+      // A new chat may hold its first frame, and Enter pressed before it is on screen only shows it. The tour's real pauses outlast
+      // that hold; this test cuts them short, so a lesson that starts with a key waits the hold out.
+      if (LESSONS[i]!.show(DEFAULT_BINDINGS)[0]?.type === "keys") await Bun.sleep(FIRST_FRAME_HOLD_MS)
       await tour.showMe()
       for (const view of views) if (view.echo) echoes.add(view.echo)
       expect({ lesson: lessonIds[i], done: tour.view().steps.map((step) => step.done) }).toEqual({ lesson: lessonIds[i], done: tour.view().steps.map(() => true) })

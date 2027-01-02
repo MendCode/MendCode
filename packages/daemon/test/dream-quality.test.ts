@@ -337,6 +337,7 @@ test("can against cannot, in either language, is a contradiction that waits for 
 test("a quote that says the opposite or another number does not support a rule", () => {
   expect(quoteSupports({ text: "Always deploy to production", quote: "Never deploy to production" })).toBe(false)
   expect(quoteSupports({ text: "Never deploy to production", quote: "Never deploy to production" })).toBe(true)
+  expect(quoteSupports({ text: "Never deploy to production", quote: "Never deploy to staging, always deploy to production" })).toBe(false)
   expect(quoteSupports({ text: "Deploy with 3 replicas", quote: "Deploy with 5 replicas" })).toBe(false)
   expect(quoteSupports({ text: "Deploy with 3 replicas", quote: "Deploy with 3 replicas" })).toBe(true)
   // Both negate: the words they negate with may differ.

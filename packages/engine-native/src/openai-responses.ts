@@ -108,13 +108,16 @@ class SearchShapeRejected extends Error {}
 class EmptyBadRequest extends Error {}
 /** A 400 about the tier itself. The parameter the error names decides; a request merely echoed back says nothing. */
 function refusesTier(raw: string) {
+  const names = (text: unknown) => typeof text === "string" && /\bservice_tier\b/i.test(text)
   try {
-    const { error } = JSON.parse(raw) as { error?: string | { param?: unknown; message?: unknown } }
-    if (typeof error === "string") return /\bservice_tier\b/i.test(error)
+    const body = JSON.parse(raw)
+    const error = body?.error as string | { param?: unknown; message?: unknown } | undefined
+    if (typeof error === "string") return names(error)
     if (error?.param) return error.param === "service_tier"
-    if (error) return typeof error.message === "string" && /\bservice_tier\b/i.test(error.message)
+    // Without an error object only the body's own words count, never the echoed request.
+    return error ? names(error.message) : names(body?.message) || names(body?.detail)
   } catch { /* Not JSON: only the text is there. */ }
-  return /\bservice_tier\b/i.test(raw)
+  return names(raw)
 }
 
 class TierRejected extends Error {}
@@ -640,21 +643,20 @@ export function createResponsesProvider(options: {
       })
       checkAccount(request, request.model ?? options.model, auth)
       let response: Response
-      let headers: ReturnType<typeof idleWatchdog> | undefined
       try {
         const { pending } = await prepareRequest(request.signal, () => {
           const body = JSON.stringify({ model: request.model ?? options.model, instructions: request.system, input: [...(request.nativeContext ?? []), ...toResponsesInput(withoutUnsupportedImages(request.messages, options.takesImages?.(request.model ?? options.model) ?? true))], store: false })
-          headers = idleWatchdog(request.signal, uploadMs(body, options.headerTimeoutMs ?? idleMs))
           return { pending: doFetch(`${responsesUrl}/compact`, {
             method: "POST", redirect: "error",
             headers: { "content-type": "application/json", accept: "application/json", ...auth },
-            body, signal: headers.signal,
+            // Not a stream: its headers come with the checkpoint, so only the caller's deadline applies.
+            body, signal: request.signal,
           }) }
         })
         response = await pending
       } catch {
         throw new NativeCompactionError(request.signal.aborted ? "cancelled" : "http", "Native compaction transport failed")
-      } finally { headers?.dispose() }
+      }
       notifyHeaders(response.headers)
       if (!response.ok) {
         if (key && response.status === 429) {
