@@ -926,6 +926,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         read: options.hostLoad?.read ?? createLoadReader({ folder: options.dir }),
         ...(options.hostLoad ? { checkMs: options.hostLoad.checkMs } : {}),
         working: () => loadWatchOn() && ([...actors.values()].some(actorWorking) || background.listAll().some((task) => task.status === "running")),
+        enabled: loadWatchOn,
         processes: () => agentProcesses.running(),
         publish: ({ top, ...report }) => {
           const sessionId = top?.sessionId as SessionId | undefined
@@ -2029,8 +2030,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   function modelDetails(sessionId: SessionId) {
     // A chat the hub runs uses the hub's agents and default: this device's say nothing about it.
     if (syncHubOf?.(sessionId)) {
-      const used = store.usageCalls.lastModel(sessionId)
-      return used?.model ? { usedModel: { ...used, different: false } } : {}
+      // The copy's own event log: calls synced from the hub are left out of this device's usage table.
+      const used = store.recentUsage(sessionId, 1)[0]
+      return used?.model ? { usedModel: { model: used.model, provider: used.provider, different: false } } : {}
     }
     let missing: ModelChoice | undefined
     const agent = agentModelOf(sessionId, catalog, undefined, (choice) => { missing = choice })
@@ -2042,7 +2044,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       return entry?.engine === "claude" && /^claude-[a-z]+$/.test(short) && full.startsWith(`${short}-`) && /^\d+(?:-\d+)*$/.test(full.slice(short.length + 1))
     }
     const configured = canonical(configuredModel.model)
-    const used = last?.model ? canonical(last.model) : ""
+    // Codex reports its model without the prefix the catalog lists it under.
+    const used = last?.model ? canonical(last.provider === "codex" && configured.startsWith("codex:") ? `codex:${last.model}` : last.model) : ""
     return { configuredModel, ...(last?.model ? { usedModel: { ...last, different: configured !== used && !sameFamilyVersion(configured, used) && !sameFamilyVersion(used, configured) } } : {}) }
   }
   /**
@@ -2271,10 +2274,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     },
     needsCompaction: (sessionId) => rawEngine.needsCompaction(sessionId, turnRuns.get(sessionId)?.named),
     async compact(turn) {
-      // The automatic compaction of a turn names nothing of its own: it runs with what that turn ran with.
+      // The automatic compaction of a turn names nothing of its own: it runs with what that turn ran with, whatever was changed since.
       const run = turnRuns.get(turn.sessionId)
-      if (!turn.selection && run?.turnId === turn.turnId && run.selection) turn = { ...turn, selection: run.selection }
-      const resolved = resolveTurn(turn.sessionId, turn.selection)
+      const ran = !turn.selection && run?.turnId === turn.turnId ? run : undefined
+      const resolved = ran ? { model: ran.model, selection: { ...ran.selection, model: ran.named ?? ran.model }, refusal: undefined } : resolveTurn(turn.sessionId, turn.selection)
       if (resolved.refusal) return resolved.refusal
       const selected = resolved.model
       if (retiredEngineChoice(selected)) return retiredEngineError
@@ -3753,7 +3756,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     },
     lostTold: (sessionId) => void import("./restart-drain").then(({ forgetLost }) => forgetLost(store.meta, sessionId)).catch(() => undefined),
     // With resumeAfterRestart off nothing starts a turn on its own after a restart; the list stays in the daemon log.
-    tellLost: async (sessionId, text) => store.settings.get().resumeAfterRestart !== false ? actorFor(sessionId)?.notify(text) : undefined,
+    tellLost: async (sessionId, text) => store.settings.get().resumeAfterRestart === false || (await actorFor(sessionId)?.notify(text)) !== undefined,
   })
   sessionObservers.push(restartResume.observe)
   /**

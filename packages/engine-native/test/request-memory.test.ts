@@ -11,6 +11,7 @@ import { z } from "zod"
 import type { TurnInput } from "@mendcode/kernel"
 import { postStream } from "../src/provider-http"
 import { idleWatchdog } from "../src/openai-responses"
+import { createChatCompletionsProvider } from "../src/openai-compatible"
 
 const complete = () => new Response('data: {"type":"response.completed","response":{}}\n\n')
 const answer = () => new Response('data: {"type":"response.output_text.delta","delta":"done"}\n\ndata: {"type":"response.completed","response":{}}\n\n')
@@ -240,6 +241,23 @@ test("prepared bodies and request carriers can be collected before headers", asy
   for (const resolve of pending) resolve(complete())
   await Promise.all(calls)
   watchdog.dispose()
+})
+
+test("a Chat Completions call lets go of its messages and body while it waits for the answer", async () => {
+  const refs: WeakRef<object>[] = []
+  let pending: ((response: Response) => void) | undefined
+  const provider = createChatCompletionsProvider({ id: "example", model: "example", baseUrl: "https://example.com/v1", apiKey: () => "fixture", fetch: () => new Promise<Response>((resolve) => { pending = resolve }) })
+  function start() {
+    const message = { role: "user" as const, content: "x".repeat(100_000) }
+    refs.push(new WeakRef(message))
+    return consume(provider.stream({ system: "system", messages: [message], tools: [], signal: new AbortController().signal, transformBody: async (body) => { const copy = { ...body }; refs.push(new WeakRef(copy)); return copy } }))
+  }
+  const call = start()
+  for (let i = 0; i < 20 && !pending; i++) await tick()
+  for (let i = 0; i < 4; i++) { await tick(); Bun.gc(true) }
+  expect(refs.map((ref) => ref.deref())).toEqual([undefined, undefined])
+  pending!(new Response('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'))
+  await call
 })
 
 test("a stalled hook does not delay another request", async () => {

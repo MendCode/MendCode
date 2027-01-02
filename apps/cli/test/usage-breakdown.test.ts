@@ -160,6 +160,11 @@ describe("chats and sub-agents", () => {
     expect(row?.totals.calls).toBe(totalsOf(report().auxiliaryDays!).calls)
   })
 
+  test("a report from a daemon without the daily outside figures adds none to the providers either", () => {
+    const { auxiliaryDays: _days, ...older } = report()
+    expect(providerRows(older).map((row) => row.name)).not.toContain("Outside turns")
+  })
+
   test("a project's stats do not claim to count deleted sessions", () => {
     const text = statsText({ ...report(), sessions: 3, scope: { kind: "project", directory: "/work/app" } }, { kind: "stats" })
     expect(text).toContain("chats and sub-agents together")
@@ -174,6 +179,21 @@ describe("chats and sub-agents", () => {
     const top = usagePageKey(first, "\x1b[A", TODAY, value)
     expect(draw(top)).toContain("Chats opened")
     expect(draw(usagePageKey(top, "\x1b[B", TODAY, value))).toContain("› first")
+  })
+
+  test("on a very short terminal every row of the Sessions tab can be reached, with sessions or without", () => {
+    for (const topSessions of [insights.topSessions, []]) {
+      const value = { ...report(), insights: { ...insights, topSessions }, launched }
+      const draw = (state: ReturnType<typeof createUsagePageState>) => plain(renderUsagePage({ report: value, state, today: TODAY, width: 60, height: 9, now: NOW }))
+      const whole = plain(renderUsagePage({ report: value, state: { ...createUsagePageState(TODAY), tab: 5 }, today: TODAY, width: 60, height: 200, now: NOW })).filter((line) => line.trim())
+      let state = { ...createUsagePageState(TODAY), tab: 5 }
+      const seen = new Set(draw(state))
+      for (const key of [...Array<string>(20).fill("\x1b[A"), ...Array<string>(40).fill("\x1b[B")]) {
+        state = usagePageKey(state, key, TODAY, value)
+        for (const line of draw(state)) seen.add(line)
+      }
+      expect(whole.slice(4).filter((line) => !seen.has(line) && !line.includes("›") && !/first|second/.test(line))).toEqual([])
+    }
   })
 
   test("/usage shows the block above the sessions at every width, and the selected session stays on screen", () => {

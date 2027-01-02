@@ -133,6 +133,9 @@ test("history read a page at a time shows the same rows as the live chat, wherev
     const paged = chat()
     paged.app.transcript.prepend(sent.slice(cut))
     paged.app.render()
+    // A page that begins with an end still shows that row: its start is older.
+    const first = sent[cut]!
+    if (first.type === "item.completed" && first.meta?.agentEnd) expect(rows(paged, "Audit the repo").length).toBeGreaterThan(0)
     paged.app.transcript.prepend(sent.slice(0, cut))
     expect({ cut, rows: rows(paged, "Audit the repo") }).toEqual({ cut, rows: whole })
     expect(at(paged, "echo before")).toBeLessThan(at(paged, "Task Audit the repo"))
