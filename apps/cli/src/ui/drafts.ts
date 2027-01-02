@@ -155,12 +155,13 @@ export function createDraftSync(input: {
       if (sessionId === except) continue
       opened.delete(sessionId)
       restoring.delete(sessionId)
-      // Nothing typed and still there: the daemon holds what it held.
-      if (!entry.typed) continue
+      // Nothing typed or saved over it: the daemon holds what it held.
+      if (!entry.typed && !entry.touched) continue
       const result = entry.draft.then((old) => {
-        const typed = entry.typed!
-        if (!old || blank(old) || keyOf(old) === keyOf(typed)) return typed
-        const both = bothDrafts(old, typed)
+        const typed = entry.typed
+        if (!old || blank(old) || (typed && keyOf(old) === keyOf(typed))) return typed
+        // What was typed and then erased or sent took the old draft along, unseen: it goes back alone.
+        const both = typed ? bothDrafts(old, typed) : old
         // Opened again and typed in meanwhile: that chat's own `restore` hands `both` out.
         if (!opened.get(sessionId)?.typed) save(sessionId, both, keyOf(both), true)
         return both
@@ -256,6 +257,9 @@ export function createDraftSync(input: {
       // A quick return may overtake the save sent when leaving this chat: what that save holds is the draft. Waiting and then
       // asking would answer with whatever is typed meanwhile, and the draft would be gone.
       const content = await (entry ? entry.draft : held(sessionId))
+      // Left and opened again while this was read: the newer opening answers for itself.
+      const newer = opened.get(sessionId)
+      if (newer && newer !== entry) return undefined
       opened.delete(sessionId)
       restoring.delete(sessionId)
       if (!content) return undefined

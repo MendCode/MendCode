@@ -624,21 +624,20 @@ export function createResponsesProvider(options: {
       })
       checkAccount(request, request.model ?? options.model, auth)
       let response: Response
-      let headers: ReturnType<typeof idleWatchdog> | undefined
       try {
         const { pending } = await prepareRequest(request.signal, () => {
           const body = JSON.stringify({ model: request.model ?? options.model, instructions: request.system, input: [...(request.nativeContext ?? []), ...toResponsesInput(withoutUnsupportedImages(request.messages, options.takesImages?.(request.model ?? options.model) ?? true))], store: false })
-          headers = idleWatchdog(request.signal, uploadMs(body, options.headerTimeoutMs ?? idleMs))
           return { pending: doFetch(`${responsesUrl}/compact`, {
             method: "POST", redirect: "error",
             headers: { "content-type": "application/json", accept: "application/json", ...auth },
-            body, signal: headers.signal,
+            // Not a stream: its headers come with the checkpoint, so only the caller's deadline applies.
+            body, signal: request.signal,
           }) }
         })
         response = await pending
       } catch {
         throw new NativeCompactionError(request.signal.aborted ? "cancelled" : "http", "Native compaction transport failed")
-      } finally { headers?.dispose() }
+      }
       notifyHeaders(response.headers)
       if (!response.ok) {
         if (key && response.status === 429) {
