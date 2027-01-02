@@ -210,6 +210,8 @@ export function createCodexEngine(options: {
   let rpc: ReturnType<typeof createRpc> | undefined
   let transport: Transport | undefined
   let ready: Promise<void> | undefined
+  let spawnedFast = false
+  let running = 0
 
   function turnFor(params: any) {
     return (params?.turnId && turnsByCodexTurn.get(params.turnId)) || (params?.threadId && turnsByThread.get(params.threadId)) || undefined
@@ -357,9 +359,14 @@ export function createCodexEngine(options: {
   }
 
   function ensureStarted() {
-    if (ready && rpc && !rpc.closed) return ready
+    // The tier is a process flag: a changed setting starts a new process once no turn is using this one.
+    if (ready && rpc && !rpc.closed) {
+      if (spawnedFast === Boolean(options.fast) || turnsByThread.size || running > 1) return ready
+      transport?.close()
+    }
+    spawnedFast = Boolean(options.fast)
     // Live web search: the sandbox gives the child no network, so without it a Codex agent (a sub-agent too) cannot look anything up.
-    const args = ["app-server", "-c", `model=${JSON.stringify(model)}`, "-c", `model_reasoning_effort=${JSON.stringify(effort)}`, "-c", `web_search="live"`, ...(options.fast ? ["-c", `service_tier="fast"`] : []), ...credentialArgs(options.environment, Object.keys(host.env)), ...codexRunLimits(options.runLimits, options.cwd), ...host.args, ...(options.processArgs ?? [])]
+    const args = ["app-server", "-c", `model=${JSON.stringify(model)}`, "-c", `model_reasoning_effort=${JSON.stringify(effort)}`, "-c", `web_search="live"`, ...(spawnedFast ? ["-c", `service_tier="fast"`] : []), ...credentialArgs(options.environment, Object.keys(host.env)), ...codexRunLimits(options.runLimits, options.cwd), ...host.args, ...(options.processArgs ?? [])]
     const values = { ...options.environment?.values, ...host.env }
     const env = Object.keys(values).length ? { env: values } : {}
     transport = options.transportFactory?.({ args, cwd: options.cwd, ...env }) ?? spawnCodex({ bin: options.bin ?? "codex", args, cwd: options.cwd, ...env })
@@ -408,7 +415,7 @@ export function createCodexEngine(options: {
     return threadId
   }
 
-  return {
+  const engine: EnginePort & { stop(): void } = {
     async runTurn(input) {
       if (input.externalMcp) {
         const mcp = input.externalMcp
@@ -494,4 +501,8 @@ export function createCodexEngine(options: {
       ready = undefined
     },
   }
+  // Counted from the first wait, so a changed tier never takes the process from a turn that is still opening.
+  const run = engine.runTurn
+  engine.runTurn = (input) => { running++; return run(input).finally(() => { running-- }) }
+  return engine
 }

@@ -88,6 +88,26 @@ export function createSessionAutomation(input: {
   type Around = { /** The chats in Later, in their order. */ away: readonly SessionId[]; /** The sub-agents worth a row. */ children(): readonly SessionId[] }
   const NOTHING: Around = { away: [], children: () => [] }
 
+  /** The `state` and `active` filters of a list, on a chat's row. */
+  function passes(session: SessionDetail, options: ListQuery) {
+    const active = session.queued > 0 || !["idle", "error"].includes(session.state)
+    const state = options.state === "busy" ? active : options.state === "waiting" ? session.status.startsWith("waiting_") : options.state === undefined || options.state === session.state || options.state === session.status
+    return state && (options.active === undefined || options.active === active)
+  }
+
+  /** A paced list's rows as they are now, for the chats `touched` while it was put together: one that no longer belongs in it goes. */
+  function reread(listed: SessionDetail[], options: ListQuery, touched: ReadonlySet<SessionId>): SessionDetail[] {
+    return listed.flatMap((summary) => {
+      if (!store.hasSession(summary.sessionId)) return []
+      if (!touched.has(summary.sessionId)) return [summary]
+      const now = detail(summary.sessionId)
+      if (!now) return []
+      const gone = options.place === "tucked" ? now.archivedAt === undefined : now.archivedAt !== undefined && !options.archived && !options.ids
+      // A sub-agent listed under its parent (`families`) never had to pass the filters, so only a row that did can stop passing them.
+      return gone || options.place === "list" && now.later || options.place === "later" && !now.later || passes(summary, options) && !passes(now, options) ? [] : [now]
+    })
+  }
+
   /** The list, one chat looked at per step: a caller with others waiting stops between steps (`listPaced`). */
   function* steps(options: ListQuery, around: Around): Generator<void, SessionDetail[]> {
     const sessions: SessionDetail[] = []
@@ -96,7 +116,7 @@ export function createSessionAutomation(input: {
     const { place } = options
     // A list in an order of its own: the chats set aside, or a search, ranked once for all its pages.
     const placed = placedOf(options)
-    const order = options.ids ? place === "later" ? options.ids.filter((id) => around.away.includes(id)) : options.ids
+    let order = options.ids ? place === "later" ? options.ids.filter((id) => around.away.includes(id)) : options.ids
       : place === "later" ? around.away : options.find?.trim() ? store.findSessions(placed) : undefined
     // What the store alone decides starts at the page asked for: a long list read page after page reads each row once.
     const direct = !order && options.state === undefined && options.active === undefined
@@ -135,6 +155,8 @@ export function createSessionAutomation(input: {
     for (let offset = from; sessions.length < limit; offset += 500) {
       yield
       const candidates = page(offset)
+      // More pages will be read after other work ran, which can move a chat across them: the order is taken now.
+      if (!order && candidates.length === 500) order = store.sessionIds({ ...placed, except: [...away] })
       for (const candidate of candidates) {
         if (away.has(candidate.sessionId) || looked.has(candidate.sessionId)) continue
         looked.add(candidate.sessionId)
@@ -146,9 +168,7 @@ export function createSessionAutomation(input: {
         if (options.active === true && !candidate.queued && ["idle", "error"].includes(input.foreground(candidate.sessionId) ?? "idle")) continue
         const session = detail(candidate.sessionId)
         if (!session) continue
-        const active = session.queued > 0 || !["idle", "error"].includes(session.state)
-        const state = options.state === "busy" ? active : options.state === "waiting" ? session.status.startsWith("waiting_") : options.state === undefined ||options.state === session.state || options.state === session.status
-        if (!state || options.active !== undefined && options.active !== active) continue
+        if (!passes(session, options)) continue
         // A page starts after the ones that pass every filter.
         if (skip > 0) { skip--; continue }
         const size = Buffer.byteLength(JSON.stringify(session)) + (sessions.length ? 1 : 0)
@@ -231,5 +251,5 @@ export function createSessionAutomation(input: {
     }
     return safe
   }
-  return { detail, list, listPaced, rank, inspect }
+  return { detail, list, listPaced, reread, rank, inspect }
 }

@@ -303,3 +303,23 @@ test("only the intended full-access hub opens the chat, even after a rename", as
   expect(await device.client.send(open)).toMatchObject({ ok: false, error: { message: "hub is offline" } })
   expect(sessions(device)).toEqual(local)
 }, 20_000)
+
+test("a project agent with the bot's name in its usual folder never answers for it", async () => {
+  const h = await start()
+  const directory = path.join(h.project, "work")
+  mkdirSync(directory)
+  await send(h, { ...save, create: true, home: { directory } })
+  put(path.join(directory, ".mendcode", "agents", "review.md"), "---\ndescription: The project's own\nmode: primary\n---\nOther rules.")
+  await send(h, { type: "settings.set", patch: { trustedToolDirs: [directory] } })
+  const before = sessions(h)
+  expect(await h.client.send(open)).toMatchObject({ ok: false, error: { message: expect.stringContaining("another agent") } })
+  expect(sessions(h)).toEqual(before)
+})
+
+test("with bots off the reports carry no usual folder, so a client keeps its own", async () => {
+  const h = await start()
+  await send(h, { ...save, create: true, home: { directory: h.project } })
+  await send(h, { type: "settings.set", patch: { experimental: { bots: false } } })
+  const report = AgentsReport.parse(await send(h, { type: "agents.list", directory: h.project }))
+  expect(report.agents.find((agent) => agent.name === save.name)?.bot?.home).toBeUndefined()
+})

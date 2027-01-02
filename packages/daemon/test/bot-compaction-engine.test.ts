@@ -3,9 +3,12 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import path from "node:path"
 import { createClient } from "@mendcode/client"
 import type { EnginePort, TurnInput } from "@mendcode/kernel"
-import type { SessionId } from "@mendcode/protocol"
+import type { ModelChoice, SessionId } from "@mendcode/protocol"
 import { startDaemon } from "../src"
 import { CLAUDE_MODELS } from "../src/claude-models"
+import { withAcpEngine } from "../../engine-acp/src/router"
+import { withPiEngine } from "../../engine-pi/src/router"
+import { withCodexEngine } from "../src/codex-router"
 import { createEngineRouter } from "../src/engine-router"
 import { modelEngine, resolveModel, type ModelCatalog } from "../src/models"
 import { until } from "./native-harness"
@@ -144,3 +147,46 @@ test("automatic compaction follows the engine of the last turn, not the current 
   await pack()
   expect(calls).toEqual(["claude:needs", "claude:compact"])
 })
+
+const outer = [
+  { name: "Codex default, native bot", bot: "gpt-6-luna", override: undefined, main: "codex:gpt-6" },
+  { name: "Claude default, missing bot model replaced for one turn", bot: "gone-model", override: "gpt-6-luna", main: "claude-opus" },
+]
+for (const { name, bot, override, main, approved } of outer.flatMap((entry) => [false, true].map((approved) => ({ ...entry, approved })))) {
+  test(`automatic compaction packs the turn that ran, behind the outer routers: ${name}${approved ? ", plan approved inside it" : ""}`, async () => {
+    const dir = realpathSync(mkdtempSync(path.join(process.cwd(), "bot-outer-test-")))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    mkdirSync(path.join(dir, "agents"))
+    writeFileSync(path.join(dir, "agents", "helper.md"), `---\ndescription: Helps\nmode: primary\nmodel: ${bot}\n---\nHelp.`)
+    const catalog: ModelCatalog = { selectable: true, defaults: { model: main }, list: () => [{ id: "gpt-6-luna", name: "Luna", efforts: [] }, { id: "codex:gpt-6", name: "Codex", efforts: [], engine: "codex" }, ...CLAUDE_MODELS] }
+    const calls: string[] = []
+    let needed = true
+    const daemon = await startDaemon({
+      dir, socketPath: path.join(dir, "d.sock"), log: () => {}, info: { engine: "native" }, models: catalog,
+      engine: ({ store }) => {
+        const recording = (engine: string): EnginePort => ({
+          runTurn: async (turn) => { calls.push(`${engine}:turn`); if (approved) turn.setPermissionMode?.("edits"); return { status: "ok" } },
+          needsCompaction: () => { const answer = needed; needed = false; return answer },
+          compact: async () => { calls.push(`${engine}:compact`); return { status: "ok", compacted: true } },
+        })
+        const engineOf = (id: SessionId, choice?: ModelChoice) => modelEngine(choice ?? resolveModel({ role: "main", session: store.sessionModel(id), roles: {}, catalog }), catalog)
+        const inner = createEngineRouter({ primary: recording("native"), claude: async () => recording("claude"), usesClaude: (id, choice) => engineOf(id, choice) === "claude" })
+        return withPiEngine({ pi: async () => recording("pi"), usesPi: () => false, base: withCodexEngine({
+          usesCodex: (id, choice) => engineOf(id, choice) === "codex", create: async () => ({ ...recording("codex"), stop() {} }),
+          base: withAcpEngine({ acp: async () => recording("acp"), usesAcp: () => false, base: inner }),
+        }) })
+      },
+    })
+    cleanups.push(() => daemon.stop())
+    const client = createClient({ socketPath: daemon.socketPath, name: "local", reconnect: false })
+    await client.connect()
+    cleanups.push(() => client.close())
+    const created = await client.send({ type: "session.create", directory: dir, agent: "helper" })
+    if (!created.ok) throw new Error(created.error.message)
+    const sessionId = created.result!.sessionId as SessionId
+    expect(await client.send({ type: "user.submit", sessionId, text: "hello", attachments: [], ...(override ? { selection: { model: { model: override } } } : {}) })).toMatchObject({ ok: true })
+    await until(() => daemon.store.turns.list(sessionId).at(-1)?.status !== "running")
+    expect(daemon.store.turns.list(sessionId).at(-1)?.status).toBe("completed")
+    expect(calls).toEqual(["native:turn", "native:compact"])
+  })
+}
