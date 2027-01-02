@@ -848,7 +848,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
         ...(commandEnd(block) !== undefined ? { command: commandEnd(block)! } : {}),
         username,
         expanded: detailsOpen() || openItems.has(block.itemId) || commentsOpen(block),
-        ...(appearance.commentFolded && !block.notice && !block.shell && block.text.includes("<mendcode_comments") ? commentsOf(block.text, { layout: appearance.commentSentLayout, collapse: appearance.commentCollapse }) : {}),
+        ...(appearance.commentFolded && !block.notice && !block.shell && block.text.includes("<mendcode_comments") ? commentsOf(block.text, { layout: appearance.commentSentLayout, collapse: appearance.commentCollapse }, block.attachments) : {}),
       }
       return { slot, model }
     }
@@ -1660,7 +1660,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
         if (block.kind === "tool_call" && (event.meta?.subagent === true || event.meta?.retitled === true) && typeof event.meta.tool === "string" && event.meta.tool) block.title = event.meta.tool
         if (event.attachments?.length) {
           block.images = event.attachments.length
-          block.attachments = event.attachments.map((ref): Attachment => ({ mime: ref.mime, sha256: ref.sha256, ...(typeof ref.bytes === "number" ? { bytes: ref.bytes } : {}), ...(ref.name ? { name: ref.name } : {}), ...(ref.label ? { label: ref.label } : {}) }))
+          block.attachments = event.attachments.map((ref): Attachment => ({ mime: ref.mime, sha256: ref.sha256, ...(typeof ref.bytes === "number" ? { bytes: ref.bytes } : {}), ...(ref.name ? { name: ref.name } : {}), ...(ref.label ? { label: ref.label } : {}), ...(ref.at !== undefined ? { at: ref.at } : {}) }))
         }
         if (event.render) block.render = event.render
         if (block.kind === "tool_call" && event.toolInput) {
@@ -1693,7 +1693,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
           if (snapshot.meta) block.meta = snapshot.meta
           else delete block.meta
           block.images = snapshot.attachments?.length ?? 0
-          if (snapshot.attachments?.length) block.attachments = snapshot.attachments.map((ref) => ({ mime: ref.mime, sha256: ref.sha256, ...(typeof ref.bytes === "number" ? { bytes: ref.bytes } : {}), ...(ref.name ? { name: ref.name } : {}), ...(ref.label ? { label: ref.label } : {}) }))
+          if (snapshot.attachments?.length) block.attachments = snapshot.attachments.map((ref) => ({ mime: ref.mime, sha256: ref.sha256, ...(typeof ref.bytes === "number" ? { bytes: ref.bytes } : {}), ...(ref.name ? { name: ref.name } : {}), ...(ref.label ? { label: ref.label } : {}), ...(ref.at !== undefined ? { at: ref.at } : {}) }))
           else delete block.attachments
         }
         rebuild()

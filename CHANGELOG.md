@@ -23,6 +23,8 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 
 ### Changed
 
+- The limit of 256 sub-agents a chat can start begins again each time you write in it, so long chats can keep starting them. It still stops agents that go on starting others by themselves ([sub-agents](docs/agents.md#sub-agents)).
+- **Recent**, in the session list, also shows the chats you wrote in during the last 24 hours, so it is no longer empty after a restart. Chats you only visit stay there for a day instead of an hour ([sidebar](docs/sidebar.md)).
 - Text typed or pasted in the prompt can be up to 4 MB, up from 64 KB. What does not fit in the message goes as a text attachment that the model reads whole; the chat shows its beginning and a label.
 - An attached text file never counts toward the message's length, in the terminal and in the session API.
 - `run` and `session send` take prompts and text files of up to 4 MB each, up from 200 KB.
@@ -30,9 +32,14 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 - Generated chat titles are short: 2 to 4 words that name the subject, without the folder or a verb such as "design" or "investigate".
 - An answer to another chat is one row that says who it went to; a click or ctrl+o opens it. One that still waits for something is shown whole.
 - In the list of all projects, a project you wrote in no longer hides by itself, even one from hours ago when the list was long; its chats stay open for three days, and the ones you wrote in today show past the preview number, up to eight ([sidebar](docs/sidebar.md)).
+- A comment on an answer takes what the prompt takes: images, PDFs, text files, `@` mentions and long pastes. Each file goes to the model with the comment it was put in, and a comment you had not finished comes back with its files after a restart ([editor](docs/editor.md)).
 
 ### Fixed
 
+- With the queue on **After tools**, an answer from another chat is read after the next tool, together with the others that wait, instead of when the whole task ends. It gives the agent no more permissions, and another chat's request still waits for its own turn ([messages between chats](docs/peers.md)).
+- Commenting on an answer no longer turns the replies to English: only your own words decide the language, not MendCode's notices or the quoted text.
+- A question from a chat that another chat started says its text once, explains each option, names the chat that asks and takes an answer of your own.
+- MendCode keeps answering while a very long chat is opened or read by another agent. Before, every chat could stay blank with "no reply to session.events" until that read ended.
 - **All** no longer loses your chats: the ones you wrote in stay listed however old they are and however many chats your agents opened since. The limit of seven days is off by default (`/customize` › Top & side › Recent days sets one) ([sidebar](docs/sidebar.md)).
 - [Go to](docs/sidebar.md#go-to) (`ctrl+k`, `⌘K`) searches every chat, not only the newest 200, by title or folder, including the copies of the chats on your hub. A capital or an accent no longer hides a match, and scattered letters fill the list only when nothing holds what you typed.
 - A new chat, with a bot or without, can start in any of your folders by typing its name: also those whose chats are old, and those beside your projects with no chat yet.

@@ -446,7 +446,8 @@ export const DraftSet = lazySchema(() => z.strictObject({
   type: z.literal("draft.set"),
   sessionId: SessionId,
   text: z.string().max(MAX_DRAFT_CHARS),
-  attachments: z.array(BlobRef).max(16).optional(),
+  /** As many as a message carries (`user.submit`). */
+  attachments: z.array(BlobRef).max(32).optional(),
 }))
 
 /** Ack result: `{ draft?: { text, attachments, updatedAt } }`, absent when the session has none. */
