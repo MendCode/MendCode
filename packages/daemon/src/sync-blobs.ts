@@ -24,9 +24,20 @@ export function transferable(store: Reader, ref: { sha256: string; bytes: number
   catch { console.warn(`[STORE]: unreadable image ${ref.sha256.slice(0, 12)} omitted from sync`); return false }
 }
 
+/**
+ * An event as it leaves this machine: an older MendCode of the same protocol version refuses a whole batch over a key it does not know,
+ * and the service tiers only serve the machine that recorded them.
+ */
+export function withoutTiers(event: SessionEvent): SessionEvent {
+  if (event.type !== "usage.recorded" || !event.tiers) return event
+  const { tiers: _, ...known } = event
+  return known
+}
+
 export function syncEvents(store: Reader, events: readonly SessionEvent[]): SessionEvent[] {
   const keep = (ref: { sha256: string; bytes: number; mime: string }) => transferable(store, ref)
   return events.map((event) => {
+    if (event.type === "usage.recorded") return withoutTiers(event)
     if (event.type === "queue.added") return { ...event, attachments: event.attachments.filter(keep) }
     if (event.type === "message.revised") {
       const snapshot = { ...event.snapshot }

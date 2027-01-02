@@ -123,7 +123,8 @@ test("project expiry validates before updating settings and preserves zero", asy
   expect(MemoryConfigPatch.safeParse({ unknown: true }).success).toBe(false)
   const { client, store } = await boot()
   const config = (memoryPendingDays: number, memoryUse: boolean) => client.memoryControl("/srv/app", { operation: "config", project: true, patch: { memoryPendingDays, memoryUse } })
-  expect((await config(0, false)).ok).toBe(true)
+  expect(await client.memoryControl("/srv/app", { operation: "status" })).toMatchObject({ result: { config: { memoryPendingDays: 14 } } })
+  expect(await config(0, false)).toMatchObject({ ok: true, result: { config: { memoryPendingDays: 0 } } })
   expect((await config(366, true)).ok).toBe(false)
   expect(store.settings.get().memoryProjects?.["/srv/app"]).toMatchObject({ memoryPendingDays: 0, memoryUse: false })
 })
@@ -168,6 +169,25 @@ test("a queued extraction cannot redirect a proposal to an eligible project afte
   // What someone asks to remember is kept there too: only automatic proposals skip the folder.
   expect(propose({ scope: "session", sessionId, text: "Release locally", category: "commands" }).outcome).toBe("pending")
   expect(propose({ scope: "user", text: "Prefer concise reports", category: "commands" }).outcome).toBe("pending")
+})
+
+test("scheduled Dream revises nothing once its project is excluded", async () => {
+  let eligible = true
+  let reply = ""
+  const { client, seed, store, turn, until } = await boot({
+    dreamEligible: () => eligible,
+    dream: { complete: async () => { eligible = false; return reply } },
+  })
+  const target = seed("Release with the old script", { status: "saved" })
+  const other = seed("Tests run with jest", { status: "saved" })
+  reply = JSON.stringify({ proposals: [], updates: [{ id: target, text: "Release with bun run release", why: "s" }], archives: [{ id: other, why: "old" }], notes: "" })
+  await turn("/srv/acme")
+  store.settings.set({ dreamAt: "00:00" })
+  store.meta.set("dream.window", "2000-01-01")
+  expect((await client.send({ type: "daemon.tick", scheduler: "dream", execute: true })).ok).toBe(true)
+  await until(() => store.dreamRuns.list("/srv/acme")[0]?.status === "done")
+  expect(store.memories.list({}).map((entry) => entry.memoryId).sort()).toEqual([target, other].sort())
+  expect(store.dreamRuns.list("/srv/acme")[0]?.proposed).toBe(0)
 })
 
 test("manual Dream can still propose in an excluded project", async () => {
