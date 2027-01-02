@@ -278,6 +278,11 @@ export function createWorkflowService(options: {
     const used = before ? Math.min(Number.MAX_SAFE_INTEGER, worked(before) + (ACTIVE.has(before.state) ? Math.max(0, changed.updatedAt - anchor(before)) : 0)) : 0
     // Rows retire only now, once the active time they prove was read.
     const { activeMs: _activeMs, ...rest } = scripts.fit({ ...changed, activeMs: used }, before)
+    // A row that left (retired here, or dropped by an edit or a restart) takes its session's policy with it.
+    if (policyExecutions.size && (rest.tasks !== changed.tasks || before && rest.tasks.length < before.tasks.length)) {
+      const resident = new Set(rest.tasks.map((task) => task.sessionId))
+      for (const task of [...before?.tasks ?? [], ...changed.tasks]) if (task.sessionId && !resident.has(task.sessionId)) policyExecutions.delete(task.sessionId)
+    }
     // Stored only when the row read without it would give another value, so what is loaded is what was saved.
     const kept: WorkflowRun = worked(rest) === used ? rest : { ...rest, activeMs: used }
     const bytes = kept.script ? scripts.measured() : 0

@@ -400,17 +400,31 @@ function facingRows(rows: readonly DiffRow[]): Array<{ across: number } | { left
   return out
 }
 
+/** The first facing rows holding `budget` lines. Cut after pairing, so showing more never fills a row already drawn. */
+function facingCut(rows: readonly DiffRow[], budget: number) {
+  const pairs = facingRows(rows)
+  let used = 0, end = 0, count = 0
+  for (; count < pairs.length && used < budget; count++) {
+    const pair = pairs[count]!
+    const at = "across" in pair ? [pair.across] : [pair.left, pair.right].filter((index) => index !== undefined)
+    used += new Set(at).size
+    end = Math.max(end, ...at.map((index) => index + 1))
+  }
+  return { pairs: pairs.slice(0, count), used, end }
+}
+
 /**
  * The old file on the left and the new on the right, each with its own line numbers, a removal facing the addition that
  * replaced it with the part that differs in bold. A long line wraps inside its half; the shorter side is padded to match.
  */
-export function renderSplitDiffRows(rows: DiffRow[], width: number, prefix: Span[] = [{ text: INDENT }], lineRows = DIFF_LINE_ROWS, design: DiffDesign = DEFAULT_TOOL_DESIGN): Line[] {
+export function renderSplitDiffRows(rows: DiffRow[], width: number, prefix: Span[] = [{ text: INDENT }], lineRows = DIFF_LINE_ROWS, design: DiffDesign = DEFAULT_TOOL_DESIGN, budget = rows.length): Line[] {
   const lead = prefix.reduce((sum, span) => sum + textWidth(span.text), 0)
   const inner = Math.max(2, width - 1 - lead - SPLIT_GUTTER.length)
   const leftRoom = Math.floor(inner / 2)
   const rightRoom = inner - leftRoom
-  const digits = Math.max(1, ...rows.map((row) => String(Math.max(row.old ?? 0, row.new ?? 0)).length))
-  const changed = changedSpans(rows)
+  const { pairs, end } = facingCut(rows, budget)
+  const digits = Math.max(1, ...rows.slice(0, end).map((row) => String(Math.max(row.old ?? 0, row.new ?? 0)).length))
+  const changed = changedSpans(rows.slice(0, end))
   // Each half keeps its line numbers (they are what the halves are matched by); the design decides the tint.
   const half = (at: number | undefined, side: "old" | "new", room: number): Line[] => {
     if (at === undefined) return [[{ text: " ".repeat(room) }]]
@@ -425,7 +439,7 @@ export function renderSplitDiffRows(rows: DiffRow[], width: number, prefix: Span
     const lines = digits + 3 + textWidth(row.text) <= room ? [[...first, ...text]] : capRows(wrapSpans(text, room, first, rest), lineRows)
     return lines.map((line) => fit(bg ? padTo(line, room, bg) : line, room))
   }
-  return facingRows(rows).flatMap((pair): Line[] => {
+  return pairs.flatMap((pair): Line[] => {
     if ("across" in pair) {
       const row = rows[pair.across]!
       return row.kind === "hunk"
@@ -791,18 +805,20 @@ function diffBlocks({ files: whole, c }: { files: PatchFile[]; c: CardContext })
       continue
     }
     out.push(markHeading(header(c, { label: verbs[file.verb], target: file.path, facts: factsOf(file), quiet: out.length > 0 }, !out.length)))
-    const shown = Math.min(budget, file.rows.length)
-    const draw = input.splitDiff && facesBothSides(file.rows) ? renderSplitDiffRows : renderDiffRows
-    out.push(...draw(file.rows.slice(0, shown), input.width, c.body.prefix, input.diffLineRows, c.design))
+    const split = input.splitDiff && facesBothSides(file.rows)
+    const shown = split ? facingCut(file.rows, budget).used : Math.min(budget, file.rows.length)
+    out.push(...split ? renderSplitDiffRows(file.rows, input.width, c.body.prefix, input.diffLineRows, c.design, budget) : renderDiffRows(file.rows.slice(0, shown), input.width, c.body.prefix, input.diffLineRows, c.design))
     hidden += file.rows.length - shown
     budget -= shown
   }
   const lines = (count: number) => `${count.toLocaleString("en-US")} more line${count === 1 ? "" : "s"}`
   // The session keeps only the first lines of a very long write: the rest is in the file, which the strip opens once these all show.
   // Without the whole path there is nothing reliable to open.
-  const partial = files.find((file) => (file.cut || file.unseen) && (input.written?.path !== undefined || c.detail.length < TITLE_DETAIL_MAX))
-  if (hidden > 0) out.push(strip({ c, lead: marks.more, text: partial?.cut ? "Show more lines" : `Show ${lines(hidden + (partial?.unseen ?? 0))}`, action: "click", fold: level === "full" ? FOLD_PAGE : FOLD_CARD }))
+  const unfinished = files.find((file) => file.cut || file.unseen)
+  const partial = input.written?.path !== undefined || c.detail.length < TITLE_DETAIL_MAX ? unfinished : undefined
+  if (hidden > 0) out.push(strip({ c, lead: marks.more, text: unfinished?.cut ? "Show more lines" : `Show ${lines(hidden + (partial?.unseen ?? 0))}`, action: "click", fold: level === "full" ? FOLD_PAGE : FOLD_CARD }))
   else if (partial) out.push(strip({ c, lead: marks.more, text: partial.unseen ? `${lines(partial.unseen)} in the file` : "The rest is in the file", action: "open file", fold: FOLD_FILE }))
+  else if (unfinished) out.push(strip({ c, lead: marks.more, text: "The rest was cut", action: level === "full" ? "Show less" : "click", fold: FOLD_CARD }))
   else if (level === "full" && total > (input.diffRows ?? DIFF_PREVIEW_ROWS)) out.push(strip({ c, lead: marks.less, text: "Show less", action: "click", fold: FOLD_CARD }))
   return out
 }

@@ -24,7 +24,10 @@ type IdFactory = ReturnType<typeof createIdFactory>
 type ActorCommand = Extract<
   Command,
   { type: "user.submit" | "user.shell" | "queue.promote" | "queue.remove" | "queue.reorder" | "queue.edit" | "queue.steer" | "queue.list" | "turn.cancel" | "request.resolve" | "session.permission.set" | "session.compact" | "session.compaction.set" }
->
+> & {
+  /** Not on the wire: a queued entry a `user.submit` takes the place of, dropped once the new one is stored. */
+  replaces?: QueueId
+}
 
 export type ActorResult = { ok: true; result?: Record<string, unknown> } | { ok: false; code: ErrorCode; message: string }
 export type InterruptReason = "restart" | "transport" | "stream_idle"
@@ -786,6 +789,8 @@ export function createSessionActor(options: SessionActorOptions) {
         const stored = attempt(() => emit({ type: "queue.added", sessionId, queueId, text: command.text, attachments, ...authority, ...display, ...folded, ...stable, ...turnOptions, ...(command.selection ? { selection: command.selection } : {}), origin, ...(program ? { program } : {}) }))
         if (stored) return stored
         for (const notice of waited) queue.splice(queue.indexOf(notice), 1)
+        const replaced = command.replaces ? queue.findIndex((queued) => queued.queueId === command.replaces) : -1
+        if (replaced >= 0) queue.splice(replaced, 1)
         const entry: QueueEntry = { queueId, text: command.text, attachments, ...authority, ...display, ...folded, ...stable, ...turnOptions, ...(command.selection ? { selection: command.selection } : {}), ...(delivery ? { delivery } : {}), ...(attended ? { attended } : {}) }
         if (delivery === "steer") placeSteered(entry)
         else if (delivery === "restart") queue.unshift({ ...entry, alone: true })

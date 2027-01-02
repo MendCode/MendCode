@@ -17,26 +17,21 @@ export const OSC_HOLD_MAX = 4_096
 /** An unfinished CSI is held only this long (a mouse report is about 16 bytes); longer, its bytes are keys. */
 const CSI_HOLD_MAX = 64
 const CSI_PARAMETER = /^[\x30-\x3f]$/
-/** `Esc` `[` read apart is a paste start only if the next byte follows at once; later, what comes is typing. */
-const PASTE_CUT_MS = 50
 
 /** Stdin reads are not paste boundaries. Keep both delimiters and their payload together, and an OSC reply cut by a read. */
-export function createKeyTokenizer(now: () => number = () => performance.now()) {
+export function createKeyTokenizer() {
   let pending = ""
   /** `Esc` or `Esc ]` when the last read ended on it: it went out as a key, and the next read may show it began a reply. */
   let tail = ""
-  let tailAt = 0
   /** How much of `pending` already went out as keys, when it is a paste start still being joined. */
   let sent = 0
   return (chunk: string): KeyToken[] => {
     // A reply cut right after its first one or two bytes: they were a key already (a lone Esc is never held back), the rest is dropped whole.
-    // A paste start cut after its Esc is joined again too: left apart, what was pasted would read as typed keys.
-    if (tail === "\x1b[" && now() - tailAt > PASTE_CUT_MS) tail = ""
+    // A paste start cut after its Esc is joined again too, however late: left apart, its `2` would answer a question.
     const joined = tail + chunk
     // Read one byte at a time, its `[` goes out as a key at once (it answers nothing) and the start is still remembered.
     if (pending === "" && joined === "\x1b[" && tail === "\x1b") {
       tail = joined
-      tailAt = now()
       return [{ type: "key", seq: chunk }]
     }
     const paste = tail !== "" && joined.length > 2 && (PASTE_START.startsWith(joined) || joined.startsWith(PASTE_START))

@@ -95,6 +95,12 @@ export function createSessionAutomation(input: {
     return state && (options.active === undefined || options.active === active)
   }
 
+  /** Whether the chat still passes what the store alone decides: a rename, a model change or an archive can take it out. */
+  function stored(options: ListQuery, id: SessionId) {
+    const query = { ...placedOf(options), ids: [id] }
+    return (options.find?.trim() ? store.findSessions(query) : store.sessionIds(query)).length > 0
+  }
+
   /** A paced list's rows as they are now, for the chats `touched` while it was put together: one that no longer belongs in it goes. */
   function reread(listed: SessionDetail[], options: ListQuery, touched: ReadonlySet<SessionId>): SessionDetail[] {
     return listed.flatMap((summary) => {
@@ -102,8 +108,9 @@ export function createSessionAutomation(input: {
       if (!touched.has(summary.sessionId)) return [summary]
       const now = detail(summary.sessionId)
       if (!now) return []
-      const gone = options.place === "tucked" ? now.archivedAt === undefined : now.archivedAt !== undefined && !options.archived && !options.ids
       // A sub-agent listed under its parent (`families`) never had to pass the filters, so only a row that did can stop passing them.
+      const kin = !!options.families && summary.parentId !== undefined
+      const gone = kin ? options.place === "tucked" ? now.archivedAt === undefined : now.archivedAt !== undefined && !options.archived : !stored(options, summary.sessionId)
       return gone || options.place === "list" && now.later || options.place === "later" && !now.later || passes(summary, options) && !passes(now, options) ? [] : [now]
     })
   }
@@ -156,7 +163,8 @@ export function createSessionAutomation(input: {
       yield
       const candidates = page(offset)
       // More pages will be read after other work ran, which can move a chat across them: the order is taken now.
-      if (!order && candidates.length === 500) order = store.sessionIds({ ...placed, except: [...away] })
+      // A list the first page already fills never reads them all.
+      if (!order && candidates.length === 500 && !(direct && limit <= 500)) order = store.sessionIds({ ...placed, except: [...away] })
       for (const candidate of candidates) {
         if (away.has(candidate.sessionId) || looked.has(candidate.sessionId)) continue
         looked.add(candidate.sessionId)

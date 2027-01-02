@@ -186,7 +186,7 @@ export function goalLineRows(input: { goal: Goal; now: number; width: number; in
   const bar = actions.length > 0 && width - start - barWidth - 2 >= 28
   const room = width - start - (bar ? barWidth + 2 : 0)
   const facts = one(state.text)
-  const title = truncateEnd(one(goalTitle(goal)), Math.max(12, room - Math.min(textWidth(facts), Math.floor(room / 2)) - 3))
+  const title = truncateEnd(one(goalTitle(goal)), Math.min(room, Math.max(12, room - Math.min(textWidth(facts), Math.floor(room / 2)) - 3)))
   const factRoom = room - textWidth(title) - 3
   const row: Line = [...lead, { text: title, fg: "text", bold: true }, ...(factRoom >= 4 ? [{ text: " · ", fg: "muted" as const }, { text: truncateEnd(facts, factRoom), fg: state.color === "warning" ? "warning" as const : "muted" as const }] : [])]
   const hits: GoalLineHit[] = [{ row: 0, from: 0, to: lineWidth(row), action: "toggle" }]

@@ -229,6 +229,11 @@ test('the picked option of a custom list and its mark stay out of a read',()=>{
   expect(result.text.match(/ref=\S+ option "\(unnamed\)"$/gm)).toHaveLength(2)
 })
 
+test('a control around a picked option does not borrow its label',()=>{
+  const run=page(el('div',{role:'listbox',tabindex:'0'},el('div',{role:'option','aria-selected':'true','aria-label':'PRIVATE'},el('span',{},'PRIVATE'))))
+  expect(JSON.stringify(run('read','verify'))).not.toContain('PRIVATE')
+})
+
 test('a coordinate target names the element and its place, and the picture keeps both',()=>{
   const first=el('button',{'aria-labelledby':'x'},'Keep'), second=el('button',{'aria-labelledby':'x'},'Delete')
   let left=0

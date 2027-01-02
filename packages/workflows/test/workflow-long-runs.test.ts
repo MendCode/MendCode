@@ -460,6 +460,83 @@ describe("a long script run", () => {
     expect(admittedTasks(next.get(run))).toBe(262)
   }, 15_000)
 
+  /** Rewrites the journaled spec of the first call, as an earlier daemon would have left it. */
+  const patchOldestSpec = (h: Harness, patch: Record<string, unknown>) => {
+    const [key, payload] = [...h.rows].find(([key]) => key.includes("\u0000spec:"))!
+    h.rows.set(key, JSON.stringify({ ...JSON.parse(payload), ...patch }))
+  }
+
+  test("a dropped check that runs again is a new call for the ceiling", async () => {
+    const long = { checkOutput: () => "y".repeat(3_000), responder: () => "HOLD" }
+    const h = scriptHarness(long)
+    const run = h.start(wf(`${checks("260")}await agent("hold")`))
+    await holding(h, run)
+    h.service.dispose()
+    const now = h.get(run)
+    const { retired } = now.script!
+    const done = retired!.other.done + 10_000 - admittedTasks(now)
+    h.saved.set(run.workflowId, { ...now, script: { ...now.script!, retired: { ...retired!, other: { ...retired!.other, done } } } })
+    patchOldestSpec(h, { uncredited: true })
+    const next = await restart(h, long)
+    const capped = await paused(next, run)
+    expect(capped.reason).toStartWith("call ceiling reached")
+    expect(admittedTasks(capped)).toBe(10_000)
+    expect(next.ran).toEqual([])
+  }, 15_000)
+
+  test("a retired long check that ended in a rejection fails again instead of running", async () => {
+    const long = { checkOutput: () => "y".repeat(3_000), responder: () => "HOLD" }
+    const h = scriptHarness(long)
+    const run = h.start(wf(`for (let i = 0; i < 260; i++) try { await check("step " + i) } catch (error) { log(error.message) }\nawait agent("hold")`))
+    await holding(h, run)
+    patchOldestSpec(h, { rejected: { error: "could not route", at: 1 } })
+    const next = await restart(h, long)
+    await until(next, run, (now) => next.ran.length >= 259 && now.tasks.some((task) => task.kind === "agent" && task.state === "running"))
+    expect(next.ran.map((argv) => argv.join(" "))).not.toContain("step 0")
+    expect(next.get(run).script!.logs).toContain("could not route")
+  }, 15_000)
+
+  test("a retired agent's session drops its live policy", async () => {
+    const h = scriptHarness({ responder: () => "HOLD" })
+    const run = h.start(wf(`await agent("first")\n${checks("260")}await agent("hold")`))
+    const first = (await holding(h, run)).tasks[0]!
+    const policy = h.service.execution(first.sessionId!)!.execution
+    let dropped = false
+    const remove = Map.prototype.delete
+    Map.prototype.delete = function (this: Map<unknown, unknown>, key: unknown) {
+      if (this.get(key) === policy) dropped = true
+      return remove.call(this, key)
+    }
+    try {
+      await h.finishWith(first.sessionId!, undefined, "x")
+      await until(h, run, (now) => !now.tasks.some((task) => task.id === first.id) && now.tasks.some((task) => task.kind === "agent" && task.state === "running"))
+    } finally {
+      Map.prototype.delete = remove
+    }
+    expect(dropped).toBe(true)
+  }, 15_000)
+
+  test("an agent dropped by an edit of the script leaves no live policy", async () => {
+    const h = scriptHarness({ responder: () => "HOLD" })
+    const run = h.start(wf(`await agent("first")`))
+    const first = (await holding(h, run)).tasks[0]!
+    const policy = h.service.execution(first.sessionId!)!.execution
+    h.service.control(run.workflowId, "pause")
+    let dropped = false
+    const remove = Map.prototype.delete
+    Map.prototype.delete = function (this: Map<unknown, unknown>, key: unknown) {
+      if (this.get(key) === policy) dropped = true
+      return remove.call(this, key)
+    }
+    try {
+      expect("run" in h.service.script.update(run.workflowId, wf(`await agent("other")`))).toBe(true)
+    } finally {
+      Map.prototype.delete = remove
+    }
+    expect(h.get(run).tasks.some((task) => task.id === first.id)).toBe(false)
+    expect(dropped).toBe(true)
+  }, 15_000)
+
   test("a row whose journal entry is incomplete stays", async () => {
     const h = scriptHarness({ responder: () => "HOLD" })
     const run = h.start(wf(`${checks("249")}await agent("hold")\nawait check("a")\nawait check("b")\nreturn 1`))

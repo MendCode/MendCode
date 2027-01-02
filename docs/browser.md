@@ -143,7 +143,7 @@ The default extension does not request `debugger`. Only after asking the user, `
 
 Example: `[{"op":"capture"},{"op":"hover","selector":"text=Menu","ms":500,"expect":"text=Choose"},{"op":"click","selector":"text=Choose","expect":"text=Ready"}]`.
 
-`capture` accepts `scope` viewport, page or element (with selector). The latest viewport image supplies a short-lived, single-use `capture` id for `x,y` clicks. Images are shared with the model: check for private content first. Sensitive fields, embedded frames and oversized images can prevent capture. Other steps: `read`, `pause` (ms), `scroll` (signed y), `double`, `hold` (ms), `drag` (to selector), `key`, `type`, `navigate` (url), `back`, `forward`. Use separate `tabs`, `open` and `close` calls to change tabs. Navigation outside the approved origin stops a batch.
+`capture` accepts `scope` viewport, page or element (with selector). The latest viewport image supplies a short-lived, single-use `capture` id for `x,y` clicks. Images are shared with the model: check for private content first. A coordinate click is refused when what is drawn around the point changed since the capture. A `click` that opens another page of the approved site continues only when it has `expect` or a `wait` follows. Sensitive fields, embedded frames and oversized images can prevent capture. Other steps: `read`, `pause` (ms), `scroll` (signed y), `double`, `hold` (ms), `drag` (to selector), `key`, `type`, `navigate` (url), `back`, `forward`. Use separate `tabs`, `open` and `close` calls to change tabs. Navigation outside the approved origin stops a batch.
 
 ### Install and load once
 

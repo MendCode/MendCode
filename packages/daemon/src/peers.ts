@@ -20,7 +20,7 @@ const HOUR = 3_600_000
 
 type Ending = "completed" | "failed" | "cancelled" | "interrupted"
 /** `remote`: the sender is a session of another machine (session sync); its answer goes there instead of to a local session. */
-type Delivery = { from: SessionId; to: SessionId; turnId?: TurnId; since?: number; remote?: (reply: { answer: string; ended: Ending; title: string }) => void }
+type Delivery = { from: SessionId; to: SessionId; turnId?: TurnId; since?: number; remote?: (reply: { answer: string; ended: Ending | "refused"; title: string }) => void }
 /** A message from a session of another machine, as the hub pushed it to this device. */
 export type InboundMessage = { from: string; title: string; permission: string; machine: string; to: SessionId; text: string; mode?: "queue" | "steer" | undefined }
 const RECENT_TURNS = 200
@@ -240,7 +240,11 @@ export function createPeers(input: {
       if (event.type === "turn.started") {
         turns.set(event.turnId, { answer: "" })
         startedBy.set(event.queueId, event.turnId)
-        trim(turns)
+        // A running turn stays: it may still read a message, and its answer is the sender's.
+        for (const [id, turn] of turns) {
+          if (turns.size <= RECENT_TURNS) break
+          if (turn.ended) turns.delete(id)
+        }
         trim(startedBy)
         const delivery = byQueue.get(event.queueId)
         if (delivery) {
@@ -258,10 +262,21 @@ export function createPeers(input: {
         const turnId = readNow.get(event.sessionId)
         const turn = turnId && turns.get(turnId)
         readNow.delete(event.sessionId)
-        if (!turnId || !turn) return
         const left = new Set(event.queue.map((entry) => entry.queueId))
-        for (const [queueId, delivery] of byQueue) {
-          if (delivery.to !== event.sessionId || left.has(queueId)) continue
+        const gone = [...byQueue].filter(([queueId, delivery]) => delivery.to === event.sessionId && !left.has(queueId))
+        if (!gone.length) return
+        if (!turnId || !turn) {
+          // Removed, unless a turn starts with it in this same pass: it must not pass for one read later.
+          queueMicrotask(() => {
+            for (const [queueId, delivery] of gone) {
+              if (byQueue.get(queueId) !== delivery) continue
+              byQueue.delete(queueId)
+              delivery.remote?.({ answer: "The message was removed from the queue before it was read.", ended: "refused", title: input.info(delivery.to)?.title ?? "" })
+            }
+          })
+          return
+        }
+        for (const [queueId, delivery] of gone) {
           byQueue.delete(queueId)
           delivery.since = (turn.said ?? 0) + 1
           attach(delivery, turnId)

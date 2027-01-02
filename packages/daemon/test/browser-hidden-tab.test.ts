@@ -44,10 +44,10 @@ test('finishes running finite animations and leaves every other one alone',()=>{
   const w=world()
   const broken=animation('running',200,()=>{throw Error('cannot finish')})
   const list=[broken,{playState:'running',effect:null},animation('running',200),animation('running',Infinity),
-    animation('paused',200),animation('idle',200),animation('finished',200),animation('running',{unit:'percent'})]
+    animation('paused',200),animation('idle',200),animation('finished',200),animation('running',{unit:'percent'}),animation('running',8000)]
   w.animations.push(...list)
   w.run('begin')
-  expect(list.map(a=>'done' in a && a.done)).toEqual([false,false,true,false,false,false,false,false])
+  expect(list.map(a=>'done' in a && a.done)).toEqual([false,false,true,false,false,false,false,false,false])
   expect(w.reported).toEqual(['cannot finish'])
   w.animations.splice(0,w.animations.length,animation('running',200,()=>{throw new DOMException('stopped','InvalidStateError')}))
   w.run('tick')
@@ -401,6 +401,48 @@ test('a hidden batch that runs out of time keeps the reason of its last miss',as
     return out
   }
   await expect(c.worker.batch(short,c.job)).rejects.toThrow(note)
+})
+
+test('a frame asked for during the last wait is drawn before the page is let go',async()=>{
+  const b=browser()
+  let asked=false, drawn=false
+  const run=b.chrome.scripting.executeScript
+  let sleeps=0
+  const worker=new Function('chrome','fetch','setTimeout','Date',background+';return {batch}')(
+    b.chrome,()=>new Promise(()=>undefined),(f:()=>void,ms:number)=>{
+      b.advance(ms)
+      // A page timer that fires during the last sleep of the read.
+      if (++sleeps && !asked) {asked=true;b.w.raf(()=>drawn=true)}
+      f()
+    },{now:()=>b.elapsed()})
+  b.chrome.scripting.executeScript=run
+  await worker.batch({origin,tabId:7,timeoutMs:12000,steps:[{op:'read'}]},b.job)
+  expect(drawn).toBe(true)
+})
+
+test('a frame asked for during a pause step is drawn, also when it is the last step',async()=>{
+  const b=browser()
+  let asked=false, drawn=false
+  const worker=new Function('chrome','fetch','setTimeout','Date',background+';return {batch}')(
+    b.chrome,()=>new Promise(()=>undefined),(f:()=>void,ms:number)=>{
+      b.advance(ms)
+      if (ms===777 && !asked) {asked=true;b.w.raf(()=>drawn=true)}
+      f()
+    },{now:()=>b.elapsed()})
+  await worker.batch({origin,tabId:7,timeoutMs:12000,steps:[{op:'pause',ms:777}]},b.job)
+  expect([asked,drawn]).toEqual([true,true])
+})
+
+test('a tab hidden after the first read keeps the reason of a miss that runs out of time',async()=>{
+  const short={origin,tabId:7,timeoutMs:12000,steps:[{op:'wait',selector:'text=Missing',timeoutMs:200}]}
+  const b=browser({hidden:false}), run=b.chrome.scripting.executeScript
+  b.chrome.scripting.executeScript=async call=>{
+    if (call.args[1]==='locate') b.w.document.hidden=true
+    const out=await run(call)
+    if (call.args[1]==='begin') b.advance(10000)
+    return out
+  }
+  await expect(b.worker.batch(short,b.job)).rejects.toThrow(note)
 })
 
 test('a navigation or a new document is never acted on again',async()=>{

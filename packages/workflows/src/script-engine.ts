@@ -423,7 +423,7 @@ export function createScriptEngine(ctx: Context) {
     })
   }
 
-  /** Adds a call's task, or pauses the run leaving nothing behind. A `rerun` check was admitted before. */
+  /** Adds a call's task, or pauses the run leaving nothing behind. A `rerun` check was admitted before, and is still counted unless dropped. */
   function createTask(workflowId: WorkflowId, spec: WorkflowTaskSpec, key: string, extra: { mode?: "read" | "work"; label?: string; phase?: string; isolated?: boolean; lane?: string; cwd?: string; stdinBytes?: number }, rerun = false): boolean {
     const routed = spec.kind === "agent" ? { ...(spec.engine ? { engine: spec.engine } : {}), ...(spec.model ? { modelId: spec.model.model } : {}) } : {}
     const row = { id: spec.id, title: spec.title, kind: spec.kind, ...(extra.mode ? { mode: extra.mode } : {}), ...(extra.label ? { label: extra.label } : {}), ...(extra.phase ? { phase: extra.phase } : {}), ...(extra.isolated ? { isolated: true } : {}), ...(extra.lane ? { lane: extra.lane } : {}), ...routed }
@@ -433,7 +433,7 @@ export function createScriptEngine(ctx: Context) {
     const run = ctx.get(workflowId)!
     const full = (reason: string) => ({ reason, hint: CANNOT_RAISE })
     let cap = capReason(run, spec.kind === "agent")
-    if (!cap && !rerun && admittedTasks(run) >= MAX_SCRIPT_CALLS) cap = full(`call ceiling reached (${MAX_SCRIPT_CALLS} calls)`)
+    if (!cap && (!rerun || prior?.uncredited) && admittedTasks(run) >= MAX_SCRIPT_CALLS) cap = full(`call ceiling reached (${MAX_SCRIPT_CALLS} calls)`)
     if (!cap) {
       const grown = fit(add(run))
       if (grown.tasks.length > MAX_SCRIPT_TASKS) cap = full(`the run record is full (${MAX_SCRIPT_TASKS} tasks still in use)`)
@@ -503,7 +503,7 @@ export function createScriptEngine(ctx: Context) {
     const journaled = read<CallEntry>(workflowId, `call:${key}`)
     const stale = !!journaled && staleCheck(workflowId, journaled)
     const finished = !!journaled && !stale
-    if (!journaled && replayRejection(run, runtime, id, taskId)) return
+    if (!finished && replayRejection(run, runtime, id, taskId)) return
     runtime.waiters.set(id, { kind: "check", key, taskId, detail: false })
     if (stdin !== undefined && !finished) stdins.set(`${workflowId}/${taskId}`, stdin)
     if (!exists && !finished) {
