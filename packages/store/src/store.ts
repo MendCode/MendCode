@@ -1,6 +1,7 @@
 import { createProjectSyncRecords } from "./project-sync"
 import { SessionOwnedElsewhere } from "./session-owned"
 import type { createSyncState } from "./sync-state"
+import { ITEM_ROWS } from "./item-rows"
 import { createLimitCheckpoints } from "./limit-checkpoints"
 import { createContinuityRecords } from "./continuity"
 import { createMemoryProfiles } from "./memory-profiles"
@@ -581,7 +582,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   const transcript = createTranscriptPrefix(db)
   const eventObjects = createEventObjects(db)
   const sealedTurns = createSealedTurns(db)
-  const messages = createMessageRevisions(db, eventObjects.load, (sessionId, itemId) => sealedTurns.item(sessionId, itemId))
+  const messages = createMessageRevisions(db, eventObjects.load, transcript.parentsOf, (sessionId, itemId) => sealedTurns.item(sessionId, itemId))
   const deltaFold = createDeltaFold(db, eventObjects.load, (sessionId, seq) => sealedTurns.rowAt(sessionId, seq))
   const transientEvents = createTransientEvents(db)
   const eventEnvelopes = createEventEnvelopes(db)
@@ -727,7 +728,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   const parity = createParityRecords(db)
   const restartResume = createRestartResume(db)
   const sessionBackground = createSessionBackgroundRecords(db, now, sealedTurns)
-  const recall = createSessionRecallRecords(db, eventObjects.load, (sessionId, filter) => sealedTurns.thaw(sessionId, filter ? { filter } : {}))
+  const recall = createSessionRecallRecords(db, eventObjects.load, transcript.parentsOf, (sessionId, filter) => sealedTurns.thaw(sessionId, filter ? { filter } : {}))
   const sessionStats = createSessionStatsRecords(db, (sessionId, filter) => sealedTurns.thawOwn(sessionId, { filter }), (sessionId) => sealedTurns.summary(sessionId))
   const sessionSearch = createSessionSearch(db, eventObjects.load, sealedTurns)
   const automationLedger = createAutomationLedger(db)
@@ -1763,6 +1764,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
           }
           events += rows.length
         }
+        transcript.prefixed(to)
         q.setSeq.run(offset, now(), to, 1)
         // Revisions can be appended long after their turn. Carry the latest snapshot of each copied item.
         const revisions = db.query<{ payload: string }, [string, string]>("SELECT r.payload FROM message_revisions r WHERE r.session_id = ?1 AND EXISTS (SELECT 1 FROM events_read e WHERE e.session_id = ?2 AND e.type = 'item.started' AND json_extract(e.payload, '$.itemId') = r.item_id)").all(from, to)
@@ -1851,7 +1853,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     },
     itemStart(sessionId: SessionId, itemId: string): Extract<SessionEvent, { type: "item.started" }> | undefined {
       const row = sealedTurns.withId(sessionId, "itemId", itemId, ["item.started"])[0]
-        ?? db.query<OwnEventRow, [string, string]>("SELECT seq, type, at, payload FROM events_read WHERE session_id = ? AND type = 'item.started' AND json_extract(payload, '$.itemId')= ? ORDER BY seq LIMIT 1").get(sessionId, itemId)
+        ?? db.query<OwnEventRow, [string, string, string]>(`SELECT seq, type, at, payload FROM (${ITEM_ROWS}) WHERE type = 'item.started' ORDER BY seq LIMIT 1`).get(sessionId, itemId, transcript.parentsOf(sessionId))
       return row ? eventFromColumns<Extract<SessionEvent, { type: "item.started" }>>(sessionId, row.seq, row.at, row.type, row.payload) : undefined
     },
     /** The assistant message items that started in event numbers `fromSeq` up to (not including) `toSeq`, oldest first. */

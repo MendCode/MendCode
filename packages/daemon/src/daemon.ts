@@ -824,6 +824,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     return "error" in result ? { ok: false, code: "internal", message: result.error } : result
   }
 
+  /** An answer the user typed, as the session it is for gets it: pasted secrets are markers in its text and hidden in its list. */
+  function safeAnswer<A extends string[][] | undefined>(sessionId: SessionId, answer: { text: string; answers: A }): { text: string; answers: A } | { ok: false; code: ErrorCode; message: string } {
+    const swapped = captured(sessionId, answer.text)
+    return "ok" in swapped ? swapped : { text: swapped.text, answers: answer.answers?.map((each) => each.map((text) => redactSecrets(text).text)) as A }
+  }
+
   /** Answers of recent `user.submit` calls by session and `clientRequestId` (bounded), so a retried send is not queued twice. */
   const submitRequests = new Map<string, { ok: true; result?: Record<string, unknown> }>()
   function rememberRequest(key: string, answer: { ok: true; result?: Record<string, unknown> }) {
@@ -1175,6 +1181,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         timeoutMinutes: () => store.settings.get().subagentApprovalTimeout ?? DEFAULT_SUBAGENT_APPROVAL_TIMEOUT_MINUTES,
         emit: (draft) => void sessionSink.append(draft),
         mask: (sessionId, text) => secrets.mask(sessionId, text),
+        safeAnswer,
         notify: async (launcher, text, queueId) => actorFor(launcher)?.notify(text, queueId, false, "steer"),
         queued: (launcher, queueId) => actors.get(launcher)?.snapshot().queue.includes(queueId) ?? false,
         unqueue: (launcher, queueId) => void actors.get(launcher)?.handle({ id: ids("command"), clientId: taskClientId as never, type: "queue.remove", sessionId: launcher, queueId }).catch(() => undefined),
@@ -2055,7 +2062,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           const allowed = () => !turn.signal.aborted && threadMcpEnabled(store.settings.get(), bridgeKey, options.safeMode) && store.sessionDirectory(turn.sessionId) === directory && store.meta.get(restrictionKey) !== "true"
           if (allowed()) lease = threadBridge.open({
             engine: bridgeKey, turn: routed, allowed, threads: threads.port(turn.sessionId),
-            receipts: { project: directory, run: createOrchestrationReceipts(store.meta).run },
+            receipts: { project: directory, run: createOrchestrationReceipts(store.meta, (owner) => store.sessionSummary(owner as SessionId)?.lastHumanAt).run },
             models: catalog.list(true).map((info) => ({ id: info.id, engine: info.engine ?? (info.id.startsWith("acp:") ? acpAgentKey(info.id) : "native") })),
             authorize: bridgeAuthorizer({ turn: routed, directory, settings: () => store.settings.get(), profile: currentProfile, sessionRules: () => sessionPermissions.effective(turn.sessionId), allowed, mask: (text) => secrets.mask(turn.sessionId, text) }),
             create: async (title) => {
@@ -5930,10 +5937,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           safe = { ...command, decision: { ...command.decision, reason: swapped.text } }
         }
         if (command.type === "request.resolve" && command.decision.kind === "answer") {
-          const swapped = captured(command.sessionId, command.decision.text)
+          const swapped = safeAnswer(command.sessionId, { text: command.decision.text, answers: command.decision.answers })
           if ("ok" in swapped) return reply(connection, command.id, swapped)
-          const answers: string[][] | undefined = command.decision.answers?.map((answer) => answer.map((text) => redactSecrets(text).text))
-          safe = { ...command, decision: { ...command.decision, text: swapped.text, ...(answers ? { answers } : {}) } }
+          safe = { ...command, decision: { ...command.decision, text: swapped.text, ...(swapped.answers ? { answers: swapped.answers } : {}) } }
         }
         if (command.type === "queue.edit") {
           // The new text is typed by the user like any prompt: pasted secrets become markers.
