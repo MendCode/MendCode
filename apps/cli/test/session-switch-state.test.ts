@@ -231,6 +231,33 @@ test("a chat whose mode and state were set before its opening window opens with 
   expect(h.app.transcript.foreground).toBe("generating")
 })
 
+test("choosing an opening chat again does not lose the mode the daemon holds for it", async () => {
+  const [a, b] = [chatLog("alpha"), chatLog("beta")]
+  b.permission = "plan"
+  const h = await terminal([a, b])
+  h.lags.set(b.sessionId, 120)
+  void h.choose(b)
+  await Bun.sleep(20)
+  h.click(b)
+  await Bun.sleep(300)
+  expect(h.app.transcript.permissionMode).toBe("plan")
+})
+
+test("a click on the list while an approval read but not drawn waits still opens the chat clicked", async () => {
+  const [a, b, c] = [chatLog("alpha"), chatLog("beta"), chatLog("gamma")]
+  askApproval(b)
+  const h = await terminal([a, b, c])
+  h.mute.add("models.list")
+  void h.choose(b)
+  await Bun.sleep(60)
+  expect(h.screen()).not.toContain("Allow Run beta?")
+  h.mute.delete("models.list")
+  h.click(c)
+  await Bun.sleep(300)
+  expect(h.app.sessionId).toBe(c.sessionId)
+  expect(h.sentOf("request.resolve")).toEqual([])
+})
+
 test("a paste begun before an approval is on screen never answers it, wherever the reads cut it", async () => {
   const paste = "\x1b[200~1\x1b[201~"
   const reads = [...Array.from({ length: paste.length - 1 }, (_, i) => [paste.slice(0, i + 1), paste.slice(i + 1)]), ["\x1b", "[200~", "1\x1b[201~"]]

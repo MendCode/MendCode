@@ -80,7 +80,7 @@ function pageControl(origin, op, selector, text, submit, candidate, offset=0) {
     const {start,end} = ranges.get(e)
     return clean(parts.slice(start,end).map(p=>p.data).join(''))
   }
-  const descendant = (e,css) => [...e.querySelectorAll(css)].find(included)
+  const descendant = (e,css) => [...e.querySelectorAll(css)].find(d => included(d) && !picked(d))
   const name = e => clean((e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => safeText(e.getRootNode().getElementById(id))).join(' ')) || clean(e.ariaLabel) ||
     safeText(e.labels?.[0]) || clean(e.title) || clean(e.alt) || clean(e.placeholder) ||
     (e.matches(dialogSelector) ? safeText(descendant(e,'h1,h2,h3,[role~=heading]')) : safeText(e)) ||
@@ -265,7 +265,8 @@ function hiddenFrames(origin, command, lease) {
   try {
     for (const animation of document.getAnimations()) {
       try {
-        if (animation.playState === 'running' && Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish()
+        // Only short ones: a dialog opening. A countdown or a notice that leaves by itself keeps its time.
+        if (animation.playState === 'running' && animation.effect?.getComputedTiming().endTime <= 1000) animation.finish()
       } catch (error) {
         // Expected: an animation with a zero playback rate cannot be finished, so it stays as it is.
         if (error.name !== 'InvalidStateError') window.reportError(error)

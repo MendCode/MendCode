@@ -143,3 +143,33 @@ test("a large unsealed session is scanned in batches that let the daemon breathe
     expect(pauses).toBeGreaterThan(3)
   } finally { clock.mockRestore(); db.close() }
 })
+
+test("a fork that unseals a chat during the scan loses none of its agents", async () => {
+  const f = fixture()
+  const chat = f.session({ claude: true })
+  f.agentTurn(chat, ["sealed-1", "sealed-2"])
+  f.clock.at += 1_000
+  expect(f.store.sealSettledTurns().blocks).toBeGreaterThan(0)
+  f.agentTurn(chat, Array.from({ length: 300 }, (_, i) => `live-${i}`))
+  const fork = f.session()
+  const db = new Database(path.join(f.dir, "mendd.db"))
+  let now = 0
+  const clock = spyOn(performance, "now").mockImplementation(() => now += 10)
+  try {
+    let unsealed = false
+    const count = await createUsageLaunched(db).claudeAgents({ from: local(`${DAY}T00:00:00`), to: local(`${DAY}T23:59:00`) }, async () => {
+      if (!unsealed) { unsealed = true; f.store.forkConversation(chat, fork, { throughTurnId: f.store.turns.list(chat)[0]!.turnId, cuts: {} }) }
+    })
+    expect(count).toBe(302)
+  } finally { clock.mockRestore(); db.close() }
+})
+
+test("a day whose midnight the clocks skip does not move the end of the range", async () => {
+  const zone = process.env.TZ
+  process.env.TZ = "America/Santiago"
+  try {
+    const f = fixture()
+    f.session({ origin: "tui", at: "2024-09-09T00:30:00" })
+    expect((await f.query({ from: "2024-09-08", to: "2024-09-08" })).chats.person).toBe(0)
+  } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone }
+})

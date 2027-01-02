@@ -1,8 +1,9 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import type { BotInfo, SessionId } from "@mendcode/protocol"
 import { multiStops, renderMultiSidebar, type MultiInput, type MultiSession } from "../src/view/sidebar-multi"
+import { writeSidebarTab } from "../src/ui/app/sidebar-tab"
 import * as folders from "../src/view/sidebar-projects"
-import { plain } from "./session-ui-harness"
+import { appHarness, plain, tempDir } from "./session-ui-harness"
 
 const now = 1_800_000_000_000
 const home = "/home/user"
@@ -121,4 +122,33 @@ test("a saved Recent filters nothing while an extension's row stands where the t
   expect(ids(input)).not.toContain("old")
   expect(ids({ ...input, top: () => ({ line: [{ text: "mine", fg: "text" }] }) })).toContain("old")
   expect(ids({ ...input, top: () => undefined })).not.toContain("old")
+  // Only the real row decides: one that asks for the words or not is judged by what it is really told.
+  expect(ids({ ...input, top: (model) => model.label ? { line: [{ text: "mine", fg: "text" }] } : undefined })).toContain("old")
+  expect(ids({ ...input, top: (model) => model.label ? undefined : { line: [{ text: "mine", fg: "text" }] } })).not.toContain("old")
+})
+
+test("a busy home chat that Recent draws keeps the activity tick, and no tick runs once it rests", async () => {
+  const dataDir = tempDir()
+  writeSidebarTab(dataDir, true)
+  const here = chat("here", { directory: "/work/project", lastHumanAt: Date.now() })
+  const away = chat("athome", { directory: "/home/someone", lastHumanAt: Date.now() })
+  let state: "generating" | "idle" = "generating"
+  const timers = spyOn(globalThis, "setInterval"), cleared = spyOn(globalThis, "clearInterval")
+  const alive = () => timers.mock.results.filter((made) => !cleared.mock.calls.some(([id]) => id === made.value)).length
+  const open = async () => {
+    const h = appHarness({ width: 140, height: 40, directory: "/work/project", sessionId: here.sessionId, dataDir, env: { HOME: "/home/someone" }, now: Date.now, profile: { sidebar: "shown", sidebarProjects: "all" },
+      reply: (command) => command.type === "session.list" ? ({ ok: true, result: { sessions: [here, { ...away, state }] } }) as never : undefined })
+    h.app.applySettings({ onboarded: true })
+    for (let turn = 0; turn < 20; turn++) { await Bun.sleep(5); h.app.render() }
+    return h
+  }
+  try {
+    expect((await open()).text().join("\n")).toContain("athome")
+    // The Recent row shows it at work, so its symbol keeps turning.
+    expect(alive()).toBe(1)
+    state = "idle"
+    const before = alive()
+    await open()
+    expect(alive()).toBe(before)
+  } finally { for (const made of timers.mock.results) clearInterval(made.value as ReturnType<typeof setInterval>); timers.mockRestore(); cleared.mockRestore() }
 })

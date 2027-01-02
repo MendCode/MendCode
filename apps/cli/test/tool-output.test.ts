@@ -362,6 +362,11 @@ describe("expanding a card", () => {
     expect(partial[0]).toMatch(/Write big\.txt {2}created {2}9 KB$/)
     expect(partial[1]!.trimEnd()).toMatch(/1 \+ line "q"0$/)
     expect(partial.at(-1)).toMatch(/▾ The rest is in the file ─+ open file$/)
+    // Cut before its path, under a title too long to name the file: nothing to open, and the card still says it is not all.
+    const pathless = JSON.stringify({ content: names(1000, "line \"q\""), path: "big.txt" }).slice(0, 4000)
+    const lost = { ...long.events.at(-1)!, toolInput: pathless } as SessionEvent
+    const named = long.events.slice(0, -1).map((event) => (event.type === "item.started" && event.kind === "tool_call" ? { ...event, meta: { ...event.meta, tool: `write: ${"d/".repeat(100)}big.txt` } } : event))
+    expect(view([...named, lost], { mode: "full" }).text().at(-1)).toContain("The rest was cut")
     // Without the call's content (a result saved before it was kept) the card is its header, as before.
     expect(view(calls([{ title: "write: a.txt", text: "Created a.txt (3 bytes)" }]).events).text()).toHaveLength(1)
   })

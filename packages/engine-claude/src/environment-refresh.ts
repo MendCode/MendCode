@@ -52,7 +52,7 @@ export function createEnvironmentRefresh(input: { dir?: string | undefined; inhe
   function ensure(): { root: string; script: string } {
     if (root && script) return { root, script }
     root = input.dir && ownPrivateFolder(input.dir) ? input.dir : mkdtempSync(path.join(tmpdir(), FOLDER_PREFIX))
-    const own = input.inherited && !path.basename(path.dirname(input.inherited)).startsWith(FOLDER_PREFIX) ? `[ -r ${quote(input.inherited)} ] && . ${quote(input.inherited)}\n` : ""
+    const own = input.inherited && !(path.basename(input.inherited) === "env.sh" && path.basename(path.dirname(input.inherited)).startsWith(FOLDER_PREFIX)) ? `[ -r ${quote(input.inherited)} ] && . ${quote(input.inherited)}\n` : ""
     script = path.join(root, "env.sh")
     writeFileSync(script, `${own}if [ -n "\${${ENV_DELTA_VARIABLE}:-}" ] && [ -r "$${ENV_DELTA_VARIABLE}" ]; then . "$${ENV_DELTA_VARIABLE}"; fi\n`, { mode: 0o600 })
     return { root, script }

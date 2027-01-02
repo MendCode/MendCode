@@ -34,8 +34,9 @@ function frameLease(tabId, job, guard=async()=>{
       return true
     },
     async wait(ms) {
-      if (documentId) await drive('tick')
       await pause(ms)
+      // After the sleep, so what the page asked for during it is drawn before it is looked at or released.
+      if (documentId) await drive('tick')
     },
     async release() {
       if (!documentId) return
@@ -76,8 +77,14 @@ async function batch(request, job) {
     check()
     if ((op==='read'||op==='locate') && await frames.see(frame,origin)) {
       // Settling can ask for a frame: a batch that only reads draws it here.
-      await frames.wait(share(100))
-      return probe(op,selector,value)
+      try {
+        await frames.wait(share(100))
+        return await probe(op,selector,value)
+      } catch (error) {
+        // Time that runs out while settling must not hide why the control was not there.
+        if (frame.result.wait && error.message==='Timeout') throw Error(frame.result.error)
+        throw error
+      }
     }
     if (frame.result.error && !frame.result.wait) throw Error(frame.result.error)
     return frame.result
@@ -124,6 +131,28 @@ async function batch(request, job) {
       return !!frame?.documentId && frame.documentId!==documentId
     } catch { return false } // Refused while the next document loads: keep waiting.
   }
+  // Places and texts can stay while another control comes on top: what is drawn around the point must be what was approved.
+  async function shows(saved,x,y) {
+    const pixels=async picture=>{
+      const bitmap=await createImageBitmap(new Blob([Uint8Array.from(atob(picture),c=>c.charCodeAt(0))],{type:'image/jpeg'}))
+      const draw=new OffscreenCanvas(48,48).getContext('2d')
+      draw.drawImage(bitmap,Math.floor(x)-24,Math.floor(y)-24,48,48,0,0,48,48)
+      return draw.getImageData(0,0,48,48).data.join()
+    }
+    let approved,last
+    // A blinking cursor gets a second picture, about half a blink later.
+    for (let n=0;n<2;n++) {
+      if (n) await pause(share(500))
+      const {data}=await command('Page.captureScreenshot',saved.shot)
+      if (data===saved.data) return
+      const now=await pixels(data)
+      approved ??= await pixels(saved.data)
+      if (now===approved) return
+      if (n && now!==last) throw Error('Stale capture: the area keeps animating; use a ref or text selector')
+      last=now
+    }
+    throw Error('Stale capture')
+  }
   async function capture(step) {
     const p=step.scope==='element' ? await stable(step.selector) : null
     const view=await probe('screen')
@@ -134,14 +163,15 @@ async function batch(request, job) {
       clip={...cssContentSize,scale:1/view.scale}
     }
     if (clip.width*clip.height>12000000 || Math.max(clip.width,clip.height)>16000) throw Error('Capture too large; choose viewport or element')
-    const {data}=await command('Page.captureScreenshot',{format:'jpeg',quality:70,captureBeyondViewport:true,clip})
+    const shot={format:'jpeg',quality:70,captureBeyondViewport:true,clip}
+    const {data}=await command('Page.captureScreenshot',shot)
     if (still(view)!==still(await probe('screen'))) throw Error('Page changed during capture')
     if (images.join('').length+data.length>850000) throw Error('Image budget exceeded')
     images.push(data)
     const id=crypto.randomUUID()
     if (!p && step.scope!=='page') {
       screenshots.clear()
-      screenshots.set(tabId,{id,documentId,url,view,until:Date.now()+60000})
+      screenshots.set(tabId,{id,documentId,url,view,shot,data,until:Date.now()+60000})
     }
     return 'image '+images.length+' '+clip.width+'x'+clip.height+(!p && step.scope!=='page' ? ' capture='+id : '')
   }
@@ -153,6 +183,7 @@ async function batch(request, job) {
       p=await probe('point',s.x,s.y); screenshots.delete(tabId)
       // What is under the point was there, at that place, when the picture was taken.
       if (!saved.view.layout?.includes(p.target)) throw Error('Stale capture')
+      await shows(saved,s.x,s.y)
     } else p=await stable(s.selector)
     const mouse=(type,pos,button='none',clickCount=0)=>command('Input.dispatchMouseEvent',{type,x:pos.x,y:pos.y,button,clickCount,buttons:type==='mousePressed'||type==='mouseMoved'&&button==='left'?1:0})
     sent=true
@@ -188,7 +219,7 @@ async function batch(request, job) {
         result=before.text || '(empty page)'
         if (before.nextOffset!==undefined) result+='\nPage cut at offset '+before.nextOffset+' of '+before.total+'. Continue with user_browser {action:"read",tabId:'+tabId+',offset:'+before.nextOffset+'}'
       }
-      else if (s.op==='pause') {await pause(s.ms);result='paused'}
+      else if (s.op==='pause') {await frames.wait(s.ms);result='paused'}
       else if (s.op==='type') {
         const p=await stable(s.selector);sent=true
         const typed=await probe('type',p.ref,s.text)
@@ -230,7 +261,9 @@ async function batch(request, job) {
           check();await pause(100);tab=await owned(tabId)
         }
         if (new URL(tab.url).origin!==origin) throw Error('Target changed origin')
-        if (navigation) {url=undefined;documentId=undefined;result='navigation observed'}
+        // A click may open another page of the approved site: followed only when the batch says what it waits for there.
+        const moved=!navigation && (s.expect || steps[index]?.op==='wait') && (tab.url!==url || await replaced())
+        if (navigation || moved) {url=undefined;documentId=undefined;result=navigation?'navigation observed':'page opened'}
         // Hidden pages delay their own timers to about a second: keep drawing until what the step started can show.
         else for (const until=Date.now()+Math.min(1500,(deadline-Date.now())/2), gap=share(150); frames.hidden && Date.now()<until;) await frames.wait(gap)
       }

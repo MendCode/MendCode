@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import type { CommandReply } from "@mendcode/client"
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { DEFAULT_TUI_PROFILE, writeTuiProfile, type TuiProfile } from "../src/view/tui-profile"
 import { appHarness, cleanTemps, conversation, ids, NOW, tempDir } from "./session-ui-harness"
@@ -372,6 +373,29 @@ test("the Sessions heading says loading while its chats are still the saved ones
   expect(h.text()).toMatch(/Sessions +loading/)
 })
 
+test("the Sessions heading says stale once its list could not be read", async () => {
+  const h = start(seed(), { sidebarSections: "bots,sessions" })
+  await first(h)
+  h.bots.resolve(reply(empty))
+  h.typed.resolve(reply({ sessions: [] }))
+  h.projects.resolve({ ok: false, error: { code: "busy", message: "no" } } as CommandReply)
+  await Bun.sleep(0)
+  expect(h.text()).toMatch(/Sessions +stale/)
+})
+
+test("a home chat shown in Recent stays in the saved copy", async () => {
+  const dir = tempDir()
+  const h = start(dir)
+  writeFileSync(join(dir, "tui", "sidebar-tab.json"), '{"tab":"recent"}')
+  await first(h)
+  const home = { ...chat, sessionId: ids("session"), title: "Home note", directory: homedir() }
+  h.bots.resolve(reply(empty))
+  h.typed.resolve(reply({ sessions: [home] }))
+  h.projects.resolve(reply({ sessions: [home, chat] }))
+  await saved(dir, chat.title)
+  expect(readFileSync(file(dir), "utf8")).toContain(home.title)
+})
+
 test("a chat seen by unfolding an idle team stays in the saved copy", async () => {
   const dir = tempDir()
   const h = start(dir, { sidebarStyle: "quiet" })
@@ -434,3 +458,39 @@ async function checkCopy() {
   }
   expect(await first(start(dir))).toContain("loading")
 }
+
+test("a folder list that fails is asked again with a pause, and not once it is in", async () => {
+  const h = start(seed(), { sidebarProjects: "folder" })
+  await first(h)
+  const asks = () => h.sentOf("session.list").filter((c) => "archived" in c && "directory" in c && c.directory === "/srv/acme").length
+  h.local.resolve({ ok: false, error: { code: "internal", message: "busy" } } as unknown as CommandReply)
+  h.bots.resolve(reply(empty))
+  await Bun.sleep(5)
+  h.text()
+  const before = asks()
+  h.text()
+  expect(asks()).toBe(before)
+  h.clock.at = NOW + 20_000
+  h.text()
+  await Bun.sleep(5)
+  expect(asks()).toBe(before + 1)
+  h.text()
+  expect(asks()).toBe(before + 1)
+})
+
+test("opening a chat the kept copy knows asks the service for its folder, not the copy", async () => {
+  const h = start(seed(), { sidebarProjects: "folder" })
+  await first(h)
+  const click = async (label: string) => {
+    h.clock.at += 1_000
+    const row = h.text().split("\n").findIndex((line) => line.slice(0, 37).includes(label))
+    if (row < 0) throw new Error(h.text())
+    await h.app.onInput(`\x1b[<0;5;${row + 1}M`)
+    await Bun.sleep(5)
+  }
+  if (!h.text().includes(member.title)) await click("review")
+  const before = h.sentOf("session.get").length
+  await click(member.title)
+  expect(h.sentOf("session.get").length).toBeGreaterThan(before)
+  expect(h.sentOf("git.branch").map((c) => "directory" in c && c.directory)).not.toContain(chat.directory)
+})

@@ -234,6 +234,31 @@ test("only a person forwards a named bot through an explicit hub, a mirror folde
   } finally { model.close() }
 }, 20_000)
 
+test("a link that ends while the bot's folder is asked for says the device is offline", async () => {
+  const hub = await start({ remote: true })
+  mkdirSync(path.join(hub.project, "work"))
+  await send(hub, { ...save, create: true })
+  const original = clients.createClient
+  let creates = 0
+  const factory = spyOn(clients, "createClient").mockImplementation((options) => {
+    const client = original(options)
+    if (options.name !== "sync") return client
+    const send = client.send.bind(client)
+    client.send = async (command) => {
+      if (command.type === "session.create") creates++
+      // What a request gets when it leaves before the device has noticed the close.
+      return command.type === "session.dirs" ? { ok: false, error: { code: "internal", message: "[CLIENT]: connection closed" } } : send(command)
+    }
+    return client
+  })
+  try {
+    const device = await pair(hub)
+    expect(await device.client.send(open)).toMatchObject({ ok: false, error: { message: "hub is offline" } })
+    expect(creates).toBe(0)
+    expect(sessions(hub)).toEqual([])
+  } finally { factory.mockRestore() }
+})
+
 test("a lost remote creation reply never retries or opens a local substitute", async () => {
   const hub = await start({ remote: true })
   mkdirSync(path.join(hub.project, "work"))
@@ -263,6 +288,18 @@ test("a lost remote creation reply never retries or opens a local substitute", a
     expect(sessions(hub)).toHaveLength(1)
     expect(sessions(device)).toEqual([])
   } finally { factory.mockRestore() }
+})
+
+test("a device without the chosen bot runs no other agent of that name", async () => {
+  const hub = await start({ remote: true })
+  mkdirSync(path.join(hub.project, "work"))
+  put(path.join(hub.dir, "agents", `${save.name}.md`), "---\ndescription: Plain agent\nmode: primary\n---\nReview.\n")
+  const device = await pair(hub)
+  expect(await device.client.send(open)).toMatchObject({ ok: false, error: { message: expect.stringContaining("no bot named") } })
+  rmSync(path.join(hub.dir, "agents"), { recursive: true, force: true })
+  expect(await device.client.send(open)).toMatchObject({ ok: false })
+  expect(sessions(hub)).toEqual([])
+  expect(sessions(device)).toEqual([])
 })
 
 test("only the intended full-access hub opens the chat, even after a rename", async () => {

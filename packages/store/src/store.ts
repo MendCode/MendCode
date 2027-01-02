@@ -699,6 +699,8 @@ export function openStore(options: { dir: string; /** Only to read, beside the p
   let hasHuddleColumn = migrate(db)
   // NULL never joined, 0 left the last room, 1 still belongs to a room.
   const huddleMembers = new Map<string, 0 | 1 | null>()
+  /** Which room a session's next delivery starts at, so busy rooms never keep another one waiting for good. */
+  const huddleTurn = new Map<SessionId, number>()
   function dropHuddleMemberships(id: string) {
     if (hasHuddleColumn) {
       db.query("DELETE FROM huddle_reservations WHERE holder = ? AND huddle_id IN (SELECT huddle_id FROM huddle_members WHERE session_id = ?)").run(id, id)
@@ -1216,12 +1218,21 @@ export function openStore(options: { dir: string; /** Only to read, beside the p
         if (engineHistory.count(sessionId, "native") !== expectedLength) throw new Error("Huddle history length changed")
         const rooms = view.list(sessionId)
         if (!rooms.ok) throw new Error(rooms.message)
-        const pages = rooms.rooms.map((room) => {
-          let page = view.pending(sessionId, room)
+        // One page's size for all the rooms together: what does not fit stays unconfirmed for the next call.
+        let left = 32768
+        const first = (huddleTurn.get(sessionId) ?? 0) % (rooms.rooms.length || 1)
+        huddleTurn.set(sessionId, first + 1)
+        const pages = [...rooms.rooms.slice(first), ...rooms.rooms.slice(0, first)].flatMap((room) => {
+          if (left <= 0) return []
+          let page = view.pending(sessionId, room, left)
           if (!page.ok) throw new Error(page.message)
-          if (page.requiredBytes) page = view.pending(sessionId, room, page.requiredBytes)
+          if (page.requiredBytes) {
+            if (left < 32768) return []
+            page = view.pending(sessionId, room, page.requiredBytes)
+          }
           if (!page.ok || page.requiredBytes) throw new Error(page.ok ? "Huddle page too large" : page.message)
-          return { room, ...page }
+          left -= Buffer.byteLength(page.text, "utf8")
+          return [{ room, ...page }]
         })
         const visible = pages.filter((page) => page.text).map(({ room, text }) => ({ room, text }))
         const tail = visible.length ? format(visible) : []
