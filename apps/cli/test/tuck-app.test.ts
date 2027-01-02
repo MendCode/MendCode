@@ -11,7 +11,7 @@ const reply = (result: unknown) => ({ ok: true, result }) as unknown as CommandR
 type Chat = SessionSummary & { title: string }
 
 /** A terminal on a service that keeps where each chat stands, and tells every move back as a push. */
-async function app(make: (id: Record<"open" | "recent" | "older", SessionId>) => Partial<Record<"open" | "recent" | "older", Partial<SessionSummary>>> = () => ({}), options: HarnessOptions & { hold?: Promise<void>; refuse?: (nth: number) => Promise<void> | undefined; bare?: boolean; working?: number; waiting?: number } = {}) {
+async function app(make: (id: Record<"open" | "recent" | "older", SessionId>) => Partial<Record<"open" | "recent" | "older", Partial<SessionSummary>>> = () => ({}), options: HarnessOptions & { hold?: Promise<void>; refuse?: (nth: number) => Promise<void> | undefined; bare?: boolean; working?: number; waiting?: number; bots?: unknown } = {}) {
   const id = { open: ids("session"), recent: ids("session"), older: ids("session") }
   const extra = make(id)
   const chat = (name: keyof typeof id, title: string, age: number) => ({ sessionId: id[name], title, directory: "/work/app", createdAt: NOW - 90_000_000, updatedAt: NOW - age, lastHumanAt: NOW - age, lastSeq: 4, state: "idle", queued: 0, ...extra[name] }) as Chat
@@ -26,6 +26,7 @@ async function app(make: (id: Record<"open" | "recent" | "older", SessionId>) =>
     profile: { sidebar: "shown", sidebarProjects: "folder", ...options.profile } as never,
     reply: (command: CommandInput) => {
       if (command.type === "session.list") return reply({ sessions: chats })
+      if (command.type === "bot.list" && options.bots) return reply(options.bots)
       if (command.type === "draft.set") { drafts.set(command.sessionId, command.text); return reply({}) }
       if (command.type === "draft.get") return reply({ draft: { text: drafts.get(command.sessionId) ?? "", attachments: [] } })
       if (command.type === "session.create") return reply({ sessionId: created })
@@ -91,6 +92,16 @@ describe("tucking the open chat away", () => {
     expect(h.app.sessionId).toBe(h.created)
     expect(h.sentOf("session.list").slice(asked).find((command) => "hideEmpty" in command)).not.toHaveProperty("directory")
     expect(h.sentOf("session.create").at(-1)).toMatchObject({ choice: { model: "acp:ana/one" } })
+  })
+
+  test("with the list hidden, a bot's last chat put away still opens where the bot lives", async () => {
+    const bot = { name: "calm", description: "Calm", identity: { shape: "circle", color: "success", origin: "mendcode", home: { directory: "/srv/hub", deviceId: "Office-1" } }, model: "m", permission: "smart", file: "/d/calm.md", state: "idle", projects: [] }
+    const h = await app(() => ({ open: { agent: "calm" }, older: { archivedAt: 5 }, recent: { archivedAt: 5 } }), { profile: { sidebar: "hidden" } as never, bots: { bots: [bot], external: [], problems: [] } })
+    h.app.applySettings({ experimental: { bots: true } })
+    await h.type("/tuck\r")
+    await Bun.sleep(10)
+    expect(h.sentOf("session.create").at(-1)).toMatchObject({ agent: "calm" })
+    expect(h.sentOf("session.create").at(-1)).not.toHaveProperty("directory")
   })
 
   test("in the list of every project it goes down row by row, into the next folder too", async () => {

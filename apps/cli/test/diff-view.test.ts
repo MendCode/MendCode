@@ -71,6 +71,14 @@ describe("split diff rows", () => {
     expect(splitDiffAt("unified", 400)).toBe(false)
   })
 
+  test("a card cut short holds whole facing rows: showing more only adds below them", () => {
+    const text = ["@@ -1,4 +1,4 @@", "-one", "-two", "-three", "-four", "+uno", "+dos", "+tres", "+cuatro"].join("\n")
+    const draw = (diffRows: number) => renderToolCard({ title: "edit: src/cart.ts", text, status: "ok", width: 160, expanded: true, level: "preview", frame: 0, tailLines: 0, splitDiff: true, diffRows }).map(plain).filter((row) => /\b(one|two|three|four|uno|dos|tres|cuatro)\b/.test(row))
+    const short = draw(4)
+    expect(short).toHaveLength(2)
+    expect(draw(100).slice(0, short.length)).toEqual(short)
+  })
+
   test("a file that only gains lines stays unified even when split is asked", () => {
     const added = "@@ -0,0 +1,2 @@\n+one\n+two"
     // The card's rail is one `│`; a split row has the gutter as a second.

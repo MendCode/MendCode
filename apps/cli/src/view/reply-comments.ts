@@ -267,11 +267,11 @@ export const MAX_DRAFT_FILE_DATA = 16_384
 /**
  * A file that goes by its path has no stored copy for the draft's attachments: what it is rides in the envelope, with its entry's index,
  * on a last line of its own so a preview of the draft's start does not spend itself on it. It is plain JSON: the daemon masks the secrets
- * it knows as they are or as JSON holds them, not in any other encoding. A file with a secret seen here is left out, and one with an angle
- * bracket, which the envelope could read as a tag.
+ * it knows as they are or as JSON holds them, not in any other encoding. A file with a secret seen here is left out, and one that spells
+ * the envelope's own tag. The whole line is the JSON, so a path may hold angle brackets.
  */
 function filesLine(entries: ReadonlyArray<{ text: string; attachments?: readonly PendingAttachment[] | undefined }>): string {
-  const clear = (value: string) => redactSecrets(value).text === value && !/[<>]/.test(value)
+  const clear = (value: string) => redactSecrets(value).text === value && !value.includes(TAG)
   const files = entries.flatMap(({ text, attachments = [] }, index) => liveAttachments(attachments, text).flatMap((item) => item.kind === "file" && clear(item.name) && clear(item.path) && clear(item.type) ? [[index, item.name, item.path, item.size, item.type, item.label]] : []))
   const line = files.length ? `<files>${JSON.stringify(files)}</files>` : ""
   return line.length <= MAX_DRAFT_FILE_DATA ? line : ""
@@ -281,17 +281,20 @@ const MASKED = /‹(?:secret:\d+|env:[^›]*)›|\[redacted:[^\]]*\]/
 /** A field of a stored file that can be used: no control character, which would add lines to what is sent, and nothing masked. */
 const usable = (value: unknown): value is string => typeof value === "string" && !/[\x00-\x1f\x7f]/.test(value) && !MASKED.test(value)
 
+const namedBy = (file: string, name: string) => file.split(/^(?:[A-Za-z]:|\\\\)/.test(file) ? /[\\/]/ : "/").pop() === name
+
 /**
  * The files of that line, by entry. One that is not there or cannot be read is left out: its token stays, and the restore says it did not
- * come back. The envelope may be pasted text, so only a token the program writes for that very file counts.
+ * come back. The envelope may be pasted text, so only a token the program writes for that very file counts,
+ * and only with a path that ends in that name: the token does not show the path.
  */
 function filesIn(draft: string): PendingAttachment[][] {
-  const found = /\n<files>([^<>\n]+)<\/files>\n<\/mendcode_comments>\s*$/.exec(draft)
+  const found = /\n<files>(.+)<\/files>\n<\/mendcode_comments>\s*$/.exec(draft)
   const entries: PendingAttachment[][] = []
   if (!found) return entries
   try {
     for (const [index, name, path, size, type, label] of JSON.parse(found[1]!)) {
-      if (Number.isInteger(index) && index >= 0 && usable(name) && usable(path) && usable(type) && Number.isInteger(size) && size >= 0 && usable(label) && isFileToken(label, name, size)) (entries[index] ??= []).push({ kind: "file", name, path, size, type, label })
+      if (Number.isInteger(index) && index >= 0 && usable(name) && usable(path) && usable(type) && Number.isInteger(size) && size >= 0 && usable(label) && isFileToken(label, name, size) && namedBy(path, name)) (entries[index] ??= []).push({ kind: "file", name, path, size, type, label })
     }
   } catch {}
   return entries

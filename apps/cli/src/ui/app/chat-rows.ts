@@ -599,7 +599,7 @@ export function createChatRows(ctx: AppContext, actions: {
     // Where the rows over the prompt start: under the body, or under the logo when the home lifted the prompt.
     const bodyEnd = lifted ? topbar.length + lifted.above : topbar.length + body.length + sheet.length
     if (!inlineView) {
-      const commentTop = fixedAbove.length + dock.length + (live?.rows.length ?? 0) + agentRows.length + (working ? 1 : 0) + extAbove.length
+      const commentTop = fixedAbove.length + dock.length + (live?.rows.length ?? 0) + agentRows.length + (working ? 1 : 0) + goalRows.length + extAbove.length
       const belowTop = rows.length - below.length + (!minimal && preset === "minimal" ? 1 : 0)
       comments.place({ rows, rule: bodyEnd + above.length + popup.length, ...(commentRows.chip !== undefined ? { chip: bodyEnd + commentTop + commentRows.chip } : {}), ...(commentRows.below.length ? { below: belowTop } : {}), width })
     }

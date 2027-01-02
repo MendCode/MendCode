@@ -1,12 +1,14 @@
+import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import type { QueueId, SessionEvent, SessionId } from "@mendcode/protocol"
 import type { PendingResume } from "@mendcode/store"
+import { createRestartResume as createResumeTables } from "../../store/src/restart-resume"
 import { createRestartResume, RESUME_MAX_AGE_MS, RESUME_MAX_ATTEMPTS, RESUME_TEXT } from "../src/restart-resume"
 
 const id = (value: string) => value as SessionId
 const interrupted = (turnId: string, ...extra: SessionEvent[]) => [{ type: "turn.started", turnId }, ...extra, { type: "turn.interrupted", turnId, reason: "restart", cause: "daemon_shutdown" }] as unknown as SessionEvent[]
 
-function setup(overrides: { enabled?: boolean; sessions?: Record<string, { turn?: SessionEvent[]; launcher?: string }>; resume?: (sessionId: string) => boolean; lost?: Map<string, string> } = {}) {
+function setup(overrides: { enabled?: boolean; sessions?: Record<string, { turn?: SessionEvent[]; launcher?: string }>; resume?: (sessionId: string) => boolean; lost?: Map<string, string>; refuse?: (sessionId: string) => boolean } = {}) {
   const rows = new Map<string, PendingResume>()
   const sessions = overrides.sessions ?? {}
   const told: Array<{ launcher: string; text: string }> = []
@@ -33,7 +35,7 @@ function setup(overrides: { enabled?: boolean; sessions?: Record<string, { turn?
     log: () => {},
     lost: async () => new Map(kept),
     lostTold: (sessionId) => void kept.delete(sessionId),
-    tellLost: async () => {},
+    tellLost: async (sessionId) => !overrides.refuse?.(sessionId),
   })
   return { rows, told, resumed, resumer, get kept() { return [...kept.keys()] }, advance: (ms: number) => { time += ms } }
 }
@@ -137,6 +139,21 @@ describe("resuming the turns a daemon shutdown interrupted", () => {
     await h.resumer.start()
     expect([...h.rows.keys()]).toEqual(["a"])
     expect(h.resumed.map(r => r.sessionId)).toEqual(["a", "b"])
+  })
+
+  test("a refused notice about killed work is kept for the next start", async () => {
+    const h = setup({ sessions: { a: {}, b: {} }, lost: new Map([["a", "gone a"], ["b", "gone b"]]), refuse: (session) => session === "a" })
+    await h.resumer.start()
+    expect(h.kept).toEqual(["a"])
+  })
+
+  test("a newer interrupted turn replaces a record that was kept; the same turn keeps its first", () => {
+    const { resumes } = createResumeTables(new Database(":memory:"))
+    resumes.put({ sessionId: "a", turnId: "1", launcher: undefined, attempts: 2, at: 10 })
+    resumes.put({ sessionId: "a", turnId: "1", launcher: undefined, attempts: 0, at: 20 })
+    expect(resumes.get("a")).toMatchObject({ turnId: "1", attempts: 2, at: 10 })
+    resumes.put({ sessionId: "a", turnId: "2", launcher: "l", attempts: 0, at: 30 })
+    expect(resumes.get("a")).toEqual({ sessionId: "a", turnId: "2", launcher: "l", attempts: 0, at: 30 })
   })
 
   test("37 valid turns across two pages resume once, spread over time", async () => {

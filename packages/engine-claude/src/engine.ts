@@ -520,12 +520,14 @@ export function createClaudeEngine(options: {
   const inTurn = new Set<ReturnType<typeof createClaudeEngine>>()
   /** The bridge each bridged process starts with: the latest turn's, so a restart never points at a released lease. */
   const bridges = new WeakMap<ReturnType<typeof createClaudeEngine>, { current: NonNullable<TurnInput["externalMcp"]>; /** Lets go of the token the running process was started with. */ drop?: () => void }>()
+  /** Once for each start, however many ways the end of the process is noticed. */
+  const letGo = (bridge: { drop?: () => void } | undefined) => { const drop = bridge?.drop; if (bridge) delete bridge.drop; drop?.() }
   const settle = (sessionId: SessionId, isolated: ReturnType<typeof createClaudeEngine>) => {
     if (inTurn.has(isolated)) return
     if (isolated.busy()) { kept.set(sessionId, isolated); return }
     if (kept.get(sessionId) === isolated) kept.delete(sessionId)
     isolated.stop("its bridged turn ended")
-    bridges.get(isolated)?.drop?.()
+    letGo(bridges.get(isolated))
     isolatedEngines.delete(isolated)
   }
   /** Undos waiting for the session's next process: the turn whose message its conversation is cut before. */
@@ -1414,7 +1416,7 @@ export function createClaudeEngine(options: {
         // Read once at each start of the process, which holds that token until it starts again or ends.
         const startArgs = () => {
           const args = bridge.current.args
-          bridge.drop?.()
+          letGo(bridge)
           const drop = bridge.current.keep?.()
           if (drop) bridge.drop = drop
           return args
@@ -1423,7 +1425,9 @@ export function createClaudeEngine(options: {
         const sessionId = input.sessionId
         // Its background agents ending is when a process kept for them stops.
         // `retries: 0, networkRetries: 0`: this engine's wrapper owns the network retries of a bridged turn, so the budget is spent once, not once per layer.
-        const isolated: ReturnType<typeof createClaudeEngine> = createClaudeEngine({ ...processOptions, compactPolicy: (id, model, _reported, context) => policyFor(id, model, context), lastContext: contextOf, ...(envRefresh ? { environmentRefresh: envRefresh } : {}), retries: 0, networkRetries: 0, get processArgs() { return startArgs() }, waitingForMcp: () => bridge.current.waiting?.() === true || options.waitingForMcp?.() === true, cwdFor: () => bridge.current.cwd,
+        const isolated: ReturnType<typeof createClaudeEngine> = createClaudeEngine({ ...processOptions, compactPolicy: (id, model, _reported, context) => policyFor(id, model, context), lastContext: contextOf, ...(envRefresh ? { environmentRefresh: envRefresh } : {}), retries: 0, networkRetries: 0, get processArgs() { return startArgs() },
+          // However the process ends, its hold on the token ends with it, whether or not anything settles this engine.
+          onClose: (id, reason, background) => { letGo(bridge); options.onClose?.(id, reason, background) }, waitingForMcp: () => bridge.current.waiting?.() === true || options.waitingForMcp?.() === true, cwdFor: () => bridge.current.cwd,
           onBackground: (id, tasks, stop) => { options.onBackground?.(id, tasks, stop); if (!tasks.length) queueMicrotask(() => settle(sessionId, isolated)) } })
         isolatedEngines.add(isolated)
         bridges.set(isolated, bridge)

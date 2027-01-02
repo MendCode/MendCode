@@ -22,3 +22,17 @@ test("Codex routing is lazy, closes the selected process and leaves shell/compac
   expect(calls).not.toContain("compact")
   expect(router.contextReport!(codex)).rejects.toThrow("Codex manages")
 })
+
+test("a Codex turn ends only once its process is gone", async () => {
+  const ids = createIdFactory()
+  const gone = Promise.withResolvers<void>()
+  const base: EnginePort = { runTurn: async () => ({ status: "ok" }), needsCompaction: () => false, compact: async () => ({ status: "ok" }) }
+  const router = withCodexEngine({ base, usesCodex: () => true, create: async () => ({ ...base, stop: () => gone.promise }) })
+  let ended = false
+  const turn = router.runTurn({ sessionId: ids("session"), turnId: ids("turn"), text: "check", attachments: [], signal: new AbortController().signal, newItemId: () => ids("item"), emit: () => {}, ask: async () => ({ kind: "deny" }), permissionMode: () => "ask", setPermissionMode: () => {} }).then(() => { ended = true })
+  await Bun.sleep(5)
+  expect(ended).toBe(false)
+  gone.resolve()
+  await turn
+  expect(ended).toBe(true)
+})

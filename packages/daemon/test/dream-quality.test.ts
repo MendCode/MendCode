@@ -1,3 +1,4 @@
+import { quoteSupports } from "../src/memory-duplicates"
 import { afterEach, expect, test } from "bun:test"
 import { createIdFactory, type MemoryEntry } from "@mendcode/protocol"
 import { consolidateMemory } from "../src/memory-consolidation"
@@ -247,7 +248,7 @@ test("a near duplicate refreshes the saved rule without replacing it", async () 
 
 test("unsupported proposals complete once; manual objectives remain available", async () => {
   const text = "Ship the migration"
-  const { h, run, list } = await review(async () => [{ ...fact(text), category: " Objective " }, fact("Use tea"), { scope: "project", text, category: "commands" }])
+  const { h, run, list } = await review(async () => [{ ...fact(text), category: " Objective " }, { ...fact(text), category: "project.objective" }, { ...fact(text), category: "user.objective" }, fact("Use tea"), { scope: "project", text, category: "commands" }])
   expect(await run(text)).toMatchObject({ outcome: "ran", calls: 1, proposed: 0 })
   expect(list()).toEqual([])
   await h.client.send({ type: "memory.add", scope: "project", directory: h.project, text, category: "objective" })
@@ -331,4 +332,71 @@ test("can against cannot, in either language, is a contradiction that waits for 
     expect([yes, findContradiction([b], yes, "project")]).toEqual([yes, b])
   }
   expect(findContradiction([entry("You can deploy from the branch")], "You cannot delete the branch", "project")).toBeUndefined()
+})
+
+test("a quote that says the opposite or another number does not support a rule", () => {
+  expect(quoteSupports({ text: "Always deploy to production", quote: "Never deploy to production" })).toBe(false)
+  expect(quoteSupports({ text: "Never deploy to production", quote: "Never deploy to production" })).toBe(true)
+  expect(quoteSupports({ text: "Deploy with 3 replicas", quote: "Deploy with 5 replicas" })).toBe(false)
+  expect(quoteSupports({ text: "Deploy with 3 replicas", quote: "Deploy with 3 replicas" })).toBe(true)
+  // Both negate: the words they negate with may differ.
+  expect(quoteSupports({ text: "No emojis en los commits", quote: "no quiero emojis en los commits" })).toBe(true)
+  expect(quoteSupports({ text: "Usa bun, no npm", quote: "No uses npm, usa bun" })).toBe(true)
+  expect(quoteSupports({ text: "No emojis in commits", quote: "I don't want emojis in commits" })).toBe(true)
+  expect(quoteSupports({ text: "No emojis in commits", quote: "Don't add emojis in commits" })).toBe(true)
+  expect(quoteSupports({ text: "Usa npm, no bun", quote: "No uses npm, usa bun" })).toBe(false)
+  // Only one negates.
+  expect(quoteSupports({ text: "Usa emojis en los commits", quote: "no quiero emojis en los commits" })).toBe(false)
+  expect(quoteSupports({ text: "Never add emojis in commits", quote: "Add emojis in commits" })).toBe(false)
+})
+
+test("a negation in one clause of a quote does not reach the next", () => {
+  const cases: Array<[string, string, boolean]> = [
+    ["No usar bun", "No uses npm, usa bun", false],
+    ["Never use bun", "Don't use npm, use bun", false],
+    ["Usa bun", "Usa bun, no npm", true],
+    ["Use bun", "Use bun, not npm", true],
+    ["Usar bun", "No uses npm, usa bun", true],
+    ["Use bun", "Don't use npm, use bun", true],
+    ["No usar npm", "No uses npm, usa bun", true],
+    ["Never use npm", "Don't use npm, use bun", true],
+    ["Usar npm", "No uses npm, usa bun", false],
+    ["Use npm", "Don't use npm, use bun", false],
+    ["Usa npm, no bun", "Usa bun, no npm", false],
+    ["Use npm, never bun", "Don't use npm, use bun", false],
+    ["Never use npm, use bun", "Don't use npm, use bun", true],
+    ["Use bun", "Never use bun", false],
+    ["Never use npm", "Use npm", false],
+    ["Use npm for scripts", "Don't use npm for scripts, use bun for scripts", false],
+    ["Use npm", "Never, ever, use npm", false],
+    ["Usar npm", "Usar npm, jamás", false],
+    ["Use npm", "Use npm? No.", false],
+    ["Use bun", "No, use bun", true],
+    ["In this project, never push to main", "Never push to main in this project", true],
+    ["En este proyecto, no subas a main", "no subas a main en este proyecto", true],
+  ]
+  expect(cases.filter(([text, quote, supported]) => quoteSupports({ text, quote }) !== supported)).toEqual([])
+})
+
+test("a quote that may turn the rule around, asks, or negates twice does not support it", () => {
+  const cases: Array<[string, string]> = [
+    ["Usa npm", "Usa bun en vez de npm"],
+    ["Usa npm", "Usa bun en lugar de npm"],
+    ["Usa npm", "Deja de usar npm"],
+    ["Haz push a main", "Prohibido hacer push a main"],
+    ["Haz commit sin preguntar", "No hagas commit sin preguntar"],
+    ["Usa comentarios", "Tampoco uses comentarios"],
+    ["Responde con emojis", "Nada de emojis, responde con texto"],
+    ["Usa tabs en el código", "Odio los tabs en el código"],
+    ["No usar bun", "¿Por qué no usar bun?"],
+    ["Use npm", "Use bun instead of npm"],
+    ["Use npm", "Use bun rather than npm"],
+    ["Use npm", "Stop using npm"],
+    ["Push to main", "Forbidden to push to main"],
+    ["Commit without asking", "Don't commit without asking"],
+    ["Use comments", "Neither use comments"],
+    ["Respond with emojis", "I hate emojis, respond with emojis off"],
+    ["Use bun", "Why not use bun?"],
+  ]
+  expect(cases.filter(([text, quote]) => quoteSupports({ text, quote }))).toEqual([])
 })

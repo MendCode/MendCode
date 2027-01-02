@@ -128,6 +128,16 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 - After a restart, every chat whose work was stopped is told, even when there are many.
 - From its shell, a session can no longer stop a sub-agent that has more permissions than its own.
 - A paste never answers an approval or a question, even when the terminal delivers it in pieces.
+- The finished row of a sub-agent no longer goes missing when older messages load.
+- The Sessions tab of `/usage` scrolls to its last row in short terminals.
+- A provider that refuses or times out one connection no longer shows your computer as offline.
+- Coming back to a chat right after leaving it keeps the text that was still being saved.
+- A restart no longer forgets the newest interrupted response when an older one could not be resumed.
+- When Codex cannot resume a chat, the error says why and the chat keeps its history. Before, it could start again without it.
+- Automatic memory no longer keeps a rule whose quote says the opposite: what is unclear waits for your review.
+- An instruction waiting for a sub-agent is no longer lost or run twice after a restart.
+- Text restored from a draft never becomes the answer to an open question.
+- A chat opened from the saved list uses its current folder.
 
 ## v0.0.23-beta.1 - 2026-12-22
 

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createIdFactory } from "@mendcode/protocol"
@@ -183,4 +183,55 @@ test("compaction drops the savings counted for the history it replaced, and pend
     store.close()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("a Claude journal that cannot be recovered does not stop the packing", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mend-worker-"))
+  const store = openStore({ dir, now: () => 1 })
+  store.settings.set({ coldAfterDays: 3 })
+  mkdirSync(join(dir, "claude-cold"), { recursive: true })
+  mkdirSync(join(dir, "projects"))
+  writeFileSync(join(dir, "claude-cold", "broken.mzc"), "not an archive")
+  writeFileSync(join(dir, "claude-cold", "broken.mzc.pending"), "not a journal")
+  const clock = createVirtualClock(10 * 86400000)
+  const warnings: string[] = []
+  const scheduler = createColdStorage({ clock, dir, projectsDir: join(dir, "projects"), store, delayMs: 1, againMs: 1,
+    typing: () => false, held: () => false, busy: () => false, coldAfterDays: () => 3,
+    safe: async () => true, warn: message => { warnings.push(message) },
+  })
+  try {
+    const id = createIdFactory()("session")
+    store.createSession({ id, directory: dir, title: "worker" })
+    const lines = Array.from({ length: 200 }, (_, j) => `line ${j * 117}`).join("\n")
+    store.engineMessages.save(id, "native", Array.from({ length: 8 }, (_, i) => ({ role: "user", content: lines + i })))
+    const deadline = Date.now() + 15000
+    while (store.cold.report(3).sessions === 0 && Date.now() < deadline) {
+      clock.advance(1)
+      await Bun.sleep(10)
+    }
+    expect(store.cold.report(3).sessions).toBe(1)
+    expect(warnings[0]).toContain("[COLD]")
+    expect(existsSync(join(dir, "claude-cold", "broken.mzc.pending"))).toBe(true)
+    // Each finished sweep gives the journal one more try, without a restart.
+    const tried = warnings.length, again = Date.now() + 12000
+    while (warnings.length === tried && Date.now() < again) {
+      clock.advance(86400000)
+      await Bun.sleep(50)
+    }
+    expect(warnings.length).toBeGreaterThan(tried)
+  } finally {
+    await scheduler.dispose()
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30000)
+
+test("thaw accepts the data folder through a link", async () => {
+  const base = mkdtempSync(join(tmpdir(), "mend-thaw-link-"))
+  try {
+    mkdirSync(join(base, "data"))
+    openStore({ dir: join(base, "data") }).close()
+    symlinkSync(join(base, "data"), join(base, "alias"), "junction")
+    expect(await thawStorage(join(base, "alias"))).toMatchObject({ images: 0, claude: 0 })
+  } finally { rmSync(base, { recursive: true, force: true }) }
 })

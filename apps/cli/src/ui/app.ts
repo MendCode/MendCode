@@ -763,7 +763,7 @@ export function createApp(input: AppInput) {
   const { prCommand, reposKey } = createPrWatchCommand(ctx, { setFlags })
   const returnFlow = createReturn(ctx, { submit: () => submit() })
   const ps = createPs(ctx, { loadAgentShells })
-  const { expandedWith, chipped, composedAttachments, rememberComposed, attachmentsOf, stashKey, syncDraft, restoreDraft, restoreUnsent, openDrafts, draftsKey, attachPasted, insertPasted, expandedPrompt, pasteClipboardImage, undoEdit, stashPrompt, restoreStash, runStashCommand, editInExternalEditor, copyAnswer, recallOlder, recallNewer, remember, recordCommand, ranCommand, keepDiscarded, bump, recallEntriesOf, suggestionPool, loadCustomCommands, syncMentions, convertShortcode, expandCustom } = createPrompt(ctx, { extOn: () => extOn(), runWorkflow: (command) => runSavedWorkflow(command) })
+  const { expandedWith, chipped, composedAttachments, rememberComposed, attachmentsOf, stashKey, syncDraft, restoreDraft, restoreUnsent, openDrafts, draftsKey, attachPasted, insertPasted, expandedPrompt, pasteClipboardImage, undoEdit, stashPrompt, restoreStash, runStashCommand, editInExternalEditor, copyAnswer, recallOlder, recallNewer, remember, recordCommand, ranCommand, keepDiscarded, bump, recallEntriesOf, suggestionPool, loadCustomCommands, syncMentions, convertShortcode, expandCustom } = createPrompt(ctx, { extOn: () => extOn(), runWorkflow: (command) => runSavedWorkflow(command), setAside: (put) => setAside(put) })
   const slashMenu = createSlashMenu(ctx, { suggestionPool, extOn: () => extOn() })
   const { loadPetChoices, choosePet, petReady, petCommand, petPlanKey, petNames } = createPets(ctx, { changeProfile: (...args) => changeProfile(...args) })
   const images = createImages(ctx, { onProtocol: () => void choosePet(featureOn(appState.settingsNow, "pets") ? appState.tuiProfile.pet || appState.settingsNow.pet : undefined) })
@@ -796,6 +796,7 @@ export function createApp(input: AppInput) {
     checkResume: (options) => returnFlow.checkResume(options),
     sessionLookSwitched: (previous) => { if (switchSessionLook(ctx, previous, (patch) => changeProfile(patch, { layer: true }))) void rightBar.loadSpec({ known: true }) },
     openTree: (options) => sessionTree.open(options),
+    releasePrompt: () => releasePrompt(),
     keptPages: { leave: (sessionId) => keptPages.leave(sessionId), comeBack: (sessionId) => keptPages.comeBack(sessionId), forget: (sessionId) => keptPages.forget(sessionId) },
   })
   const sessionNav = createSessionNav(ctx)
@@ -1127,7 +1128,7 @@ export function createApp(input: AppInput) {
   const { openPlanReview, planReviewKey, planReviewPaste, planReviewFrame } = createPlanReview(ctx)
   const find = createFind(ctx, { chatWidth: () => transcriptWidth() })
   const inline = createInline(ctx)
-  const { onKey, runKeyAction } = createKeys(ctx, {
+  const { onKey, runKeyAction, listPress } = createKeys(ctx, {
     chatPlace,
     changeProfile: (patch) => changeProfile(patch),
     openPathInView: () => filePick.run(),
@@ -1258,7 +1259,7 @@ export function createApp(input: AppInput) {
     // A key goes first: its frame is drawn before anything waiting, and no collection runs while keys arrive.
     noteInput: () => { appState.keyAt = now(); schedule.input?.(); input.screen.noteInput?.(); returnFlow.noteInput(); noteTyping() },
   })
-  const { answerQuestion, questionKey, questionPaste, submitPlanDraft, toggleApprovalExplain, resolveRequest, pickApproval, pickQuestion, scrollApproval, pendingPanelRequest, requestPanel, questionHeld, noteTyping, releaseQuestionHold } = createRequests(ctx, {
+  const { answerQuestion, questionKey, questionPaste, submitPlanDraft, toggleApprovalExplain, resolveRequest, pickApproval, pickQuestion, scrollApproval, pendingPanelRequest, requestPanel, questionHeld, noteTyping, releaseQuestionHold, releasePrompt, setAside } = createRequests(ctx, {
     secretTail,
   })
   const { applyStartup } = createStartup(ctx, { submit, syncDraft, restoreDraft })
@@ -1662,10 +1663,10 @@ export function createApp(input: AppInput) {
     /** Raw stdin chunk: split into keys and handled in order. */
     onInput(data: string) {
       // The read still goes through the tokenizer: dropping it would lose a paste's start and turn its end into keys.
-      return onInput(data, showsHeldRequest() ? undefined : (key) => this.onKey(key))
+      return onInput(data, !listPress(data) && showsHeldRequest() ? undefined : (key) => this.onKey(key))
     },
     onKey(key: string) {
-      if (showsHeldRequest()) return Promise.resolve()
+      if (!listPress(key) && showsHeldRequest()) return Promise.resolve()
       return onKey(key)
     },
   }

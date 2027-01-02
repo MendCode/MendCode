@@ -169,7 +169,7 @@ export function createAgentGate(input: {
   launchers?: { get(child: string): string | undefined; set(child: string, launcher: string): void }
   startedBy?(child: SessionId): string | undefined
   /** The running sub-agents a stop of `target` would reach too. */
-  below?(target: SessionId): { taskId: string; background: boolean }[]
+  below?(target: SessionId): { taskId: string; parentId: string; background: boolean }[]
 }) {
   /** Sessions started by agent-origin clients, with the session that started each ("" when unknown). The known launchers are also kept in `input.launchers`; one started by a caller whose session is unknown is not. */
   const created = new Map<string, string>()
@@ -210,8 +210,17 @@ export function createAgentGate(input: {
       const target = "sessionId" in command && typeof command.sessionId === "string" ? command.sessionId : ATTACHMENTS.has(command.type) ? origin.sessionId : undefined
       if (!target) return refuse(`${command.type} without a session`)
       const level = ceiling(origin)
-      // A stop reaches down the tree: one sub-agent above the caller there refuses it all. A turn cancel takes only the foreground ones.
-      const outranked = (all: boolean) => (input.below?.(target as SessionId) ?? []).some((task) => (all || !task.background) && permissionRank(input.modeOf(task.taskId as SessionId) ?? "full") > permissionRank(level))
+      // A stop reaches down the tree: one sub-agent above the caller there refuses it all. A turn cancel stops only the
+      // sub-agents joined to the target by foreground links, and none when it spares them.
+      const outranked = (all: boolean) => {
+        const tasks = input.below?.(target as SessionId) ?? []
+        const reached = new Set<string>([target])
+        if (!all) for (let size = 0; size < reached.size; ) {
+          size = reached.size
+          for (const task of tasks) if (!task.background && reached.has(task.parentId)) reached.add(task.taskId)
+        }
+        return tasks.some((task) => (all || reached.has(task.taskId)) && permissionRank(input.modeOf(task.taskId as SessionId) ?? "full") > permissionRank(level))
+      }
       const over = `a sub-agent under it has more authority than this chat (${level})`
       if (command.type === "session.control") {
         if (command.action !== "stop") return `[DAEMON]: Ask the user to ${command.action} this chat; only the user can do that.`
@@ -223,7 +232,7 @@ export function createAgentGate(input: {
       if (command.type === "request.resolve" && command.decision.kind !== "deny") return refuse(`${command.type} (${command.decision.kind}): a session cannot answer an approval, a question or a plan review on the user's behalf`)
       if (command.type === "session.permission.set" && permissionRank(command.mode) > permissionRank(level)) return refuse(`session.permission.set ${command.mode}: above the calling session's own mode (${level})`)
       if (command.type === "session.delete" || command.type === "session.archive" || command.type === "session.rename") return mine(origin, target) ? undefined : refuse(`${command.type} on a session the caller did not start`)
-      if (command.type === "turn.cancel" && outranked(false)) return refuse(`turn.cancel: ${over}`)
+      if (command.type === "turn.cancel" && !command.spareAgents && outranked(false)) return refuse(`turn.cancel: ${over}`)
       return within(origin, target) ? undefined : refuse(`${command.type} on a session with more authority than the caller's own mode (${level})`)
     },
   }
