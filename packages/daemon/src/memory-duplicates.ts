@@ -77,7 +77,9 @@ export function quoteSupports(memory: { text: string; quote?: string | undefined
   if (quotes.some((clause) => [...clause.denied].some((word) => said.has(word) && !denied.has(word)))) return false
   const negative = rules.some((rule) => rule.negative)
   return rules.every((rule) => {
-    if (rule.negative) return rule.denied.size > 0 && quotes.some((clause) => shares(rule.stems, clause.stems) && [...rule.denied].every((word) => clause.denied.has(word)))
+    // "never deploy to staging, always deploy to production": a word the prohibition lacks and the quote asks for is another target.
+    const asked = (word: string) => quotes.some((clause) => !clause.negative && clause.stems.has(word))
+    if (rule.negative) return rule.denied.size > 0 && quotes.some((clause) => shares(rule.stems, clause.stems) && [...rule.denied].every((word) => clause.denied.has(word)) && ![...rule.stems].some((word) => !clause.stems.has(word) && asked(word)))
     // "In this project, never push": the part of a rule that negates nothing may sit in the clause that does.
     return !rule.stems.size || quotes.some((clause) => (!clause.negative || negative) && shares(rule.stems, clause.stems) && ![...rule.stems].some((word) => clause.denied.has(word)))
   })

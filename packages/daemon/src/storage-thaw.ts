@@ -138,7 +138,7 @@ export async function thawStorage(dir: string) {
     await add(blobs, imageBytes)
     await add(projectsDir, claudeBytes)
     for (const { free, needed } of sizes.values()) requireSpace(free, needed)
-    store.settings.set({ coldAfterDays: 0 })
+    store.settings.set({ coldAfterDays: null })
     let images = 0, claude = 0
     for await (const sha of packed("restore")) {
       store.blobPath(sha, true)

@@ -31,6 +31,7 @@ function fixture(overlap?: Parameters<typeof createNativeEngine>[0]["overlap"], 
   const afterWrite: (() => void)[] = []
   const forks = new Map<SessionId, SessionId>()
   const excluded = new Map<SessionId, string[]>(), hidden: string[] = []
+  const tools: Record<string, boolean> = {}
   function start() {
     return createNativeEngine({
       hiddenTools: () => hidden,
@@ -70,13 +71,13 @@ function fixture(overlap?: Parameters<typeof createNativeEngine>[0]["overlap"], 
         },
       })), system: () => "system", compactionPrompt: "summarize",
       // The reservation tests call notebook_edit directly, before any tool search.
-      permissionPolicy: () => ({ tier: "full", features: { lean_tools: false }, experimental: { tool_discovery: true } }),
+      permissionPolicy: () => ({ tier: "full", features: { lean_tools: false }, experimental: { tool_discovery: true }, tools }),
     })
   }
   let engine = start()
   return {
     a, b, c, other, requests, loads, steps, writes, reviews, warnings, afterWrite, dir, room: created.room,
-    forks, excluded, hidden, view: (id: SessionId) => host.forSession(id),
+    forks, excluded, hidden, tools, view: (id: SessionId) => host.forSession(id),
     create: () => host.create(a, [b]),
     history: (id: SessionId) => JSON.stringify(store.engineMessages.load(id, "native")),
     restart() { store.close(); store = openStore({ dir }); host = createHuddleHost(store); engine = start() },
@@ -213,6 +214,21 @@ test("opening a correction keeps its kind and quotes the full detail", async () 
     f.steps.push(() => calls(["huddle", { action: "open", number: 1 }]))
     await f.run(f.b)
     expect(f.requests[1]!.messages.at(-1)).toMatchObject({ name: "huddle", output: expect.stringContaining(`#1 ${f.a} correction\n> stop\n> line one\n> line two`) })
+  } finally { f.close() }
+})
+
+test("a rule that denies huddle stops the automatic delivery and leaves the lines unread", async () => {
+  const f = fixture()
+  try {
+    await f.run(f.a)
+    expect(f.view(f.a).post(f.room, { summary: "brief-note", detail: "open-detail" }).ok).toBe(true)
+    f.tools.huddle = false
+    await f.run(f.b)
+    expect(JSON.stringify(f.requests.at(-1)!.messages)).not.toContain("brief-note")
+    expect(f.history(f.b)).not.toContain("brief-note")
+    delete f.tools.huddle
+    await f.run(f.b)
+    expect(f.history(f.b)).toContain("brief-note")
   } finally { f.close() }
 })
 
