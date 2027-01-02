@@ -30,7 +30,16 @@ describe("the script Claude Code sources before each command", () => {
     expect(readFileSync(started!.env.CLAUDE_ENV_FILE!, "utf8")).not.toContain(other)
   })
 
-  test("the user's own file is still sourced first", () => {
+  test("a user's script is kept whatever its folder is called", () => {
+    const folder = temp()
+    const own = path.join(folder, "mendcode-claude-env-custom", "setup.sh")
+    mkdirSync(path.dirname(own))
+    writeFileSync(own, "export FROM_USER=kept\n")
+    const started = createEnvironmentRefresh({ dir: path.join(folder, "mendcode-claude-env-1abc"), inherited: own }).start()!
+    expect(readFileSync(started.env.CLAUDE_ENV_FILE!, "utf8")).toContain(own)
+  })
+
+  test.skipIf(process.platform === "win32")("the user's own file is still sourced first", () => {
     const folder = temp()
     const own = path.join(folder, "my-env.sh")
     writeFileSync(own, "export FROM_USER=kept\n")
