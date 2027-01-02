@@ -173,3 +173,13 @@ test("external bot diagnostics deduplicate local chats and never send the select
     expect(await h.client.send({ type: "bot.list", showModelFor: "remote" })).toMatchObject({ ok: false, error: { code: "internal", message: "storage unavailable" } })
   } finally { await h.cleanup() }
 })
+
+test("a Codex model reported without its prefix is the configured one", async () => {
+  const h = await boot({ extraModels: [{ id: "codex:gpt-6-luna", name: "Luna", efforts: [] }] })
+  try {
+    const sessionId = await openSession(h)
+    expect(await h.client.send({ type: "session.model.set", sessionId, choice: { model: "codex:gpt-6-luna" } })).toMatchObject({ ok: true })
+    h.store.sessionSink.append({ type: "usage.recorded", sessionId, turnId: createIdFactory()("turn"), provider: "codex", model: "gpt-6-luna", input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0 })
+    expect(await h.client.send({ type: "session.inspect", sessionId })).toMatchObject({ ok: true, result: { session: { usedModel: { model: "gpt-6-luna", different: false } } } })
+  } finally { await h.cleanup() }
+})
