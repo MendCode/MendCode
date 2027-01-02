@@ -23,7 +23,7 @@ export function withAcpEngine(input: { base: EnginePort; acp: () => Promise<Engi
     },
     ...(base.runShell ? { runShell: base.runShell.bind(base) } : {}),
     ...(base.warm ? { warm: base.warm.bind(base) } : {}),
-    needsCompaction: (sessionId) => !input.usesAcp(sessionId) && base.needsCompaction(sessionId),
+    needsCompaction: (sessionId, model) => !input.usesAcp(sessionId, model) && base.needsCompaction(sessionId, model),
     ...(base.contextReport
       ? {
           contextReport: async (sessionId: SessionId) => {
@@ -32,7 +32,7 @@ export function withAcpEngine(input: { base: EnginePort; acp: () => Promise<Engi
           },
         }
       : {}),
-    compact: async (compaction) => (input.usesAcp(compaction.sessionId) ? { status: "ok" } : base.compact(compaction)),
+    compact: async (compaction) => (input.usesAcp(compaction.sessionId, compaction.selection?.model) ? { status: "ok" } : base.compact(compaction)),
     ...(base.liveContext ? { liveContext: base.liveContext.bind(base) } : {}),
     ...(base.sideAnswer ? { sideAnswer: base.sideAnswer.bind(base) } : {}),
     ...(base.rewind ? { rewind: base.rewind.bind(base) } : {}),

@@ -4,6 +4,7 @@ import path from "node:path"
 import type { ProviderAuthorization, ProviderAuthStatus } from "@mendcode/protocol"
 import type { Fetch } from "./provider-http"
 import { RetryableProviderError } from "./provider"
+import { isHostUnreachable } from "./network-wait"
 
 export const CHATGPT_AUTH_FILE = "chatgpt-auth.json"
 /** This installation's agent host id and the client OpenAI issued it at the first sign-in; neither is a credential. */
@@ -201,10 +202,12 @@ export function createChatgptAuth(options: {
     let response: Response
     try {
       response = await request(`${issuer}${endpoint}`, { method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]), headers: { "content-type": form ? "application/x-www-form-urlencoded" : "application/json", accept: "application/json" }, body: form ? body.toString() : JSON.stringify(body) })
-    } catch {
+    } catch (error) {
       if (signal.aborted) throw new Error("[AUTH]: OAuth request cancelled")
       // No answer at all (no route, DNS, reset, the 15 s deadline): the network, never the login. Callers that run a turn wait for it.
-      throw new RetryableProviderError(UNREACHABLE, undefined, "network")
+      const failure = new RetryableProviderError(UNREACHABLE, undefined, "network")
+      if (isHostUnreachable(error)) failure.hostUnreachable = true
+      throw failure
     }
     return response
   }

@@ -90,6 +90,10 @@ export type ModelRequest = {
   fetch?: import("./provider-http").Fetch
   /** Auxiliary/subagent calls are agent-initiated even when their last message has role user. */
   initiator?: "user" | "agent"
+  /** Local admission metadata, never sent to a provider. */
+  pacePriority?: "person" | "normal"
+  retryAttempt?: number
+  onProviderWait?(kind: "pause" | "near", delayMs: number): void
   /**
    * Opt-in: lets the caller (the engine's request hook) replace the provider's request body right before it is
    * sent. Return `undefined` to keep it. Only adapters that build a JSON body call it (the Responses adapter does).
@@ -131,12 +135,21 @@ export interface ModelProvider {
  * or unfinished stream). Both are retried until the user cancels.
  */
 export class RetryableProviderError extends Error {
+  hostUnreachable?: boolean
+  /** Display only: a clean EOF before completion still uses transient retry policy. */
+  incompleteStream?: boolean
+  static incomplete(providerId: string, clean: boolean) {
+    const failure = new RetryableProviderError(`[PROVIDER]: ${providerId} stream ended without completion`)
+    if (clean) failure.incompleteStream = true
+    return failure
+  }
   constructor(
     message: string,
     readonly retryAfterMs?: number,
     readonly kind: "network" | "transient" = "transient",
     /** The first retry of the call starts without a backoff wait: a deadline already spent its time waiting for this host. */
     readonly immediate = false,
+    readonly providerPause = false,
   ) {
     super(message)
     this.name = "RetryableProviderError"

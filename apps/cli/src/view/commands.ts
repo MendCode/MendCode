@@ -48,6 +48,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "permissions", group: "setup", aliases: ["perm"], summary: "Manage permissions and grants" },
   { name: "approve", group: "setup", aliases: [], summary: "Allow one retry of a denied call" },
   { name: "plan", group: "code", aliases: [], summary: "Toggle plan mode" },
+  { name: "blueprints", group: "code", feature: "blueprints", aliases: [], summary: "Start or browse ideas to think through" },
   { name: "compact", group: "context", aliases: [], summary: "Compact session" },
   { name: "undo", group: "code", aliases: [], summary: "Undo the last message and its file edits" },
   { name: "redo", group: "code", aliases: [], summary: "Redo the undone message" },
