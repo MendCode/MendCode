@@ -112,6 +112,21 @@ describe("storage.clean", () => {
   })
 })
 
+test("coldAfterDays defaults to off, preserves zero and accepts only whole days through 365", async () => {
+  const { effectiveColdAfterDays } = await import("@mendcode/protocol")
+  expect(effectiveColdAfterDays()).toBe(0)
+  expect(effectiveColdAfterDays(0)).toBe(0)
+  expect(effectiveColdAfterDays(3)).toBe(3)
+  const { client } = await boot()
+  expect(await client.send({ type: "storage.report" })).toMatchObject({ ok: true, result: { cold: { afterDays: 0 } } })
+  for (const coldAfterDays of [-1, 1.5, 366]) {
+    expect((await client.send({ type: "settings.set", patch: { coldAfterDays } })).ok).toBe(false)
+  }
+  for (const coldAfterDays of [365, 0]) {
+    expect(await client.send({ type: "settings.set", patch: { coldAfterDays } })).toMatchObject({ ok: true, result: { settings: { coldAfterDays } } })
+  }
+})
+
 describe("retentionDays", () => {
   test("must be at least 7", async () => {
     const { client } = await boot()

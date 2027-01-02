@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite"
-import { TaskRecord, ExtractionJob } from "@mendcode/protocol"
+import { TaskRecord, ExtractionJob, type SessionId } from "@mendcode/protocol"
 
 const FAILED_KEPT = 20
 /** Rows of the review record kept (one per review job or skip); older ones are pruned on every insert. */
@@ -51,6 +51,29 @@ export function createParityRecords(db: Database) {
       set(id: string) { db.query("INSERT OR IGNORE INTO detached_sessions VALUES (?)").run(id) },
     },
     tasks: {
+      transaction<T>(write: () => T) { return db.transaction(write)() },
+      /** One batch of missing links. UNION stops cycles even in damaged trees. */
+      ancestors(seeds: SessionId[], target: SessionId, root: SessionId) {
+        return db.query<{ id: SessionId; parentId: SessionId }, [string, string, string]>(`WITH RECURSIVE links(id, parentId) AS (
+          SELECT t.id, json_extract(t.payload, '$.parentId') FROM json_each(?) s CROSS JOIN child_tasks t WHERE t.id = s.value
+          UNION
+          SELECT t.id, json_extract(t.payload, '$.parentId') FROM links l JOIN child_tasks t ON t.id = l.parentId
+          WHERE l.parentId NOT IN (?, ?)
+        ) SELECT id, parentId FROM links`).all(JSON.stringify(seeds), target, root)
+      },
+      /** The actor may already have spliced the entry when persisting its queue failed. */
+      discardDelivery(sessionId: string, queueId: string) {
+        db.query("DELETE FROM queue_items WHERE session_id = ? AND queue_id = ?").run(sessionId, queueId)
+      },
+      /** A settled task can still have a personal turn or a delivery awaiting removal. */
+      stopCandidates(prefix: string, waiting: SessionId[]): TaskRecord[] {
+        return db.query<{ payload: string }, [string, string, number, string]>(`SELECT payload FROM child_tasks WHERE id IN (
+          SELECT id FROM sessions WHERE active_turn IS NOT NULL
+          UNION ALL SELECT value FROM json_each(?4)
+          UNION ALL SELECT substr(key, ?3, instr(substr(key, ?3) || ':', ':') - 1) FROM meta WHERE key >= ?1 AND key < ?2
+        ) AND json_extract(payload, '$.state') NOT IN ('queued', 'running', 'needs_input')`).all(prefix, `${prefix}￿`, prefix.length + 1, JSON.stringify(waiting))
+          .map((row) => TaskRecord.parse(JSON.parse(row.payload)))
+      },
       /**
        * Every task, or one parent's: a parent's are picked by SQLite, so a session tree or a task list (asked for every node and on
        * every chat switch) parses and validates only that parent's records, not every task the data directory ever held.

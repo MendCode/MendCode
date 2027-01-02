@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { BlobRef, Command, QueueAdded, createIdFactory } from "../src"
-import { attachmentOrder, attachmentPlacementProblem, layoutAttachments } from "../src/wire"
+import { attachmentOrder, attachmentPlacementProblem, followPlaced, inlineTexts, layoutAttachments, type PlacedRef } from "../src/wire"
 
 const ids = createIdFactory()
 const sha = (seed: string) => seed.repeat(64).slice(0, 64)
@@ -26,6 +26,20 @@ describe("layoutAttachments", () => {
     expect(layoutAttachments(text, [{ label: "[Image #1]", at: text.length }])).toEqual([{ text }, { ref: 0 }])
   })
 
+  test("a ref that says where it is keeps its place, though one that only names the label comes first", () => {
+    const text = "[Image #1] x [Image #1]"
+    expect(layoutAttachments(text, [{ label: "[Image #1]" }, { label: "[Image #1]", at: 10 }])).toEqual([{ text: "[Image #1]" }, { ref: 1 }, { text: " x [Image #1]" }, { ref: 0 }])
+    expect(layoutAttachments("[Image #1]", [{ label: "[Image #1]" }, { label: "[Image #1]", at: 10 }])).toEqual([{ text: "[Image #1]" }, { ref: 1 }, { ref: 0 }])
+  })
+
+  test("a free place that overlaps a taken one's first candidate is found, and a long text of one letter stays quick", () => {
+    expect(layoutAttachments("aaa next", [{ label: "a", at: 1 }, { label: "aa" }])).toEqual([{ text: "a" }, { ref: 0 }, { text: "aa" }, { ref: 1 }, { text: " next" }])
+    const refs = Array.from({ length: 32 }, () => ({ label: "aa" }))
+    const started = performance.now()
+    expect(attachmentOrder("a".repeat(400_000), refs)).toEqual(refs.map((_, index) => index))
+    expect(performance.now() - started).toBeLessThan(500)
+  })
+
   test("two refs with one label take its two places in order", () => {
     expect(layoutAttachments("[Image #1] x [Image #1]", [{ label: "[Image #1]" }, { label: "[Image #1]" }])).toEqual([{ text: "[Image #1]" }, { ref: 0 }, { text: " x [Image #1]" }, { ref: 1 }])
   })
@@ -42,6 +56,23 @@ describe("layoutAttachments", () => {
     expect(attachmentOrder("[B] then [A]", [{ label: "[A]" }, { label: "[B]" }, {}])).toEqual([1, 0, 2])
     expect(attachmentOrder("plain", [{}, {}])).toEqual([0, 1])
   })
+})
+
+test("masking a secret before a token leaves each file at its own one of two equal tokens", () => {
+  const from = "key-123456 > [Image #1] mine [Image #1]", to = "[secret 1] is longer > [Image #1] mine [Image #1]"
+  expect(followPlaced<PlacedRef>([{ label: "[Image #1]", at: from.length }, { label: "[Image #1]" }, {}], from, to)).toEqual([{ label: "[Image #1]", at: to.length }, { label: "[Image #1]" }, {}])
+  // The token itself was masked: its label alone is left.
+  expect(followPlaced<PlacedRef>([{ label: "[a]", at: 3 }], "[a] [a]", "* [a]")).toEqual([{ label: "[a]" }])
+})
+
+test("masking a secret leaves a file at a place that overlaps another of the same label", () => {
+  expect(followPlaced([{ label: "aa", at: 3 }], "aaa key", "aaa ***")).toEqual([{ label: "aa", at: 3 }])
+})
+
+test("a text put back into the message does not move the file after it", () => {
+  const text = "> [Image #1]\n[a.txt] and [Image #1]"
+  const out = inlineTexts(text, [{ label: "[a.txt]", at: 20 }, { label: "[Image #1]", at: text.length }], new Map([[0, "long ".repeat(9)]]))
+  expect(out.text.slice(0, out.refs[0]!.at)).toEndWith("and [Image #1]")
 })
 
 describe("attachmentPlacementProblem", () => {

@@ -1,6 +1,7 @@
 import { createProjectSyncRecords } from "./project-sync"
 import { SessionOwnedElsewhere } from "./session-owned"
 import type { createSyncState } from "./sync-state"
+import { ITEM_ROWS } from "./item-rows"
 import { createLimitCheckpoints } from "./limit-checkpoints"
 import { createContinuityRecords } from "./continuity"
 import { createMemoryProfiles } from "./memory-profiles"
@@ -17,7 +18,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { createAgentCommandRecords } from "./agent-commands"
 import { createSessionBackgroundRecords } from "./session-background"
 import { createUsageWidgets } from "./usage-widgets"
-import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs"
 import path from "node:path"
 import {
   DEFAULT_AREA,
@@ -493,6 +494,7 @@ function migrate(db: Database) {
   if (!columns("goals").has("plan")) db.run("ALTER TABLE goals ADD COLUMN plan TEXT")
   clearRecipeCompactionRole(db)
   restoreSessionAges(db)
+  return sessions.has("huddle_member")
 }
 
 /**
@@ -546,8 +548,33 @@ function clearRecipeCompactionRole(db: Database) {
 }
 
 function blobRefsOf(event: SessionEvent): BlobRef[] {
+  if (event.type === "message.revised") return [...(event.snapshot.blob ? [event.snapshot.blob] : []), ...(event.snapshot.attachments ?? [])]
   if (event.type !== "item.completed") return []
   return [...(event.blob ? [event.blob] : []), ...(event.attachments ?? [])]
+}
+
+const MODEL_IMAGE_CACHE_BYTES = 512 * 1024 * 1024
+// Reserve decoder memory before reading the original, never for cache hits or uploads.
+let availableDecoders = 2
+const decoderWaiters: Array<() => void> = []
+async function decodeImage<T>(run: () => Promise<T>) {
+  if (availableDecoders) availableDecoders--
+  else await new Promise<void>(resolve => decoderWaiters.push(resolve))
+  try { return await run() } finally {
+    const next = decoderWaiters.shift()
+    if (next) next(); else availableDecoders++
+  }
+}
+
+function completeWebp(bytes: Buffer) {
+  if (bytes.length < 20 || bytes.toString("ascii", 0, 4) !== "RIFF" || bytes.readUInt32LE(4) + 8 !== bytes.length || bytes.toString("ascii", 8, 12) !== "WEBP") return false
+  let image = false, at = 12
+  while (at + 8 <= bytes.length) {
+    const size = bytes.readUInt32LE(at + 4), kind = bytes.toString("ascii", at, at + 4)
+    if ((kind === "VP8 " && size >= 10) || (kind === "VP8L" && size >= 5)) image = true
+    at += 8 + size + (size % 2)
+  }
+  return image && at === bytes.length
 }
 
 /**
@@ -555,7 +582,7 @@ function blobRefsOf(event: SessionEvent): BlobRef[] {
  * assigns `seq`, validates, persists and updates projections in one transaction, so pages read
  * precomputed rows instead of scanning history (A8).
  */
-export function openStore(options: { dir: string; warn?: (message: string) => void; now?: () => number; dayOf?: (at: number) => string; /** Streamed deltas share commits (private-database.ts, `group`): the daemon, the only writer of its data directory while it runs. */ groupCommits?: boolean; /** false writes the uncompressed legacy forms (how the "before" size is measured); reading handles both. */ compress?: boolean; /** Page size of a database created now (an existing file keeps its own); 4096 was the size before 16384. */ pageSize?: number; /** The opening header check of blobs and private files waits for `privacy.checkFiles()` (the daemon runs it once it listens); an interrupted conversion still resumes at open. */ deferFileCheck?: boolean }) {
+export function openStore(options: { dir: string; unpackImage?: (bytes: Uint8Array) => Promise<Uint8Array>; warn?: (message: string) => void; now?: () => number; dayOf?: (at: number) => string; /** Streamed deltas share commits (private-database.ts, `group`): the daemon, the only writer of its data directory while it runs. */ groupCommits?: boolean; /** false writes the uncompressed legacy forms (how the "before" size is measured); reading handles both. */ compress?: boolean; /** Page size of a database created now (an existing file keeps its own); 4096 was the size before 16384. */ pageSize?: number; /** The opening header check of blobs and private files waits for `privacy.checkFiles()` (the daemon runs it once it listens); an interrupted conversion still resumes at open. */ deferFileCheck?: boolean }) {
   mkdirSync(options.dir, { recursive: true })
   const now = options.now ?? Date.now
   const dayOf = options.dayOf ?? localDay
@@ -566,10 +593,98 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   privateDb = openPrivateDatabase(options.dir, dbPath)
   const privacyDatabase = privateDb
   const privacyFiles = { beforeConvert: () => beginConversion(privacyDatabase.enabled()), enabled: privacyDatabase.enabled, sealed: privacyDatabase.sealed, warn: (message: string) => options.warn?.(message) }
-  const blobs = createBlobFiles(path.join(options.dir, "blobs"), privacyFiles)
+  const blobs = createBlobFiles(path.join(options.dir, "blobs"), { ...privacyFiles, materialized: (sha, bytes) => {
+    if (typeof bytes === "number") restoredImage(sha, bytes)
+    forgetCold("image", sha)
+  } })
   const privateFiles = createPrivateFiles(options.dir, privacyFiles)
+  const imageDir = path.join(options.dir, "model-images")
+  let imageBytes: number | undefined
+  function trimModelImages(limit = MODEL_IMAGE_CACHE_BYTES) {
+    if (!existsSync(imageDir) || !lstatSync(imageDir).isDirectory()) return
+    const files: { file: string; size: number; used: number }[] = []
+    let total = 0
+    for (const hash of readdirSync(imageDir)) {
+      if (!/^[a-f0-9]{64}$/.test(hash)) continue
+      const file = path.join(imageDir, hash), stat = lstatSync(file)
+      if (!stat.isFile() || stat.nlink !== 1) continue
+      if (!blobs.has(hash)) { rmSync(file, { force: true }); continue }
+      files.push({ file, size: stat.size, used: stat.mtimeMs })
+      total += stat.size
+    }
+    if (total > limit) for (const entry of files.sort((a, b) => a.used - b.used)) {
+      rmSync(entry.file, { force: true })
+      total -= entry.size
+      if (total <= limit) break
+    }
+    imageBytes = total
+  }
+  type Picture = { bytes: Uint8Array; mime: string }
+  // Share only in-flight work for identical originals. No decoded or encoded image stays resident.
+  const converting = new Map<string, Promise<Picture>>()
+  async function modelImage(ref: BlobRef, convert: (bytes: Uint8Array) => Promise<Uint8Array | undefined>): Promise<Picture> {
+    const hash = ref.sha256
+    if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error("Invalid image reference")
+    const original = async () => ({ bytes: await blobs.readAsync(hash, options.unpackImage), mime: ref.mime })
+    if (ref.mime !== "image/png" && ref.mime !== "image/jpeg") return original()
+    const active = converting.get(hash)
+    if (active) return active
+    const file = path.join(imageDir, hash)
+    const work = async () => {
+      if (existsSync(file)) {
+        try {
+          const bytes = privateFiles.read(file)
+          if (bytes && ((bytes.length === 1 && bytes[0] === 0) || completeWebp(bytes))) {
+            const time = new Date()
+            try { utimesSync(file, time, time) } catch { /* read-only cache */ }
+            return bytes.length === 1 ? original() : { bytes, mime: "image/webp" }
+          }
+        } catch { /* A damaged copy can be regenerated from the original. */ }
+      }
+      return decodeImage(async () => {
+        const source = await original()
+        let bytes: Uint8Array | undefined
+        try { bytes = await convert(source.bytes) } catch { return source }
+        if (!bytes?.length) return source
+        const smaller = bytes.length < source.bytes.length
+        try {
+          if (blobs.has(hash)) {
+            mkdirSync(imageDir, { recursive: true, mode: 0o700 })
+            if (!lstatSync(imageDir).isDirectory()) return source
+            privateFiles.write(file, smaller ? bytes : Uint8Array.of(0))
+            if (imageBytes === undefined || (imageBytes += statSync(file).size) > MODEL_IMAGE_CACHE_BYTES) trimModelImages(MODEL_IMAGE_CACHE_BYTES * 0.9)
+          }
+        } catch { /* A read-only cache must not block a request. */ }
+        return smaller ? { bytes, mime: "image/webp" } : source
+      })
+    }
+    const pending = work().finally(() => converting.delete(hash))
+    converting.set(hash, pending)
+    return pending
+  }
+  function removeBlob(hash: string) {
+    const freed = blobs.remove(hash)
+    if (/^[a-f0-9]{64}$/.test(hash)) rmSync(path.join(imageDir, hash), { force: true })
+    return freed
+  }
   const environment = createEnvironment(options.dir, now)
   const db = privateDb.db
+  function packingEnabled() {
+    const days = validSettings(db.query<{ payload: string }, []>("SELECT payload FROM settings WHERE id=1").get()?.payload).coldAfterDays
+    return typeof days === "number" && days > 0
+  }
+  // Older attachment readers stop at blobs.bytes. Keep the original SHA and event references.
+  function restoredImage(sha: string, bytes: number) {
+    db.query("UPDATE blobs SET bytes=? WHERE sha256=? AND bytes<>?").run(bytes, sha, bytes)
+  }
+  /** The counted savings described replaced history. The packing cursor and thaw markers stay. */
+  function forgetColdSizes(sessionId: string) {
+    db.query("DELETE FROM meta WHERE key=?").run(`cold.part:text:${sessionId}`)
+  }
+  function forgetCold(kind: "text" | "image" | "claude", id: string) {
+    db.query("DELETE FROM meta WHERE key=?").run(`cold.part:${kind}:${id}`)
+    if (kind === "text") db.query("DELETE FROM meta WHERE key IN (?,?)").run(`cold.text.v1:${id}`, `cold.group:${id}`)
+  }
   // Only a database that has no tables yet takes a new page size. A table whose rows are keyed by text (events) keeps a
   // payload over about a quarter of a page in overflow pages, so 4 KB pages turned every 1.2 KB event into 8 KB on disk
   // (measured: 16 KB pages hold the same synthetic sessions in two thirds of the space, at the same write speed).
@@ -577,11 +692,21 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   for (const pragma of PRAGMAS) db.run(pragma)
   db.run(DDL)
   const settingsHistory = createSettingsHistory(db, now)
-  migrate(db)
+  let hasHuddleColumn = migrate(db)
+  // NULL never joined, 0 left the last room, 1 still belongs to a room.
+  const huddleMembers = new Map<string, 0 | 1 | null>()
+  /** Which room a session's next delivery starts at, so busy rooms never keep another one waiting for good. */
+  const huddleTurn = new Map<SessionId, number>()
+  function dropHuddleMemberships(id: string) {
+    if (hasHuddleColumn) {
+      db.query("DELETE FROM huddle_reservations WHERE holder = ? AND huddle_id IN (SELECT huddle_id FROM huddle_members WHERE session_id = ?)").run(id, id)
+      db.query("DELETE FROM huddle_members WHERE session_id = ?").run(id)
+    }
+  }
   const transcript = createTranscriptPrefix(db)
   const eventObjects = createEventObjects(db)
   const sealedTurns = createSealedTurns(db)
-  const messages = createMessageRevisions(db, eventObjects.load, (sessionId, itemId) => sealedTurns.item(sessionId, itemId))
+  const messages = createMessageRevisions(db, eventObjects.load, transcript.parentsOf, (sessionId, itemId) => sealedTurns.item(sessionId, itemId))
   const deltaFold = createDeltaFold(db, eventObjects.load, (sessionId, seq) => sealedTurns.rowAt(sessionId, seq))
   const transientEvents = createTransientEvents(db)
   const eventEnvelopes = createEventEnvelopes(db)
@@ -713,6 +838,9 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   const usageAuxiliary = createUsageAuxiliary({ db, dayOf })
   const codec = createCodec({ enabled: options.compress ?? true, objects: eventObjects })
   const engineHistory = createEngineHistory(db)
+  function appendNativeRows(sessionId: SessionId, from: number, messages: unknown[]) {
+    for (let i = 0; i < messages.length; i++) engineHistory.insert(sessionId, "native", from + i, codec.packText(JSON.stringify(messages[i])))
+  }
   const turns = createTurns({ db, codec, history: engineHistory, load: eventObjects.load, writeTurn: transcript.writeTurn })
   const upkeep = createStorageUpkeep({ db, codec, turns, now, objects: eventObjects })
   // The per-turn projection is built once from the log written before it existed; afterwards every append keeps it current.
@@ -727,7 +855,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   const parity = createParityRecords(db)
   const restartResume = createRestartResume(db)
   const sessionBackground = createSessionBackgroundRecords(db, now, sealedTurns)
-  const recall = createSessionRecallRecords(db, eventObjects.load, (sessionId, filter) => sealedTurns.thaw(sessionId, filter ? { filter } : {}))
+  const recall = createSessionRecallRecords(db, eventObjects.load, transcript.parentsOf, (sessionId, filter) => sealedTurns.thaw(sessionId, filter ? { filter } : {}))
   const sessionStats = createSessionStatsRecords(db, (sessionId, filter) => sealedTurns.thawOwn(sessionId, { filter }), (sessionId) => sealedTurns.summary(sessionId))
   const sessionSearch = createSessionSearch(db, eventObjects.load, sealedTurns)
   const automationLedger = createAutomationLedger(db)
@@ -974,27 +1102,27 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
 
   const num1 = (sql: string) => Number(Object.values(db.query<Record<string, number>, []>(sql).get() ?? { n: 0 })[0] ?? 0)
 
+  const unsent = `${draftBlobsSql} UNION SELECT json_extract(value, '$.sha256') FROM queue_items, json_each(queue_items.attachments)`
   /** Files in the blob store that no `blobs` row owns (abandoned uploads, partial writes), old enough to be safe. */
-  function strayFiles(graceMs = STRAY_GRACE_MS) {
+  function strayFiles(graceMs = STRAY_GRACE_MS, files = blobs.scan()) {
     // An image attached to an unsent draft or to a message still waiting in the queue has no `blobs` row yet; it is kept like an owned one.
     const known = new Set(db.query<{ sha256: string }, []>(`SELECT sha256 FROM blobs UNION SELECT * FROM (${draftBlobsSql})
       UNION SELECT json_extract(value, '$.sha256') FROM queue_items, json_each(queue_items.attachments)`).all().map((row) => row.sha256))
     const cutoff = Date.now() - graceMs
-    return blobs.scan().filter((file) => !known.has(file.name) && file.mtimeMs <= cutoff)
+    return files.filter((file) => !known.has(file.name) && file.mtimeMs <= cutoff)
   }
 
   function removeOrphanBlobs(graceMs?: number) {
-    const orphans = db.query<{ sha256: string; bytes: number }, []>(`SELECT sha256, bytes FROM blobs WHERE sha256 NOT IN (SELECT sha256 FROM blob_refs) AND sha256 NOT IN (${draftBlobsSql})`).all()
+    const orphans = db.query<{ sha256: string; bytes: number }, []>(`SELECT sha256, bytes FROM blobs WHERE sha256 NOT IN (SELECT sha256 FROM blob_refs) AND sha256 NOT IN (${unsent})`).all()
     let freedBytes = 0
     for (const blob of orphans) {
       db.query("DELETE FROM blobs WHERE sha256 = ?").run(blob.sha256)
-      blobs.remove(blob.sha256)
-      freedBytes += blob.bytes
+      freedBytes += removeBlob(blob.sha256)
     }
     // Strays are decided after the rows above are gone, so a just-orphaned blob is not counted twice.
     const strays = strayFiles(graceMs)
     for (const file of strays) {
-      blobs.remove(file.name)
+      removeBlob(file.name)
       freedBytes += file.bytes
     }
     return { removed: orphans.length + strays.length, freedBytes }
@@ -1073,6 +1201,40 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   let closed = false
   if (fileCheck === "done") convertFiles(true)
   return {
+    openHuddleStore(factory: typeof import("./huddles").createHuddleStore) {
+      return factory(db, { hasColumn: () => hasHuddleColumn, addedColumn: () => { hasHuddleColumn = true }, changed: (id, member) => { huddleMembers.set(id, member ? 1 : 0) } })
+    },
+    huddleMember(sessionId: SessionId) { return huddleMembers.get(sessionId) === 1 },
+    huddleToolSeen(sessionId: SessionId) { return huddleMembers.get(sessionId) != null },
+    commitHuddleTail(sessionId: SessionId, expectedLength: number, view: Pick<ReturnType<typeof import("./huddles").createHuddleStore>, "ensureSchema" | "list" | "pending" | "confirm">, format: (pages: { room: string; text: string }[]) => unknown[]) {
+      view.ensureSchema()
+      return db.transaction(() => {
+        if (engineHistory.count(sessionId, "native") !== expectedLength) throw new Error("Huddle history length changed")
+        const rooms = view.list(sessionId)
+        if (!rooms.ok) throw new Error(rooms.message)
+        // One page's size for all the rooms together: what does not fit stays unconfirmed for the next call.
+        let left = 32768
+        const first = (huddleTurn.get(sessionId) ?? 0) % (rooms.rooms.length || 1)
+        huddleTurn.set(sessionId, first + 1)
+        const pages = [...rooms.rooms.slice(first), ...rooms.rooms.slice(0, first)].flatMap((room) => {
+          if (left <= 0) return []
+          let page = view.pending(sessionId, room, left)
+          if (!page.ok) throw new Error(page.message)
+          if (page.requiredBytes) {
+            if (left < 32768) return []
+            page = view.pending(sessionId, room, page.requiredBytes)
+          }
+          if (!page.ok || page.requiredBytes) throw new Error(page.ok ? "Huddle page too large" : page.message)
+          left -= Buffer.byteLength(page.text, "utf8")
+          return [{ room, ...page }]
+        })
+        const visible = pages.filter((page) => page.text).map(({ room, text }) => ({ room, text }))
+        const tail = visible.length ? format(visible) : []
+        appendNativeRows(sessionId, expectedLength, tail)
+        for (const page of pages) { const result = view.confirm(sessionId, page.room, page.receipt); if (!result.ok) throw new Error(result.message) }
+        return tail
+      }).immediate()
+    },
     sessionSink: {
       append: (draft: SessionEventDraft) => {
         // A streamed delta shares its commit with the rest of this turn of the event loop (private-database.ts, `group`).
@@ -1111,6 +1273,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       return db.transaction(() => {
         if (history) {
           engineHistory.cut(draft.sessionId, "native", 0)
+          forgetColdSizes(draft.sessionId)
           history.messages.forEach((message, i) => engineHistory.insert(draft.sessionId, "native", i, codec.packText(JSON.stringify(message))))
           for (const turn of turns.list(draft.sessionId)) {
             const mark = turn.history?.native
@@ -1763,6 +1926,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
           }
           events += rows.length
         }
+        transcript.prefixed(to)
         q.setSeq.run(offset, now(), to, 1)
         // Revisions can be appended long after their turn. Carry the latest snapshot of each copied item.
         const revisions = db.query<{ payload: string }, [string, string]>("SELECT r.payload FROM message_revisions r WHERE r.session_id = ?1 AND EXISTS (SELECT 1 FROM events_read e WHERE e.session_id = ?2 AND e.type = 'item.started' AND json_extract(e.payload, '$.itemId') = r.item_id)").all(from, to)
@@ -1833,6 +1997,16 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     sessionDirectory(sessionId: SessionId) {
       return db.query<{ directory: string }, [string]>("SELECT directory FROM sessions WHERE id = ?").get(sessionId)?.directory
     },
+    sessionDirectoryHuddle(sessionId: SessionId) {
+      const row = db.query<{ directory: string; huddleMember: number | null }, [string]>(`SELECT directory, ${hasHuddleColumn ? "huddle_member" : "NULL"} AS huddleMember FROM sessions WHERE id = ?`).get(sessionId)
+      if (row) {
+        const marker = row.huddleMember
+        huddleMembers.set(sessionId, marker === 1 || marker === 0 ? marker : null)
+        // The directory lookup reports current membership, not past tool exposure.
+        if (marker === 0) row.huddleMember = null
+      }
+      return row ?? undefined
+    },
     sessionChildren(sessionId: SessionId): SessionId[] {
       return db.query<{ id: SessionId }, [string]>("SELECT id FROM sessions WHERE parent_id = ? ORDER BY updated_at DESC").all(sessionId).map((row) => row.id)
     },
@@ -1851,7 +2025,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     },
     itemStart(sessionId: SessionId, itemId: string): Extract<SessionEvent, { type: "item.started" }> | undefined {
       const row = sealedTurns.withId(sessionId, "itemId", itemId, ["item.started"])[0]
-        ?? db.query<OwnEventRow, [string, string]>("SELECT seq, type, at, payload FROM events_read WHERE session_id = ? AND type = 'item.started' AND json_extract(payload, '$.itemId')= ? ORDER BY seq LIMIT 1").get(sessionId, itemId)
+        ?? db.query<OwnEventRow, [string, string, string]>(`SELECT seq, type, at, payload FROM (${ITEM_ROWS}) WHERE type = 'item.started' ORDER BY seq LIMIT 1`).get(sessionId, itemId, transcript.parentsOf(sessionId))
       return row ? eventFromColumns<Extract<SessionEvent, { type: "item.started" }>>(sessionId, row.seq, row.at, row.type, row.payload) : undefined
     },
     /** The assistant message items that started in event numbers `fromSeq` up to (not including) `toSeq`, oldest first. */
@@ -2029,7 +2203,9 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       },
       save(sessionId: SessionId, engine: string, messages: unknown[]) {
         db.transaction(() => {
-          for (let i = engineHistory.count(sessionId, engine); i < messages.length; i++) engineHistory.insert(sessionId, engine, i, codec.packText(JSON.stringify(messages[i])))
+          const from = engineHistory.count(sessionId, engine)
+          if (engine === "native") appendNativeRows(sessionId, from, messages.slice(from))
+          else for (let i = from; i < messages.length; i++) engineHistory.insert(sessionId, engine, i, codec.packText(JSON.stringify(messages[i])))
         })()
       },
       /** The first stored message alone (after a compaction, the summary), without loading the whole history. */
@@ -2041,6 +2217,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       replace(sessionId: SessionId, engine: string, messages: unknown[]) {
         db.transaction(() => {
           engineHistory.cut(sessionId, engine, 0)
+          forgetColdSizes(sessionId)
           messages.forEach((message, i) => engineHistory.insert(sessionId, engine, i, codec.packText(JSON.stringify(message))))
           // The numbering changed: the counts older turns marked for this engine point nowhere now.
           turns.dropMarks(sessionId, engine)
@@ -2124,11 +2301,89 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       q.insertBlob.run(ref.sha256, ref.bytes, ref.mime, Date.now())
       q.insertBlobRef.run(ref.sha256, sessionId)
     },
-    blobPath: blobs.pathOf,
+    privacyFiles,
+    cold: {
+      hasClaudePackages() {
+        const dir = path.join(options.dir, "claude-cold")
+        return existsSync(dir) && readdirSync(dir).some(name => /\.mzc(?:\.pending|\.lock)?$|^\.[\w-]+\.tmp$/.test(name))
+      },
+      unavailable: () => privacyFiles.enabled() || !!conversion || fileCheck !== "done" || !!(blobs.pending.size || privateFiles.pending.size),
+      recentlyUsed: blobs.recentlyUsed,
+      retirePack: blobs.retirePack,
+      syncActive: () => writeGuard !== undefined,
+      forget: forgetCold,
+      asleep(id: string, cutoff: number) {
+        return !!db.query(`SELECT 1 FROM sessions s LEFT JOIN drafts d ON d.session_id=s.id WHERE s.id=? AND
+          max(s.updated_at,s.created_at,coalesce(d.updated_at,0))<=? AND s.active_turn IS NULL
+          AND NOT EXISTS (SELECT 1 FROM queue_items WHERE session_id=s.id)`).get(id, cutoff)
+      },
+      checkpoint(value: string) {
+        // General meta.set truncates at 500 characters. The rolling budget is longer.
+        db.query("INSERT OR REPLACE INTO meta(key,value) VALUES('cold.progress.v1',?)").run(value)
+      },
+      claudeLogs(project: string) {
+        return db.query<{ externalId: string; mtime: number }, [string]>(`SELECT substr(m.key,length('cold.part:claude:')+1) AS externalId, json_extract(j.value,'$.mtime') AS mtime
+          FROM meta m, json_each(m.value,'$.logs') j WHERE m.key GLOB 'cold.part:claude:*' AND json_extract(j.value,'$.project')=?
+          ORDER BY mtime DESC LIMIT 12`).all(project)
+      },
+      record(kind: "image" | "claude" | "text", key: string, id: string, sizes: { before: number; after: number; logs?: { project: string; mtime: number }[] }) {
+        const name = `cold.part:${kind}:${key}`
+        const saved = db.query<{ value: string }, [string]>("SELECT value FROM meta WHERE key=?").get(name)
+        const prior = saved && kind === "text" ? JSON.parse(saved.value) as { before: number; after: number } : undefined
+        const data = { kind, id, before: sizes.before + (prior?.before ?? 0), after: sizes.after + (prior?.after ?? 0), ...(sizes.logs ? { logs: sizes.logs } : {}) }
+        db.query("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)").run(name, JSON.stringify(data))
+      },
+      report(afterDays: number) {
+        const stats = db.query<{ sessions: number; beforeBytes: number; afterBytes: number; packedImages: number; packedClaudeSessions: number }, []>(`SELECT
+          count(DISTINCT json_extract(value,'$.id')) AS sessions, coalesce(sum(json_extract(value,'$.before')),0) AS beforeBytes,
+          coalesce(sum(json_extract(value,'$.after')),0) AS afterBytes, count(*) FILTER (WHERE key GLOB 'cold.part:image:*') AS packedImages,
+          count(*) FILTER (WHERE key GLOB 'cold.part:claude:*') AS packedClaudeSessions FROM meta WHERE key GLOB 'cold.part:*'`).get()!
+        // The packer's own rule: every chat that holds the transcript is asleep, drafts included.
+        const pending = db.query<{ n: number }, [number]>(`SELECT count(*) AS n FROM (SELECT b.external_id FROM engine_bindings b JOIN sessions s ON s.id=b.session_id
+          LEFT JOIN drafts d ON d.session_id=s.id
+          WHERE b.engine='claude' AND NOT EXISTS (SELECT 1 FROM meta WHERE key='cold.part:claude:'||b.external_id)
+          GROUP BY b.external_id HAVING max(max(s.updated_at,s.created_at,coalesce(d.updated_at,0)))<=? AND count(s.active_turn)=0
+          AND sum(EXISTS (SELECT 1 FROM queue_items WHERE session_id=s.id))=0)`).get(now() - afterDays * 86400000)
+        return { afterDays, ...stats, pendingClaudeSessions: afterDays ? pending?.n ?? 0 : 0 }
+      },
+      async pack(id: string, options: NonNullable<Parameters<typeof import("./cold-text").packColdSession>[2]>) {
+        if (packingEnabled() === false) return { rows: 0, before: 0, after: 0 }
+        return (await import("./cold-text")).packColdSession(db, id, options)
+      },
+      restoredImage,
+      async thaw(id: string) {
+        if (!db.query("SELECT 1 FROM meta WHERE key IN (?,?,?)").get(`cold.part:text:${id}`, `cold.text.v1:${id}`, `cold.group:${id}`)) return
+        await (await import("./cold-text")).thawColdSession(db, id)
+        forgetCold("text", id)
+      },
+      async textBytes() { return (await import("./cold-text")).coldTextBytes(db) },
+      async thawAll() {
+        const count = await (await import("./cold-text")).thawAllText(db)
+        db.query("DELETE FROM meta WHERE key GLOB 'cold.part:*' OR key GLOB 'cold.group:*' OR key GLOB 'cold.text.v1:*' OR key='cold.progress.v1'").run()
+        return count
+      },
+    },
+    blobPath: blobs.materialize,
+    hasBlob: blobs.has,
+    packBlob: (sha: string) => {
+      if (writeGuard || privacyFiles.enabled() || conversion) return
+      if (fileCheck === "done" && packingEnabled()) return blobs.pack(sha)
+    },
+    originalBlobBytes: blobs.originalBytes,
+    blobStored: blobs.stored,
+    blobReadSize: blobs.readSize,
     readBlob: blobs.read,
+    modelImage,
+    trimModelImages,
+    readBlobAsync: (sha: string) => blobs.readAsync(sha, options.unpackImage),
+    readStoredFileAsync(file: string) {
+      const hash = path.basename(file)
+      if (/^[a-f0-9]{64}$/.test(hash) && blobs.matchesPath(hash, file)) return blobs.readAsync(hash, options.unpackImage)
+      return privateFiles.read(file)
+    },
     readStoredFile(file: string) {
       const hash = path.basename(file)
-      if (/^[a-f0-9]{64}$/.test(hash) && path.resolve(file) === path.resolve(blobs.pathOf(hash))) return blobs.read(hash)
+      if (/^[a-f0-9]{64}$/.test(hash) && blobs.matchesPath(hash, file)) return blobs.read(hash)
       return privateFiles.read(file)
     },
     writeStoredFile: privateFiles.write,
@@ -2140,7 +2395,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         const target = privacyDatabase.enabled()
         return { enabled: target && pending === 0, target, pending, unreadable: [...blobs.unreadable.keys(), ...privateFiles.unreadable.keys()] }
       },
-      set(enabled: boolean) { fileCheck = "done"; beginConversion(enabled); privacyDatabase.set(enabled); convertFiles() },
+      set(enabled: boolean) { fileCheck = "done"; beginConversion(enabled); privacyDatabase.set(enabled); convertFiles(); trimModelImages() },
       /** The opening check `deferFileCheck` left for later, a shard directory per turn of the event loop; the full opening conversion runs only when it finds something to act on. */
       checkFiles(): Promise<void> {
         if (fileCheck === "running") return fileChecking ?? Promise.resolve()
@@ -2204,6 +2459,8 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     /** Lifetime, peak day, streaks and longest session (all time), with efforts, skills and top sessions for the range. */
     usageInsights: insights.read,
     usageScopes,
+    /** What was opened in a range (chats, sub-agents, deleted sessions); its module loads with the first report that asks. */
+    usageLaunched: async () => (await import("./usage-launched")).createUsageLaunched(db),
     /** Usage recovered from an external harness's log: separate and reversible, never written into the projections above. */
     usageRecovery: createUsageRecovery(db),
     /** Every model call and finished compaction in order, for the waste report. */
@@ -2290,17 +2547,21 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       openItems.delete(sessionId)
       transientEvents.forget(sessionId)
       sealedTurns.forget(sessionId)
-      return db.transaction(() => {
+      const deleted = db.transaction(() => {
+        dropHuddleMemberships(sessionId)
         dropSessionMemories(sessionId)
         db.query("DELETE FROM evolution_evidence WHERE session_id = ?").run(sessionId)
         engineHistory.release(sessionId)
         transcript.release(sessionId)
         const shared = eventObjects.referencedBy(sessionId)
         const removed = db.query("DELETE FROM sessions WHERE id = ?").run(sessionId).changes > 0
+        forgetCold("text", sessionId)
         db.query("DELETE FROM meta WHERE key IN (?, ?, ?)").run(`${EXPLICIT_SESSION_KEY}${sessionId}`, `session.started-by:${sessionId}`, `session.later:${sessionId}`)
         eventObjects.drop(shared)
         return removed
       })()
+      huddleMembers.delete(sessionId)
+      return deleted
     },
     /** Removes blobs no session references any more and returns the bytes freed. */
     collectBlobs() {
@@ -2315,17 +2576,18 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
      * and never sent. Only files go; rows and sessions are untouched, so it is safe whenever the daemon is idle.
      */
     removeStrayBlobs(graceMs = STRAY_SWEEP_GRACE_MS) {
+      trimModelImages()
       let freedBytes = 0
       const strays = strayFiles(graceMs)
       for (const file of strays) {
-        blobs.remove(file.name)
+        removeBlob(file.name)
         freedBytes += file.bytes
       }
       return { removed: strays.length, freedBytes }
     },
     /**
      * Where the disk goes. Aggregates only: one pass over events for per-session bytes (octet_length
-     * reads the record header, not the payload), no per-row work in JS beyond the session count.
+     * reads the record header, not the payload). Charge references their actual on-disk size.
      */
     storageReport(): StorageReport {
       const one = <T>(sql: string) => db.query<T, []>(sql).get()
@@ -2339,19 +2601,19 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         ) GROUP BY id`)
         .all()
       const eventBytes = perSession.reduce((sum, row) => sum + row.bytes, 0)
-      const blobBytesBySession = new Map(
-        db
-          .query<{ id: string; bytes: number }, []>("SELECT r.session_id AS id, SUM(b.bytes) AS bytes FROM blob_refs r JOIN blobs b ON b.sha256 = r.sha256 GROUP BY r.session_id")
-          .all()
-          .map((row) => [row.id, row.bytes] as const),
-      )
+      const files = blobs.scan()
+      const sizes = new Map(files.map((file) => [file.name, file.bytes] as const))
+      const blobBytesBySession = new Map<string, number>()
+      for (const row of db.query<{ id: string; sha256: string }, []>("SELECT session_id AS id, sha256 FROM blob_refs").iterate()) {
+        blobBytesBySession.set(row.id, (blobBytesBySession.get(row.id) ?? 0) + (sizes.get(row.sha256) ?? 0))
+      }
       const ranked = perSession
         .map((row) => ({ id: row.id, bytes: row.bytes + (blobBytesBySession.get(row.id) ?? 0) }))
         .sort((a, b) => b.bytes - a.bytes)
         .slice(0, TOP_SESSIONS)
       const info = db.query<{ title: string; directory: string; updated_at: number }, [string]>("SELECT title, directory, updated_at FROM sessions WHERE id = ?")
-      const orphan = one<{ n: number; bytes: number | null }>(`SELECT COUNT(*) AS n, SUM(bytes) AS bytes FROM blobs WHERE sha256 NOT IN (SELECT sha256 FROM blob_refs) AND sha256 NOT IN (${draftBlobsSql})`)
-      const strays = strayFiles()
+      const orphan = db.query<{ sha256: string }, []>(`SELECT sha256 FROM blobs WHERE sha256 NOT IN (SELECT sha256 FROM blob_refs) AND sha256 NOT IN (${unsent})`).all()
+      const strays = strayFiles(undefined, files)
       const objectives = goalFiles()
       const orphanObjectives = objectives.filter((file) => file.orphan)
       const engineBytes = num("SELECT SUM(octet_length(payload)) AS n FROM engine_messages")
@@ -2372,10 +2634,10 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       return {
         dbBytes,
         walBytes: fileSize(`${dbPath}-wal`),
-        blobBytes: blobs.totalBytes(),
+        blobBytes: files.reduce((sum, file) => sum + file.bytes, 0),
         blobs: num("SELECT COUNT(*) AS n FROM blobs"),
-        orphanBlobs: (orphan?.n ?? 0) + strays.length,
-        orphanBytes: Number(orphan?.bytes ?? 0) + strays.reduce((sum, file) => sum + file.bytes, 0),
+        orphanBlobs: orphan.length + strays.length,
+        orphanBytes: orphan.reduce((sum, row) => sum + (sizes.get(row.sha256) ?? 0), 0) + strays.reduce((sum, file) => sum + file.bytes, 0),
         goalFiles: objectives.length,
         goalBytes: objectives.reduce((sum, file) => sum + file.bytes, 0),
         orphanGoalFiles: orphanObjectives.length,
@@ -2428,14 +2690,12 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       for (const id of ids) mark.run(id)
       const sum = (sql: string) => Number(db.query<{ n: number | null }, []>(sql).get()?.n ?? 0)
       const eventsRemoved = eligible.reduce((total, row) => total + row.last_seq, 0)
-      const freed = db
-        .query<{ n: number; bytes: number | null }, []>(
-          "SELECT COUNT(*) AS n, SUM(b.bytes) AS bytes FROM blobs b WHERE NOT EXISTS (SELECT 1 FROM blob_refs r WHERE r.sha256 = b.sha256 AND r.session_id NOT IN (SELECT id FROM clean_ids))",
-        )
-        .get()
       const base = { dryRun, olderThanDays: options.olderThanDays, sessionsRemoved: ids.length, eventsRemoved, protectedSessions: old.length - eligible.length, goalFilesRemoved: orphanObjectives.length }
       if (dryRun) {
-        const strays = strayFiles(options.strayGraceMs)
+        const files = blobs.scan()
+        const strays = strayFiles(options.strayGraceMs, files)
+        const removable = new Set(db.query<{ sha256: string }, []>(`SELECT b.sha256 FROM blobs b WHERE NOT EXISTS (SELECT 1 FROM blob_refs r WHERE r.sha256 = b.sha256 AND r.session_id NOT IN (SELECT id FROM clean_ids)) AND b.sha256 NOT IN (${unsent})`).all().map((row) => row.sha256))
+        const freed = { n: removable.size, bytes: files.reduce((total, file) => total + (removable.has(file.name) ? file.bytes : 0), 0) }
         const estimate = sum("SELECT SUM(octet_length(payload)) AS n FROM events WHERE session_id IN (SELECT id FROM clean_ids)") + sum("SELECT SUM(length(data)) AS n FROM turn_blocks WHERE session_id IN (SELECT id FROM clean_ids)") + sum("SELECT SUM(octet_length(payload)) AS n FROM engine_messages WHERE session_id IN (SELECT id FROM clean_ids)") + Number(freed?.bytes ?? 0) + strays.reduce((total, file) => total + file.bytes, 0) + orphanObjectives.reduce((total, file) => total + file.bytes, 0)
         db.run("DELETE FROM clean_ids")
         return { ...base, blobsRemoved: (freed?.n ?? 0) + strays.length, bytesReclaimed: estimate, vacuumed: false, sessionIds: ids }
@@ -2445,15 +2705,21 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       const remove = db.transaction((batch: string[]) => {
         const stmt = db.query("DELETE FROM sessions WHERE id = ?")
         for (const id of batch) {
+          dropHuddleMemberships(id)
           dropSessionMemories(id)
           db.query("DELETE FROM evolution_evidence WHERE session_id = ?").run(id)
           engineHistory.release(id)
           transcript.release(id)
           stmt.run(id)
+          forgetCold("text", id)
           openItems.delete(id)
         }
       })
-      for (let i = 0; i < ids.length; i += CLEAN_BATCH) remove(ids.slice(i, i + CLEAN_BATCH))
+      for (let i = 0; i < ids.length; i += CLEAN_BATCH) {
+        const batch = ids.slice(i, i + CLEAN_BATCH)
+        remove(batch)
+        for (const id of batch) huddleMembers.delete(id)
+      }
       // Global events are read back only as the newest gseq and the settings history: older quota snapshots, job states and the like
       // go with the same cutoff. The newest row stays, so the next gseq keeps counting up.
       if (options.olderThanDays > 0) db.query("DELETE FROM global_events WHERE at < ? AND type != 'settings.changed' AND gseq < (SELECT MAX(gseq) FROM global_events)").run(cutoff)

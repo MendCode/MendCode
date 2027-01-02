@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import type { UsageDay, UsageReport } from "@mendcode/protocol"
 import { statsText } from "../src/stats"
-import { cacheHit, costText, daysWithAuxiliary, harnessLabel, periodTotals, totalsOf } from "../src/view/usage-breakdown"
+import { cacheHit, costText, daysWithAuxiliary, harnessLabel, periodTotals, providerRows, totalsOf } from "../src/view/usage-breakdown"
 import { dayTokens } from "../src/view/usage-heatmap"
-import { createUsagePageState, renderUsagePage } from "../src/view/usage-page"
+import { createUsagePageState, renderUsagePage, usagePageKey } from "../src/view/usage-page"
 import { textWidth } from "../src/view/wrap"
 
 const TODAY = "2026-09-26"
@@ -118,4 +118,91 @@ test("mendcode usage prints every call's totals, cache hit and the harness rows"
   expect(text).toMatch(/Outside turns +1,250 tok/)
   expect(text).toMatch(/Tokens +73\.3K/)
   expect(text).toContain("Cache hit")
+})
+
+describe("chats and sub-agents", () => {
+  const launched: NonNullable<UsageReport["launched"]> = {
+    chats: { person: 26, agents: 226, automatic: 10, unknown: 2 },
+    subagents: { mendcode: { count: 780, tokens: 1_900_000 }, claude: { count: 1_003, partial: true } },
+    deleted: 288,
+  }
+  const sessions = [{ sessionId: "ses_a", title: "first chat", directory: "/a", tokens: 9, ms: 1, turns: 1 }, { sessionId: "ses_b", title: "second chat", directory: "/b", tokens: 8, ms: 1, turns: 1 }]
+  const insights: NonNullable<UsageReport["insights"]> = { streak: { current: 0, longest: 0 }, efforts: [], skills: [], topSessions: sessions }
+
+  test("mendcode stats says who opened the chats, how many sub-agents ran, and what was deleted", () => {
+    const text = statsText({ ...report(), launched }, { kind: "stats" })
+    expect(text).toContain("Chats & Sub-agents")
+    for (const row of [/Chats opened +264/, /by you +26/, /by other agents +226/, /by MendCode itself +10/, /not recorded +2/, /MendCode sub-agents +780 · 1\.9M tok/, /Claude Code sub-agents +1,003\+/, /Deleted sessions +288/, /Sessions with usage +3/]) expect(text).toMatch(row)
+    expect(text).toContain("already in the totals")
+    // The sub-agents' tokens are not added to the total.
+    expect(text).toMatch(/ Tokens +73\.3K/)
+  })
+
+  test("a daemon without the field leaves the block out and prints the rest", () => {
+    const text = statsText(report(), { kind: "stats" })
+    expect(text).not.toContain("Chats & Sub-agents")
+    expect(text).toContain("By Harness")
+    const page = plain(render({ report: { ...report(), insights }, tab: 5 })).join("\n")
+    expect(page).not.toContain("Chats & sub-agents")
+    expect(page).toContain("first chat")
+  })
+
+  test("the provider rows add up to every call of the report", () => {
+    const rows = providerRows(report())
+    expect(rows.map((row) => row.name)).toEqual(["claude", "anthropic", "Outside turns"])
+    expect(rows.reduce((sum, row) => sum + row.totals.tokens, 0)).toBe(totalsOf(daysWithAuxiliary(report().days, report().auxiliaryDays)).tokens)
+    expect(statsText(report(), { kind: "stats" })).toMatch(/By Provider[\s\S]*claude +56K tok/)
+    expect(plain(render({ tab: 3 })).join("\n")).toContain("By provider")
+  })
+
+  test("calls outside turns come from the complete daily figures, not the capped list", () => {
+    const row = providerRows({ ...report(), auxiliary: [] }).find((entry) => entry.name === "Outside turns")
+    expect(row?.totals.calls).toBe(totalsOf(report().auxiliaryDays!).calls)
+  })
+
+  test("a report from a daemon without the daily outside figures adds none to the providers either", () => {
+    const { auxiliaryDays: _days, ...older } = report()
+    expect(providerRows(older).map((row) => row.name)).not.toContain("Outside turns")
+  })
+
+  test("a project's stats do not claim to count deleted sessions", () => {
+    const text = statsText({ ...report(), sessions: 3, scope: { kind: "project", directory: "/work/app" } }, { kind: "stats" })
+    expect(text).toContain("chats and sub-agents together")
+    expect(text).not.toContain("deleted")
+  })
+
+  test("on a short terminal, up at the first session shows the block above the list; down returns to the session", () => {
+    const value = { ...report(), insights, launched }
+    const draw = (state: ReturnType<typeof createUsagePageState>) => plain(renderUsagePage({ report: value, state, today: TODAY, width: 60, height: 14, now: NOW })).join("\n")
+    const first = { ...createUsagePageState(TODAY), tab: 5 }
+    expect(draw(first)).toContain("› first")
+    const top = usagePageKey(first, "\x1b[A", TODAY, value)
+    expect(draw(top)).toContain("Chats opened")
+    expect(draw(usagePageKey(top, "\x1b[B", TODAY, value))).toContain("› first")
+  })
+
+  test("on a very short terminal every row of the Sessions tab can be reached, with sessions or without", () => {
+    for (const topSessions of [insights.topSessions, []]) {
+      const value = { ...report(), insights: { ...insights, topSessions }, launched }
+      const draw = (state: ReturnType<typeof createUsagePageState>) => plain(renderUsagePage({ report: value, state, today: TODAY, width: 60, height: 9, now: NOW }))
+      const whole = plain(renderUsagePage({ report: value, state: { ...createUsagePageState(TODAY), tab: 5 }, today: TODAY, width: 60, height: 200, now: NOW })).filter((line) => line.trim())
+      let state = { ...createUsagePageState(TODAY), tab: 5 }
+      const seen = new Set(draw(state))
+      for (const key of [...Array<string>(20).fill("\x1b[A"), ...Array<string>(40).fill("\x1b[B")]) {
+        state = usagePageKey(state, key, TODAY, value)
+        for (const line of draw(state)) seen.add(line)
+      }
+      expect(whole.slice(4).filter((line) => !seen.has(line) && !line.includes("›") && !/first|second/.test(line))).toEqual([])
+    }
+  })
+
+  test("/usage shows the block above the sessions at every width, and the selected session stays on screen", () => {
+    for (const width of [40, 60, 100, 180]) {
+      const lines = plain(render({ report: { ...report(), insights, launched }, tab: 5, width }))
+      expect(lines.join("\n")).toMatch(/Chats opened +264/)
+      for (const line of lines) expect(textWidth(line)).toBeLessThanOrEqual(width)
+      const low = plain(renderUsagePage({ report: { ...report(), insights, launched }, state: { ...createUsagePageState(TODAY), tab: 5, sessionIndex: 1 }, today: TODAY, width, height: 14, now: NOW })).join("\n")
+      expect(low).toContain("› second")
+    }
+  })
 })

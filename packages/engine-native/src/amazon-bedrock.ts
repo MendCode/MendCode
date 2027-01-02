@@ -5,6 +5,7 @@ import { retryAfter } from "./openai-responses"
 import { RetryableProviderError, type ModelMessage, type ModelProvider, type ModelRequest } from "./provider"
 import type { ResolvedProvider } from "./provider-factory"
 import { adaptiveThinking } from "./anthropic-thinking"
+import { isHostUnreachable } from "./network-wait"
 import { argsObject, pairToolCalls, withoutUnsupportedImages } from "./history"
 
 /** v1's region routing, expressed independently of its SDK or UI. Explicit inference profiles/ARNs stay exact. */
@@ -109,7 +110,7 @@ export function createBedrockProvider(input: { provider: ResolvedProvider; fetch
         try { auth = await headers(provider, url, body, region, watchdog.signal, request.headers) } catch (error) { if (watchdog.signal.aborted) return; throw error }
         let response: Response
         try { response = await doFetch(url, { method: "POST", redirect: "error", headers: auth, body, signal: watchdog.signal }) }
-        catch { if (watchdog.signal.aborted) return; throw new RetryableProviderError("[PROVIDER]: Bedrock connection failed", undefined, "network") }
+        catch (error) { if (watchdog.signal.aborted) return; const failure = new RetryableProviderError("[PROVIDER]: Bedrock connection failed", undefined, "network"); if (isHostUnreachable(error)) failure.hostUnreachable = true; throw failure }
         if (!response.ok || !response.body) {
           await response.body?.cancel().catch(() => {})
           if (response.status === 401 || response.status === 403) throw new Error(`[AUTH]: Bedrock HTTP ${response.status}; check AWS credentials, model access and region`)

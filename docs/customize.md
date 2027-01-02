@@ -809,6 +809,8 @@ Changes apply immediately through `settings.set`. Choosing a default can clear a
 | Compaction: background | **ahead start** and **ahead swap** set when to write and use a summary. **ahead turns** limits its age. **ahead on idle** uses a ready summary when the chat goes idle. |
 | Compaction: idle | **on idle** switches compaction before cache expiry on or off. The **idle compact** row in Behavior sets its token threshold. See [compaction](compaction.md). |
 
+MendCode does not [pack idle chats](storage.md#sleeping-chats) by default. To enable packing, set `coldAfterDays` through `settings.set` to 1–365 whole days. Use `0` to stop packing or `null` to restore the default (`0`). This is separate from retention.
+
 For a terminal control, use `/settings` with its exact [customize row name](customize-keys.md), for example `/settings jumpHint`. This opens the control rather than filtering the groups above.
 
 ## /status

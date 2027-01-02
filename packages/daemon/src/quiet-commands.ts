@@ -10,7 +10,7 @@ import { hasTcpSockets } from "./process-sockets"
  */
 export type ProcessRow = { pid: number; parent: number; cpuMs: number; name: string }
 /** A process a session started: one command, or an engine (Claude Code) whose shell children are the commands. */
-export type WatchedProcess = { pid: number; sessionId: string; runs: "command" | "engine" }
+export type WatchedProcess = { pid: number; sessionId: string; runs: "command" | "engine" | "session" }
 export type QuietCommand = { root: number; pid: number; sessionId: string; name: string; command: string; quietMs: number }
 
 export const QUIET_LIMITS = {
@@ -23,7 +23,7 @@ export const QUIET_LIMITS = {
   recheckMs: 10 * 60_000,
 } as const
 
-const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"])
+export const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"])
 /** Programs whose whole job is to wait, or that only pass on what the rest of their pipe prints. */
 const WAITERS = new Set(["sleep", "tail", "caffeinate", "fswatch", "inotifywait", "wait4path", "watch", "watchman", "docker", "podman", "tmux", "screen", "ssh-agent", "gpg-agent", "cat", "tee", "grep", "egrep", "rg", "ugrep", "head", "sed", "awk", "gawk", "cut", "tr", "sort", "uniq", "wc", "less"])
 /** A browser a script drives keeps animating its page while the script hangs: its CPU and its helpers say nothing about progress. */
@@ -58,7 +58,7 @@ async function ps(args: string[]): Promise<string> {
   }
 }
 
-const readTable = async () => parseProcesses(await ps(["-A", "-o", "pid=,ppid=,time=,comm="]))
+export const readProcesses = async () => parseProcesses(await ps(["-A", "-o", "pid=,ppid=,time=,comm="]))
 async function readArgs(pids: number[]): Promise<Map<number, string>> {
   const found = new Map<number, string>()
   if (!pids.length) return found
@@ -67,6 +67,23 @@ async function readArgs(pids: number[]): Promise<Map<number, string>> {
     if (match) found.set(Number(match[1]), match[2]!)
   }
   return found
+}
+
+/** Tells which shells an engine started run a chat's command, and not a hook, an MCP server or the engine's own git: each is asked once. */
+export function createCommandShells(args: (pids: number[]) => Promise<Map<number, string>> = readArgs) {
+  const kinds = new Map<number, boolean>()
+  return {
+    async of(shells: number[], live: { has(pid: number): boolean }): Promise<ReadonlySet<number>> {
+      for (const pid of kinds.keys()) if (!live.has(pid)) kinds.delete(pid)
+      const unknown = shells.filter((pid) => !kinds.has(pid))
+      if (unknown.length) {
+        const texts = await args(unknown)
+        for (const pid of unknown) kinds.set(pid, CLAUDE_COMMAND.test(texts.get(pid) ?? ""))
+      }
+      return new Set(shells.filter((pid) => kinds.get(pid)))
+    },
+    clear: () => kinds.clear(),
+  }
 }
 
 type Mark = { since: number; cpu: Map<number, number>; retryAt: number; reported?: QuietCommand }
@@ -85,12 +102,11 @@ export function createQuietCommands(options: {
   checkMs?: number
 }) {
   const now = options.now ?? Date.now
-  const table = options.table ?? readTable
+  const table = options.table ?? readProcesses
   const args = options.args ?? readArgs
   const sockets = options.sockets ?? hasTcpSockets
   const marks = new Map<number, Mark>()
-  /** An engine's children already told apart: a command's shell or not. */
-  const kinds = new Map<number, boolean>()
+  const commandShells = createCommandShells(args)
   let checking = false
   let stopped = false
 
@@ -102,19 +118,14 @@ export function createQuietCommands(options: {
       if (entry.runs === "command") { found.push(entry); continue }
       for (const child of children.get(entry.pid) ?? []) if (SHELLS.has(child.name)) candidates.push({ pid: child.pid, sessionId: entry.sessionId })
     }
-    const unknown = candidates.filter((entry) => !kinds.has(entry.pid)).map((entry) => entry.pid)
-    if (unknown.length) {
-      const texts = await args(unknown)
-      for (const pid of unknown) kinds.set(pid, CLAUDE_COMMAND.test(texts.get(pid) ?? ""))
-    }
-    for (const pid of kinds.keys()) if (!rows.has(pid)) kinds.delete(pid)
-    return [...found, ...candidates.filter((entry) => kinds.get(entry.pid))]
+    const commands = await commandShells.of(candidates.map((entry) => entry.pid), rows)
+    return [...found, ...candidates.filter((entry) => commands.has(entry.pid))]
   }
 
   async function look() {
     const limit = options.quietMs?.() ?? QUIET_LIMITS.quietMs
-    const watched = limit > 0 ? options.processes() : []
-    if (!watched.length) { marks.clear(); kinds.clear(); return }
+    const watched = limit > 0 ? options.processes().filter((entry) => entry.runs !== "session") : []
+    if (!watched.length) { marks.clear(); commandShells.clear(); return }
     const list = await table()
     if (stopped || !list.length) return
     const rows = new Map(list.map((row) => [row.pid, row]))
@@ -168,7 +179,7 @@ export function createQuietCommands(options: {
     check,
     /** Whether a reported command is still as it was: a notice about one that went on or ended is dropped unread. */
     stillQuiet: (quiet: QuietCommand) => marks.get(quiet.root)?.reported === quiet && alive(quiet.pid),
-    stop() { stopped = true; clearInterval(timer); marks.clear(); kinds.clear() },
+    stop() { stopped = true; clearInterval(timer); marks.clear(); commandShells.clear() },
   }
 }
 
