@@ -681,6 +681,10 @@ export function openStore(options: { dir: string; /** Only to read, beside the p
   function restoredImage(sha: string, bytes: number) {
     db.query("UPDATE blobs SET bytes=? WHERE sha256=? AND bytes<>?").run(bytes, sha, bytes)
   }
+  /** The counted savings described replaced history. The packing cursor and thaw markers stay. */
+  function forgetColdSizes(sessionId: string) {
+    db.query("DELETE FROM meta WHERE key=?").run(`cold.part:text:${sessionId}`)
+  }
   function forgetCold(kind: "text" | "image" | "claude", id: string) {
     db.query("DELETE FROM meta WHERE key=?").run(`cold.part:${kind}:${id}`)
     if (kind === "text") db.query("DELETE FROM meta WHERE key IN (?,?)").run(`cold.text.v1:${id}`, `cold.group:${id}`)
@@ -1264,6 +1268,7 @@ export function openStore(options: { dir: string; /** Only to read, beside the p
       return db.transaction(() => {
         if (history) {
           engineHistory.cut(draft.sessionId, "native", 0)
+          forgetColdSizes(draft.sessionId)
           history.messages.forEach((message, i) => engineHistory.insert(draft.sessionId, "native", i, codec.packText(JSON.stringify(message))))
           for (const turn of turns.list(draft.sessionId)) {
             const mark = turn.history?.native
@@ -2133,6 +2138,11 @@ export function openStore(options: { dir: string; /** Only to read, beside the p
       return db.query<{ id: SessionId; agent: string; model: string | null }, []>("SELECT id, COALESCE(agent, CASE WHEN permission_mode = 'plan' THEN 'plan' ELSE 'build' END) AS agent, model FROM sessions WHERE archived_at IS NULL AND parent_id IS NULL ORDER BY updated_at DESC, id DESC").all()
         .map((row) => ({ sessionId: row.id, agent: row.agent, ...(row.model !== null ? { model: row.model } : {}), empty: blank.has(row.id) }))
     },
+    /** Every session `listSessions` would page through, in its order, as ids alone. */
+    sessionIds(options: SessionQuery = {}): SessionId[] {
+      const { filter, values, order } = sessionFilter(options)
+      return db.query<{ id: SessionId }, Array<string | number>>(`SELECT id FROM sessions${filter} ${order}`).all(...values).map((row) => row.id)
+    },
     listSessions(options: SessionQuery = {}) {
       const limit = Math.min(options.limit ?? 100, 500)
       const { filter, values, order } = sessionFilter(options)
@@ -2228,6 +2238,7 @@ export function openStore(options: { dir: string; /** Only to read, beside the p
       replace(sessionId: SessionId, engine: string, messages: unknown[]) {
         db.transaction(() => {
           engineHistory.cut(sessionId, engine, 0)
+          forgetColdSizes(sessionId)
           messages.forEach((message, i) => engineHistory.insert(sessionId, engine, i, codec.packText(JSON.stringify(message))))
           // The numbering changed: the counts older turns marked for this engine point nowhere now.
           turns.dropMarks(sessionId, engine)
@@ -2348,9 +2359,12 @@ export function openStore(options: { dir: string; /** Only to read, beside the p
           count(DISTINCT json_extract(value,'$.id')) AS sessions, coalesce(sum(json_extract(value,'$.before')),0) AS beforeBytes,
           coalesce(sum(json_extract(value,'$.after')),0) AS afterBytes, count(*) FILTER (WHERE key GLOB 'cold.part:image:*') AS packedImages,
           count(*) FILTER (WHERE key GLOB 'cold.part:claude:*') AS packedClaudeSessions FROM meta WHERE key GLOB 'cold.part:*'`).get()!
-        const pending = db.query<{ n: number }, [number]>(`SELECT count(DISTINCT b.external_id) AS n FROM engine_bindings b JOIN sessions s ON s.id=b.session_id
-          WHERE b.engine='claude' AND max(s.updated_at,s.created_at)<=? AND s.active_turn IS NULL AND NOT EXISTS (SELECT 1 FROM queue_items WHERE session_id=s.id)
-          AND NOT EXISTS (SELECT 1 FROM meta WHERE key='cold.part:claude:'||b.external_id)`).get(now() - afterDays * 86400000)
+        // The packer's own rule: every chat that holds the transcript is asleep, drafts included.
+        const pending = db.query<{ n: number }, [number]>(`SELECT count(*) AS n FROM (SELECT b.external_id FROM engine_bindings b JOIN sessions s ON s.id=b.session_id
+          LEFT JOIN drafts d ON d.session_id=s.id
+          WHERE b.engine='claude' AND NOT EXISTS (SELECT 1 FROM meta WHERE key='cold.part:claude:'||b.external_id)
+          GROUP BY b.external_id HAVING max(max(s.updated_at,s.created_at,coalesce(d.updated_at,0)))<=? AND count(s.active_turn)=0
+          AND sum(EXISTS (SELECT 1 FROM queue_items WHERE session_id=s.id))=0)`).get(now() - afterDays * 86400000)
         return { afterDays, ...stats, pendingClaudeSessions: afterDays ? pending?.n ?? 0 : 0 }
       },
       async pack(id: string, options: NonNullable<Parameters<typeof import("./cold-text").packColdSession>[2]>) {

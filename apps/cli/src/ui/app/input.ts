@@ -145,14 +145,16 @@ export function createInput(ctx: AppContext, actions: {
     })
   }
 
-  /** Raw stdin chunk: split into keys and handled in order. */
-  async function onInput(data: string, onKey: (key: string) => Promise<void>) {
+  /** Raw stdin chunk: split into keys and handled in order. Without `onKey` it is read and answers nothing. */
+  async function onInput(data: string, onKey?: (key: string) => Promise<void>) {
     let pasted = false
     const raw = input.screen.consumeTerminalInput?.(data) ?? data
     if (raw) actions.noteInput()
     // The person is back at the keyboard: the restart into the new build has been seen.
     if (raw && state.updated) state.updated = false
-    for (const token of pasteBurst(realKeys(tokenize(raw)))) {
+    const tokens = tokenize(raw)
+    if (!onKey) return
+    for (const token of pasteBurst(realKeys(tokens))) {
       // Text came in: the key that undoes is the text's again.
       if (token.type === "paste") void state.chatPlace?.claim("")
       if (token.type === "key") await onKey(token.seq)

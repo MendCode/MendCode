@@ -91,7 +91,7 @@ Sends a plain-text message to one session by its id from `sessions` (the short f
 - The message arrives as a notice in the target's queue. A busy target reads it after its next tool when its queue policy is `after-tools`, else when its turn ends; it is never interrupted. After a user cancel it waits until the user acts, like any notice.
 - When the turn that read it ends, the target's last answer is queued back to the sender as a notice, starting with `[reply from session … "title"]`. It says so if that turn failed, was cancelled or was interrupted.
 - A sender that is still working reads that answer after its next tool when its queue policy is `after-tools`, as it would read the result of `threads wait`; the turn's authority does not change. Under `after-response`, and on engines that take nothing mid-turn (Codex, ACP), it starts the next turn.
-- A target that takes the message in during a running turn answers it with that turn. Several messages read in one turn all get its answer.
+- A target that takes the message in during a running turn answers it with that turn. A turn owes one chat at most: once it owes one, another chat's message is not read inside it and waits for a turn of its own, while more messages of the same chat are, and all get its answer.
 - The message never carries the user's authority. In a native target, what needs the user's own request (computer control) is refused for the rest of that turn.
 - Claude Code gets it while its tools run. If the turn stops before reading it, the message goes back to the queue.
 - A message that never reached a turn (removed from the queue, or lost in a restart) is reported to the sender as not delivered.

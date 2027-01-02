@@ -44,7 +44,7 @@ export function createBlueprints(ctx: AppContext) {
     const now = state.blueprint?.sessionId === state.sessionId ? state.blueprint : undefined
     if (list.draft) {
       if (now && now.view !== "draft") return
-      show({ view: "draft", blueprint: list.draft.blueprint, scroll: now?.scroll ?? 0, focused: now?.focused ?? false })
+      show({ view: "draft", blueprint: list.draft.blueprint, more: !list.draft.blueprint && list.more, scroll: now?.scroll ?? 0, focused: now?.focused ?? false })
     } else if (now?.view === "draft") { state.blueprint = undefined; requestFrame() }
   }
 
@@ -57,7 +57,7 @@ export function createBlueprints(ctx: AppContext) {
   async function openList() {
     const answer = await read(false)
     if (!answer) return
-    show({ view: "list", list: answer.blueprints ?? [], focused: true })
+    show({ view: "list", list: answer.blueprints ?? [], more: answer.more, focused: true })
   }
 
   async function act(action: "start" | "resume" | "close" | "plan" | "build", blueprint?: Blueprint) {
@@ -86,8 +86,8 @@ export function createBlueprints(ctx: AppContext) {
     delete now.error
     if (action.kind === "open") {
       const entry = now.list?.[action.index]
-      if (entry) show({ view: "read", blueprint: entry, list: now.list, selected: action.index, focused: true })
-    } else if (action.kind === "back") show({ view: "list", list: now.list, selected: now.selected, focused: true })
+      if (entry) show({ view: "read", blueprint: entry, list: now.list, more: now.more, selected: action.index, focused: true })
+    } else if (action.kind === "back") show({ view: "list", list: now.list, more: now.more, selected: now.selected, focused: true })
     else if (action.kind === "close") {
       if (now.view === "draft") void act("close")
       // Closing the list leaves the chat as it was: its own draft, if it has one, comes back.

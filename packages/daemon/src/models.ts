@@ -99,7 +99,7 @@ export const ROLE_FALLBACKS: Partial<Record<ModelRole, readonly ModelRole[]>> = 
 
 /** The roles as `/btw` reads them: `small` answers a side question only when no other model of this engine can (`aside`, the session's, `main`). */
 export function asideRoles(roles: ModelRoles, session: ModelChoice | undefined, catalog: ModelCatalog): ModelRoles {
-  const here = [roles.aside, session, roles.main].some((choice) => choice && !modelEngine(choice, catalog) && !choice.model.startsWith("acp:") && catalog.allows?.(choice.model) !== false)
+  const here = [roles.aside, session ?? roles.main ?? catalog.defaults, roles.main].some((choice) => choice && !modelEngine(choice, catalog) && !choice.model.startsWith("acp:") && catalog.allows?.(choice.model) !== false)
   if (!here || !roles.small) return roles
   const { small: _small, ...rest } = roles
   return rest

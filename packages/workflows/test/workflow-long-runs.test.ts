@@ -1,7 +1,10 @@
+import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import { createIdFactory, MAX_WORKFLOW_RUN_BYTES, summarizeWorkflow, WorkflowRun, WorkflowSummary, type WorkflowId } from "@mendcode/protocol"
 import { buildScriptPlan, createWorkflowService, validatePlan, type ScriptMergePort } from "../src"
 import { createInProcessScriptHost } from "../src/script-inprocess"
+import { scriptSpecRegistry } from "../src/composition"
+import { createWorkflowJournal, MAX_JOURNAL_PAYLOAD_BYTES, MAX_JOURNAL_RUN_BYTES } from "../../store/src/workflow-journal"
 // Read at run time: this file also loads over a source without the export, to show the bug it had.
 import * as record from "../src/run"
 import { totalTaskUsage } from "../src/routing"
@@ -544,4 +547,32 @@ describe("a long script run", () => {
     expect(h.get(run)).toBe(before)
     fail = false
   }, 15_000)
+})
+
+describe("a long script run's journal and specs", () => {
+  test("a check whose result no longer fits the journal fails with the reason instead of staying in progress", async () => {
+    const journal = createWorkflowJournal(new Database(":memory:"))
+    let release = (_code: number) => {}
+    const h = scriptHarness({ journal, checkExit: () => new Promise<number>((resolve) => (release = resolve)), checkOutput: () => "x".repeat(3_000) })
+    const run = h.start(wf(`await check("big")\nreturn 1`))
+    await settle(20)
+    // The real limit, with less room left than one result needs.
+    const used = journal.list(run.workflowId).reduce((sum, row) => sum + Buffer.byteLength(row.payload), 0)
+    let left = MAX_JOURNAL_RUN_BYTES - used - 200
+    for (let n = 0; left > 0; n++, left -= MAX_JOURNAL_PAYLOAD_BYTES) journal.set(run.workflowId, `fill:${n}`, "f".repeat(Math.min(left, MAX_JOURNAL_PAYLOAD_BYTES)))
+    release(0)
+    const ended = await until(h, run, (now) => now.state === "failed")
+    expect(ended.tasks.map((task) => task.state)).toEqual(["failed"])
+    expect(ended.reason).toContain("journal")
+  })
+
+  test("the specs of a finished run are not kept in memory", async () => {
+    const h = scriptHarness()
+    const run = h.start(wf(checks("3") + "return 1"))
+    await completed(h, run)
+    const ids = [...h.rows.keys()].filter((key) => key.includes("\u0000spec:"))
+    expect(ids.length).toBe(3)
+    for (const key of ids) h.rows.delete(key)
+    for (const key of ids) expect(scriptSpecRegistry.get(run.workflowId, key.split("spec:")[1]!)).toBeUndefined()
+  })
 })

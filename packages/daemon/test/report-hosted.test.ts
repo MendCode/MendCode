@@ -67,3 +67,28 @@ test("a report that cannot be read is an error, never a wait without end", async
   await expect(hostedReport({ kind: "storage", dir: missing, now: 0 })).rejects.toThrow()
   expect(existsSync(missing)).toBe(false)
 })
+
+test("different reports asked at once take a few processes, and a flood is refused", async () => {
+  let now = 0, most = 0
+  const held: Array<() => void> = []
+  const read = () => new Promise<null>((resolve) => { most = Math.max(most, ++now); held.push(() => { now--; resolve(null) }) })
+  const asked = Array.from({ length: 40 }, (_, n) => hostedReport({ kind: "stats", dir: "x", now: 0, sessionId: `flood-${n}` }, undefined, read).then(() => "read", (error: Error) => error.message))
+  let done = false
+  const all = Promise.all(asked).then((answers) => { done = true; return answers })
+  while (!done) { held.shift()?.(); await Bun.sleep(0) }
+  const answers = await all
+  expect(most).toBe(2)
+  expect(answers.filter((answer) => answer === "read")).toHaveLength(34)
+  expect(answers.filter((answer) => answer.includes("too many reports"))).toHaveLength(6)
+})
+
+test("a report reads the database as it was when it started reading", () => {
+  const { dir, store } = seeded()
+  try {
+    const reader = openStore({ dir, reader: true })
+    expect(reader.listSessions()).toHaveLength(3)
+    store.createSession({ id: "ses_01REPQRT00000009" as SessionId, directory: dir, title: "After" })
+    expect(reader.listSessions()).toHaveLength(3)
+    reader.close()
+  } finally { store.close() }
+})

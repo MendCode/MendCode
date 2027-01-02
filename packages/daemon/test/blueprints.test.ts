@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
+import * as fs from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import type { BlueprintDocument, BlueprintList, SessionId } from "@mendcode/protocol"
@@ -201,6 +202,24 @@ describe("a chat that thinks an idea through", () => {
     for (const action of ["plan", "build", "start", "resume"] as const) expect(await runBlueprintCommand(deps as never, caller as never, { type: "blueprint.act", sessionId, action, path: at } as never)).toMatchObject({ ok: false, message: expect.stringContaining("cannot hold a draft") })
   })
 
+  test("a finished draft is planned or built without the tool that saves drafts, by its holder only", async () => {
+    const { h, sessionId } = await start([])
+    const at = writeBlueprint({ directory: h.project, document: { ...idea, open: [] }, status: "draft" })
+    let sent = 0, holder: string | undefined
+    const deps = {
+      store: { meta: { set() {}, delete() {} }, sessionDirectory: () => h.project },
+      open: (id: string) => id === holder ? { path: at } : undefined, on: () => true, allowed: () => true, canSave: () => false, permission: () => "ask", actorFor: () => ({ snapshot: () => ({}) }), setMode: async () => {}, start: async () => { throw new Error("opened a draft") },
+    }
+    const caller = { folder: () => h.project, away: false, submit: async () => { sent++; return { ok: true } } }
+    const run = (action: string) => runBlueprintCommand(deps as never, caller as never, { type: "blueprint.act", sessionId, action, path: at } as never)
+    for (const action of ["start", "resume"]) expect(await run(action)).toMatchObject({ ok: false, message: expect.stringContaining("cannot save a draft") })
+    expect(await run("plan")).toEqual({ ok: true })
+    expect(await run("build")).toEqual({ ok: true })
+    holder = writeBlueprint({ directory: h.project, path: at, document: { ...idea, open: [] }, status: "draft", sessionId: "ses_other" as never }) && "ses_other"
+    expect(await run("build")).toMatchObject({ ok: false, message: expect.stringContaining("another chat holds this draft") })
+    expect(sent).toBe(2)
+  })
+
   test("a Build that fails leaves the draft open, the chat read-only and the document as it was", async () => {
     const { h, sessionId } = await start([callTool("blueprint", { ...idea, open: [] }), stop("a")])
     await say(h, sessionId, "I have an idea")
@@ -213,7 +232,7 @@ describe("a chat that thinks an idea through", () => {
     let mode = "plan", record: string | undefined = "{}"
     const deps = {
       store: { meta: { set: (_key: string, value: string) => { record = value }, delete: () => { record = undefined } }, sessionDirectory: () => h.project },
-      open: () => ({ previous: "full", path: at }), on: () => true, allowed: () => true, permission: () => mode, actorFor: () => ({ snapshot: () => ({}) }), setMode: async (_id: string, next: string) => { mode = next; if (next !== "plan") record = undefined },
+      open: () => ({ previous: "full", path: at }), on: () => true, allowed: () => true, canSave: () => true, permission: () => mode, actorFor: () => ({ snapshot: () => ({}) }), setMode: async (_id: string, next: string) => { mode = next; if (next !== "plan") record = undefined },
     }
     const caller = { folder: () => h.project, away: false, submit: async () => (expect(mode).toBe("full"), { ok: false, code: "busy", message: "no" }) }
     expect(await runBlueprintCommand(deps as never, caller as never, { type: "blueprint.act", sessionId, action: "build" } as never)).toMatchObject({ ok: false, code: "busy" })
@@ -245,5 +264,135 @@ describe("a chat that thinks an idea through", () => {
     expect(tools(h, h.requests.length - 1)).not.toContain("blueprint")
     expect(tools(h, h.requests.length - 1)).toContain("plan_submit")
     expect((await listOf(h, sessionId)).blueprints![0]!.status).toBe("planned")
+  })
+})
+
+describe("a draft's limits", () => {
+  const gate = () => { let open!: () => void; const passed = new Promise<void>((resolve) => { open = resolve }); return { open, passed } }
+  const send = (h: NativeHarness, sessionId: SessionId, text: string) => h.client.send({ type: "user.submit", sessionId, text, attachments: [] })
+  const ended = (h: NativeHarness, sessionId: SessionId, turns: number) => until(() => h.store.turns.list(sessionId).filter((turn) => turn.status !== "running").length >= turns)
+
+  test("closed while the answer runs, the chat reads only until it ends and then gets its access back", async () => {
+    const wait = gate()
+    const { h, sessionId } = await start([callTool("blueprint", idea), async () => { await wait.passed; return callTool("write", { path: "built.txt", content: "x" }) }, stop("a")])
+    await send(h, sessionId, "I have an idea")
+    await until(() => h.requests.length === 2)
+    expect((await act(h, sessionId, "close")).ok).toBe(true)
+    expect([modeOf(h, sessionId), (await listOf(h, sessionId)).draft]).toEqual(["plan", undefined])
+    wait.open()
+    await ended(h, sessionId, 1)
+    await until(() => modeOf(h, sessionId) === "full")
+    expect(existsSync(path.join(h.project, "built.txt"))).toBe(false)
+  })
+
+  test("a chat whose draft was resumed elsewhere no longer writes over it", async () => {
+    const { h, sessionId } = await start([callTool("blueprint", idea), stop("a"), callTool("blueprint", { ...idea, idea: "stale" }), stop("b")])
+    await say(h, sessionId, "I have an idea")
+    const at = (await listOf(h, sessionId)).draft!.blueprint!.path
+    const other = await openSession(h)
+    expect((await act(h, other, "resume", at)).ok).toBe(true)
+    await say(h, sessionId, "go on")
+    expect(readBlueprint(h.project, at)).toMatchObject({ idea: idea.idea, sessionId: other })
+    // Resuming it here takes it back.
+    expect((await act(h, sessionId, "resume", at)).ok).toBe(true)
+    expect(readBlueprint(h.project, at)?.sessionId).toBe(sessionId)
+  })
+
+  test("a request queued while a turn runs waits for a turn of its own, which only reads", async () => {
+    const wait = gate()
+    const { h, sessionId } = await start([async () => { await wait.passed; return callTool("shell", { command: "true" }) }, stop("done"), stop("¿Qué idea?")])
+    await send(h, sessionId, "run it")
+    await until(() => h.requests.length === 1)
+    await send(h, sessionId, "I want to think through an idea")
+    wait.open()
+    await ended(h, sessionId, 2)
+    expect(modeOf(h, sessionId)).toBe("plan")
+    expect(tools(h, 2)).toContain("blueprint")
+  })
+
+  test("the list stays inside what one reply may carry, newest first", async () => {
+    const { h, sessionId } = await start([])
+    for (let index = 0; index < 40; index++) writeBlueprint({ directory: h.project, document: { ...idea, title: `Idea ${index}`, idea: "x".repeat(8192) }, status: "draft" })
+    const listed = (await listOf(h, sessionId)).blueprints!
+    expect(listed.length).toBeGreaterThan(10)
+    expect(Buffer.byteLength(JSON.stringify(listed))).toBeLessThan(220 * 1024)
+  })
+})
+
+test("the list reads only the documents it returns, however many the project keeps", () => {
+  const directory = folder()
+  const paths = Array.from({ length: 110 }, (_, index) => writeBlueprint({ directory, document: { ...idea, title: `Idea ${index}` }, status: "draft" }))
+  paths.forEach((at, index) => utimesSync(path.join(directory, at, "idea.md"), 1_000 + index, 1_000 + index))
+  const reads = spyOn(fs, "readFileSync")
+  try {
+    const listed = listBlueprints(directory)
+    expect(listed.map((entry) => entry.path)).toEqual(paths.slice(10).reverse())
+    expect(reads.mock.calls.length).toBe(100)
+  } finally { reads.mockRestore() }
+})
+
+describe("a draft another chat holds, a queue and a reply too big", () => {
+  const gate = () => { let open!: () => void; const passed = new Promise<void>((resolve) => { open = resolve }); return { open, passed } }
+  const send = (h: NativeHarness, sessionId: SessionId, text: string) => h.client.send({ type: "user.submit", sessionId, text, attachments: [] })
+  const ended = (h: NativeHarness, sessionId: SessionId, turns: number) => until(() => h.store.turns.list(sessionId).filter((turn) => turn.status !== "running").length >= turns)
+  const done = { ...idea, open: [] }
+
+  test("neither button works from a chat the draft was taken from, nor on one another chat holds", async () => {
+    const { h, sessionId } = await start([callTool("blueprint", done), stop("a")])
+    await say(h, sessionId, "I have an idea")
+    const at = (await listOf(h, sessionId)).draft!.blueprint!.path
+    const other = await openSession(h)
+    expect((await act(h, other, "resume", at)).ok).toBe(true)
+    const third = await openSession(h)
+    for (const chat of [sessionId, third]) for (const action of ["plan", "build"] as const) expect(await act(h, chat, action, at)).toMatchObject({ ok: false, error: { message: expect.stringContaining("another chat") } })
+    expect(readBlueprint(h.project, at)).toMatchObject({ status: "draft", sessionId: other })
+    // Once its chat has closed it, it is anyone's to build, as before.
+    expect((await act(h, other, "close")).ok).toBe(true)
+    expect((await act(h, third, "plan", at)).ok).toBe(true)
+  })
+
+  test("a queued request does not take the message behind it into its turn", async () => {
+    const wait = gate()
+    const { h, sessionId } = await start([async () => { await wait.passed; return callTool("shell", { command: "true" }) }, stop("done"), stop("¿Qué idea?"), stop("sure")])
+    await send(h, sessionId, "run it")
+    await until(() => h.requests.length === 1)
+    await send(h, sessionId, "I want to think through an idea")
+    await send(h, sessionId, "and this after it")
+    wait.open()
+    // The one behind still reaches the model, once the draft's turn answered.
+    await until(() => h.requests.length === 4)
+    await ended(h, sessionId, 2)
+    expect(tools(h, 2)).toContain("blueprint")
+    expect(modeOf(h, sessionId)).toBe("plan")
+    expect(JSON.stringify(h.requests[2]!.messages)).not.toContain("and this after it")
+  })
+
+  test("the reply stays under the limit and says there is more", async () => {
+    const { h, sessionId } = await start([])
+    const small = writeBlueprint({ directory: h.project, document: { ...idea, title: "Small" }, status: "draft" })
+    expect((await listOf(h, sessionId)) as { more?: boolean }).not.toHaveProperty("more")
+    const big = writeBlueprint({ directory: h.project, document: { ...idea, title: "Big", idea: "x".repeat(250 * 1024) }, status: "draft" })
+    const listed = await listOf(h, sessionId) as BlueprintList
+    expect([listed.blueprints!.map((entry) => entry.path), listed.more]).toEqual([[small], true])
+    expect((await act(h, sessionId, "resume", big)).ok).toBe(true)
+    const open = await listOf(h, sessionId)
+    expect([open.draft, open.more]).toEqual([{}, true])
+  })
+
+  test("a closed draft keeps its record until the chat has its access back", async () => {
+    const wait = gate()
+    const { h, sessionId } = await start([callTool("blueprint", idea), async () => { await wait.passed; return stop("a") }])
+    await send(h, sessionId, "I have an idea")
+    await until(() => h.requests.length === 2)
+    expect((await act(h, sessionId, "close")).ok).toBe(true)
+    const modes: string[] = []
+    const remove = h.store.meta.delete.bind(h.store.meta)
+    const deletes = spyOn(h.store.meta, "delete").mockImplementation((key: string) => { if (key.startsWith("blueprint.draft:")) modes.push(modeOf(h, sessionId)); return remove(key) })
+    try {
+      wait.open()
+      await ended(h, sessionId, 1)
+      await until(() => modes.length > 0)
+      expect(modes[0]).toBe("full")
+    } finally { deletes.mockRestore() }
   })
 })

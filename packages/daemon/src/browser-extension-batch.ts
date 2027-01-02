@@ -74,7 +74,11 @@ async function batch(request, job) {
     if (!frame?.result || documentId && documentId!==frame.documentId) throw Error('Document changed')
     documentId=frame.documentId;url=tab.url
     check()
-    if ((op==='read'||op==='locate') && await frames.see(frame,origin)) return probe(op,selector,value)
+    if ((op==='read'||op==='locate') && await frames.see(frame,origin)) {
+      // Settling can ask for a frame: a batch that only reads draws it here.
+      await frames.wait(share(100))
+      return probe(op,selector,value)
+    }
     if (frame.result.error && !frame.result.wait) throw Error(frame.result.error)
     return frame.result
   }
@@ -105,6 +109,21 @@ async function batch(request, job) {
     await guard()
     return chrome.debugger.sendCommand(target,method,params)
   }
+  // The control places are compared one by one at the click: something else moving does not spoil a picture.
+  const still=({layout,...view})=>JSON.stringify(view)
+  // A cancel or a deadline must not leave the button down: back where it was pressed, and only on the approved origin.
+  async function release(pos,clickCount) {
+    try {
+      if (new URL((await owned(tabId)).url).origin===origin) await chrome.debugger.sendCommand(target,'Input.dispatchMouseEvent',{type:'mouseReleased',x:pos.x,y:pos.y,button:'left',clickCount,buttons:0})
+    } catch (error) { console.warn('Mouse release failed: '+error.message) }
+  }
+  // A reload keeps the address and replaces the document.
+  async function replaced() {
+    try {
+      const [frame]=await chrome.scripting.executeScript({target:{tabId},func:()=>true})
+      return !!frame?.documentId && frame.documentId!==documentId
+    } catch { return false } // Refused while the next document loads: keep waiting.
+  }
   async function capture(step) {
     const p=step.scope==='element' ? await stable(step.selector) : null
     const view=await probe('screen')
@@ -116,7 +135,7 @@ async function batch(request, job) {
     }
     if (clip.width*clip.height>12000000 || Math.max(clip.width,clip.height)>16000) throw Error('Capture too large; choose viewport or element')
     const {data}=await command('Page.captureScreenshot',{format:'jpeg',quality:70,captureBeyondViewport:true,clip})
-    if (JSON.stringify(view)!==JSON.stringify(await probe('screen'))) throw Error('Page changed during capture')
+    if (still(view)!==still(await probe('screen'))) throw Error('Page changed during capture')
     if (images.join('').length+data.length>850000) throw Error('Image budget exceeded')
     images.push(data)
     const id=crypto.randomUUID()
@@ -130,25 +149,33 @@ async function batch(request, job) {
     let p
     if (s.capture) {
       const saved=screenshots.get(tabId), view=await probe('screen')
-      if (!saved || saved.id!==s.capture || saved.documentId!==documentId || saved.url!==url || Date.now()>saved.until || JSON.stringify(view)!==JSON.stringify(saved.view)) throw Error('Stale capture')
+      if (!saved || saved.id!==s.capture || saved.documentId!==documentId || saved.url!==url || Date.now()>saved.until || still(view)!==still(saved.view)) throw Error('Stale capture')
       p=await probe('point',s.x,s.y); screenshots.delete(tabId)
+      // What is under the point was there, at that place, when the picture was taken.
+      if (!saved.view.layout?.includes(p.target)) throw Error('Stale capture')
     } else p=await stable(s.selector)
     const mouse=(type,pos,button='none',clickCount=0)=>command('Input.dispatchMouseEvent',{type,x:pos.x,y:pos.y,button,clickCount,buttons:type==='mousePressed'||type==='mouseMoved'&&button==='left'?1:0})
     sent=true
     await mouse('mouseMoved',p)
     if (s.op==='hover') {await pause(s.ms||350);return}
-    if (s.capture) await probe('point',s.x,s.y)
-    else if (JSON.stringify(await probe('locate',s.selector))!==JSON.stringify(p)) throw Error('Target moved after hover')
+    const same=async()=>JSON.stringify(s.capture ? await probe('point',s.x,s.y) : await probe('locate',s.selector))===JSON.stringify(p)
+    if (!await same()) throw Error('Target moved after hover')
     const destination=s.op==='drag' ? await stable(s.to) : p
     if (s.op==='drag' && JSON.stringify(await probe('locate',s.selector))!==JSON.stringify(p)) throw Error('Drag source moved')
     for (let n=1;n<=(s.op==='double'?2:1);n++) {
-      if (n===2 && !s.capture && JSON.stringify(await probe('locate',s.selector))!==JSON.stringify(p)) throw Error('Double click target changed')
+      if (n===2 && !await same()) throw Error('Double click target changed')
       await mouse('mousePressed',p,'left',n)
-      if (s.op==='hold') await pause(s.ms||600)
-      if (s.op==='drag') for (let i=1;i<=8;i++) {
-        await mouse('mouseMoved',{x:p.x+(destination.x-p.x)*i/8,y:p.y+(destination.y-p.y)*i/8},'left');await pause(25)
+      let released=false
+      try {
+        if (s.op==='hold') await pause(s.ms||600)
+        if (s.op==='drag') for (let i=1;i<=8;i++) {
+          await mouse('mouseMoved',{x:p.x+(destination.x-p.x)*i/8,y:p.y+(destination.y-p.y)*i/8},'left');await pause(25)
+        }
+        await mouse('mouseReleased',destination,'left',n)
+        released=true
+      } finally {
+        if (!released) await release(p,n)
       }
-      await mouse('mouseReleased',destination,'left',n)
     }
   }
   try {
@@ -199,7 +226,7 @@ async function batch(request, job) {
       if (sent) {
         await pause(frames.hidden ? share(150) : 150)
         let tab=await owned(tabId)
-        while (tab.pendingUrl || tab.status==='loading' || navigation && tab.url===url) {
+        while (tab.pendingUrl || tab.status==='loading' || navigation && tab.url===url && !await replaced()) {
           check();await pause(100);tab=await owned(tabId)
         }
         if (new URL(tab.url).origin!==origin) throw Error('Target changed origin')
@@ -207,7 +234,7 @@ async function batch(request, job) {
         // Hidden pages delay their own timers to about a second: keep drawing until what the step started can show.
         else for (const until=Date.now()+Math.min(1500,(deadline-Date.now())/2), gap=share(150); frames.hidden && Date.now()<until;) await frames.wait(gap)
       }
-      if (s.expect) result=(s.op==='read'?result+'\n':'')+'confirmed '+(await stable(s.expect)).line
+      if (s.expect) result=(s.op==='read'||s.op==='capture'?result+'\n':'')+'confirmed '+(await stable(s.expect)).line
       const after=await probe('read','verify')
       if (s.op==='scroll' && String(before.scroll)!==String(after.scroll)) result='scroll '+after.scroll
       if (!result && before.stamp!==after.stamp) result='page changed; verify effect'

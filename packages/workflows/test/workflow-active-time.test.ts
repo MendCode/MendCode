@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { createIdFactory, WorkflowPlan, WorkflowRun, type WorkflowId } from "@mendcode/protocol"
+import { createIdFactory, WorkflowPlan, WorkflowRun, type SessionId, type WorkflowId } from "@mendcode/protocol"
 import { createWorkflowService } from "../src"
 import { createRun } from "../src/run"
 import { scriptClock, scriptHarness, settle } from "./script-harness"
@@ -384,3 +384,19 @@ function waiting(extra: Record<string, unknown>, options: Parameters<typeof serv
   }
   return { clock, saved, service, workflowId, restart }
 }
+
+test("work saved while a task runs is counted when the daemon restarts after it", async () => {
+  const marks = [
+    (h: Awaited<ReturnType<typeof held>>["h"], sessionId: SessionId) => {
+      h.event(sessionId, { type: "item.started", turnId: h.turnOf(sessionId), itemId: "item_tool", kind: "tool_call", meta: { tool: "bash" } })
+    },
+    (h: Awaited<ReturnType<typeof held>>["h"], sessionId: SessionId) => void h.service.execution(sessionId)!.beforeCall(),
+    (h: Awaited<ReturnType<typeof held>>["h"], sessionId: SessionId) => void h.service.execution(sessionId)!.reserveChild(),
+  ]
+  for (const mark of marks) {
+    const { h, run } = await held()
+    h.clock.advance(50_000)
+    mark(h, h.get(run).tasks[0]!.sessionId!)
+    expect(h.saved.get(run.workflowId)!.updatedAt).toBe(h.clock.now())
+  }
+})

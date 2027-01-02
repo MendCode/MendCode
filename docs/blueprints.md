@@ -71,4 +71,6 @@ Each one is `.mendcode/specs/<name>/idea.md` in the project: plain Markdown you 
 
 `blueprints` is on in balanced and full, and off in minimalist. `/tier blueprints off` removes it: no phrase opens a draft and its tool is never sent. A draft open at that moment ends: its document stays and the chat is left in plan mode. While a draft is open its tool and instructions are part of each request; a chat without one carries neither.
 
-Wire: `blueprint.list { directory?, sessionId?, openOnly? }` answers `{ enabled, blueprints?, draft? }`; `blueprint.act { sessionId, action: start | resume | close | plan | build, path?, permission? }`.
+A Claude Code, Codex, ACP or pi chat writes the document with MendCode's tools, so with `/tier harness_tools off` it has no Blueprints: no phrase opens a draft, and `/blueprints new` and Resume say which setting is missing. A finished draft still has Make a plan and Build.
+
+Wire: `blueprint.list { directory?, sessionId?, openOnly? }` answers `{ enabled, blueprints?, draft?, more? }` (`more`: some documents did not fit in the reply and were left out); `blueprint.act { sessionId, action: start | resume | close | plan | build, path?, permission? }`.

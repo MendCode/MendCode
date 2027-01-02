@@ -70,6 +70,8 @@ type ActiveTurn = {
   compaction?: { reason: "auto" | "manual"; idle?: true; followUp: string }
   /** The compaction item an engine opened inside the turn on its own (Claude Code or pi compacting as the context fills). */
   inTurnCompaction?: ItemId
+  /** The sender this turn's final answer goes to (`askedBy`). */
+  owes?: string | undefined
   /** Started alone (send now, restart) or with an explicit model/agent selection or turn options: no message joins it after its answer. */
   alone?: true
   /** The running output figure for the activity line (`onLiveOutput`), made at the turn's first count or streamed word. */
@@ -131,6 +133,10 @@ export type SessionActorOptions = {
    * like one that names none. Without it, a message that names any waits for a turn of its own.
    */
   runsAs?(turnId: TurnId, selection: NonNullable<TurnInput["selection"]>): boolean
+  /** True for a message of the user's whose words set how its turn runs: it waits for one it starts, never read inside another. */
+  startsOwnTurn?(text: string): boolean
+  /** The session a notice asks an answer for. A turn that owes one answer reads no notice of another sender: each waits for its own turn. */
+  askedBy?(notice: string): string | undefined
   /** False when this session's engine has no injection boundary (Claude Code, Codex, ACP): `steer` then queues. Default true. */
   canSteer?(): boolean
   /**
@@ -328,17 +334,20 @@ export function createSessionActor(options: SessionActorOptions) {
       }
       return joined
     }
-    if (first.alone || first.steer || kindOf(first) !== "message") return []
+    if (first.alone || first.steer || kindOf(first) !== "message" || apart(first)) return []
     const selection = JSON.stringify(first.selection ?? null)
     const turnOptions = JSON.stringify(first.turnOptions ?? null)
-    const joins = (entry: QueueEntry) => !entry.alone && kindOf(entry) === "message" && JSON.stringify(entry.selection ?? null) === selection && JSON.stringify(entry.turnOptions ?? null) === turnOptions
+    const joins = (entry: QueueEntry) => !entry.alone && kindOf(entry) === "message" && !apart(entry) && JSON.stringify(entry.selection ?? null) === selection && JSON.stringify(entry.turnOptions ?? null) === turnOptions
     const joined: QueueEntry[] = []
     while (joined.length < MAX_JOINED_QUEUE_ENTRIES && queue[0] && joins(queue[0])) joined.push(queue.shift()!)
     return joined
   }
 
+  const apart = (entry: QueueEntry) => !entry.notice && !entry.reply && options.startsOwnTurn?.(entry.authorityText ?? entry.text) === true
   /** Whether a message can be read inside `turn`: it has no turn options and asks for no other model or agent than the ones that run. */
-  const fits = (entry: QueueEntry, turn: ActiveTurn) => !entry.turnOptions && (!entry.selection || options.runsAs?.(turn.turnId, entry.selection) === true)
+  const fits = (entry: QueueEntry, turn: ActiveTurn) => !entry.turnOptions && !apart(entry) && (!entry.selection || options.runsAs?.(turn.turnId, entry.selection) === true)
+
+  const sender = (entry: QueueEntry) => entry.notice ? options.askedBy?.(entry.text) : undefined
 
   /** The answers that wait together from `at` on and can be read inside `turn`: never past another message, nor one with limits of its own. */
   function repliesFrom(at: number, turn: ActiveTurn) {
@@ -351,6 +360,7 @@ export function createSessionActor(options: SessionActorOptions) {
     const turn: ActiveTurn = {
       turnId,
       phase: "turn",
+      owes: sender(entry),
       abort: new AbortController(),
       scope: scope.child(`turn:${turnId}`),
       openItems: new Set(),
@@ -1105,11 +1115,14 @@ export function createSessionActor(options: SessionActorOptions) {
         // After its answer, such a turn is done: the next message gets a turn of its own (and no selection made for another one).
         if (turn.alone && message.userOnly) return message.reply(undefined)
         dropShown()
+        const another = (candidate: QueueEntry) => turn.owes !== undefined && (sender(candidate) ?? turn.owes) !== turn.owes
         // A steered message goes first; otherwise the policy decides, and a message marked `queue` always waits for the response.
-        const steered = queue.find((candidate) => candidate.delivery === "steer")
-        // A notice marked `queue` waits for a turn of its own; the answers right behind it do not wait with it.
-        const ready = queue.findIndex((candidate) => !(candidate.notice && candidate.delivery === "queue"))
-        const next = ready > 0 && !queue[ready]!.reply ? undefined : queue[ready]
+        const steered = queue.find((candidate) => candidate.delivery === "steer" && !another(candidate))
+        // A notice marked `queue`, or from another sender than the one this turn owes, waits for its own turn; the answers behind it do not.
+        const ready = queue.findIndex((candidate) => !(candidate.notice && candidate.delivery === "queue" || another(candidate)))
+        // So does a message of the person's, or of the sender this turn owes, when all that is ahead of it are other senders' held back here.
+        const passes = ready > 0 && (!queue[ready]!.notice || turn.owes !== undefined && sender(queue[ready]!) === turn.owes) && queue.slice(0, ready).every((ahead) => another(ahead) && ahead.delivery !== "queue")
+        const next = ready > 0 && !queue[ready]!.reply && !passes ? undefined : queue[ready]
         const first = steered ?? (options.queueMode?.() === "after-tools" && next?.delivery !== "queue" ? next : undefined)
         // Shell, compaction and another model, agent or turn options need their own turn.
         // After an answer without tools (`userOnly`) only the user's own message joins: a notice then gets its own turn, once the answer ended.
@@ -1121,6 +1134,7 @@ export function createSessionActor(options: SessionActorOptions) {
         const handed = message.whileTools && entry?.notice && !entry.rides
         const outside = !message.userOnly && !handed && (!entry || context(entry)) && steerable() ? options.waitingNotice?.() : undefined
         if (!entry && !outside) return message.reply(undefined)
+        turn.owes ??= entry && sender(entry)
         const itemId = entry?.messageId ?? ids("item")
         // Notices about the session's own background work that wait together are one message, in the order they arrived (what fits in one).
         const batch: Array<{ text: string; at: number; queued?: QueueEntry }> = (entry ? (entry.rides ? queue.filter((candidate) => candidate.rides) : entry.reply && !handed ? repliesFrom(queue.indexOf(entry), turn) : [entry]) : []).map((queued) => ({ text: queued.text, at: queued.at ?? 0, queued }))

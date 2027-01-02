@@ -11,6 +11,8 @@ export type BlueprintDeps = {
   open(sessionId: SessionId): OpenDraft | undefined
   on(): boolean
   allowed(sessionId: SessionId): boolean
+  /** Whether the chat's engine can call the tool that writes the document. */
+  canSave(sessionId: SessionId): boolean
   start(sessionId: SessionId, resumed?: string): Promise<void>
   setMode(sessionId: SessionId, mode: PermissionMode): Promise<void>
   permission(sessionId: SessionId): PermissionMode
@@ -35,6 +37,9 @@ export async function saveBlueprint(deps: BlueprintDeps, sessionId: SessionId, d
   if (!draft || !directory) return { ok: false, message: "the draft was closed" }
   const plain = (text: string) => deps.mask(sessionId, text)
   try {
+    // The document names the chat that holds it: one it was resumed out of would write its older copy over the newer.
+    const owner = draft.path ? readBlueprint(directory, draft.path)?.sessionId : undefined
+    if (owner && owner !== sessionId) return { ok: false, message: "the draft was resumed in another chat; resume it here to go on with it" }
     const at = writeBlueprint({
       directory, path: draft.path, status: "draft", sessionId,
       document: { title: plain(document.title), idea: plain(document.idea), decided: document.decided.map(plain), open: document.open.map(plain), dropped: document.dropped.map((entry) => ({ what: plain(entry.what), why: plain(entry.why) })) },
@@ -53,8 +58,22 @@ export async function runBlueprintCommand(deps: BlueprintDeps, caller: Blueprint
   const draft = command.sessionId ? deps.open(command.sessionId) : undefined
   let open: Blueprint | undefined
   try { open = draft?.path ? readBlueprint(directory, draft.path) : undefined } catch { open = undefined }
-  return { ok: true, result: { enabled: deps.on(), ...(command.openOnly ? {} : { blueprints: listBlueprints(directory) }), ...(draft ? { draft: { ...(open ? { blueprint: open } : {}) } } : {}) } }
+  // A reply over the frame limit would be refused whole: what does not fit is left out, and the reply says so.
+  let room = LIST_BYTES
+  let more = false
+  const fits = (entry: Blueprint) => {
+    const bytes = Buffer.byteLength(JSON.stringify(entry)) + 1
+    if (bytes > room) { more = true; return false }
+    room -= bytes
+    return true
+  }
+  const shown = open && fits(open) ? open : undefined
+  const blueprints = command.openOnly ? undefined : listBlueprints(directory).filter(fits)
+  return { ok: true, result: { enabled: deps.on(), ...(blueprints ? { blueprints } : {}), ...(draft ? { draft: { ...(shown ? { blueprint: shown } : {}) } } : {}), ...(more ? { more } : {}) } }
 }
+
+/** What the documents of one reply may take: under the protocol's 256 KiB frame, with room for the rest of it. */
+const LIST_BYTES = 220 * 1024
 
 async function act(deps: BlueprintDeps, caller: BlueprintCaller, command: Extract<Command, { type: "blueprint.act" }>): Promise<Outcome> {
   const { store } = deps
@@ -65,6 +84,11 @@ async function act(deps: BlueprintDeps, caller: BlueprintCaller, command: Extrac
   const draft = deps.open(sessionId)
   if (action === "close") {
     if (!draft) return { ok: true }
+    // An answer still running began read-only and stays so: the access comes back when it ends.
+    if (actor.snapshot().turnId) {
+      store.meta.set(blueprintKey(sessionId), JSON.stringify({ ...draft, closing: true } satisfies OpenDraft))
+      return { ok: true }
+    }
     const previous = PermissionMode.safeParse(draft.previous)
     await deps.setMode(sessionId, previous.success ? previous.data : "ask")
     store.meta.delete(blueprintKey(sessionId))
@@ -76,13 +100,15 @@ async function act(deps: BlueprintDeps, caller: BlueprintCaller, command: Extrac
   if (!deps.allowed(sessionId)) return refuse("this chat cannot hold a draft; use a chat of your own")
   const at = command.path ?? draft?.path
   if (action === "start" || action === "resume") {
+    // Only writing the draft needs the tool: Plan and Build work from a document already written.
+    if (!deps.canSave(sessionId)) return refuse("this chat's engine cannot save a draft without MendCode's tools; turn them on with /tier harness_tools on", "unsupported")
     if (action === "start") {
       if (!draft) await deps.start(sessionId)
       return { ok: true }
     }
     const found = at ? readBlueprint(directory, at) : undefined
     if (!found) return refuse("this draft is no longer in the project")
-    if (draft?.path === found.path) return { ok: true }
+    if (draft?.path === found.path && found.sessionId === sessionId) return { ok: true }
     markBlueprint({ directory, path: found.path, status: "draft", sessionId })
     // Another draft was open here: this one takes its place, and the chat still goes back to the mode it had before the first.
     if (draft) store.meta.set(blueprintKey(sessionId), JSON.stringify({ previous: draft.previous, path: found.path, resumed: true } satisfies OpenDraft))
@@ -91,6 +117,9 @@ async function act(deps: BlueprintDeps, caller: BlueprintCaller, command: Extrac
   }
   const found = at ? readBlueprint(directory, at) : undefined
   if (!found) return refuse("there is no draft to work from yet")
+  // As with saving: not from a chat the draft was taken from, nor over one that still has it open.
+  const owner = found.sessionId as SessionId | undefined
+  if (owner && owner !== sessionId && (draft?.path === found.path || deps.open(owner)?.path === found.path)) return refuse("another chat holds this draft; resume it here first")
   if (found.open.length) return refuse(`${found.open.length} left to decide first`)
   const previous = PermissionMode.safeParse(draft?.previous ?? deps.permission(sessionId))
   const chosen = command.permission ?? (previous.success && previous.data !== "plan" ? previous.data : PLAN_APPLY_DEFAULT)

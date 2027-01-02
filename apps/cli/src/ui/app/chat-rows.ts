@@ -1,7 +1,7 @@
 import { createEmojiGate } from "../../emoji/gate"
 import { reviewActivityView } from "../lazy-pages"
 import { HOME_RECENT_MS, HOME_WORKING, inProject } from "../../view/project-scope"
-import { featureOn, findModel, ideSelectionKey } from "@mendcode/protocol/wire"
+import { featureOn, findModel, ideSelectionKey, OPENAI_SHORT_PAUSE } from "@mendcode/protocol/wire"
 import { subagentRunOf } from "./subagent-run"
 import type { createPrompt } from "./prompt"
 import { PET_MIN_WIDTH } from "../breakpoints"
@@ -190,6 +190,7 @@ export function createChatRows(ctx: AppContext, actions: {
    */
   function chatRows(width: number, height: number, inlineView?: { tail: Line[] }, bottomPanel?: (room: number) => Line[], shownToast?: Line, sideCard?: (input: { width: number; maxRows: number; lead: string }) => SideCard) {
     state.contextArea = undefined
+    state.inlineFrame = inlineView !== undefined
     const comments = ctx.comments
     comments.beginFrame()
     // A pending approval docks above the prompt. A question takes the prompt's place: its card holds the field the editor types
@@ -469,7 +470,9 @@ export function createChatRows(ctx: AppContext, actions: {
     // The newest prompt, once it has scrolled up out of view, stays pinned under the top bar (one muted row taken from the transcript).
     // The open diff the reader is inside of goes first.
     const pins = !inlineBody && !home && !cleared && bodyHeight > STICKY_MIN_BODY
-    const diff = pins ? pinnedDiff(visible, tw) : undefined
+    // Only when the row it takes scrolls the header away: a transcript that still fits would show both.
+    const open = pins ? pinnedDiff(visible, tw) : undefined
+    const diff = open && state.transcript.totalLines(tw) >= bodyHeight ? open : undefined
     const pinned = diff?.row ?? (pins && state.tuiProfile.stickyPrompt ? stickyPrompt(visible, width) : undefined)
     state.pinnedCard = diff && { row: topbar.length, itemId: diff.itemId }
     if (pinned) {
@@ -1003,9 +1006,12 @@ export function createChatRows(ctx: AppContext, actions: {
       })
     }
     const localState = state.transcript.foreground
-    const retry = state.turnState.retry
+    const held = state.turnState.retry
+    // A short pause ends when the request leaves, and no event says so: its time would stay on the row after it passed.
+    const left = held?.message === OPENAI_SHORT_PAUSE && held.nextAt <= now() ? held.nextAt : undefined
+    const retry = left === undefined ? held : undefined
     const hint = state.escArmedAt > 0 && now() - state.escArmedAt <= DOUBLE_ESC_MS && state.transcript.activeTurn !== undefined
-    const active = BUSY.has(localState) || localState === "waiting_approval" || retry !== undefined
+    const active = BUSY.has(localState) || localState === "waiting_approval" || held !== undefined
     // An idle session whose watch has a PR review running shows that review at work, as a turn would show (docs/pr-review.md).
     if (!active) {
       const reviewView = state.reviewActivity.length ? reviewActivityView() : undefined
@@ -1038,7 +1044,7 @@ export function createChatRows(ctx: AppContext, actions: {
     const modelInfo = findModel(state.modelReport?.models ?? [], state.effectiveModel?.model ?? "")
     const effort = state.effectiveModel?.effort ?? modelInfo?.defaultEffort
     const reasons = Boolean(modelInfo?.efforts.length) && effort !== undefined && effort !== "none"
-    const quiet = quietTurn({ state: localState, ...(current ? { current } : {}), ...(state.lastEventAt !== undefined ? { lastEventAt: state.lastEventAt } : {}), now: now(), retrying: retry !== undefined, reasons })
+    const quiet = quietTurn({ state: localState, ...(current ? { current } : {}), ...(state.lastEventAt !== undefined ? { lastEventAt: Math.max(state.lastEventAt, left ?? 0) } : {}), now: now(), retrying: retry !== undefined, reasons })
     const silentMs = quiet.stalledMs
     // Quiet past the usual stall point but within the thinking allowance: the row says the model is thinking, not that it went silent.
     const thinkingQuietly = quiet.thinking

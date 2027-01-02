@@ -205,3 +205,13 @@ test("snapshot errors remain visible and a later refresh clears the error", asyn
   h.app.render()
   expect(h.text().join("\n")).not.toContain("capture failed")
 })
+
+test("a bot's usual folder does not move where `--file` paths are read from", async () => {
+  const created = ids("session")
+  const h = fake((command) => ({ ok: true, result: command.type === "agents.list" ? { agents: [{ name: "calm", mode: "primary", trusted: true, bot: { home: { directory: "/srv/other" } } }] } : command.type === "session.create" ? { sessionId: created } : command.type === "session.get" ? { session: { directory: "/srv/other" } } : command.type === "attachment.paste" ? { kind: "image", attachment: { sha256: "a".repeat(64) } } : { models: [], selectable: false } }))
+  const options = parseStartup(["run", "--agent", "calm", "--file", "report.txt", "go"])
+  const ready = await prepareStartup(h.client, options, "/project")
+  expect(ready.directory).toBe("/srv/other")
+  await prepareRunSubmission(h.client, options, ready.sessionId, ready.directory, "go")
+  expect(h.sent.find((command) => command.type === "attachment.paste")).toMatchObject({ path: "/project/report.txt" })
+})

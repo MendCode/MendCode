@@ -522,3 +522,60 @@ test("resume and parent stop in one socket read", async () => {
     expect(await control(h, root)).toMatchObject({ ok: true, result: { cancelledChildren: 1 } })
   } finally { socket.end() }
 })
+
+test("stopping the parent after a restart still removes the instruction waiting in a paused child", async () => {
+  const { h, root, child } = await held()
+  await h.daemon.stop()
+  h.client.close()
+  const next = await boot({ dir: h.dir, project: h.project, steps: [hang] })
+  all.unshift(next)
+  await control(next, child, "pause")
+  expect((await control(next, root)).ok).toBe(true)
+  expect(next.store.queueOf(child)).toEqual([])
+  await control(next, child, "resume")
+  expect(next.requests).toHaveLength(0)
+})
+
+test("removing a delivery from a disposed child also updates the queue its events describe", async () => {
+  const { h, root, child } = await held()
+  expect((await h.client.send({ type: "server.dispose" })).ok).toBe(true)
+  expect((await control(h, root)).ok).toBe(true)
+  const events = h.store.readAfter(child, 0, 200)
+  expect(events.findLast((event) => event.type === "queue.changed")).toMatchObject({ queue: [] })
+  expect(events.findLast((event) => event.type === "foreground.state")).toMatchObject({ state: "idle" })
+})
+
+test("a child's queued task is forgotten once its turn starts", async () => {
+  const { h, child } = await held()
+  const key = `task.pending-delivery:${child}`
+  expect(h.store.meta.get(key)).toBeDefined()
+  await control(h, child, "resume")
+  await until(() => h.requests.length === 2)
+  expect(h.store.meta.get(key)).toBeUndefined()
+})
+
+test("a queued task that joins another message's turn is forgotten too", async () => {
+  const { h, child, run } = await pausedChild()
+  expect((await h.client.send({ type: "user.submit", sessionId: child, text: "queued first", attachments: [] })).ok).toBe(true)
+  expect((await run("then the task", child)).ok).toBe(true)
+  const key = `task.pending-delivery:${child}`
+  expect(h.store.meta.get(key)).toBeDefined()
+  await control(h, child, "resume")
+  await until(() => h.requests.length === 2)
+  expect(h.store.readAfter(child, 0, 200).findLast((event) => event.type === "turn.started")).toMatchObject({ joinedQueueIds: [expect.any(String)] })
+  expect(h.store.meta.get(key)).toBeUndefined()
+})
+
+test("a restart recovers a waiting task behind more than a thousand stale rows", async () => {
+  const { h, root, child } = await held()
+  // "0" sorts before every session id, so the child's row is past the first page.
+  for (let i = 0; i < 1_001; i++) h.store.meta.set(`task.pending-delivery:0${String(i).padStart(4, "0")}`, "1:gone")
+  await h.daemon.stop()
+  h.client.close()
+  const next = await boot({ dir: h.dir, project: h.project, steps: [hang] })
+  all.unshift(next)
+  await control(next, child, "pause")
+  expect((await control(next, root)).ok).toBe(true)
+  expect(next.store.queueOf(child)).toEqual([])
+  expect(next.store.meta.list("task.pending-delivery:0")).toEqual([])
+})

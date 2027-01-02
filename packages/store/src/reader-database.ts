@@ -16,6 +16,8 @@ export function openReaderDatabase(dir: string, file: string) {
   const live = new Database(file, { readonly: true, strict: true })
   live.run("PRAGMA temp_store = MEMORY")
   live.run("PRAGMA busy_timeout = 5000")
+  // One report per process: all of it reads the database as it was at its first read, whatever the writer does meanwhile.
+  live.run("BEGIN")
   function statement(sql: string, params?: unknown) {
     let native: Statement | undefined
     return new Proxy({}, {

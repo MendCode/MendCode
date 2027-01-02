@@ -286,7 +286,10 @@ export function createWorkflowService(options: {
     runs.set(run.workflowId, run)
     options.onChange?.(run)
     if (run.state === "verifying" && before?.state !== "verifying") void verify(run)
-    if (run.script) scripts.onChanged(run)
+    if (run.script) {
+      scripts.onChanged(run)
+      scripts.release(run)
+    }
     // `pump` pauses it, between two steps.
     if (bytes > MAX_RECORD_BYTES && (run.state === "running" || run.state === "needs_input")) {
       full.add(run.workflowId)
@@ -482,7 +485,8 @@ export function createWorkflowService(options: {
         // A script decides what a failing check means: it gets `{ ok, detail }`, the task itself is done.
         if (current.script) {
           const pass = gate?.status === "pass"
-          scripts.recordCheck(current, taskId, pass, gate?.detail ?? (pass ? "pass" : `${command} failed`), whole)
+          const unstored = scripts.recordCheck(current, taskId, pass, gate?.detail ?? (pass ? "pass" : `${command} failed`), whole)
+          if (unstored) return finishTask(current, taskId, { outcome: "failed", reason: unstored, failure: "terminal", at: clock.now() })
           return compactScriptTask(finishTask(current, taskId, { outcome: "done", result: `${command}: ${pass ? "pass" : "fail"}`, at: clock.now() }), taskId)
         }
         return finishTask(current, taskId, gate?.status === "pass" ? { outcome: "done", result: `${command}: pass`, at: clock.now() } : { outcome: "failed", reason: gate?.detail ?? `${command} failed`, failure: "quality", at: clock.now() })
@@ -501,7 +505,8 @@ export function createWorkflowService(options: {
         if (!latest) return
         if (end.outcome === "done" && spec?.kind === "agent") {
           const recorded = scripts.recordAgent(latest, live.taskId, live.answer, diff)
-          if (!recorded.ok) end = { outcome: "failed", reason: recorded.error, failure: "quality" }
+          // A journal that cannot take the result would not take it on a retry either.
+          if (!recorded.ok) end = { outcome: "failed", reason: recorded.error, failure: recorded.unstored ? "terminal" : "quality" }
         }
         change(live.workflowId, (run) => compactScriptTask(finishTask(run, live.taskId, { ...end, at: clock.now() }), live.taskId))
       }
@@ -687,7 +692,7 @@ export function createWorkflowService(options: {
     if (event.type === "item.started" && event.turnId === live.turnId) {
       if (event.kind === "agent_message") live.answerItems.add(event.itemId)
       const tool = event.meta?.tool
-      if (event.kind === "tool_call" && typeof tool === "string") change(live.workflowId, (run) => setLatest(run, live.taskId, tool))
+      if (event.kind === "tool_call" && typeof tool === "string") change(live.workflowId, (run) => setLatest({ ...run, updatedAt: clock.now() }, live.taskId, tool))
     }
     if (event.type === "item.completed" && event.text && live.answerItems.has(event.itemId)) live.answer = event.text
     if (event.type === "server.request" && event.turnId === live.turnId) change(live.workflowId, (run) => setWaiting(run, live.taskId, true, clock.now(), askingOf(event)))
@@ -791,7 +796,7 @@ export function createWorkflowService(options: {
             if (!taskNow || (taskNow.state !== "running" && taskNow.state !== "needs_input")) return "workflow task is no longer running"
             const total = totalTaskUsage(current)
             const exhausted = budgetReason(current.plan.budget, total) ?? budgetReason(taskNow.execution?.budget, taskNow.usage ?? emptyTaskUsage())
-            if (!exhausted) put({ ...current, tasks: current.tasks.map((entry) => entry.id === task.id ? { ...entry, usage: { ...(entry.usage ?? emptyTaskUsage()), calls: (entry.usage?.calls ?? 0) + 1 } } : entry) })
+            if (!exhausted) put({ ...current, updatedAt: clock.now(), tasks: current.tasks.map((entry) => entry.id === task.id ? { ...entry, usage: { ...(entry.usage ?? emptyTaskUsage()), calls: (entry.usage?.calls ?? 0) + 1 } } : entry) })
             return exhausted
           },
           reserveChild: () => {
@@ -802,7 +807,7 @@ export function createWorkflowService(options: {
             const budget = taskNow.execution?.budget
             const all = totalTaskUsage(current)
             if ((budget?.maxDepth !== undefined && budget.maxDepth <= 1) || (budget?.maxChildren !== undefined && usage.children >= budget.maxChildren) || (current.plan.budget?.maxChildren !== undefined && all.children >= current.plan.budget.maxChildren)) return false
-            put({ ...current, tasks: current.tasks.map((entry) => entry.id === task.id ? { ...entry, usage: { ...usage, children: usage.children + 1 } } : entry) })
+            put({ ...current, updatedAt: clock.now(), tasks: current.tasks.map((entry) => entry.id === task.id ? { ...entry, usage: { ...usage, children: usage.children + 1 } } : entry) })
             return true
           },
         }
