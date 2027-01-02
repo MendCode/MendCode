@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import type { CommandInput, CommandReply } from "@mendcode/client"
 import { cleanTemps } from "./session-ui-harness"
-import { CODEX, comment, ENTER, key, OPUS, prompt, scene, sentComments, submitted, typeText, type Scene } from "./reply-comments-helpers"
+import { ALT_L, ALT_Q, CODEX, comment, dragOver, ENTER, has, key, OPUS, prompt, scene, screen, sentComments, submitted, typeText, type Scene } from "./reply-comments-helpers"
 
 afterEach(cleanTemps)
 
@@ -69,4 +69,49 @@ test("a message written while another is held does not carry the held one's comm
   control.next = { ok: true, result: { queueId: "q1" } } as CommandReply
   await key(s, ENTER)
   expect(sentComments(s, submitted(s).length - 1)?.comments.map((entry) => entry.text)).toEqual(["first comment", "second comment"])
+})
+
+test("a comment that no longer fits when it is saved stays open with its words, and says why", async () => {
+  const { s, control, reconnect } = await held()
+  for (let n = 1; n <= 9; n++) await comment(s, OPUS, `held ${n}`)
+  await key(s, ENTER)
+  await dragOver(s, CODEX)
+  await key(s, ALT_Q)
+  await typeText(s, "being typed")
+  control.next = REFUSED
+  await reconnect()
+  await key(s, ENTER)
+  expect(prompt(s)).toBe("being typed")
+  expect(has(screen(s.h), "9 comments is the most")).toBe(true)
+})
+
+test("numbered decisions that do not all fit stay open, and none is kept twice", async () => {
+  const s = await scene({ width: 120, height: 40 }, { profile: { commentMax: 2 } })
+  await comment(s, OPUS, "before")
+  await key(s, ALT_Q)
+  await key(s, "d")
+  await typeText(s, "1: no, 2: yes")
+  await key(s, ENTER)
+  expect(prompt(s)).toBe("1: no, 2: yes")
+  expect(has(screen(s.h), "2 comments is the most")).toBe(true)
+  for (let n = 0; n < 8; n++) await key(s, "\x7f")
+  await key(s, ENTER)
+  await key(s, ENTER)
+  expect(sentComments(s)?.comments.map((entry) => entry.text)).toEqual(["before", "no"])
+})
+
+test("a comment sent while it was being reworded keeps the new words as a comment of its own", async () => {
+  let answer = (_: CommandReply) => {}
+  const s = await scene({ width: 120, height: 40 }, { reply: ((command: CommandInput) => command.type === "user.submit" && !submitted(s).slice(1).length ? new Promise<CommandReply>((resolve) => { answer = resolve }) : undefined) as never })
+  await comment(s, OPUS, "first")
+  const sending = key(s, ENTER)
+  await Bun.sleep(5)
+  await key(s, ALT_L)
+  await key(s, "e")
+  await typeText(s, " reworded")
+  answer({ ok: true })
+  await sending
+  await key(s, ENTER)
+  await key(s, ENTER)
+  expect(sentComments(s, 1)?.comments.map((entry) => entry.text)).toEqual(["first reworded"])
 })

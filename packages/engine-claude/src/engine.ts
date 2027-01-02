@@ -127,6 +127,8 @@ type ActiveTurn = {
   steered: Set<string>
   /** Of those, the ones taken while tools ran: told when Claude Code takes each in, so it shows as queued until then. */
   reads: Map<string, (started: boolean) => void>
+  /** What each of those says in the user's own words ("" for a notice of MendCode's), until its `UserPromptSubmit` hook asks. */
+  steeredWords: Array<{ uuid: string; text: string; words: string }>
   /** A `taken` loop is running, so a second tool result does not start another. */
   steering?: boolean
   /** Asked again while that loop ran (a message queued meanwhile): it reads the queue once more before it stops. */
@@ -229,11 +231,16 @@ const SUBAGENT_TOOLS_HOOK = "mendcode-subagent-tools"
 /** MendCode's tools only the main agent uses: the advisor, workflows, sub-agents of its own (threads, loops) and the user-facing ones. */
 const MAIN_AGENT_TOOLS = "mcp__mendcode__(advisor|workflow_.*|threads|loop|sidebar|remember|worktree|packages|pr_watch|session_meta)|mcp__mendcode_threads__.*"
 
-/** A `PreToolUse` answer: a call one of Claude Code's sub-agents makes (it carries `agent_id`) is refused, the main agent's goes on. */
+/** What a sub-agent may still do with `threads`: look, under the same approvals as the chat it works for. */
+const THREAD_READS = new Set<unknown>(["list", "stats", "read", "search"])
+
+/** A `PreToolUse` answer: a call one of Claude Code's sub-agents makes (it carries `agent_id`) is refused, the main agent's goes on. Reading other chats is not refused. */
 export function subagentToolAnswer(input: unknown) {
-  const hook = (input ?? {}) as { agent_id?: unknown; tool_name?: unknown }
+  const hook = (input ?? {}) as { agent_id?: unknown; tool_name?: unknown; tool_input?: { action?: unknown } }
   if (typeof hook.agent_id !== "string" || !hook.agent_id) return {}
-  return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `${String(hook.tool_name)} is for the main agent only; a sub-agent does its task with its other tools and reports back.` } }
+  const threads = hook.tool_name === "mcp__mendcode__threads"
+  if (threads && THREAD_READS.has(hook.tool_input?.action)) return {}
+  return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `${String(hook.tool_name)} is for the main agent only${threads ? `, except action=${[...THREAD_READS].join(", ")}` : ""}; a sub-agent does its task with its other tools and reports back.` } }
 }
 
 /** What a `PostToolUse` call wrote and printed, from Claude Code's hook input. */
@@ -745,8 +752,13 @@ export function createClaudeEngine(options: {
       // A MendCode notice about the session's own work (`authority.synthetic`) is English whatever the user writes: it keeps the user's language.
       const prompt = submittedPrompt(message.request?.input)
       const input = connection.turn?.input
-      const notice = input?.authority?.synthetic === true && input.text.length > 0 && prompt.includes(input.text.slice(0, 200))
-      const line = await Promise.resolve(options.replyLanguage?.(connection.sessionId, notice ? "" : prompt)).catch(() => undefined)
+      // The turn's own message is judged by the user's words alone: an agent's instructions travel in front of it, in English.
+      const own = input !== undefined && input.text.length > 0 && prompt.includes(input.text.slice(0, 200))
+      // One written while the turn runs is not the turn's own: a notice among them is no more the user's words than one that starts a turn.
+      const steered = connection.turn?.steeredWords ?? []
+      const at = steered.findIndex((each) => prompt.includes(each.text))
+      const words = at >= 0 ? steered.splice(at, 1)[0]!.words : !own ? prompt : input.authority?.synthetic === true ? "" : input.authority?.pasted ?? input.authority?.text ?? prompt
+      const line = await Promise.resolve(options.replyLanguage?.(connection.sessionId, words)).catch(() => undefined)
       if (line) await keepLanguage(connection.sessionId, line)
       if (!connection.closed) write(connection, controlResponse(String(message.request_id), line ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: line } } : {}))
       return
@@ -794,6 +806,8 @@ export function createClaudeEngine(options: {
           return
         }
       }
+      // Done or dropped: no hook asks about it any more, and its words must not answer for another message.
+      if (steered && message.state !== "queued" && message.state !== "started") steered.steeredWords = steered.steeredWords.filter((each) => each.uuid !== message.command_uuid)
       if (steered && typeof message.command_uuid === "string" && steered.steered.has(message.command_uuid) && message.state !== "queued") {
         steered.steered.delete(message.command_uuid)
         const read = steered.reads.get(message.command_uuid)
@@ -991,6 +1005,8 @@ export function createClaudeEngine(options: {
         const uuid = randomUUID()
         turn.steered.add(uuid)
         if (queued.read) turn.reads.set(uuid, queued.read)
+        // No `authority`: a notice about the session's own background work.
+        if (options.replyLanguage && queued.text) turn.steeredWords.push({ uuid, text: queued.text.slice(0, 200), words: !queued.authority || queued.authority.synthetic ? "" : queued.authority.pasted ?? queued.authority.text })
         write(connection, userMessage(body, uuid))
       }
     } catch {
@@ -1410,6 +1426,7 @@ export function createClaudeEngine(options: {
           waitingUser: false,
           interrupted: false,
           steered: new Set(),
+          steeredWords: [],
           reads: new Map(),
           toolsOpen: new Set(),
           touch() {

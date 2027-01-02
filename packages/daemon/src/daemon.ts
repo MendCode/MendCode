@@ -72,7 +72,7 @@ import { createSessionRecall, SessionRecallError } from "./session-recall"
 import type { ComputerOptions } from "./computer"
 import type { BrowserOptions } from "./browser"
 import { createLazyComputerControl, createLazyBrowserControl } from "./lazy-controls"
-import { keepResetCredits, parseRemoteAddress, replaceSecretMarkers } from "@mendcode/protocol/wire"
+import { keepResetCredits, parseRemoteAddress, replaceSecretMarkers, followPlaced, shiftPlaced } from "@mendcode/protocol/wire"
 import { botPeerRefusal } from "./bot-peer"
 import { remoteBackoff, remoteTokens, tailscaleAddress, validateRemoteListener, type RemoteListenerOptions } from "./remote"
 import { isLoopbackHost, isReadOnlyCommand } from "@mendcode/protocol/wire"
@@ -132,7 +132,7 @@ import { createSessionBackground } from "./session-background"
 import { createAgentRegistry } from "./agents"
 import { createAgentFile } from "./agent-create"
 import { generateAgentContent } from "./agent-generate"
-import { readEventsWindow } from "./events-window"
+import { readEventsWindow, withAgentTitle } from "./events-window"
 import { createSecretsService } from "./secrets"
 import { createEngineHooks, createExtensions, createPromptFiles, forgetSessionEntries, type DaemonExtensions, type PromptFiles } from "./extensions"
 import { foreignCall, OVERLAP_TOOLS } from "./overlap-tools"
@@ -205,6 +205,7 @@ import {
   PROMPT_BODY_MAX_BYTES,
   TEXT_PUT_MAX_BYTES,
   inlineTexts,
+  onlyPasted,
   pastedText,
   ATTACHMENT_READ_CHUNK,
   PROTOCOL_VERSION,
@@ -250,6 +251,7 @@ import {
   type SessionActor,
   type SessionEventDraft,
   type SideQuestion,
+  type TurnInput,
 } from "@mendcode/kernel"
 import { openStore, type Store } from "@mendcode/store"
 import type { CreateLoopInput } from "@mendcode/loops"
@@ -824,6 +826,12 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     return "error" in result ? { ok: false, code: "internal", message: result.error } : result
   }
 
+  /** An answer the user typed, as the session it is for gets it: pasted secrets are markers in its text and hidden in its list. */
+  function safeAnswer<A extends string[][] | undefined>(sessionId: SessionId, answer: { text: string; answers: A }): { text: string; answers: A } | { ok: false; code: ErrorCode; message: string } {
+    const swapped = captured(sessionId, answer.text)
+    return "ok" in swapped ? swapped : { text: swapped.text, answers: answer.answers?.map((each) => each.map((text) => redactSecrets(text).text)) as A }
+  }
+
   /** Answers of recent `user.submit` calls by session and `clientRequestId` (bounded), so a retried send is not queued twice. */
   const submitRequests = new Map<string, { ok: true; result?: Record<string, unknown> }>()
   function rememberRequest(key: string, answer: { ok: true; result?: Record<string, unknown> }) {
@@ -1175,6 +1183,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         timeoutMinutes: () => store.settings.get().subagentApprovalTimeout ?? DEFAULT_SUBAGENT_APPROVAL_TIMEOUT_MINUTES,
         emit: (draft) => void sessionSink.append(draft),
         mask: (sessionId, text) => secrets.mask(sessionId, text),
+        safeAnswer,
         notify: async (launcher, text, queueId) => actorFor(launcher)?.notify(text, queueId, false, "steer"),
         queued: (launcher, queueId) => actors.get(launcher)?.snapshot().queue.includes(queueId) ?? false,
         unqueue: (launcher, queueId) => void actors.get(launcher)?.handle({ id: ids("command"), clientId: taskClientId as never, type: "queue.remove", sessionId: launcher, queueId }).catch(() => undefined),
@@ -1910,14 +1919,15 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
 
   /** The text and the other attachments of a message whose `text/plain` attachments are put back in where their labels stand. */
-  function withPastedTexts(input: { text: string; attachments: BlobRef[] }): { text: string; attachments: BlobRef[] } {
+  function withPastedTexts(input: Pick<TurnInput, "text" | "attachments" | "authority">): Pick<TurnInput, "text" | "attachments" | "authority"> {
     const texts = new Map<number, string>()
     input.attachments.forEach((ref, index) => {
       if (ref.mime !== "text/plain") return
       try { texts.set(index, pastedText(store.readBlob(ref.sha256))) } catch { texts.set(index, "\n[a pasted text is no longer available]\n") }
     })
     const inlined = inlineTexts(input.text, input.attachments, texts)
-    return { text: inlined.text, attachments: inlined.refs }
+    const pasted = input.authority && onlyPasted(input.authority.text, input.attachments, texts)
+    return { text: inlined.text, attachments: inlined.refs, ...(input.authority && pasted ? { authority: { ...input.authority, pasted } } : {}) }
   }
 
   /** Loop notices the creator's model has not read yet: one entry per loop, folded into the user's next message. In memory only; the transcript keeps every notice. */
@@ -1958,7 +1968,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       if (unread?.size) {
         loopNotes.delete(turn.sessionId)
         const { foldRunNotices } = await import("@mendcode/loops")
-        turn = { ...turn, text: `${foldRunNotices([...unread.values()])}\n\n${turn.text}` }
+        const notices = `${foldRunNotices([...unread.values()])}\n\n`
+        turn = { ...turn, text: notices + turn.text, attachments: shiftPlaced(turn.attachments, notices.length) }
       }
       // A system continuation must not acquire tools its paused peer turn could not call, including after restart.
       const restrictionKey = `session.local-tools.restricted:${turn.sessionId}`
@@ -2055,7 +2066,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           const allowed = () => !turn.signal.aborted && threadMcpEnabled(store.settings.get(), bridgeKey, options.safeMode) && store.sessionDirectory(turn.sessionId) === directory && store.meta.get(restrictionKey) !== "true"
           if (allowed()) lease = threadBridge.open({
             engine: bridgeKey, turn: routed, allowed, threads: threads.port(turn.sessionId),
-            receipts: { project: directory, run: createOrchestrationReceipts(store.meta).run },
+            receipts: { project: directory, run: createOrchestrationReceipts(store.meta, (owner) => store.sessionSummary(owner as SessionId)?.lastHumanAt).run },
             models: catalog.list(true).map((info) => ({ id: info.id, engine: info.engine ?? (info.id.startsWith("acp:") ? acpAgentKey(info.id) : "native") })),
             authorize: bridgeAuthorizer({ turn: routed, directory, settings: () => store.settings.get(), profile: currentProfile, sessionRules: () => sessionPermissions.effective(turn.sessionId), allowed, mask: (text) => secrets.mask(turn.sessionId, text) }),
             create: async (title) => {
@@ -2536,6 +2547,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       }
     }
     for (const observe of sessionObservers) observe(event)
+    event = withAgentTitle(store, event)
     publishServerEvent(event)
     for (const connection of connections) {
       const cursor = connection.subscriptions.get(event.sessionId)
@@ -3460,7 +3472,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       sink: sessionSink,
       ids,
       ...(options.cancelGraceMs ? { cancelGraceMs: options.cancelGraceMs } : {}),
-      restoredQueue: store.queueOf(sessionId).map((entry) => (entry.notice && isBackgroundNotice(entry.text) ? { ...entry, rides: true as const } : entry)),
+      restoredQueue: store.queueOf(sessionId).map((entry) => (entry.notice && isBackgroundNotice(entry.text) ? { ...entry, rides: true as const } : entry.notice && !entry.turnOptions && entry.text.startsWith("[reply from session ") ? { ...entry, reply: true as const } : entry)),
       permissionMode: store.permissionModeOf(sessionId),
       queueMode: () => queueModeOf(sessionId),
       runsAs: (turnId, selection) => runsAs(sessionId, turnId, selection),
@@ -4742,7 +4754,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     connection.subscriptions.set(sessionId, afterSeq)
     for (let cursor = afterSeq; ; ) {
       const page = store.readExactAfter(sessionId, cursor, REPLAY_PAGE)
-      for (const event of page) send(connection, { v: PROTOCOL_VERSION, kind: "event", body: event })
+      for (const event of page) send(connection, { v: PROTOCOL_VERSION, kind: "event", body: withAgentTitle(store, event) })
       if (page.length === 0) break
       cursor = page[page.length - 1]!.seq
       connection.subscriptions.set(sessionId, cursor)
@@ -5930,10 +5942,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           safe = { ...command, decision: { ...command.decision, reason: swapped.text } }
         }
         if (command.type === "request.resolve" && command.decision.kind === "answer") {
-          const swapped = captured(command.sessionId, command.decision.text)
+          const swapped = safeAnswer(command.sessionId, { text: command.decision.text, answers: command.decision.answers })
           if ("ok" in swapped) return reply(connection, command.id, swapped)
-          const answers: string[][] | undefined = command.decision.answers?.map((answer) => answer.map((text) => redactSecrets(text).text))
-          safe = { ...command, decision: { ...command.decision, text: swapped.text, ...(answers ? { answers } : {}) } }
+          safe = { ...command, decision: { ...command.decision, text: swapped.text, ...(swapped.answers ? { answers: swapped.answers } : {}) } }
         }
         if (command.type === "queue.edit") {
           // The new text is typed by the user like any prompt: pasted secrets become markers.
@@ -5985,7 +5996,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           const swapped = captured(command.sessionId, typed)
           if ("ok" in swapped) return reply(connection, command.id, swapped)
           if (swapped.text !== typed) {
-            if (safe.type === "user.submit" || safe.type === "session.compaction.set") safe = { ...safe, text: swapped.text }
+            if (safe.type === "user.submit") safe = { ...safe, text: swapped.text, attachments: followPlaced(safe.attachments, typed, swapped.text) }
+            else if (safe.type === "session.compaction.set") safe = { ...safe, text: swapped.text }
             else if (safe.type === "user.shell") safe = { ...safe, command: swapped.text }
           }
           if (safe.type === "user.submit" && safe.displayText !== undefined) {
@@ -7782,7 +7794,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const draftText = captured(command.sessionId, command.text)
         if ("ok" in draftText) return reply(connection, command.id, draftText)
         const before = store.drafts.heads([command.sessionId]).get(command.sessionId)
-        if (!store.drafts.set(command.sessionId, draftText.text, command.attachments ?? [])) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
+        if (!store.drafts.set(command.sessionId, draftText.text, followPlaced(command.attachments ?? [], command.text, draftText.text))) return reply(connection, command.id, { ok: false, code: "unknown_session", message: "[DAEMON]: unknown session" })
         // Other terminals label an untitled session by its draft: they hear when it appears, changes its first line or goes (not on every keystroke).
         const after = store.drafts.heads([command.sessionId]).get(command.sessionId)
         if (before?.preview !== after?.preview || before?.attachments !== after?.attachments || before?.images !== after?.images || (before === undefined) !== (after === undefined)) {
