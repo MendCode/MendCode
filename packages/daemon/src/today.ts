@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { MEMORY_CATEGORY_IDS, memoryCategoryId, redactSecrets } from "@mendcode/protocol"
+import { MEMORY_CATEGORY_IDS, memoryCategoryId, redactSecrets, type SessionEvent } from "@mendcode/protocol"
 import type { TodayPort, TodayRequest, TodayResult } from "@mendcode/tools"
 import { z } from "zod"
 
@@ -388,3 +388,15 @@ export function createToday(deps: TodayDeps) {
 
 /** The first message of a Today chat; the assistant's instructions say what to do with it. */
 export const TODAY_KICKOFF = "Brief me for today."
+
+/** Fed a turn's events in order: true once the turn's own agent has written some text. An empty message, or a sub-agent's, is no answer. */
+export function answerIn(turnId: string): (event: SessionEvent) => boolean {
+  const own = new Set<string>()
+  return (event) => {
+    if (event.type === "item.started") {
+      if (event.turnId === turnId && event.kind === "agent_message" && typeof event.meta?.agentParent !== "string") own.add(event.itemId)
+      return false
+    }
+    return (event.type === "item.delta" || event.type === "item.completed") && own.has(event.itemId) && !!event.text?.trim()
+  }
+}

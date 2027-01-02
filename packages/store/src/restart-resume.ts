@@ -21,9 +21,10 @@ export function createRestartResume(db: Database) {
       set(child: string, launcher: string) { db.query("INSERT OR REPLACE INTO session_launchers VALUES (?, ?)").run(child, launcher) },
     },
     resumes: {
-      /** Keeps the turn for the next start; a session already waiting keeps its first record. */
+      /** Keeps the turn for the next start; the same turn keeps its first record, a newer one replaces an older turn's. */
       put(entry: PendingResume) {
-        db.query("INSERT OR IGNORE INTO restart_resumes VALUES (?, ?, ?, ?, ?)").run(entry.sessionId, entry.turnId, entry.launcher ?? null, entry.attempts, entry.at)
+        db.query(`INSERT INTO restart_resumes VALUES (?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET
+          turn_id = excluded.turn_id, launcher = excluded.launcher, attempts = excluded.attempts, at = excluded.at WHERE turn_id <> excluded.turn_id`).run(entry.sessionId, entry.turnId, entry.launcher ?? null, entry.attempts, entry.at)
       },
       /** The oldest first, at most `limit`: the only read at start. */
       list(limit: number, offset = 0): PendingResume[] {

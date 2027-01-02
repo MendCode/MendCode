@@ -275,3 +275,61 @@ test("member message and correction queries use indexes", () => {
     }
   } finally { db.close() }
 })
+
+test("a create sent again with its command finds its room", () => {
+  const { db, store } = setup()
+  try {
+    const room = roomOf(store.create(session(1), [session(2)], "command"))
+    expect(roomOf(createHuddleStore(db).create(session(1), [session(2)], "command"))).toBe(room)
+    expect(roomOf(store.create(session(1), [session(2)], "another"))).not.toBe(room)
+    expect(db.query<{ n: number }, []>("SELECT count(*) n FROM huddles").get()!.n).toBe(2)
+  } finally { db.close() }
+})
+
+test("many targets read the reservations once", () => {
+  const { db, store } = setup()
+  try {
+    const room = roomOf(store.create(session(1), [session(2)]))
+    store.reserve(session(2), room, { kind: "path", key: "other" })
+    let reads = 0
+    const query = db.query.bind(db)
+    db.query = ((sql: string) => { if (sql.includes("holder<>?")) reads++; return query(sql) }) as typeof db.query
+    expect(store.checkPaths(session(1), room, ["a", "b", "c"]).ok).toBe(true)
+    expect(reads).toBe(1)
+  } finally { db.close() }
+})
+
+test("one delivery takes one page's worth from all rooms together and leaves the rest pending", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "huddle-budget-")); dirs.push(dir)
+  const store = openStore({ dir })
+  try {
+    const one = session(1) as never, two = session(2) as never
+    for (const id of [one, two]) store.createSession({ id, directory: "/srv/app", title: "session" })
+    const rooms = store.openHuddleStore(createHuddleStore)
+    for (let i = 0; i < 8; i++) expect(rooms.post(one, roomOf(rooms.create(one, [two])), { detail: "x".repeat(7_500) }).ok).toBe(true)
+    const first = store.commitHuddleTail(two, 0, rooms, (pages) => pages) as { text: string }[]
+    expect(first).toHaveLength(4)
+    expect(store.commitHuddleTail(two, 4, rooms, (pages) => pages)).toHaveLength(4)
+    expect(store.commitHuddleTail(two, 8, rooms, (pages) => pages)).toEqual([])
+  } finally { store.close() }
+})
+
+test("rooms that stay busy do not keep the others waiting for good", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "huddle-turns-")); dirs.push(dir)
+  const store = openStore({ dir })
+  try {
+    const one = session(1) as never, two = session(2) as never
+    for (const id of [one, two]) store.createSession({ id, directory: "/srv/app", title: "session" })
+    const rooms = store.openHuddleStore(createHuddleStore)
+    const post = (room: string) => expect(rooms.post(one, room as never, { detail: "x".repeat(7_500) }).ok).toBe(true)
+    const all = Array.from({ length: 6 }, () => String(roomOf(rooms.create(one, [two]))))
+    all.forEach(post)
+    const served = new Set<string>()
+    for (let call = 0, length = 0; call < 12; call++) {
+      const pages = store.commitHuddleTail(two, length, rooms, (sent) => sent) as { room: string }[]
+      length += pages.length
+      for (const page of pages) { served.add(page.room); post(page.room) }
+    }
+    expect(served.size).toBe(6)
+  } finally { store.close() }
+})

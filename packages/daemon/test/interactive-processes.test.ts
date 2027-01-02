@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { budgetMs } from "../../../scripts/test-budget"
-import { defaultShell, runTool, sandboxBackend, sandboxPolicy, shellSession, type InteractivePort } from "@mendcode/tools"
+import { agentProcesses, defaultShell, runTool, sandboxBackend, sandboxPolicy, shellSession, type InteractivePort } from "@mendcode/tools"
 import { createInteractiveProcesses, createTerminalCleaner, type InteractiveProcesses } from "../src/interactive-processes"
 
 /** A tiny line-oriented program on a real pseudo-terminal: no network, nothing outside the temp directory. */
@@ -72,6 +72,8 @@ describe("interactive processes", () => {
     const first = await read(port(), session.id)
     expect(first?.output).toContain("ready")
     expect(first?.session.status).toBe("running")
+    // The load watch counts it among the chat's commands.
+    expect(agentProcesses.running().filter((entry) => entry.sessionId === "s1").map((entry) => entry.runs)).toContain("session")
     expect(port().write(session.id, "hello\n")).toMatchObject({ ok: true })
     const reply = await read(port(), session.id)
     expect(reply?.output).toContain("echo:hello")

@@ -323,7 +323,7 @@ The choice stays when `/model` changes the model. Other terminals and sessions a
 | Engine or provider | Behavior | Toggle takes effect |
 |---|---|---|
 | `openai` API-key provider and both ChatGPT sign-in routes | Native engine requests `service_tier: "priority"` on Responses calls | Next call; read per request |
-| Codex | `codex app-server` starts with `-c service_tier="fast"` (developers.openai.com/codex/speed); Codex asks for `priority` with the ChatGPT sign-in | Next process |
+| Codex | Each turn states `serviceTier: "fast"` to `codex app-server` (developers.openai.com/codex/speed), and `null` once off, because Codex stores the tier with the thread; it asks for `priority` with the ChatGPT sign-in | Next turn |
 | Claude Code on Opus 5.5, Opus 5 or Opus 4.8 | Process starts with its own fast mode: `--settings '{"fastMode": true}'` (docs/claude-code.md) | Next process |
 
 On [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations), a fresh `/v1/models` list that excludes `priority` from a model's `service_tiers` disables the request. Missing or stale data allows a request, never confirms it. A 400 naming `service_tier` uses the single retry without the field, warns once and disables priority for that model until restart. Other providers, including custom `openai`-typed endpoints, never receive the fast-mode field. A model or variant `parameters.service_tier` wins unless `/fast all on` overrides it.
