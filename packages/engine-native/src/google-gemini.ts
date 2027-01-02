@@ -4,6 +4,7 @@ import { argsObject, orderedParts, pairToolCalls, withoutUnsupportedImages } fro
 import { MAX_SILENT_STREAM_BYTES, MAX_TOOL_ARGUMENT_CHARS, sseData } from "./openai-responses"
 import { guardedStream, httpFailure, joinUrl, postStream, scrub, type Fetch, type Watchdog } from "./provider-http"
 import { probeUrl } from "./network-wait"
+import { classifyConnectionError } from "./connection-error"
 import { RetryableProviderError, type ModelEvent, type ModelMessage, type ModelProvider, type ModelRequest } from "./provider"
 
 type Part = {
@@ -138,7 +139,7 @@ export function createGeminiProvider(options: {
             const response = await postStream({ providerId: options.id, url: joinUrl(options.baseUrl, `${options.modelPath?.(model) ?? `/models/${model}`}:streamGenerateContent?alt=sse`), headers: { ...options.headers, ...(options.bearerToken ? { authorization: `Bearer ${key}`, ...(quotaProject ? { "x-goog-user-project": quotaProject } : {}) } : { "x-goog-api-key": key }) }, body, doFetch: options.bearerToken ? (url, init) => doFetch(url, { ...init, redirect: "error" }) : doFetch, watchdog, secrets: [key] })
             if (response) yield* readStream({ response, model, watchdog, progress, providerId: options.id, key })
           } catch (error) {
-            if (error instanceof RetryableProviderError) throw new RetryableProviderError(scrub(error.message, [key]), error.retryAfterMs, error.kind)
+            if (error instanceof RetryableProviderError) throw classifyConnectionError(error, scrub(error.message, [key]))
             throw new Error(scrub(error instanceof Error ? error.message : `[PROVIDER]: ${options.id} stream failed`, [key]).replace("rejected the API key (check it with providers.set)", options.authHint ?? "rejected the API key (check it with providers.set)"))
           }
         },
@@ -188,7 +189,7 @@ async function* readStream(input: { response: Response; model: string; watchdog:
     if (candidate?.finishReason) finish = candidate.finishReason
   }
   if (watchdog.signal.aborted) return
-  if (!finish) throw interrupted()
+  if (finish === undefined) throw RetryableProviderError.incomplete(providerId, calls.length === 0)
   if (finish !== "STOP" && finish !== "MAX_TOKENS") throw new Error(`[PROVIDER]: ${providerId} generation stopped (${finish})`)
   if (parts.length) yield { type: "reasoning_state", state: { provider: providerId, model: input.model, blocks: parts } }
   // Incomplete or blocked generations must never execute a partial tool call.

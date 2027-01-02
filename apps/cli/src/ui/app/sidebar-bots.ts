@@ -1,11 +1,12 @@
 import type { BotListReport, Command, ExternalBotInfo, ModelChoice, SessionId, SessionSummary } from "@mendcode/protocol"
 import { MAX_FRAME_BYTES } from "@mendcode/protocol/wire"
 import type { GoChats, GoToRequest, HubStart } from "./go-to"
-import { botKey, botMoreName, botName, externalActivityOf, externalBotOf, groupDirectory, hostKey, placeOfId, isBotId, isBotMoreId, isExternalActivityId, isExternalBotId, isExternalGroupId, isGroupId, externalBotId, isMoreId, isMoreProjectsId, isNewChatId, moreDirectory, multiFoldState, multiSectionStarts, multiStops, reachesBot, renderMultiSidebar, REVEAL_PAGE, type MultiInput, type SidebarHold, recentWindow } from "../../view/sidebar-multi"
-import { createProjectProbe, eligibleDirectory, FRESH_MS, projectListsSession, typedFamilies, typedWithin, type ProjectInspection } from "../../view/sidebar-projects"
+import { botKey, botMoreName, botName, externalActivityOf, externalBotOf, groupDirectory, hostKey, placeOfId, isBotId, isBotMoreId, isExternalActivityId, isExternalBotId, isExternalGroupId, isGroupId, externalBotId, isMoreId, isMoreProjectsId, isNewChatId, isTeamId, moreDirectory, multiFoldState, multiSectionStarts, multiStops, reachesBot, renderMultiSidebar, REVEAL_PAGE, type MultiInput, type SidebarHold, recentWindow } from "../../view/sidebar-multi"
+import { createProjectProbe, eligibleDirectory, FRESH_MS, projectListsSession, recentHomeDirectory, typedFamilies, typedWithin, type ProjectInspection } from "../../view/sidebar-projects"
 import { isAway, markAnimates, restingWorkflow, sessionMark, sidebarKind, waitsOnYou } from "../../view/sidebar"
 import { familyKey, familyOfKey } from "../../view/sidebar-family"
 import { createSidebarPlaces } from "./sidebar-places"
+import { readSidebarTab, writeSidebarTab } from "./sidebar-tab"
 import { botIndex, keepKnownExternal, patchBotReport } from "../../view/bot-live"
 import { shownState } from "../../view/bot-state-mark"
 import { mergeActivity, type ActivityEvent } from "../../view/session-activity"
@@ -95,6 +96,7 @@ export type SidebarDeps = {
 
 export function createSidebarBots(ctx: AppContext) {
   const { input, state, env, now, requestFrame, say, fail } = ctx
+  state.sidebarRecent ??= readSidebarTab(input.dataDir)
   let report: BotListReport | undefined
   let others: SessionSummary[] = []
   const open = new Map<string, boolean>()
@@ -148,6 +150,7 @@ export function createSidebarBots(ctx: AppContext) {
   let projectsRevealed = 0
   const home = env.HOME ?? homedir()
   const tmpRoots = [tmpdir(), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
+  const recentHome = (directory: string) => recentHomeDirectory({ directory, home, tmpRoots })
   /** The folders that are projects, asked of the disk once each and off the render path; a remote terminal has no local disk to ask. */
   const probe = input.remote
     ? { isProject: (directory: string) => eligibleDirectory({ directory, home, tmpRoots }), eligible: (directory: string) => eligibleDirectory({ directory, home, tmpRoots }), canonical: (directory: string) => directory, resolved: async (directory: string) => directory }
@@ -591,9 +594,11 @@ export function createSidebarBots(ctx: AppContext) {
     let typed: Set<string> | undefined
     /** What a person wrote lately in any chat of a family counts for the ones above it, as the list draws them. */
     const typedLately = () => (typed ??= typedFamilies({ sessions: [...all().values()], known: all(), typed: (session) => typedWithin(session, now(), recentWindow(state.tuiProfile.sidebarRecentDays)), away: isAway }))
+    // Recent draws the home folder too: what works there has a row to turn.
+    const eligible = state.sidebarRecent ? (directory: string) => probe.eligible(directory) || recentHome(directory) : probe.eligible
     const lists = (session: SessionSummary, depth = 0): boolean => {
       if (isAway(session)) return false
-      if (projectListsSession({ session: { directory: probe.canonical(session.directory), updatedAt: session.updatedAt, lastHumanAt: session.lastHumanAt }, typed: () => typedLately().has(session.sessionId), opened: probe.canonical(openedDirectory()), now: now(), isProject: probe.isProject, eligible: probe.eligible, hidden: hiddenSet() })) return true
+      if (projectListsSession({ session: { directory: probe.canonical(session.directory), updatedAt: session.updatedAt, lastHumanAt: session.lastHumanAt }, typed: () => typedLately().has(session.sessionId), opened: probe.canonical(openedDirectory()), now: now(), isProject: probe.isProject, eligible, hidden: hiddenSet() })) return true
       const above = session.launchedBy ?? session.parentId
       const parent = above && depth < 32 ? all().get(above) : undefined
       return parent !== undefined && lists(parent, depth + 1)
@@ -693,7 +698,7 @@ export function createSidebarBots(ctx: AppContext) {
       revealed,
       // Remembered ownership only places chats under a Bots section; without the flag there is none, so the chats stay under Projects.
       ...(botsOn() ? { chatBots: chatHosts } : {}),
-      projects: { isProject: probe.isProject, eligible: probe.eligible, canonical: probe.canonical, count: state.tuiProfile.sidebarProjectCount, from: state.tuiProfile.sidebarProjectsFrom, hidden: hiddenSet() },
+      projects: { isProject: probe.isProject, eligible: probe.eligible, recentHome, canonical: probe.canonical, count: state.tuiProfile.sidebarProjectCount, from: state.tuiProfile.sidebarProjectsFrom, hidden: hiddenSet() },
       visits: noteVisit(),
       projectsRevealed,
       ...(othersStale || botsStale ? { stale: { ...(othersStale && allProjects() ? { projects: true } : {}), ...(botsStale ? { bots: true } : {}) } } : {}),
@@ -705,6 +710,7 @@ export function createSidebarBots(ctx: AppContext) {
     iconsNow = options.icons
     lastFrame = { height: options.height, header: options.header }
     lastButton = options.button
+    lastTop = options.top
     lastUnread = options.unread
     const shape = [state.tuiProfile, state.sidebarRecent, botsOn(), options.icons, options.height, options.header, options.ascii]
     if (shape.some((part, at) => part !== heldFor[at])) { heldFor = shape; release() }
@@ -722,14 +728,15 @@ export function createSidebarBots(ctx: AppContext) {
   let lastFrame: { height: number; header: boolean } | undefined
   /** The extension buttons of the last frame: the keyboard's stops include the ones that frame drew. */
   let lastButton: MultiInput["button"]
+  let lastTop: MultiInput["top"]
   let lastUnread: readonly string[] = []
-  const drawnModel = () => model({ unread: lastUnread, height: lastFrame?.height ?? Number.MAX_SAFE_INTEGER, icons: iconsNow, ...(lastFrame ? { header: lastFrame.header } : {}), ...(lastButton ? { button: lastButton } : {}) })
+  const drawnModel = () => model({ unread: lastUnread, height: lastFrame?.height ?? Number.MAX_SAFE_INTEGER, icons: iconsNow, ...(lastFrame ? { header: lastFrame.header } : {}), ...(lastButton ? { button: lastButton } : {}), ...(lastTop ? { top: lastTop } : {}) })
   /** The ids the keyboard stops on, as the last frame drew them. */
   const stops = () => multiStops(drawnModel())
   /** The first row of every section drawn, for Tab and Shift+Tab. */
   const sectionStarts = () => multiSectionStarts(drawnModel())
-  /** The first bot's row, which `b` jumps to; undefined while no bot is listed. */
-  const firstBot = () => stops().find(isBotId)
+  /** The first bot's row, or its folded team's, which `b` jumps to; undefined while no bot is listed. */
+  const firstBot = () => stops().find((id) => isBotId(id) || isTeamId(id))
 
   /**
    * A more row: reveals one more page and puts the cursor on the first row that appeared (the one right after where the list
@@ -775,7 +782,8 @@ export function createSidebarBots(ctx: AppContext) {
   const toggleBotMore = (name: string) => pageOf(hostKey(name))
 
   /**
-   * Enter or a click on a row: a header (a project, a bot, another app's bots) folds or opens and starts nothing, a more
+   * Enter or a click on a row: a header (a project, a bot, another app's bots) folds or opens and starts nothing (a bot
+   * with nothing to fold opens its page), a more
    * row reveals a page, the `+ New chat…` row opens the "Go to" window on its projects, a row of what a bot does in its own app opens it to read, a
    * session opens. A chat is started only by `newChat` (the `+` that ends a row, or `n`).
    */
@@ -784,6 +792,8 @@ export function createSidebarBots(ctx: AppContext) {
     if (isMoreProjectsId(id)) return pageMore({ bump: () => { projectsRevealed += REVEAL_PAGE }, reset: () => { projectsRevealed = 0 } })
     if (isMoreId(id)) return toggleMore(id)
     if (isBotMoreId(id)) return toggleBotMore(botMoreName(id))
+    // A bot with nothing to fold opens its page: a click on a bot always leads somewhere.
+    if ((isBotId(id) || isExternalBotId(id)) && foldState(id) === undefined) return openPage(id, deps)
     if (isGroupId(id) || isExternalGroupId(id) || isBotId(id) || isExternalBotId(id) || placeOfId(id)) return toggleFold(id)
     if (isExternalActivityId(id)) return openActivity(id)
     state.sidebarFocus = false
@@ -1240,5 +1250,9 @@ export function createSidebarBots(ctx: AppContext) {
   const searchSources = () => ({ others, bots: botsOn() ? report : undefined })
 
   // The report is kept current only while the list is on screen (hidden, a push sets a flag and patches nothing), so no one else reads it then.
-  return { live, botNames, hosts, releaseChat, rowSession, follow, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, goTo: (deps: SidebarDeps) => goTo(deps), newChatAnywhere: (deps: SidebarDeps) => goTo(deps, "projects"), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, listing, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
+  function saveTab(recent: boolean): void {
+    writeSidebarTab(input.dataDir, recent)
+  }
+
+  return { live, saveTab, botNames, hosts, releaseChat, rowSession, follow, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, goTo: (deps: SidebarDeps) => goTo(deps), newChatAnywhere: (deps: SidebarDeps) => goTo(deps, "projects"), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, listing, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
 }

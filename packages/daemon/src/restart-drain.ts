@@ -11,9 +11,37 @@ const LOST_INDEX = "restart.lost"
 const lostKey = (sessionId: string) => `restart.lost:${sessionId}`
 
 const HELD_KEY = "restart.held"
-/** Chunks of `restart.held` (each within meta's 500 characters): the sessions whose queue a restart's wait held. */
-const HELD_CHUNKS = 16
-const heldChunkKey = (index: number) => (index === 0 ? HELD_KEY : `${HELD_KEY}.${index}`)
+/** Lists of sessions are split into this many `meta` rows, each within its 500 characters. */
+const CHUNKS = 16
+const chunkKey = (key: string, index: number) => (index === 0 ? key : `${key}.${index}`)
+
+/** Writes a list of sessions over the chunks of `key`; what does not fit in them is returned. */
+function writeIds(meta: Meta, key: string, ids: readonly string[]): string[] {
+  const chunks: string[][] = [[]]
+  let written = 0
+  for (const id of ids) {
+    const chunk = chunks.at(-1)!
+    if (JSON.stringify([...chunk, id]).length <= META_CHARS) chunk.push(id)
+    else if (chunks.length < CHUNKS) chunks.push([id])
+    else break
+    written++
+  }
+  for (let index = 0; index < CHUNKS; index++) meta.set(chunkKey(key, index), chunks[index]?.length ? JSON.stringify(chunks[index]) : "")
+  return ids.slice(written)
+}
+
+function readIds(meta: Meta, key: string): string[] {
+  const found: string[] = []
+  for (let index = 0; index < CHUNKS; index++) {
+    const value = meta.get(chunkKey(key, index))
+    if (!value) break
+    try {
+      const ids: unknown = JSON.parse(value)
+      if (Array.isArray(ids)) for (const id of ids) if (typeof id === "string") found.push(id)
+    } catch { /* a cut value is skipped */ }
+  }
+  return found
+}
 
 /**
  * The tool calls a turn started and has not finished (its events from `turn.started` on), split by what a stop now would do:
@@ -49,28 +77,13 @@ export function openToolCalls(events: readonly SessionEvent[]): string[] {
 
 /** The sessions whose queue the restart's wait held, kept for the next start (`takeHeld`), which lets their messages go on. */
 export function recordHeld(meta: Meta, sessionIds: Iterable<string>) {
-  const chunks: string[][] = [[]]
-  for (const id of sessionIds) {
-    const chunk = chunks.at(-1)!
-    if (JSON.stringify([...chunk, id]).length <= META_CHARS) { chunk.push(id); continue }
-    if (chunks.length >= HELD_CHUNKS) break
-    chunks.push([id])
-  }
-  for (let index = 0; index < HELD_CHUNKS; index++) meta.set(heldChunkKey(index), index < chunks.length && chunks[index]!.length ? JSON.stringify(chunks[index]) : "")
+  writeIds(meta, HELD_KEY, [...sessionIds])
 }
 
 /** The sessions the previous restart's wait held; read once and cleared. */
 export function takeHeld(meta: Meta): string[] {
-  const found: string[] = []
-  for (let index = 0; index < HELD_CHUNKS; index++) {
-    const value = meta.get(heldChunkKey(index))
-    if (!value) break
-    meta.set(heldChunkKey(index), "")
-    try {
-      const ids: unknown = JSON.parse(value)
-      if (Array.isArray(ids)) for (const id of ids) if (typeof id === "string") found.push(id)
-    } catch { /* a cut value is skipped */ }
-  }
+  const found = readIds(meta, HELD_KEY)
+  if (found.length) writeIds(meta, HELD_KEY, [])
   return found
 }
 
@@ -99,40 +112,40 @@ export function lostText(items: readonly string[]): string {
 
 type Meta = { get(key: string): string | undefined; set(key: string, value: string): void }
 
-/** Keeps what a stop killed for the next start (`takeLost`). Each list is cut to what `meta` holds. */
-export function recordLost(meta: Meta, held: RestartHeld) {
-  if (!held.length) return
-  const ids: string[] = []
-  for (const entry of held) {
-    const items = [...entry.items]
+/** Keeps what a stop killed for the next start (`readLost`). Each list is cut to what `meta` holds; returns the sessions that no longer fit. */
+export function recordLost(meta: Meta, held: RestartHeld): string[] {
+  if (!held.length) return []
+  // A notice an earlier stop left undelivered stays, behind what this one kills.
+  const lost = new Map<string, string[]>(held.map((entry) => [entry.sessionId, [...entry.items]]))
+  for (const [sessionId, earlier] of readLost(meta)) lost.set(sessionId, [...new Set([...lost.get(sessionId) ?? [], ...earlier])])
+  for (const [sessionId, items] of lost) {
     while (items.length > 1 && JSON.stringify(items).length > META_CHARS) items.pop()
     const value = JSON.stringify(items.length === 1 && JSON.stringify(items).length > META_CHARS ? [items[0]!.slice(0, META_CHARS - 10)] : items)
-    if (JSON.stringify([...ids, entry.sessionId]).length > META_CHARS) break
-    meta.set(lostKey(entry.sessionId), value)
-    ids.push(entry.sessionId)
+    meta.set(lostKey(sessionId), value)
   }
-  meta.set(LOST_INDEX, JSON.stringify(ids))
+  const dropped = writeIds(meta, LOST_INDEX, [...lost.keys()])
+  for (const sessionId of dropped) meta.set(lostKey(sessionId), "")
+  return dropped
 }
 
-/** What the previous stop killed, by session; read once and cleared. */
-export function takeLost(meta: Meta): Map<string, string[]> {
+/** What earlier stops killed and no session was told yet, by session. */
+export function readLost(meta: Meta): Map<string, string[]> {
   const found = new Map<string, string[]>()
-  const index = meta.get(LOST_INDEX)
-  if (!index) return found
-  meta.set(LOST_INDEX, "")
-  let ids: unknown
-  try { ids = JSON.parse(index) } catch { return found }
-  if (!Array.isArray(ids)) return found
-  for (const id of ids) {
-    if (typeof id !== "string") continue
+  for (const id of readIds(meta, LOST_INDEX)) {
     const value = meta.get(lostKey(id))
-    meta.set(lostKey(id), "")
     try {
       const items = value ? JSON.parse(value) : undefined
       if (Array.isArray(items) && items.length) found.set(id, items.map(String))
     } catch { /* a cut value is skipped */ }
   }
   return found
+}
+
+/** The session was told: its notice is not sent again. */
+export function forgetLost(meta: Meta, sessionId: string) {
+  const left = [...readLost(meta).keys()].filter((id) => id !== sessionId)
+  meta.set(lostKey(sessionId), "")
+  writeIds(meta, LOST_INDEX, left)
 }
 
 /**

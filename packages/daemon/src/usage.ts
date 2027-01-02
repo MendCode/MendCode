@@ -52,7 +52,9 @@ export function usageScope(store: Store, query: ScopeQuery, defaultDirectory = p
   const kind = query.scope ?? (query.project ? "project" : "global")
   const directory = canonical(query.directory ?? defaultDirectory)
   const known = store.usageScopes.directories()
-  const identities = new Map(known.map((dir) => [dir, usageProject(dir)]))
+  // One walk per folder tree: a machine with a thousand session folders resolves their shared parents once.
+  const walks = new Map<string, { id: string; directory: string } | null>()
+  const identities = new Map(known.map((dir) => [dir, usageProject(dir, walks)]))
   const current = usageProject(directory)
   const projects = [...new Map([...identities.values(), current].map((project) => [project.id, project])).values()].sort((a, b) => a.directory.localeCompare(b.directory))
   const project = query.project ? usageProject(query.project).id : current.id
@@ -67,8 +69,8 @@ export function usageScope(store: Store, query: ScopeQuery, defaultDirectory = p
 }
 
 export function createUsageQuery(store: Store, defaultDirectory = process.cwd(), breakdown?: typeof import("./usage-breakdown").usageBreakdown) {
-  return (query: Omit<Extract<Command, { type: "usage.query" }>, "type" | "id" | "clientId">, today: string): Omit<UsageReport, "quotas"> => {
-    const { kind, scope, projects, known, directories } = usageScope(store, query, defaultDirectory)
+  return (query: Omit<Extract<Command, { type: "usage.query" }>, "type" | "id" | "clientId">, today: string, visible = usageScope(store, query, defaultDirectory)): Omit<UsageReport, "quotas"> => {
+    const { kind, scope, projects, known, directories } = visible
     const range = { from: query.from, to: query.to }
     const scoped = { ...range, directories }
     // Zero requests all tools; the default dashboard stays at ten.

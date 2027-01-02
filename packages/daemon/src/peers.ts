@@ -54,12 +54,13 @@ export const withoutMarkers = (text: string) => replaceSecretMarkers(text, () =>
 
 const LEFT_OUT = /^\[The first \d+ characters of this answer are left out; the whole answer is in that session\.\]\n\n/
 
-/** Whether two texts are one answer. Two cuts of a long one may start some characters apart (a secret hidden before or after the cut): then the shorter is the whole end of the other. */
+/** Whether two texts are one answer. Two cuts of one keep the same end; only a secret hidden in it before or after the cut moves where they start: then the shorter is the whole end of the other. */
 function sameAnswer(a: string, b: string) {
   if (a === b) return true
   if (!LEFT_OUT.test(a) || !LEFT_OUT.test(b)) return false
   const [one, two] = [a.replace(LEFT_OUT, ""), b.replace(LEFT_OUT, "")]
-  return one !== "" && two !== "" && (one.endsWith(two) || two.endsWith(one))
+  if (one === two) return one !== ""
+  return one.includes("[redacted:") && two.includes("[redacted:") && (one.endsWith(two) || two.endsWith(one))
 }
 
 /** What the sender reads of an answer: without the line that leaves it open, and never nothing. */

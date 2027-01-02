@@ -180,6 +180,8 @@ export type AppState = {
   environmentPage?: import("../../view/environment-page").EnvironmentPageState | undefined
   /** A connected daemon older than this terminal that could not be restarted yet: one standing line above the prompt. */
   daemonNotice?: string | undefined
+  /** The machine cannot keep up with its work (`host.load`): one line above the prompt until it can. */
+  hostLoad?: import("../../view/host-load").HostLoadView | undefined
   /** A newer build was installed under this terminal: one right-aligned line above the prompt until it restarts into it. */
   updateReady?: boolean
   /** This run is the newer build an open terminal restarted into: said on the prompt's top rule until the first key. */
@@ -444,6 +446,10 @@ export type AppState = {
   /** `/goal`'s card: the summary, or a question (replace the goal, resume it) that `y` answers; esc closes it. */
   goalPrompt: GoalPrompt | undefined
   /** The screen cells of the `/goal` card's buttons while it is open. */
+  /** The goal's row over the prompt as drawn, for clicks; `open` while it shows what `/goal` asks for. */
+  goalArea?: { top: number; hits: import("../../view/goal").GoalLineHit[]; open: boolean } | undefined
+  /** The frame being built is the inline live region, which has no row for the goal: the footer takes it. */
+  inlineFrame?: boolean
   goalButtons?: import("../../view/rewind-card").RewindCardView["buttons"]
   /** Set while the prompt edits the goal's objective: Enter saves it, Esc drops the edit. `draft` is what the prompt held before. */
   editingGoal: { draft: string } | undefined
@@ -560,6 +566,10 @@ export type AppState = {
   quickReplies: ReturnType<typeof import("./quick-replies").createQuickReplies>
   rightScroll: number
   rightFocus: boolean
+  /** The Blueprint panel in the right slot (docs/blueprints.md); set only while a draft or the list is open. */
+  blueprint?: import("./blueprint-slot").BlueprintSlotState | undefined
+  /** Where a terminal too narrow for the right slot drew it, above the prompt. */
+  blueprintSheet?: { left: number; top: number; width: number; height: number } | undefined
   rightChatArea: { top: number; height: number } | undefined
   /** Where the side chat is drawn under the transcript of a narrow terminal, for its buttons. */
   sideSheet?: { top: number; left: number; height: number; width: number } | undefined
@@ -697,6 +707,7 @@ export type AppState = {
   contextArea?: { from: number; to: number } | undefined
   sidebarFocus?: boolean
   sidebarSelected?: string | undefined
+  /** Not yet restored when undefined; false is All, true is Recent. Search has its own state. */
   sidebarRecent?: boolean
   /** Where the wheel put the left list's window, and the window the last frame drew (view/sidebar-window.ts); memory only. */
   sidebarScroll?: import("../../view/sidebar-window").SidebarScroll | undefined
