@@ -64,6 +64,32 @@ test("a bridged turn that leaves a background agent running keeps its process: t
   h.engine.stop()
 })
 
+test("a kept process that exits with a notice unread, or is stopped with the service, lets go of its bridge token", async () => {
+  for (const end of ["exit", "stop"] as const) {
+    const started = fakeClaude({
+      onUser(api) {
+        api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+        api.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "a1", task_type: "local_agent", description: "Run tests" }] })
+        api.push(result())
+      },
+    })
+    const h = engineWith([started], { notify: () => {} })
+    let held = 0
+    const mcp = { keep: () => { held++; return () => { held-- } }, args: ["--mcp-config", "/tmp/test-mcp.json"], cwd: "/temporary-project", scrub: (text: string) => text }
+    expect(await h.engine.runTurn({ ...turnInput().input, externalMcp: mcp })).toEqual({ status: "ok" })
+    started.api.push({ type: "system", subtype: "task_notification", task_id: "a1", status: "completed", output_file: "", summary: "Run tests completed" })
+    started.api.push({ type: "system", subtype: "background_tasks_changed", tasks: [] })
+    await Bun.sleep(5)
+    expect(held).toBe(1)
+    if (end === "exit") started.api.exit()
+    else h.engine.stop()
+    await Bun.sleep(5)
+    expect(held).toBe(0)
+    h.engine.stop()
+    expect(held).toBe(0)
+  }
+})
+
 test("a bridged turn on another model or effort never ends the background agents of the kept process: the model switches live, the effort waits until they end", async () => {
   let turns = 0
   const started = fakeClaude({

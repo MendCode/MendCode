@@ -168,7 +168,7 @@ export function createInteractiveProcesses(options: { driver?: PtyDriver; now?: 
           stopSweeper()
         },
       })
-      tracked = agentProcesses.agent(entry.process.pid, sessionId)
+      tracked = agentProcesses.agent(entry.process.pid, sessionId, "session")
     } catch {
       sessions.delete(id)
       return { ok: false, error: "interactive sessions are unavailable on this system (no pseudo-terminal) or the command could not start; use shell" }
