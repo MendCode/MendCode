@@ -117,7 +117,7 @@ export type TurnInput = {
    * Daemon-owned, process-only MCP configuration. Never accepted from a protocol client or persisted. `instructions`: the server's
    * MCP instructions, for an engine whose program keeps them out of its model's prompt (Codex).
    */
-  externalMcp?: { args: string[]; servers?: Array<{ type: "http"; name: string; url: string; headers: Array<{ name: string; value: string }> }>; instructions?: string; cwd: string; scrub(text: string): string; waiting?(): boolean; stream?(): { push(text: string): string; flush(): string } } | undefined
+  externalMcp?: { args: string[]; servers?: Array<{ type: "http"; name: string; url: string; headers: Array<{ name: string; value: string }> }>; instructions?: string; cwd: string; scrub(text: string): string; waiting?(): boolean; /** A process started with `args` holds their token: it stays good until the returned call. */ keep?(): () => void; stream?(): { push(text: string): string; flush(): string } } | undefined
   sessionId: SessionId
   turnId: TurnId
   text: string
@@ -214,7 +214,8 @@ export interface EnginePort {
   /** Optional: runs the user's own `!command` (`input.text`) without a model call; engines without it reject shell mode. */
   runShell?(input: TurnInput): Promise<TurnOutcome>
   /** Checked after each turn; compaction then runs inside the same turn, before the queue advances (I2, I5). */
-  needsCompaction(sessionId: SessionId): boolean
+  /** `model`: the one the host named for that turn, so a router asks the engine that ran it. */
+  needsCompaction(sessionId: SessionId, model?: import("@mendcode/protocol").ModelChoice): boolean
   /** Optional read-only breakdown of what fills the session's context (`/context`). */
   contextReport?(sessionId: SessionId): Promise<ContextReport>
   /**

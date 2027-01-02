@@ -15,8 +15,9 @@ test("a card that loses rows for a moment does not bring Focus in; one that stay
   writeFileSync(path.join(dataDir, "extensions", "steady.ts"), `export default { name: "steady", tui(api) { api.widget("sidebar", "steady", { title: "Steady", render: () => Array.from({ length: globalThis.__steadyRows }, (_, row) => [{ text: "row " + row }]) }) } }`)
   const widgets = [{ type: "orbit", options: {} }, { type: "extension:steady", title: "Steady", options: {} }]
   writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, rightSidebar: true, sidebarWidgets: widgets as never })
+  let shown: unknown[] = widgets
   let at = NOW
-  const h = appHarness({ width: 200, height: 45, directory, dataDir, sessionId, mode: "full", now: () => at, reply: (command) => command.type === "sidebar.get" ? { ok: true, result: { widgets, scope: "user" } } : { ok: true } } as never)
+  const h = appHarness({ width: 200, height: 45, directory, dataDir, sessionId, mode: "full", now: () => at, reply: (command) => command.type === "sidebar.get" ? { ok: true, result: { widgets: shown, scope: "user" } } : { ok: true } } as never)
   h.app.applySettings({ onboarded: true, tier: "full", reducedMotion: true })
   const chat = conversation(sessionId, (event) => h.app.onEvent(event))
   const turnId = ids("turn"), itemId = ids("item")
@@ -30,13 +31,33 @@ test("a card that loses rows for a moment does not bring Focus in; one that stay
   const full = seen()
   expect(full.top).toBeGreaterThan(0)
   expect(full.focus).toBe(false)
+  // Nothing of the layout is serialized again while the cards stay the same.
+  const stringify = JSON.stringify
+  let serialized = 0
+  JSON.stringify = ((value: unknown, ...rest: []) => {
+    if (Array.isArray(value) && value.some((entry) => entry?.type === "extension:steady")) serialized++
+    return stringify(value, ...rest)
+  }) as typeof JSON.stringify
+  try { seen(); seen() } finally { JSON.stringify = stringify }
+  expect(serialized).toBe(0)
   shared.__steadyRows = 2
   at += 5_000
   expect(seen()).toEqual(full)
   shared.__steadyRows = 8
   at += 5_000
   expect(seen()).toEqual(full)
-  shared.__steadyRows = 2
+  // The minute starts when the rows first drop, however long the card had stood unchanged.
   at += 61_000
+  shared.__steadyRows = 2
+  expect(seen()).toEqual(full)
+  at += 61_000
+  expect(seen().focus).toBe(true)
+  // A row limit the user sets is a layout change, not a card that went empty for a moment.
+  shared.__steadyRows = 8
+  at += 5_000
+  expect(seen().focus).toBe(false)
+  shown = [widgets[0], { ...widgets[1], options: { maxRows: 2 } }]
+  h.app.onGlobal({ type: "sidebar.changed", widgets: shown, gseq: 1, at } as never)
+  await Bun.sleep(20)
   expect(seen().focus).toBe(true)
 })
