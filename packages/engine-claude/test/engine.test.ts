@@ -45,11 +45,13 @@ test("a bridged turn that leaves a background agent running keeps its process: t
   })
   const closes: Array<[string, number]> = []
   const h = engineWith([started], { onClose: (_sessionId, reason, background) => void closes.push([reason, background]) })
-  const mcp = { args: ["--mcp-config", "/tmp/test-mcp.json"], cwd: "/temporary-project", scrub: (text: string) => text }
+  let held = 0
+  const mcp = { keep: () => { held++; return () => { held-- } }, args: ["--mcp-config", "/tmp/test-mcp.json"], cwd: "/temporary-project", scrub: (text: string) => text }
   const first = turnInput()
   expect(await h.engine.runTurn({ ...first.input, externalMcp: mcp })).toEqual({ status: "ok" })
   expect(closes).toEqual([])
   expect(h.engine.busy()).toBe(true)
+  expect(held).toBe(1)
   // The next turn, bridged too, joins the agent's process instead of starting one that would end it.
   expect(await h.engine.runTurn({ ...turnInput({ sessionId: first.input.sessionId }).input, externalMcp: mcp })).toEqual({ status: "ok" })
   expect(h.spawned).toHaveLength(1)
@@ -58,6 +60,7 @@ test("a bridged turn that leaves a background agent running keeps its process: t
   await Bun.sleep(5)
   expect(closes).toEqual([["its bridged turn ended", 0]])
   expect(h.engine.busy()).toBe(false)
+  expect(held).toBe(0)
   h.engine.stop()
 })
 
