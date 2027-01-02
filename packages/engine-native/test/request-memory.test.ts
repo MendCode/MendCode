@@ -5,6 +5,8 @@ import { join } from "node:path"
 import { createNativeEngine, createResponsesProvider, memoryHistory, type ModelRequest } from "../src"
 import { RetryableProviderError } from "../src/provider"
 import { createPrefixPool, prepareRequest } from "../src/request-memory"
+import { createProviderRouter } from "../src/provider-router"
+import { createApiProvider } from "../src/provider-factory"
 import { createIdFactory } from "@mendcode/protocol"
 import { defineTool } from "@mendcode/tools"
 import { z } from "zod"
@@ -552,7 +554,7 @@ test("only final bytes survive login, with or without a hook", async () => {
   const orders = Array.from({ length: 20 }, () => [] as string[])
   const calls = orders.map((order, i) => {
     let route = `before-${i}`
-    const provider = createResponsesProvider({ ...example,
+    const provider = createResponsesProvider({ ...example, id: "openai", model: "gpt-6-sol",
       takesImages: () => { order.push("build"); return true }, serviceTier: () => route.startsWith("before") ? "priority" : undefined,
       headers: async () => { order.push("auth"); route = "after"; await auth.promise; return {} },
       fetch: async (_url, init) => {
@@ -704,4 +706,61 @@ test("cache off preserves native input, transformed model and exact bytes withou
   }))
   expect(new Headers(sent?.headers).has("session_id")).toBe(false)
   expect(sent?.body).toBe('{"model":"other","instructions":"system","input":[{"type":"compaction","encrypted_content":"checkpoint"},{"role":"user","content":[{"type":"input_text","text":"hello"}]}],"tools":[],"tool_choice":"auto","parallel_tool_calls":true,"stream":true,"store":false}')
+})
+
+for (const discovery of [false, true]) for (const via of ["adapter", "router", "api key"]) test(`the Responses adapter drops the request and its history while the answer streams (client search: ${discovery}, through: ${via})`, async () => {
+  const end = Promise.withResolvers<void>(), started = Promise.withResolvers<void>()
+  const refs: WeakRef<object>[] = []
+  const fetch = async () => new Response(new ReadableStream<Uint8Array>({ async start(controller) {
+    controller.enqueue(new TextEncoder().encode('data: {"type":"response.output_text.delta","delta":"part"}\n\n'))
+    await end.promise
+    controller.enqueue(new TextEncoder().encode(await answer().text())); controller.close()
+  } }))
+  const adapter = createResponsesProvider({ ...example, clientToolSearch: discovery, fetch })
+  const provider = via === "router" ? createProviderRouter({ fallback: adapter, providers: {} })
+    : via === "api key" ? createApiProvider({ provider: { id: "openai", type: "openai", baseUrl: example.baseUrl, apiKey: () => "sk-test-fixture-000000000000", keyRequired: true, models: [{ id: "example" }] }, fetch })
+    : adapter
+  // Built inside a function of its own, so nothing here keeps the request but the adapter.
+  const open = () => {
+    const message = { role: "user" as const, content: "x".repeat(100_000) }
+    const model: ModelRequest = { system: "system", messages: [message], tools: discovery ? [{ name: "tool_search", description: "find", parameters: {} }] : [], signal: new AbortController().signal }
+    refs.push(new WeakRef(model), new WeakRef(model.messages), new WeakRef(message))
+    return provider.stream(model)[Symbol.asyncIterator]()
+  }
+  const stream = open()
+  const first = stream.next().then(() => started.resolve())
+  await started.promise; await first
+  // A collection may miss an object the machine's stack still points at; one that is really held never goes.
+  for (let i = 0; i < 40 && refs.some((ref) => ref.deref()); i++) { await tick(); Bun.gc(true) }
+  expect(refs.map((ref) => ref.deref() === undefined)).toEqual([true, true, true])
+  end.resolve()
+  while (!(await stream.next()).done) {}
+})
+
+test("a converted image is dropped after the request it was prepared for, not when the turn ends", async () => {
+  const held = Promise.withResolvers<void>(), second = Promise.withResolvers<void>()
+  const refs: WeakRef<object>[] = []
+  let calls = 0
+  const provider = { id: "anthropic", model: "example", async *stream(model: ModelRequest) {
+    const user = model.messages[0]!
+    if (user.role !== "user" || !user.images?.length) throw new Error("expected an expanded image")
+    if (++calls === 1) {
+      refs.push(new WeakRef(user.images[0]!))
+      yield { type: "tool_call" as const, call: { callId: "one", name: "missing", args: {} } }
+    } else {
+      second.resolve()
+      await held.promise
+      yield { type: "text" as const, delta: "done" }
+    }
+    yield { type: "finish" as const, reason: "stop" as const }
+  } }
+  const engine = createNativeEngine({ provider, history: memoryHistory(), tools: [], cwdFor: () => "/srv/app", system: () => "system", compactionPrompt: "summarize",
+    readBlob: async () => new Uint8Array(100_000), modelImage: async () => ({ bytes: new Uint8Array(50_000), mime: "image/webp" }) })
+  const running = engine.runTurn({ ...turn("image"), attachments: [{ mime: "image/png", bytes: 100_000, sha256: "a".repeat(64) }] })
+  await second.promise
+  try {
+    for (let i = 0; i < 4; i++) { await tick(); Bun.gc(true) }
+    expect(refs.map((ref) => ref.deref() === undefined)).toEqual([true])
+  } finally { held.resolve() }
+  expect(await running).toEqual({ status: "ok" })
 })
