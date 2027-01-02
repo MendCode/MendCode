@@ -34,7 +34,8 @@ The list starts from the last message you sent in each session (`lastHumanAt`, o
 
 Nothing starts a chat by accident: a header only folds. A chat starts from a `+`.
 
-- The default row has **All** (grouped chats), **Recent** (the open chat, working or waiting chats, unread replies and chats visited less than an hour ago across projects and bots) and **Search**. Click a tab, or press `Tab`, in the list or on an empty prompt, to go to the next one and around again; held down, it changes about twice a second. In Search, `Tab` goes back to All and Escape closes it. Use `+` beside a project or bot to start a chat, or `N` anywhere in the list to open [Go to](#go-to). Custom [buttons](#the-button-row), an explicit New chat label or row, the Active filter and extension views retain their own controls. Press `w` in the list to toggle Active.
+- The default row has **All** (grouped chats), **Recent** (the open chat, working or waiting chats, unread replies and the chats you wrote in or visited in the last 24 hours, across projects and bots; the ones you wrote in are still there after a restart) and **Search**. Recent also keeps chats you wrote in during those 24 hours in your home folder, even though **All** doesn't list home as a project. The daily chat appears as `Today`. A message still counts if its timestamp is up to five seconds ahead. Click a tab, or press `Tab`, in the list or on an empty prompt, to go to the next one and around again; held down, it changes about twice a second. In Search, `Tab` goes back to All and Escape closes it. Use `+` beside a project or bot to start a chat, or `N` anywhere in the list to open [Go to](#go-to). Custom [buttons](#the-button-row), an explicit New chat label or row, the Active filter and extension views retain their own controls. Press `w` in the list to toggle Active.
+- The sidebar remembers the last tab you chose, **All** or **Recent**, between starts. It never saves **Search**. If the saved choice is missing or invalid, the sidebar opens on **All**.
 - While the list has the keyboard its key hint (`→ prompt`, `x tuck l later u undo → prompt`, `↵ fold n new x hide`…) takes the list's last row, so focusing moves nothing above it.
 - A project's row ends in `+`. A click on it, or `n` on the row or on any of its sessions, starts a new chat in that folder at once (a blank chat is reused) and the folder becomes this terminal's.
 - A bot's row ends in `+` too. A click on it, or `n` on the bot or one of its chats, opens the window as `Chat with <bot>`; the open folder is on top, so `n` and Enter is a chat with the bot right here.
@@ -91,6 +92,10 @@ A click is also checked against the row under it: when the row on that line beca
 
 The list follows other terminals live and cheaply. Every `session.activity` push is applied in place to the list of the other folders and to the bots' states, with no request. Only a session no list holds (a possible new chat of a bot) asks for the bot list again, once per second at most for any number of pushes, after a random 0 to 1.5 s so many terminals do not ask together. The full lists (`session.list`, `bot.list`) are asked on the first show, on the first show after pushes came while the list was hidden, after a reconnect, and every 60 s (jittered) only while the list shows; a hidden list does nothing but note that pushes came and has no timer. A list that fails to arrive never empties what is drawn: the projects and bots it had stay (a bot whose app did not answer too), its heading reads `stale`, and it is asked again after about 5 s, then twice as long after each failure up to a minute; the first good answer replaces it, a held list included.
 
+On first show the list asks immediately, even while you type or move the mouse. Later refreshes wait for 400 ms of quiet. Until each answer arrives you see the last known chats, with no working or waiting marks, or `loading` if there is no usable copy. A failed request keeps those rows through the retry; a good answer replaces them even while the pointer holds the list still.
+
+The local terminal keeps up to 200 rows and 64 KiB in `<dataDir>/tui/sidebar-copy.json` (mode `0600`). Only titles, grouping and ordering details are kept, not messages or drafts. A complete refresh replaces the file only if the list changed. Remote connections neither read nor write it.
+
 ### Which chats appear
 
 An open project shows its first `sidebarPreviewCount` sessions (`/customize` › Top & side › Sessions per project, 1 to 50, default 3), the same number for every project and for a bot's chats. Pinned project sessions come first.
@@ -114,13 +119,15 @@ Bot chats from every folder appear under their bot, not in project lists or coun
 
 | On a bot row | What happens |
 |---|---|
-| Space, Enter or click the name | Fold or open the chats. Starting a chat does not unfold the row. A bar marks a folded row containing the open chat. |
+| Space, Enter or click the name | Fold or open the chats. Starting a chat does not unfold the row. A bar marks a folded row containing the open chat. With no chats to show, Enter or a click opens the bot page. |
 | `+` or `n` | [Start a chat](#new-chat) with that bot in a folder you choose. |
 | `o` | Open the bot page: identity, model, permissions and chats by folder, newest first. From chat, use `/bot open [name]`. Omit the name for the current bot. |
 
 On the bot page, use `n` for a new chat in a folder, `e` to edit, `m` for memory and `d` to delete. It uses the shared header, summary line, panels, wheel and Esc to go back.
 
 MendCode bots start open. Bots from another app start open when working or used in the last day, regardless of which chat is open. Click the app label to fold its group. Cloud and local bots have separate groups.
+
+Bots of one [team](agents.md#teams-of-bots) share a foldable row below the bots without one. It says how many work, or `waiting` when one waits for you.
 
 The fold arrow, icon, name, origin, state and chat count line up with project rows. The icon uses the bot's theme color (`()` `[]` `<>` `/\` `{}` in ASCII), with one space after it, even for a two-cell picture.
 
@@ -172,6 +179,7 @@ Siblings stay in creation order, newest first. When a launched chat has no human
 
 A chat that another chat started (with `mendcode run` or `mendcode bot send` from its shell, or through a bot) has one row, under the chat that started it and indented, and none in its project. What that one started stands one step further in, and the steps stop there.
 
+- A chat one of your bots works on stands under that bot, not under the chat of another bot that started it.
 - The child's folder shows muted when it is not its parent's. A fork is a chat of its own and stays in its project, and so does a chat whose parent the list does not draw.
 - Under a chat its first three children show, and up to eight you wrote in during the last 24 hours (the open one takes the last place), then `+ N more` (Enter or a click opens the rest, `show less` folds them). `←` on the parent folds the family and `→` opens it.
 - A waiting child keeps its row. A folded family shows its most urgent mark, and how many share it when it is more than one: waiting, failed, working, then unread. The child count still shows the family size.

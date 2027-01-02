@@ -104,7 +104,7 @@ import type { TranscriptHooks } from "../extensions/hooks"
 import { createEditor } from "../view/editor"
 import { attachmentLabels } from "../view/attachments"
 import { createLazyVim } from "../view/vim-lazy"
-import { createDraftSync } from "./drafts"
+import { createDraftSync, filesCut } from "./drafts"
 import { createComments } from "./app/comments"
 import { osc52Copy } from "./osc52"
 import { createPromptStash } from "./prompt-stash"
@@ -130,6 +130,7 @@ import { createKeys } from "./app/keys"
 import { createTuiControl } from "./app/tui-control"
 import { createInput } from "./app/input"
 import { createPlanReview } from "./app/plan-review"
+import { createBlueprintSlot } from "./app/blueprint-slot"
 import { createRequests } from "./app/requests"
 import { createPalette } from "./app/palette"
 import { createRender } from "./app/render"
@@ -548,7 +549,7 @@ export function createApp(input: AppInput) {
   const editor = createEditor({ tokens: () => [...attachmentLabels(appState.attachments), ...appState.pastes.map((paste) => paste.label)] })
   const scratchEditor = createEditor({ wordWrap: true })
   const stash = createPromptStash({ dataDir: input.dataDir, now })
-  const drafts = createDraftSync({ send: input.send, comments: (sessionId) => ctx.comments.draftView(sessionId) })
+  const drafts = createDraftSync({ send: input.send, comments: (sessionId) => ctx.comments.draftView(sessionId), onFilesCut: (kept) => { appState.notice = filesCut(kept); requestFrame() } })
   const env = input.env ?? process.env
   const quotas = new Map<string, Quota>()
   const codegraph = new Map<string, Extract<GlobalEvent, { type: "codegraph.status" }>>()
@@ -755,7 +756,7 @@ export function createApp(input: AppInput) {
   const { prCommand, reposKey } = createPrWatchCommand(ctx, { setFlags })
   const returnFlow = createReturn(ctx, { submit: () => submit() })
   const ps = createPs(ctx, { loadAgentShells })
-  const { expandedWith, chipped, composedAttachments, rememberComposed, attachmentsOf, stashKey, syncDraft, restoreDraft, restoreUnsent, openDrafts, draftsKey, attachPasted, insertPasted, expandedPrompt, pasteClipboardImage, undoEdit, stashPrompt, restoreStash, runStashCommand, editInExternalEditor, copyAnswer, recallOlder, recallNewer, remember, recordCommand, ranCommand, keepDiscarded, bump, recallEntriesOf, suggestionPool, loadCustomCommands, syncMentions, convertShortcode, expandCustom } = createPrompt(ctx, { extOn: () => extOn(), runWorkflow: (command) => runSavedWorkflow(command) })
+  const { expandedWith, chipped, composedAttachments, rememberComposed, attachmentsOf, stashKey, syncDraft, restoreDraft, restoreUnsent, openDrafts, draftsKey, attachPasted, insertPasted, expandedPrompt, pasteClipboardImage, undoEdit, stashPrompt, restoreStash, runStashCommand, editInExternalEditor, copyAnswer, recallOlder, recallNewer, remember, recordCommand, ranCommand, keepDiscarded, bump, recallEntriesOf, suggestionPool, loadCustomCommands, syncMentions, convertShortcode, expandCustom } = createPrompt(ctx, { extOn: () => extOn(), runWorkflow: (command) => runSavedWorkflow(command), setAside: (put) => setAside(put) })
   const slashMenu = createSlashMenu(ctx, { suggestionPool, extOn: () => extOn() })
   const { loadPetChoices, choosePet, petReady, petCommand, petPlanKey, petNames } = createPets(ctx, { changeProfile: (...args) => changeProfile(...args) })
   const images = createImages(ctx, { onProtocol: () => void choosePet(featureOn(appState.settingsNow, "pets") ? appState.tuiProfile.pet || appState.settingsNow.pet : undefined) })
@@ -788,6 +789,7 @@ export function createApp(input: AppInput) {
     checkResume: (options) => returnFlow.checkResume(options),
     sessionLookSwitched: (previous) => { if (switchSessionLook(ctx, previous, (patch) => changeProfile(patch, { layer: true }))) void rightBar.loadSpec({ known: true }) },
     openTree: (options) => sessionTree.open(options),
+    releasePrompt: () => releasePrompt(),
     keptPages: { leave: (sessionId) => keptPages.leave(sessionId), comeBack: (sessionId) => keptPages.comeBack(sessionId), forget: (sessionId) => keptPages.forget(sessionId) },
   })
   const sessionNav = createSessionNav(ctx)
@@ -801,8 +803,8 @@ export function createApp(input: AppInput) {
   const today = { command: async (args: string) => (await loadToday()).command(args) }
   const { titleCommand, pinCommand, tuckCommand, snoozeCommand, chatPlace, prMetadata } = createSessionLifecycle(ctx, reloadSessions, {
     switchSession: (id) => switchSession(id),
-    openNew: async (id) => {
-      const stayed = await placeNewSession(id)
+    openNew: async (id, placed) => {
+      const stayed = placed ? undefined : await placeNewSession(id)
       await switchSession(id)
       startNewChatPanel(ctx)
       if (stayed) say(stayed, "info")
@@ -834,7 +836,8 @@ export function createApp(input: AppInput) {
   const { openPermissions, revokeGrant, approveRetry } = createPermissions(ctx)
   const { diagramLayout, openDiagram } = createDiagram(ctx)
   const fileOpen = createFileOpen(ctx, { insertPrompt: (text) => { editor.insert(text); syncMentions(); requestFrame() } })
-  const rightBar = createRightSidebar(ctx, (...args) => slotContext(...args), fileOpen, async (node) => {
+  const blueprints = createBlueprintSlot(ctx)
+  const rightBar = createRightSidebar(ctx, (...args) => slotContext(...args), fileOpen, blueprints, async (node) => {
     if (node.kind === "file") {
       await runSlash("/changes session")
       const selected = appState.changesReport?.files.findIndex((file) => file.path === node.target) ?? -1
@@ -980,6 +983,7 @@ export function createApp(input: AppInput) {
     sessionNav,
     whatsNew,
     today,
+    blueprints,
     sessionTree,
     copyAnswer,
     rewind,
@@ -1248,7 +1252,7 @@ export function createApp(input: AppInput) {
     // A key goes first: its frame is drawn before anything waiting, and no collection runs while keys arrive.
     noteInput: () => { appState.keyAt = now(); schedule.input?.(); input.screen.noteInput?.(); returnFlow.noteInput(); noteTyping() },
   })
-  const { answerQuestion, questionKey, questionPaste, submitPlanDraft, toggleApprovalExplain, resolveRequest, pickApproval, pickQuestion, scrollApproval, pendingPanelRequest, requestPanel, questionHeld, noteTyping, releaseQuestionHold } = createRequests(ctx, {
+  const { answerQuestion, questionKey, questionPaste, submitPlanDraft, toggleApprovalExplain, resolveRequest, pickApproval, pickQuestion, scrollApproval, pendingPanelRequest, requestPanel, questionHeld, noteTyping, releaseQuestionHold, releasePrompt, setAside } = createRequests(ctx, {
     secretTail,
   })
   const { applyStartup } = createStartup(ctx, { submit, syncDraft, restoreDraft })
@@ -1384,6 +1388,7 @@ export function createApp(input: AppInput) {
     noteQueue,
     voiceLive,
     noteFileMaybeChanged: () => fileOpen.refresh(),
+    noteBlueprint: blueprints.note, draftOpen: blueprints.draftOpen,
     noteMessageRevision: (event) => { noteMessageRevision(event); sessionTree.noteRevision(event) },
     noteAudio: audio.note,
     peerCommandsChanged: (source, target) => {
@@ -1600,6 +1605,8 @@ export function createApp(input: AppInput) {
     onConnection(state: typeof appState.connection) {
       const back = state === "connected" && appState.connection !== "connected"
       appState.connection = state
+      // Its end may pass while the link is down: the daemon says it again on connecting if it still holds.
+      if (state !== "connected") appState.hostLoad = undefined
       // A watch belongs to the connection, so a reconnect asks again.
       if (back && appState.statusLoaded) watchStatus()
       if (back) void tuiControl.register()

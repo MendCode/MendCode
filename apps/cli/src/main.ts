@@ -10,7 +10,7 @@ import { homedir, tmpdir } from "node:os"
 import { existsSync } from "node:fs"
 import { mkdtemp, realpath, stat } from "node:fs/promises"
 import path from "node:path"
-import { DEFAULT_DIR, runInherited, ensureDaemon, envDataDir, stopIfStale, terminateDaemon, waitForSocketGone, warmBinary } from "./launcher"
+import { DEFAULT_DIR, runInherited, ensureDaemon, envDataDir, lockedDaemon, niceOf, slowedDaemon, stopIfStale, terminateDaemon, waitForSocketGone, warmBinary } from "./launcher"
 import { resolveProcessMode, startsSolo } from "./process-modes"
 import { loadRunOutput, type RunOutput } from "./run-output"
 import { readPipedStdin, STDIN_FIRST_BYTE_MS } from "./run-stdin"
@@ -32,7 +32,7 @@ import { PROGRAM_NAME } from "@mendcode/program"
 import { sameDir } from "@mendcode/program/data-dir"
 import type { PaneChild, PaneFacts } from "./herdr"
 import { callerCapabilities, guardClient, originCapabilities, originRefusal, startedBySession } from "./agent-origin"
-import { AGENT_SHELL_ENV, setBuildChannel } from "@mendcode/protocol/wire"
+import { AGENT_SHELL_ENV, BOT_HOME_CAPABILITY, setBuildChannel } from "@mendcode/protocol/wire"
 import { EXTENSION_DIALOGS_CAPABILITY } from "@mendcode/extension-api"
 import { claimExtensionFault } from "./extensions/fault"
 
@@ -208,7 +208,7 @@ if (argv.includes("daemon") || argv.includes("service")) {
     const options = { dir, cwd, command, ...(daemonService.engine ? { engine: daemonService.engine } : {}), ...(daemonService.remote ? { remote: daemonService.remote } : {}), ...(daemonService.serviceDir ? { serviceDir: daemonService.serviceDir } : {}) }
     const host = runtime.createUserService(options)
     process.exit(await createDaemonServiceCli({
-      dir, cwd, host, out: process.stdout, err: process.stderr, now: Date.now, sleep: Bun.sleep, lockOwner: () => runtime.daemonLockOwner(dir),
+      dir, cwd, host, out: process.stdout, err: process.stderr, now: Date.now, sleep: Bun.sleep, lockOwner: () => runtime.daemonLockOwner(dir), nice: niceOf,
       connect: async () => {
         const client = createClient({ ...(defaultLocalTransport() === "tcp" || readLocalEndpoint(dir) ? { localTcp: () => readLocalEndpoint(dir) } : { socketPath: path.join(dir, "mendd.sock") }), name: "daemon-control", reconnect: false, timeoutMs: 2000 })
         try { await client.connect(); return client } catch { client.close(); return undefined }
@@ -369,6 +369,17 @@ const automationApi = async () => automationModule ?? await import("./automation
 if (automation.ok === true && automation.command.kind === "storage" && automation.command.offline) {
   if (remoteAttach) { process.stderr.write("error: offline storage compaction is local-only\n"); process.exit(64) }
   if (!automation.command.dryRun) refuseFromSession(arg("dir"), "rewrites the stored sessions")
+  if (automation.command.thaw) {
+    try {
+      const { thawStorage } = await import("../../../packages/daemon/src/storage-thaw")
+      const restored = await thawStorage(path.resolve(automation.command.dir ?? envDataDir()))
+      process.stdout.write(wantsJson ? `${JSON.stringify(restored)}\n` : `Restored ${restored.messages} messages, ${restored.images} images, ${restored.claude} Claude chats. New packing is off.\n`)
+      process.exit(0)
+    } catch (error) {
+      process.stderr.write(`[COLD]: ${error instanceof Error ? error.message : "restore failed"}\n`)
+      process.exit(1)
+    }
+  }
   if (automation.command.moveDir) {
     try {
       const { moveStoredDirectories } = await import("@mendcode/daemon/move-session-dirs")
@@ -616,7 +627,7 @@ async function connect(after?: number) {
     ...(soloHost ? { loopback: () => (soloHost && !soloHost.stopped ? soloHost.attach : undefined) } : {}),
     name: "mendcode",
     // The interactive terminal draws extension dialogs; a headless run, ACP or the app server never declares it, so a hook's dialog answers its default there at once.
-    ...(remoteAttach ? {} : { capabilities: [...originCapabilities({ env: process.env, dir: originDir(daemonDataDir) }), ...callerCapabilities(process.env), ...(startup?.kind === "tui" ? [EXTENSION_DIALOGS_CAPABILITY] : [])] }),
+    capabilities: [...(remoteAttach ? [] : [...originCapabilities({ env: process.env, dir: originDir(daemonDataDir) }), ...callerCapabilities(process.env), ...(startup?.kind === "tui" ? [EXTENSION_DIALOGS_CAPABILITY] : [])]), ...(startup?.kind === "acp" || startup?.kind === "app-server" ? [] : [BOT_HOME_CAPABILITY])],
     trace: traceEnabled,
     onEvent: (event) => (listener ?? app)?.onEvent(event),
     // The daemon pushes the last quota right after the handshake, before the app exists; keep it.
@@ -632,12 +643,14 @@ async function connect(after?: number) {
     // A headless wait never starts one: a daemon stopped on purpose stays stopped, and the run ends when none comes back.
     ...(remoteAttach ? {} : { beforeReconnect: headlessWait ? daemonBackOrExit : async () => { await pendingStop; return ensureDaemon(daemonOptions) } }),
   })
-  const { connectPatiently } = await import("./connect-patiently")
+  const { connectPatiently, slowDaemonNote } = await import("./connect-patiently")
   const next = await connectPatiently({
     build,
     onWait: (attempt, error) => {
       log("WARN", `daemon slow to answer (attempt ${attempt}): ${error instanceof Error ? error.message : String(error)}`)
-      if (attempt === 1) startNote.say("the daemon is slow to answer (the computer may be short on memory); still trying…")
+      if (attempt === 1) {
+        startNote.say(slowDaemonNote(remoteAttach ? undefined : lockedDaemon(daemonDataDir ?? envDataDir())))
+      }
     },
   })
   if (fromSession) guardClient(next, process.argv.slice(2))
@@ -688,7 +701,7 @@ let daemonOlder = false
 let skewRestarts = 0
 const expectedBuildId = remoteAttach ? "" : computeBuildId()
 let stoppingPid: number | undefined
-const freshness = remoteAttach ? "fresh" : await stopIfStale(client, expectedBuildId, { stopping: (pid) => { stoppingPid = pid } })
+const freshness = remoteAttach ? "fresh" : await stopIfStale(client, expectedBuildId, { stopping: (pid) => { stoppingPid = pid }, slowed: () => !soloHost && slowedDaemon(daemonDataDir ?? envDataDir()) !== undefined })
 if (freshness === "stopped") {
   skewRestarts++
   client.close()
@@ -697,6 +710,7 @@ if (freshness === "stopped") {
   if (stoppingPid === undefined) await waitForSocketGone(socketPath)
   ;({ client, socketPath } = await connectOrExit(stoppingPid))
 } else if (freshness === "busy") daemonOlder = true
+else if (freshness === "slowed") startupNotice = `the daemon runs at low priority (nice ${slowedDaemon(daemonDataDir ?? envDataDir())?.nice ?? "?"}) and is slow · /daemon restart`
 else if (freshness === "legacy") startupNotice = "daemon outdated; run with --restart-daemon"
 
 /** After a reconnect: the same check as at startup, so a daemon replaced behind this terminal's back is not trusted blindly. */
@@ -704,7 +718,7 @@ async function checkDaemonSkew(): Promise<"fresh" | "restarting" | "busy" | "leg
   if (client.daemonBuildId === expectedBuildId) return "fresh"
   if (skewRestarts > 0) return "busy"
   const result = await stopIfStale(client, expectedBuildId)
-  if (result !== "stopped") return result
+  if (result !== "stopped") return result === "slowed" ? "fresh" : result
   skewRestarts++
   pendingStop = waitForSocketGone(socketPath)
   return "restarting"

@@ -32,6 +32,17 @@ test("the idle sweep removes a pasted image never sent once it is a week old, an
   store.close()
 })
 
+test("the sweep done one folder at a time removes the same files as the whole one", () => {
+  const { store } = setup()
+  const refs = Array.from({ length: 12 }, (_, n) => store.putBlob(image(n + 20, 100 + n), "image/png"))
+  for (const [n, ref] of refs.entries()) age(store.blobPath(ref.sha256), n % 3 ? 8 : 2)
+  let removed = 0
+  for (let shard = 0; shard < 256; shard++) removed += store.removeStrayBlobs(undefined, shard).removed
+  expect(removed).toBe(8)
+  expect(refs.map((ref) => existsSync(store.blobPath(ref.sha256)))).toEqual(refs.map((_, n) => n % 3 === 0))
+  store.close()
+})
+
 const send = (store: ReturnType<typeof openStore>, sessionId: SessionId, attachments: { sha256: string; bytes: number; mime: string }[]) =>
   store.sessionSink.append({ type: "item.completed", sessionId, itemId: ids("item"), status: "ok", text: "look", attachments } as never)
 
@@ -50,6 +61,20 @@ test("the idle sweep never touches a sent image, a queued one, a tool image or o
   expect(store.removeStrayBlobs()).toEqual({ removed: 0, freedBytes: 0 })
   for (const ref of kept) expect(store.readBlob(ref.sha256).length).toBe(4096)
   store.close()
+})
+
+test("a queued copy survives removal of the last sent reference", () => {
+  const { store, session } = setup()
+  try {
+    const other = ids("session")
+    store.createSession({ id: other, directory: "/repo", title: "queued" })
+    const ref = store.putBlob(image(5), "image/png")
+    send(store, session, [ref])
+    store.sessionSink.append({ type: "queue.added", sessionId: other, queueId: ids("queue"), text: "later", attachments: [ref] })
+    store.deleteSession(session)
+    expect(store.collectBlobs().removed).toBe(0)
+    expect(new Uint8Array(store.readBlob(ref.sha256))).toEqual(image(5))
+  } finally { store.close() }
 })
 
 test("an image pasted twice is stored once and both sessions read the same bytes after a reopen", () => {

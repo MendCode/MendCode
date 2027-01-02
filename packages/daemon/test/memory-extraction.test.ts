@@ -45,7 +45,7 @@ test("completed turns enqueue once; worker persists attempts and proposals witho
   const h = fixture(async (job) => {
     expect(job.text).toContain("Always use pnpm")
     expect(job.text).not.toContain("sk_live_")
-    return [{ scope: "project", category: "commands", text: "Use pnpm" }]
+    return [{ scope: "project", category: "commands", text: "Use pnpm", quote: "Always use pnpm" }]
   })
   h.turn()
   const event = h.turn("Never use npm here")
@@ -218,7 +218,7 @@ test("a review fires every N substantive turns and its digest covers only the tu
 
 test("an idle session is reviewed once after the idle time, only with at least two unreviewed turns", async () => {
   const seen: string[] = []
-  const h = fixture(async (job) => { seen.push(job.text); return [{ scope: "project", category: "commands", text: "Use pnpm" }] }, {}, { memoryReviewEveryTurns: 10, memoryReviewIdleMinutes: 5 })
+  const h = fixture(async (job) => { seen.push(job.text); return [{ scope: "project", category: "commands", text: "Use pnpm", quote: "Use pnpm in this repository" }] }, {}, { memoryReviewEveryTurns: 10, memoryReviewIdleMinutes: 5 })
   h.turn("Use pnpm in this repository")
   expect(h.live()).toHaveLength(0)
   h.turn("Never use npm")
