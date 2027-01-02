@@ -5,7 +5,7 @@ import { stat } from "node:fs/promises"
 import path from "node:path"
 import { BOT_HOME_CAPABILITY, MAX_SYNC_BLOB_CHUNK_BYTES, MAX_SYNC_UPLOAD_BLOB_BYTES, MAX_SYNC_UPLOAD_FILE_BYTES, type Command, type QueueId, SYNC_PAGE_BYTES, SYNC_PAGE_EVENTS, SYNC_ROSTER_SESSIONS, SYNC_TAIL_SESSIONS, type SessionEvent, type SessionId, type SyncCodeSnapshot, type SyncPeerInput, type SyncProjectRef } from "@mendcode/protocol"
 import type { SyncSessionRow, SyncState } from "@mendcode/store"
-import { PORTABLE_SETTINGS } from "../config-bundle/classify"
+import { SYNCED_SETTINGS } from "../config-bundle/classify"
 import { syncEvents, transferable } from "../sync-blobs"
 import { FOLDER_READS as FOLDER_READS_LIST, hubLacksFolders } from "./run-peer"
 import { HUB_ASK_COMMANDS, HUB_COMMANDS, HUB_NOW_COMMANDS, HUB_ONCE, hubOnlyRefusal } from "./hub-commands"
@@ -1190,12 +1190,13 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   async function syncSettings() {
     const remote = (await call({ op: "settings" }) as { values: Record<string, unknown> }).values
     const all = ports.store.settings.get() as Record<string, unknown>
-    const local = Object.fromEntries(Object.entries(all).filter(([key]) => PORTABLE_SETTINGS.has(key)))
+    const local = Object.fromEntries(Object.entries(all).filter(([key]) => SYNCED_SETTINGS.has(key)))
     let seen: Record<string, unknown> = {}
     try { seen = JSON.parse(state.meta.get("settings-seen") ?? "{}") } catch {}
     const push: Record<string, unknown> = {}
     const take: Record<string, unknown> = {}
     for (const key of new Set([...Object.keys(local), ...Object.keys(remote)])) {
+      if (!SYNCED_SETTINGS.has(key)) continue
       const [l, r, s] = [canonical(local[key]), canonical(remote[key]), canonical(seen[key])]
       if (l === r) continue
       if (r === s) push[key] = local[key] ?? null
@@ -1204,7 +1205,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     if (Object.keys(push).length) await call({ op: "settings-put", patch: push })
     if (Object.keys(take).length) await ports.applySettings(take)
     const now = ports.store.settings.get() as Record<string, unknown>
-    state.meta.set("settings-seen", JSON.stringify(Object.fromEntries(Object.entries(now).filter(([key]) => PORTABLE_SETTINGS.has(key)))))
+    state.meta.set("settings-seen", JSON.stringify(Object.fromEntries(Object.entries(now).filter(([key]) => SYNCED_SETTINGS.has(key)))))
   }
 
   /**

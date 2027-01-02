@@ -723,7 +723,7 @@ test("an agent whose result the journal cannot take fails for good, so retry doe
     memory.set(id, key, payload)
   } }
   const h = scriptHarness({ journal, responder: () => "done" })
-  const run = h.start(wf(`return await agent("first", { retry: { maxAttempts: 3, retryOn: ["quality"] } })`))
+  const run = h.start(wf(`return await agent("first", { retry: { maxAttempts: 3, retryOn: ["quality", "terminal"] } })`))
   await settle(40)
   expect(h.prompts).toEqual(["first"])
   expect(h.get(run).tasks[0]).toMatchObject({ state: "failed", attempt: 1 })

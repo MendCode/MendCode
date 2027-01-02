@@ -1458,6 +1458,17 @@ export function createApp(input: AppInput) {
     return true
   }
 
+  /**
+   * The chat left is still on screen while the one switched to waits for its history. What is typed shows the new one and goes to
+   * it; Enter or a click only shows it, as it was aimed at a screen that is not that chat's.
+   */
+  function showsSwitchedChat(key: string) {
+    if (!historyHeldUntil || !firstFrameHeldUntil || appState.page !== "chat") return false
+    releaseFirstFrame()
+    render()
+    return /^(?:\r|\n|\x1b\r|\x1b\[13[;:\d]*u|\x1b\[<.*)$/.test(key)
+  }
+
   const trace = createTrace(ctx)
   /**
    * Until the chat's opening window is on the transcript (at most FIRST_FRAME_HOLD_MS), nothing is drawn: a frame asked for
@@ -1666,7 +1677,7 @@ export function createApp(input: AppInput) {
       return onInput(data, !listPress(data) && showsHeldRequest() ? undefined : (key) => this.onKey(key))
     },
     onKey(key: string) {
-      if (!listPress(key) && showsHeldRequest()) return Promise.resolve()
+      if (!listPress(key) && (showsHeldRequest() || showsSwitchedChat(key))) return Promise.resolve()
       return onKey(key)
     },
   }
