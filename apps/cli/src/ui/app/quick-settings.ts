@@ -60,7 +60,7 @@ export function createQuickSettings(ctx: AppContext, actions: { changeProfile(pa
         if (readOnly()) { say("settings are read-only for this terminal", "warning"); return }
         if (!await save({ fastGpt: word.endsWith(" on") })) return
       }
-      say(state.settingsNow.fastGpt ? "GPT fast on · prioridad solicitada en chats, agentes y workflows compatibles · doble cuota · /fast all off" : "GPT fast override off · each chat follows its own /fast")
+      say(state.settingsNow.fastGpt ? "GPT fast on · priority requested for supported chats, agents and workflows · uses twice the quota · /fast all off" : "GPT fast override off · each chat follows its own /fast")
       return
     }
     // This terminal's session first: `/fast` turns it on or off here only; the `serviceTier` setting is the default of sessions that never chose.
@@ -71,14 +71,14 @@ export function createQuickSettings(ctx: AppContext, actions: { changeProfile(pa
       if (!id) return "priority processing for OpenAI and ChatGPT models, billed at a higher rate"
       const { applies, why } = fastReach(id, state.modelReport)
       const name = modelLabel(id, state.modelReport)
-      return applies ? `prioridad solicitada para ${name}, mayor consumo de cuota` : `not applied to ${name} (${why}); it reaches OpenAI and ChatGPT models on the native engine`
+      return applies ? `priority requested for ${name}, uses more quota` : `not applied to ${name} (${why}); it reaches OpenAI and ChatGPT models on the native engine`
     }
     if (word === "status" || word === "") {
       if (word === "status") {
         const active = fastState(state.effectiveModel?.model, state.modelReport, state.settingsNow)
         const last = state.transcript.recentCalls.at(-1)
-        const receipt = last?.tiers ? ` · ${last.model} · pedido: ${last.tiers[0] ?? "ninguno"} · respuesta: ${last.tiers[1] ?? "no informada"}${last.tiers[0] === "priority" && last.tiers[1] !== "priority" ? " · rápido pedido, sin confirmar" : ""}` : ""
-        say(`${active ? "fast mode on" : "fast mode off"}${active !== undefined ? ` · ${reach()}` : ""}${state.settingsNow.fastGpt ? " · GPT override on" : ""}${receipt}`)
+        const receipt = last?.tiers ? ` · ${last.model} · requested: ${last.tiers[0] ?? "none"} · answered: ${last.tiers[1] ?? "not reported"}${last.tiers[0] === "priority" && last.tiers[1] !== "priority" ? " · fast requested, unconfirmed" : ""}` : ""
+        say(`${active !== undefined ? "fast mode on" : "fast mode off"}${active !== undefined ? ` · ${reach()}` : ""}${state.settingsNow.fastGpt ? " · GPT override on" : ""}${receipt}`)
         return
       }
     } else if (word !== "on" && word !== "off") { say(FAST_USAGE, "warning"); return }

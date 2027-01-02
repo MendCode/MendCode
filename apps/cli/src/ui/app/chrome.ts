@@ -276,7 +276,8 @@ export function createChrome(ctx: AppContext, actions: {
 
   /** The rows the footer draws now: the user's, else the `rows` preset in the full view while nothing was chosen (footer-rows.ts `footerRowsOf`). */
   /** The goal for the footer's short indicator: only where the profile puts it there (over the prompt it has a row of its own). */
-  const footerGoal = () => state.tuiProfile.goalPlacement === "footer" ? state.transcript.goal : undefined
+  // Minimal says the goal in a notice row of its own, inline too.
+  const footerGoal = () => state.tuiProfile.goalPlacement === "footer" || state.tuiProfile.goalPlacement === "above" && state.inlineFrame && state.mode !== "minimal" ? state.transcript.goal : undefined
   const rowsNow = () => footerRowsOf({ mode: state.mode, profile: state.tuiProfile, list: state.customFooter })
   const rowsOn = () => rowsNow().rows.length > 0
 
@@ -500,7 +501,8 @@ export function createChrome(ctx: AppContext, actions: {
       ...(state.tuiProfile.showPermission && !thinking() ? { permission: state.transcript.permissionMode } : {}),
       permissionLabel: PERMISSION_LABEL[state.transcript.permissionMode],
       ...(areaName() !== DEFAULT_AREA ? { area: areaName() } : {}),
-      ...(footerGoal() && !state.shellMode ? { goal: goalSpans(footerGoal()!, now(), g) } : {}),
+      // A `footerRows` row that already says it is the one place.
+      ...(footerGoal() && !state.shellMode && !rows?.some((row) => row.some((span) => span.text === `${g.goal} goal`)) ? { goal: goalSpans(footerGoal()!, now(), g) } : {}),
       loops: state.liveLoops.size,
       ...(state.loops.some((loop) => loop.state === "needs_input" && state.liveLoops.has(loop.loopId)) ? { loopsWaiting: state.loops.filter((loop) => loop.state === "needs_input" && state.liveLoops.has(loop.loopId)).length } : {}),
       workflows: { live: state.liveWorkflows.size, waiting: [...state.liveWorkflows.values()].filter(Boolean).length },
