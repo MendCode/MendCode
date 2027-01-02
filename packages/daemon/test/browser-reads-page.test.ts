@@ -216,6 +216,12 @@ test('a screenshot is refused for private fields and frames inside shadow roots'
   }
 })
 
+test('a screenshot is refused while a selection or a custom value is on screen',()=>{
+  for (const shown of [el('select',{value:'PRIVATE'}),el('div',{role:'combobox'},'PRIVATE'),el('div',{role:'spinbutton','aria-valuenow':'7'}),el('div',{role:'option','aria-selected':'true'},'PRIVATE')])
+    expect(page(shown)('screen').error).toContain('Capture blocked')
+  expect(page(el('select',{value:''}),el('div',{role:'combobox'}),el('div',{role:'option','aria-selected':'false'},'Savings'))('screen').error).toBeUndefined()
+})
+
 test('the picked option of a custom list and its mark stay out of a read',()=>{
   const run=page(el('div',{role:'listbox'},
     el('div',{role:'option','aria-selected':'true'},'PRIVATE'),
