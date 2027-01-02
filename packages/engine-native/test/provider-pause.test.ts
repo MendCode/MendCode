@@ -225,3 +225,35 @@ test.each(["stream", "compact"])("a queued %s reads the login when it leaves the
   await tick(); login = "second"; t.advance(20_251); await queued
   expect(sent).toEqual(["Bearer first", "Bearer second"])
 })
+
+test.each(["stream", "compact"])("a queued %s never carries one account's checkpoint to another", async (route) => {
+  const t = fakeClock(), pacer = createProviderPause(t.clock)
+  let account = "first", calls = 0
+  const sent: (string | null)[] = []
+  const provider = createResponsesProvider({ ...base, nativeCompaction: true, pace: { pacer, account: () => "one pause for both" }, headers: async () => ({ "chatgpt-account-id": account }), fetch: async (url, init) => {
+    sent.push(new Headers(init.headers).get("chatgpt-account-id"))
+    if (++calls === 1) return limited()
+    return url.endsWith("/compact") ? Response.json({ output: [{ type: "compaction", encrypted_content: "checkpoint" }] }) : complete()
+  } })
+  const bound = { ...request, nativeContext: [{ type: "compaction", encrypted_content: "of the first account" }], nativeBinding: (await provider.nativeBinding!(undefined))! }
+  await expect(collect(provider.stream(request))).rejects.toMatchObject({ providerPause: true })
+  // The pause is this account's: the request waits behind it while the login changes.
+  const queued = route === "compact" ? provider.compact!(bound) : collect(provider.stream(bound))
+  const ended = queued.then(() => "sent", (error: Error) => error.message)
+  await tick(); account = "second"; t.advance(20_251)
+  expect(await ended).toContain("account changed")
+  expect(sent).toEqual(["first"])
+})
+
+test("a pause reports the time it sleeps, scatter included", async () => {
+  const random = spyOn(Math, "random").mockReturnValue(0.999)
+  try {
+    const t = fakeClock(), pacer = createProviderPause(t.clock)
+    pacer.limited("a", 1000)
+    const told: number[] = []
+    const waiting = pacer.wait("a", signal, (_, ms) => told.push(ms))
+    expect(told).toEqual([[...t.timers.values()][0]!.at])
+    t.advance(told[0]!)
+    await waiting
+  } finally { random.mockRestore() }
+})

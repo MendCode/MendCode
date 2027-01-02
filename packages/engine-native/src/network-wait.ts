@@ -28,10 +28,11 @@ const NETWORK_CODES = new Set([
   "EHOSTUNREACH",
   "ENETDOWN",
   "UND_ERR_SOCKET",
+  "UND_ERR_CONNECT_TIMEOUT",
 ])
 const NETWORK_MESSAGE = /socket connection was closed|unable to connect|network connection was lost|fetch failed|socket hang up/i
 const TLS_MESSAGE = /certificate|CERT|SSL|TLS/
-const UNREACHABLE_CODES = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ConnectionRefused", "FailedToOpenSocket", "ENETUNREACH", "EHOSTUNREACH", "ENETDOWN", "UND_ERR_CONNECT_TIMEOUT"])
+const UNREACHABLE_CODES = new Set(["ENOTFOUND", "EAI_AGAIN", "ConnectionRefused", "FailedToOpenSocket", "ENETUNREACH", "EHOSTUNREACH", "ENETDOWN"])
 
 function errorCode(error: unknown): string | undefined {
   if (!error || typeof error !== "object") return undefined
