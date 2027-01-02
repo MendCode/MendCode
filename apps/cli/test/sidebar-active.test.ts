@@ -43,10 +43,24 @@ test("Active cuenta desde la respuesta aunque la última visita fuera anterior",
   expect(multiStops({ ...input, now: expires, unread: ["done"] })).toContain("done")
 })
 
-test("Recent expires read chats at one hour, not on a background update, and keeps work and unread replies", () => {
+test("Recent after a restart, with no visits yet, keeps the chats a person wrote in within a day", () => {
+  const bot: BotInfo = { name: "scout", state: "idle", identity: { origin: "mendcode" }, file: "bot.md", description: "", projects: [] }
+  const input: MultiInput = { ...base, activeOnly: false, tabStyle: "lines", recent: true, bots: { bots: [bot], external: [], problems: [] },
+    sessions: [chat("open"), chat("wrote", { lastHumanAt: now - 86_399_999 }), chat("botchat", { agent: "scout", lastHumanAt: now - 7_200_000 }), chat("yesterday", { lastHumanAt: now - 86_400_000, updatedAt: now }), chat("agents", { updatedAt: now })] }
+  const ids = multiStops(input)
+  for (const id of ["open", "wrote", "botchat"]) expect(ids).toContain(id)
+  for (const id of ["yesterday", "agents"]) expect(ids).not.toContain(id)
+  // Another machine's clock can run ahead: its time says nothing here, and a visit still counts.
+  const ahead = { ...input, sessions: [chat("ahead", { lastHumanAt: now + 60_000 })] }
+  expect(multiStops(ahead)).not.toContain("ahead")
+  expect(multiStops({ ...ahead, visits: new Map([["ahead", { at: now - 1_000, updatedAt: now }]]) })).toContain("ahead")
+  expect(renderMultiSidebar(input).hits.map(hit => hit.id)).toEqual(ids)
+})
+
+test("Recent expires read chats at one day, not on a background update, and keeps work and unread replies", () => {
   const input: MultiInput = { ...base, activeOnly: false, tabStyle: "lines", recent: true, unread: ["unread"],
-    sessions: [chat("open"), chat("work", { state: "generating" }), chat("unread"), chat("seen"), chat("expired", { lastHumanAt: now - 7_200_000, updatedAt: now })],
-    visits: new Map([["seen", { at: now - 3_599_999, updatedAt: now }], ["expired", { at: now - 3_600_000, updatedAt: now }]]) }
+    sessions: [chat("open"), chat("work", { state: "generating" }), chat("unread"), chat("seen"), chat("expired", { lastHumanAt: now - 90_000_000, updatedAt: now })],
+    visits: new Map([["seen", { at: now - 86_399_999, updatedAt: now }], ["expired", { at: now - 86_400_000, updatedAt: now }]]) }
   const ids = multiStops(input)
   expect(ids.slice(3).sort()).toEqual([`group:${directory}`, "open", "seen", "unread", "work"])
   expect(renderMultiSidebar(input).hits.map(hit => hit.id)).toEqual(ids)

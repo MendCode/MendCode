@@ -53,7 +53,7 @@ function messageUserRows(m: Sized<UserMessageModel>, g: Glyphs): Line[] {
     return shellUserBlock({ command: m.text, time: m.time, width, ...(m.local ? { local: true } : {}) })
   }
   // A set of comments on an answer: the typed message, then the numbered quote and comment pairs; ctrl+o opens the quotes (docs/editor.md).
-  if (m.comments) return sentRows({ parsed: m.comments, width, style, expanded: m.expanded }, g)
+  if (m.comments) return sentRows({ parsed: m.comments, width, style, expanded: m.expanded, attachments: m.attachments ?? [] }, g)
   if (style.layout !== "classic") {
     const shortened = m.expanded ? { text: m.text, hiddenChars: 0 } : truncateMessage(foldAttachedFiles(m.text))
     const attachments: Attachment[] = m.attachments ? [...m.attachments] : []
