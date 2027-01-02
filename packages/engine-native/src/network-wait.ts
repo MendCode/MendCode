@@ -3,6 +3,8 @@
  * machine slept (a closed lid) and probing whether the provider's host is reachable again.
  */
 
+export { providerWait } from "@mendcode/protocol/wire"
+
 /** Waits between attempts: 0.5 s doubling up to 30 s, then 30 s for as long as it takes. */
 export const BACKOFF_MS = [500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000]
 
@@ -26,15 +28,23 @@ const NETWORK_CODES = new Set([
   "EHOSTUNREACH",
   "ENETDOWN",
   "UND_ERR_SOCKET",
+  "UND_ERR_CONNECT_TIMEOUT",
 ])
 const NETWORK_MESSAGE = /socket connection was closed|unable to connect|network connection was lost|fetch failed|socket hang up/i
 const TLS_MESSAGE = /certificate|CERT|SSL|TLS/
+const UNREACHABLE_CODES = new Set(["ENOTFOUND", "EAI_AGAIN", "ConnectionRefused", "FailedToOpenSocket", "ENETUNREACH", "EHOSTUNREACH", "ENETDOWN"])
 
 function errorCode(error: unknown): string | undefined {
   if (!error || typeof error !== "object") return undefined
   const code = (error as { code?: unknown }).code
   if (typeof code === "string") return code
   return errorCode((error as { cause?: unknown }).cause)
+}
+
+export function isHostUnreachable(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false
+  const { code, cause } = error as { code?: unknown; cause?: unknown }
+  return (typeof code === "string" && UNREACHABLE_CODES.has(code)) || isHostUnreachable(cause)
 }
 
 /** A failure of the connection itself (no answer from the provider), as opposed to an error the provider sent. */

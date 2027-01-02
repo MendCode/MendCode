@@ -105,10 +105,10 @@ describe("roles", () => {
     expect(modelPageKey(onSmall, "e", { ...base, roles: { small: { model: "gpt-6-luna" } } }).action).toEqual({ type: "roles", roles: { small: { model: "gpt-6-luna", effort: "low" } } })
   })
 
-  test("an unset aside says what /btw will use; a set small shows through", () => {
-    expect(lines().find((line) => line.includes("aside"))).toContain("small, else this session's model")
+  test("an unset aside says /btw uses the session's model, also with a small set", () => {
+    expect(lines().find((line) => line.includes("aside"))).toContain("this session's model")
     const withSmall = lines({ report: { ...REPORT, roles: { small: { model: "gpt-6-luna", effort: "low" } } } })
-    expect(withSmall.find((line) => line.includes("aside"))).toContain("small · GPT-6 Luna · low")
+    expect(withSmall.find((line) => line.includes("aside"))).toContain("this session's model")
     const smallRow = (out: string[]) => out.find((line) => line.replace(/^│\s*/, "").trimStart().replace(/^❯ /, "").startsWith("small "))
     expect(smallRow(withSmall)).toContain("‹ GPT-6 Luna › low")
     expect(smallRow(lines())).toContain("same as main")

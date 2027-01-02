@@ -79,7 +79,8 @@ export function syncedMessages(events: readonly SessionEvent[]) {
 export function blobRefs(events: readonly SessionEvent[]) {
   const all = new Map<string, { sha256: string; bytes: number; mime: string }>()
   for (const event of events) {
-    const refs = event.type === "item.completed" ? [...(event.blob ? [event.blob] : []), ...(event.attachments ?? [])] : event.type === "queue.added" ? event.attachments : []
+    const item = event.type === "message.revised" ? event.snapshot : event.type === "item.completed" ? event : undefined
+    const refs = item ? [...(item.blob ? [item.blob] : []), ...(item.attachments ?? [])] : event.type === "queue.added" ? event.attachments : []
     for (const ref of refs) all.set(ref.sha256, { sha256: ref.sha256, bytes: ref.bytes, mime: ref.mime })
   }
   const copied = [...all.values()].filter((ref) => ref.bytes <= MAX_SYNC_BLOB_BYTES)

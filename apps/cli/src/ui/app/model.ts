@@ -15,13 +15,15 @@ export function createModel(ctx: AppContext, actions: { loadPage(name: Parameter
   /** The model and effort the next answer uses, for the row under the prompt; asked once at start and again when the session or its model changes. */
   async function loadEffectiveModel() {
     const sessionId = state.sessionId
-    const reply = await input.send({ type: "models.list", ...(state.sessionId ? { sessionId: state.sessionId } : {}) })
-    if (state.sessionId !== sessionId) return
-    if (reply.ok && reply.result) {
+    // Asked together: a chat being opened waits for both, one round trip instead of two.
+    // The model is shown as soon as it is known: an agent list that stalls does not keep it off the screen.
+    const model = input.send({ type: "models.list", ...(state.sessionId ? { sessionId: state.sessionId } : {}) }).then((reply) => {
+      if (state.sessionId !== sessionId || !reply.ok || !reply.result) return
       state.modelReport = reply.result as ModelsReport
       state.effectiveModel = state.modelReport.effective
-    }
-    const agents = await input.send({ type: "agents.list", sessionId })
+      requestFrame()
+    })
+    const [, agents] = await Promise.all([model, input.send({ type: "agents.list", sessionId })])
     if (state.sessionId !== sessionId) return
     if (agents.ok && agents.result) {
       const report = agents.result as AgentsReport

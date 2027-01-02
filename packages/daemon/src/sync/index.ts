@@ -149,7 +149,12 @@ export function createSync(ports: SyncPorts) {
         case "ports":
           if (!device) throw new SyncRefusal("invalid", "sync is off on this machine (`mendcode sync enable REMOTE`)")
           return device.portControl(input, owner)
-        case "status": return device ? { mode: "device", ...device.status() } : hub ? { mode: "hub", leases: hub.leases().map((lease) => ({ sessionId: lease.sessionId, holder: lease.holder, until: lease.until })), ...(hub.health() ? { health: hub.health() } : {}) } : { mode: "off" }
+        case "status":
+          if (input.botHome) {
+            const saved = typeof input.botHome === "string" ? state?.meta.get(`bot-device:${input.botHome}`) : undefined
+            return { ...(saved ? { saved } : {}), ...(device ? await device.botDevice() : {}) }
+          }
+          return device ? { mode: "device", ...device.status() } : hub ? { mode: "hub", leases: hub.leases().map((lease) => ({ sessionId: lease.sessionId, holder: lease.holder, until: lease.until })), ...(hub.health() ? { health: hub.health() } : {}) } : { mode: "off" }
         case "reload": {
           await device?.stop()
           device = undefined

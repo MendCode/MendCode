@@ -69,3 +69,15 @@ test("outside full mode code asks once, through the tool's own permission, and r
     expect(script.requests.at(-1)!.messages.some((message) => message.role === "tool" && !message.isError)).toBe(allowed)
   }
 })
+
+test("in a child session only the person's own question in a `/btw` that acts may choose the app", async () => {
+  for (const [personal, attended, starts] of [[true, true, true], [true, false, false], [false, true, false]] as const) {
+    const f = fixture(), capture = data<{ captureID: string }>(await f.port.capture({}, signal()))
+    const script = scriptedProvider([callTool("computer_session", { action: "start", mode: "control", bootstrapCaptureID: capture.captureID }), stop("Done")])
+    const current = turn({ text: "Click the tab", sessionId: f.sessionId, mode: () => "full" })
+    current.input.authority = { sourceId: "question", text: "Click the tab", ...(attended ? { attended: true } : {}) }
+    const tasks = { run: async () => { throw new Error("no") }, status: async () => "", isChild: () => true, personal: () => personal }
+    await createNativeEngine({ provider: script.provider, tools: createComputerTools(), history: memoryHistory(), cwdFor: () => f.dir, system: () => "SYS", compactionPrompt: "C", computer: f.control.port, tasks }).runTurn(current.input)
+    expect(script.requests.at(-1)!.messages.some((message) => message.role === "tool" && !message.isError)).toBe(starts)
+  }
+})

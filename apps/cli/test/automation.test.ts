@@ -350,6 +350,17 @@ describe("storage output", () => {
     topSessions: [{ sessionId, title: "big one", directory: "/work/app", updatedAt: NOW - 3 * 86_400_000, bytes: 4.1 * 1024 ** 3 }],
   }
 
+  test("storage shows current packed sizes and pending Claude chats, including zero", async () => {
+    const cold = { sessions: 6, beforeBytes: 2048, afterBytes: 512, packedImages: 2, packedClaudeSessions: 3, pendingClaudeSessions: 0, afterDays: 3 }
+    const h = harness({ send: () => ({ ok: true, result: { ...report, cold } }) })
+    await runAutomation(parsed("storage"), h.deps)
+    const text = h.out.join("")
+    expect(text).toContain("sleeping chats: 6 · 2.0 KB before · 512 B now")
+    expect(text).toContain("images: 2 packed")
+    expect(text).toContain("Claude chats: 3 packed · 0 pending")
+    expect(text).toContain("auto-pack: after 3 idle days")
+  })
+
   test("the report prints where the disk goes, and JSON carries it unchanged", async () => {
     const send: Send = () => ({ ok: true, result: report })
     const human = harness({ send })

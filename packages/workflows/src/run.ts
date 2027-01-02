@@ -1,6 +1,7 @@
 import type { LoopGate, SessionId, WorkflowContract, WorkflowFailureClass, WorkflowId, WorkflowPlan, WorkflowRetryPolicy, WorkflowRun, WorkflowRunState, WorkflowTask, WorkflowVerification } from "@mendcode/protocol"
-import { redactSecrets } from "@mendcode/protocol"
+import { redactSecrets, WORKFLOW_RETIRED_SESSIONS, workflowTaskTotals } from "@mendcode/protocol"
 import { barrierSatisfied, compositionBytes, expandedTasks, outputValue, phaseReady, taskSpec, taskTerminal } from "./composition"
+import { addTaskUsage, emptyTaskUsage } from "./routing"
 
 /**
  * The single run reducer (§3.3): every workflow state change is one pure function here, and the run state is derived
@@ -159,7 +160,7 @@ export function nextRetryAt(run: WorkflowRun): number | undefined {
 
 /** A task starts (automatically, on retry or for a repair); its rework note is consumed by this start. */
 export function startTask(run: WorkflowRun, taskId: string, input: { at: number; sessionId?: SessionId }): WorkflowRun {
-  if (!readyTasks(run).includes(taskId)) throw new RangeError(`[WORKFLOWS]: task ${taskId} is not ready`)
+  if (!readyTasks(run, false, input.at).includes(taskId)) throw new RangeError(`[WORKFLOWS]: task ${taskId} is not ready`)
   const started = withTask(run, taskId, (task) => {
     const { feedback: _feedback, reason: _reason, result: _result, output: _output, endedAt: _endedAt, latest: _latest, retryAt: _retryAt, ...rest } = task
     return { ...rest, state: "running", attempt: Math.min(6, task.attempt + 1), startedAt: input.at, ...(input.sessionId ?? task.sessionId ? { sessionId: input.sessionId ?? task.sessionId } : {}) }
@@ -211,7 +212,7 @@ export function setLatest(run: WorkflowRun, taskId: string, latest: string | und
 
 export type TaskEnd =
   | { outcome: "done"; result: string; output?: WorkflowTask["output"] }
-  | { outcome: "failed"; reason: string; failure?: WorkflowFailureClass }
+  | { outcome: "failed"; reason: string; failure?: WorkflowFailureClass; /** Never retried: the work was done and paid for, its answer could not be kept. */ final?: true }
   /** Transient failure or daemon restart: back to pending while automatic attempts remain. */
   | { outcome: "interrupted"; reason: string }
   /** The user cancelled the task's turn: the task stops and the run pauses (nothing resumes by itself). */
@@ -235,7 +236,7 @@ export function finishTask(run: WorkflowRun, taskId: string, end: TaskEnd & { at
   else if (end.outcome === "failed") {
     const retry = retryPolicy(run, taskId)
     const failure = end.failure ?? "terminal"
-    if (retry && failure !== "budget" && task.attempt < retry.maxAttempts && retry.retryOn.includes(failure))
+    if (retry && !end.final && failure !== "budget" && task.attempt < retry.maxAttempts && retry.retryOn.includes(failure))
       next = { ...base, state: "pending", reason: clip(`retrying after ${failure} failure: ${end.reason}`, MAX_REASON), ...(retry.backoffMs > 0 ? { retryAt: end.at + retry.backoffMs } : {}) }
     else next = { ...base, state: "failed", endedAt: end.at, reason: clip(end.reason, MAX_REASON) }
   } else if (end.outcome === "interrupted")
@@ -306,21 +307,24 @@ export type Control = "pause" | "resume" | "stop"
 
 /**
  * pause = drain (no new tasks; running ones finish) · resume = continue, or re-verify a blocked run · stop = the run
- * ends and its running tasks are stopped (the service cancels their turns by id).
+ * ends and its running tasks are stopped (the service cancels their turns by id). A given `reason` replaces the text;
+ * an agent's pause or stop always says it was an agent.
  */
-export function controlRun(run: WorkflowRun, action: Control, at: number): WorkflowRun {
+export function controlRun(run: WorkflowRun, action: Control, at: number, actor: "user" | "agent" = "user", reason?: string): WorkflowRun {
   if (run.state === "completed" || run.state === "stopped") return run
-  if (action === "pause") return { ...run, state: "paused", reason: "paused by the user", updatedAt: at }
+  const said = (done: string) => (!reason ? `${done} by ${actor === "agent" ? "an agent" : "the user"}` : actor === "agent" ? clip(`${done} by an agent: ${reason}`, MAX_REASON) : reason)
+  if (action === "pause") return { ...run, state: "paused", reason: said("paused"), updatedAt: at }
   if (action === "stop") {
     const tasks = run.tasks.map((task): WorkflowTask => (task.state === "running" || task.state === "needs_input" || task.state === "pending" ? { ...task, state: "stopped", endedAt: at, reason: "workflow stopped" } : task))
-    return { ...run, tasks, state: "stopped", reason: "stopped by the user", updatedAt: at, endedAt: at }
+    return { ...run, tasks, state: "stopped", reason: said("stopped"), updatedAt: at, endedAt: at }
   }
   const { reason: _reason, ...rest } = run
-  if (run.queuedBehind) return { ...rest, state: "queued", updatedAt: at }
+  const why = reason ? { reason } : {}
+  if (run.queuedBehind) return { ...rest, ...why, state: "queued", updatedAt: at }
   // A task the user cancelled comes back as pending on resume, so the run can finish.
   const tasks = rest.tasks.map((task): WorkflowTask => (task.state === "stopped" ? { ...withoutEnd(task), state: "pending" } : task))
-  if (run.state === "blocked") return settle({ ...rest, tasks, state: "verifying" }, at)
-  return settle({ ...rest, tasks, state: "running" }, at)
+  if (run.state === "blocked") return { ...settle({ ...rest, tasks, state: "verifying" }, at), ...why }
+  return { ...settle({ ...rest, tasks, state: "running" }, at), ...why }
 }
 
 export function advanceMaps(run: WorkflowRun, at: number): WorkflowRun {
@@ -478,6 +482,100 @@ export function compactScriptTask(run: WorkflowRun, taskId: string): WorkflowRun
     const { execution: _execution, ...rest } = task
     return { ...rest, ...(task.result ? { result: clip(task.result, SCRIPT_RESULT_CLIP) } : {}) }
   }) }
+}
+
+const rowBytes = new WeakMap<object, number>()
+const jsonBytes = (value: object) => {
+  let bytes = rowBytes.get(value)
+  if (bytes === undefined) rowBytes.set(value, (bytes = Buffer.byteLength(JSON.stringify(value), "utf8")))
+  return bytes
+}
+
+/** The stored record's UTF-8 size. Plan and rows are never changed in place, so each is measured once. */
+export function runRecordBytes(run: WorkflowRun): number {
+  const { plan, tasks, ...head } = run
+  return Buffer.byteLength(JSON.stringify(head), "utf8") + jsonBytes(plan) + tasks.reduce((sum, task) => sum + jsonBytes(task) + 1, 0) + 20
+}
+
+type Tally = NonNullable<NonNullable<WorkflowRun["script"]>["retired"]>["other"]
+const emptyTally = (): Tally => ({ done: 0, failed: 0, checks: 0, checksFailed: 0 })
+const retiredOf = (run: WorkflowRun) => run.script?.retired ?? { phases: [], other: emptyTally() }
+
+/** Every task the run ever admitted: the rows it holds, those it retired and those it dropped. */
+export const admittedTasks = (run: WorkflowRun): number => workflowTaskTotals(run).total + (run.script?.retired?.discarded ?? 0)
+
+/** The sessions of rows leaving the record stay with the run. */
+function keptSessions(run: WorkflowRun, rows: readonly WorkflowTask[]) {
+  const sessions = [...(run.script?.retired?.sessions ?? []), ...rows.flatMap((row) => (row.sessionId ? [row.sessionId] : []))]
+  return sessions.length ? { sessions: sessions.slice(-WORKFLOW_RETIRED_SESSIONS) } : {}
+}
+
+/** Unfinished rows dropped by an edit or a restarted agent still count as admitted. */
+export function discardScriptTasks(run: WorkflowRun, rows: readonly WorkflowTask[]): WorkflowRun {
+  if (!run.script || !rows.length) return run
+  const retired = retiredOf(run)
+  return { ...run, script: { ...run.script, retired: { ...retired, ...keptSessions(run, rows), discarded: (retired.discarded ?? 0) + rows.length } } }
+}
+
+/** Takes a finished row out of a script run: usage goes to `retiredUsage`, counts to `script.retired`. */
+export function retireScriptTask(run: WorkflowRun, task: WorkflowTask): WorkflowRun {
+  if (!run.script) return run
+  const retired = retiredOf(run)
+  const failed = task.state === "failed" ? 1 : 0
+  const check = task.kind === "check" ? 1 : 0
+  const tokens = (task.usage?.input ?? 0) + (task.usage?.output ?? 0)
+  // Every phase seen so far is registered, so the listed order stays once its rows have gone.
+  const seen = [...(run.plan.script?.meta.phases.map((phase) => phase.title) ?? []), ...run.tasks.flatMap((row) => (row.phase ? [row.phase] : []))]
+  const titles = [...new Set([...retired.phases.map((phase) => phase.title), ...seen])].slice(0, 24)
+  const add = (tally: Tally): Tally => {
+    const startedAt = Math.min(task.startedAt ?? Infinity, tally.startedAt ?? Infinity)
+    const endedAt = Math.max(task.endedAt ?? -1, tally.endedAt ?? -1)
+    return { done: tally.done + 1 - failed, failed: tally.failed + failed, checks: tally.checks + check, checksFailed: tally.checksFailed + check * failed, ...(startedAt < Infinity ? { startedAt } : {}), ...(endedAt >= 0 ? { endedAt } : {}) }
+  }
+  const phases = titles.map((title) => {
+    const tally = retired.phases.find((phase) => phase.title === title) ?? { title, ...emptyTally() }
+    return title === task.phase ? { title, ...add(tally) } : tally
+  })
+  const engines = [...(retired.engines ?? [])]
+  if (task.engine) {
+    const at = engines.findIndex((entry) => entry.engine === task.engine)
+    const entry = engines[at] ?? { engine: task.engine, agents: 0, tokens: 0 }
+    const next = { engine: task.engine, agents: entry.agents + 1, tokens: entry.tokens + tokens }
+    if (at >= 0) engines[at] = next
+    else if (engines.length < 32) engines.push(next)
+  }
+  return {
+    ...run,
+    tasks: run.tasks.filter((row) => row.id !== task.id),
+    ...(task.usage ? { retiredUsage: addTaskUsage(run.retiredUsage ?? emptyTaskUsage(), task.usage) } : {}),
+    script: { ...run.script, retired: { ...retired, ...keptSessions(run, [task]), phases, other: task.phase && titles.includes(task.phase) ? retired.other : add(retired.other), ...(engines.length ? { engines } : {}) } },
+  }
+}
+
+/** A retired long check runs again: it leaves the totals while it is a row again. */
+export function unretireCheck(run: WorkflowRun, phase: string | undefined): WorkflowRun {
+  if (!run.script?.retired) return run
+  const { phases, other } = run.script.retired
+  const less = <T extends Tally>(tally: T): T => (tally.done && tally.checks ? { ...tally, done: tally.done - 1, checks: tally.checks - 1 } : tally)
+  const listed = phases.some((entry) => entry.title === phase)
+  return { ...run, script: { ...run.script, retired: { ...run.script.retired, phases: phases.map((entry) => (entry.title === phase ? less(entry) : entry)), other: listed ? other : less(other) } } }
+}
+
+/** For the store's limit: only what informs is clipped, then dropped. */
+export function trimScriptRecord(run: WorkflowRun, max: number): WorkflowRun {
+  let next = run
+  for (const keep of [80, 0]) {
+    if (runRecordBytes(next) <= max) break
+    const tasks = next.tasks.map((task) => {
+      if (task.state === "done") return task
+      const { reason, latest, execution, ...rest } = task
+      // Only a live turn needs its execution record; a person's `latest` is the question asked.
+      const live = task.state === "running" || task.state === "needs_input"
+      return { ...rest, ...(latest && task.kind === "human" && task.state === "needs_input" ? { latest } : {}), ...(execution && (keep || live) ? { execution } : {}), ...(reason && keep ? { reason: clip(reason, keep) } : {}) }
+    })
+    next = { ...next, tasks, script: { ...next.script!, logs: keep ? next.script!.logs : [] } }
+  }
+  return next
 }
 
 /** A finished script check runs again (its whole output is no longer in memory for the replay): pending, without its end. */

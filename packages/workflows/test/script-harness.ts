@@ -51,11 +51,12 @@ export type Responder = (prompt: string, info: { sessionId: SessionId; turn: num
  * answered by `responder` (or held, for tests that decide when a task ends). Pass the same `saved`/`rows` to a second harness to
  * simulate a daemon restart.
  */
-export function scriptHarness(options: { saved?: Map<WorkflowId, WorkflowRun>; rows?: Map<string, string>; clock?: ReturnType<typeof scriptClock>; responder?: Responder; host?: ScriptHostPort; runCheck?: CheckRunner; checkExit?: (argv: string[], cwd?: string, stdin?: string) => number | Promise<number>; /** What a check prints (default "ok" or "failing"). */ checkOutput?: (argv: string[], exitCode: number) => string; /** Route per-run-worktree tasks to `/worktrees/<task>` like the daemon's router. */ worktrees?: boolean; /** No script host and no journal: what a daemon without isolation looks like. */ bare?: boolean; /** The git side of worktree results (a fake in most tests). */ merge?: ScriptMergePort; /** What the person typed (the daemon's record of origin `tui` messages). */ userMessages?: ScriptUserMessages } = {}) {
+export function scriptHarness(options: { saved?: Map<WorkflowId, WorkflowRun>; rows?: Map<string, string>; clock?: ReturnType<typeof scriptClock>; responder?: Responder; host?: ScriptHostPort; runCheck?: CheckRunner; checkExit?: (argv: string[], cwd?: string, stdin?: string) => number | Promise<number>; /** What a check prints (default "ok" or "failing"). */ checkOutput?: (argv: string[], exitCode: number) => string; /** Route per-run-worktree tasks to `/worktrees/<task>` like the daemon's router. */ worktrees?: boolean; /** No script host and no journal: what a daemon without isolation looks like. */ bare?: boolean; /** Instead of the in-memory journal (the store's real one, with its limits). */ journal?: ScriptJournalPort; /** The git side of worktree results (a fake in most tests). */ merge?: ScriptMergePort; /** What the person typed (the daemon's record of origin `tui` messages). */ userMessages?: ScriptUserMessages } = {}) {
   const clock = options.clock ?? scriptClock()
   const ids = createIdFactory({ now: clock.now })
   const saved = options.saved ?? new Map<WorkflowId, WorkflowRun>()
-  const journal = memoryJournal(options.rows)
+  const memory = memoryJournal(options.rows)
+  const journal = options.journal ?? memory
   const host = (options.host ?? createInProcessScriptHost()) as ScriptHostPort & { started?: number; killed?: string[] }
   const submitted: Array<{ sessionId: SessionId; text: string; queueId: QueueId }> = []
   const cancelled: Array<{ sessionId: SessionId; turnId: TurnId }> = []
@@ -144,7 +145,7 @@ export function scriptHarness(options: { saved?: Map<WorkflowId, WorkflowRun>; r
   const get = (run: WorkflowRun) => service.get(run.workflowId)!
   const header = (meta: string) => `export const meta = ${meta}\n`
   return {
-    clock, ids, saved, rows: journal.rows, journal, service, host, sessions, submitted, cancelled, prompts, ran, checkDirs, checkStdins, checkFullOutput, event, start, get, header, finishWith,
+    clock, ids, saved, rows: memory.rows, journal, service, host, sessions, submitted, cancelled, prompts, ran, checkDirs, checkStdins, checkFullOutput, event, start, get, header, finishWith,
     turnOf: (sessionId: SessionId) => turns.get(sessionId),
     setResponder: (next: Responder | undefined) => void (responder = next),
     /** Held tasks: the task ids whose session got a prompt that was not answered. */

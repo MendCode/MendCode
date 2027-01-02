@@ -105,7 +105,7 @@ export const threadsTool = defineTool({
     const elsewhere = sessionId && port.projectOf?.(sessionId) !== undefined ? { elsewhere: true } : {}
     const result = args.action === "list" ? port.list(args.limit, { mine: args.mine, scope: args.scope, directory: args.directory, query: args.query, state: args.state, project: args.project })
       : args.action === "start" ? await (port.start?.({ ...startOf(args), text, callId: context.callId }) ?? Promise.resolve({ ok: false as const, message: "starting sessions is not available here" }))
-      : args.action === "stats" ? port.stats({ sessionId: args.sessionId })
+      : args.action === "stats" ? await port.stats({ sessionId: args.sessionId })
       : args.action === "read" ? await port.read({ sessionId, limit: args.limit, before: args.before, offset: args.offset })
       : args.action === "search" ? await port.search({ sessionId, query: text, limit: args.limit, before: args.before })
       : args.action === "message" ? await port.message({ sessionId, text, ...elsewhere })

@@ -9,7 +9,7 @@
  */
 export const GROUPS = [
   { title: "Look", parts: [
-    { title: "", rows: ["theme", "glyphs", "sessionAccent", "diffView", "toolDesign"] },
+    { title: "", rows: ["theme", "glyphs", "sessionAccent", "diffView", "diffLength", "toolDesign"] },
     { title: "Markdown", rows: ["tableStyle", "headingStyle", "markdownCopyHints", "markdownRtl", "markdownColors"] },
   ] },
   { title: "Home", parts: [
@@ -28,7 +28,7 @@ export const GROUPS = [
     { title: "Scrolling", rows: ["submitScroll", "scrollbar", "scrollbarGlyphs", "jumpHint", "jumpText", "stickyPrompt"] },
   ] },
   { title: "Activity", parts: [
-    { title: "Status", rows: ["activityPlacement", "showActivity", "activityParts", "showElapsed", "showTokens", "showInterruptHint", "showStalled", "showActivityModel", "doneSymbol"] },
+    { title: "Status", rows: ["goalPlacement", "activityPlacement", "showActivity", "activityParts", "showElapsed", "showTokens", "showInterruptHint", "showStalled", "showActivityModel", "doneSymbol"] },
     { title: "Notices", rows: ["usageNotices", "cacheNotices", "confirmNotices", "toastSeconds", "toastPosition"] },
     { title: "Mascot", rows: ["activityMascot", "activityStates", "activityMessages", "pet", "petSize"] },
     { title: "Image wait", rows: ["imageWait", "imageWaitPreset", "imageWaitSpeed", "imageWaitColor", "imageWaitMeta"] },
@@ -72,13 +72,13 @@ export const LABELS: Record<CustomizeRow, string> = {
   limitCheckpoint: "Pre-limit checkpoint",
   sidebarTabStyle: "Sidebar tabs",
   activitySound: "Activity sound", promptStatus: "Status line", sidebarWidth: "Right bar width", sidebarButtons: "List buttons", sidebarProjects: "Sidebar projects", sidebarPreviewCount: "Sessions per project", sidebarProjectCount: "Projects shown", sidebarRecentDays: "Recent days", sidebarProjectsFrom: "Projects from", sidebarHiddenProjects: "Hidden projects",sidebarLayout: "Sidebar layout", sidebarSections: "Sidebar sections",
-  scrollbarGlyphs: "Scrollbar glyphs", jumpHint: "Jump to latest", jumpText: "Jump text", reasoningLabel: "Reasoning label", toastSeconds: "Notice seconds", toastPosition: "Notice position", activityPlacement: "Activity status", activityParts: "Activity parts",
+  scrollbarGlyphs: "Scrollbar glyphs", jumpHint: "Jump to latest", jumpText: "Jump text", reasoningLabel: "Reasoning label", toastSeconds: "Notice seconds", toastPosition: "Notice position", goalPlacement: "Goal", activityPlacement: "Activity status", activityParts: "Activity parts",
   compactionPanel: "Compaction panel", compactionStyle: "Compaction card", compactionProgress: "Stage progress", compactionScratchpad: "Scratchpad", compactionArcadeStay: "Keep arcade game",
   extensions: "UI modules", exportLook: "Export look", views: "Views", viewScaffold: "New view file", extRows: "Extension rows",
   messageLayout: "Message layout", userIcon: "User icon", assistantIcon: "Assistant icon", userLabel: "User label", assistantLabel: "Assistant label", assistantName: "Assistant name", userLead: "User lead", assistantLead: "Assistant lead", userTint: "User tint", messageMeta: "Message meta",
   messageRenderer: "Message renderer", submitScroll: "Submit scroll", timestamps: "Timestamps", username: "Username", showUsername: "Show username", scrollbar: "Scrollbar", pasteSummary: "Paste summaries", pasteSummaryMinChars: "Paste threshold", copyOnSelect: "Copy on select", vimMode: "Vim mode", multiline: "Enter adds a line", shortcutOverlay: "? shortcut overlay", escBacktrack: "Esc Esc backtrack", queueRestore: "Interrupt restores queue", escRetract: "Esc takes back unanswered", pasteBurst: "Paste burst detection", draftRetentionDays: "Draft retention (days)", statusLeft: "Left segments", statusRight: "Right segments", statusColors: "Segment colors JSON", capabilityCatalogue: "Capabilities", promptContext: "Prompt context", graphIndex: "Code graph index", replyLanguage: "Reply language",
   tagline: "Tagline", promptGlyphs: "Border glyphs", activityStates: "Mascot states JSON", activityMessages: "Activity text JSON", showActivityModel: "Activity model", doneSymbol: "Completion symbol",
-  presentation: "Chat presentation", reasoning: "Reasoning", toolLayout: "Tool layout", toolOutput: "Tool output", toolDensity: "Tool density", codeMapCard: "Code map card", diffView: "Diff view", toolDesign: "Tool design",
+  presentation: "Chat presentation", reasoning: "Reasoning", toolLayout: "Tool layout", toolOutput: "Tool output", toolDensity: "Tool density", codeMapCard: "Code map card", diffView: "Diff view", diffLength: "Diff length", toolDesign: "Tool design",
   logoKind: "Logo kind", logoSize: "Logo size", homeAlign: "Home position", homeMascot: "Mascot", mascotMotion: "Mascot motion", mascotSize: "Mascot size", logoText: "Logo text", logoFont: "Logo font", customAscii: "Logo art", productName: "Product name", homeLayout: "Welcome layout", homeInput: "Input position", homeRightPanel: "Split panel", density: "Density", homeTips: "Tips", homeFooter: "Home footer", pageFooter: "Footer on pages", homeHeader: "Home header", homePanel: "Home panel", showPlaceholder: "Prompt example", placeholderText: "Example text",
   promptBorder: "Prompt border", showAgent: "Agent label", showEffort: "Reasoning effort", showPermission: "Permissions", quotaRefresh: "Quota refresh", footerPack: "Footer pack", footerPreset: "Footer preset", footerRows: "Footer rows", footerText: "Footer text JSON", footerIcons: "Footer icons", glyphs: "Glyphs", footerQuota: "Footer quota", quotaView: "Quota shows", quotaColor: "Quota colour", footerToday: "Footer today",
   promptChrome: "Prompt chrome", promptLead: "Prompt lead", statusSeparator: "Separator", showModel: "Model", showProvider: "Provider", showStatus: "Footer", showCommandHint: "Commands hint", showAgentHint: "Agents hint", attachmentChips: "Attachments", imagePreview: "Image preview",

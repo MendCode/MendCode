@@ -3,7 +3,9 @@ import { createIdFactory, type ItemId, type SessionEvent, type TurnId } from "@m
 import { glyphs } from "../src/ui/theme"
 import { foldOf } from "../src/view/line-meta"
 import { FOLD_CARD, FOLD_PAGE, renderToolCard, TOOL_PAGE_LINES } from "../src/view/tool-card"
+import { FOLD_FILE } from "../src/view/tool-frame"
 import { readDetail, readResult } from "../src/view/tool-summary"
+import { callArgs } from "../src/view/tool-data"
 import { createTranscript, type PresentationMode } from "../src/view/transcript"
 import { DEFAULT_TUI_PROFILE, writeTuiProfile } from "../src/view/tui-profile"
 import { textWidth } from "../src/view/wrap"
@@ -223,7 +225,6 @@ describe("expanding a card", () => {
       { title: "ls: .", text: names(126), first: "entry0" },
       { title: "grep: src", text: matchesOf(126), first: "const foo = 0", options: { input: { pattern: "foo", path: "src" } } },
       { title: "shell: make", text: names(126, "out"), first: "out0" },
-      { title: "edit: src/a.ts", text: diff(126), first: "added 0" },
       { title: "mcp__graft__graft_find_code: x", text: names(126, "hit"), first: "hit0" },
     ]
     for (const kind of kinds) {
@@ -271,14 +272,72 @@ describe("expanding a card", () => {
     expect(shown[earlierRead + 1]).toContain("src/c.ts")
   })
 
-  test("an edit's diff is 40 rows in balanced, as in the full view, and opens to a page", () => {
-    const { events, itemIds } = calls([{ title: "edit: src/a.ts", text: diff(100) }])
-    const { t, text } = view(events)
-    expect(text().filter((line) => /\+ added \d+/.test(line))).toHaveLength(40)
-    expect(text().at(-1)).toContain("+60 lines")
+  const added = (lines: string[]) => lines.filter((line) => /\+ added \d+/.test(line)).length
+
+  test("an edit's diff is 40 rows in balanced and one click opens all of it; in minimal the same click opens it from its row", () => {
+    const { events, itemIds } = calls([{ title: "edit: src/a.ts", text: diff(300) }])
+    const { t, rows, text } = view(events)
+    expect(added(text())).toBe(40)
+    expect(text().at(-1)).toMatch(/▾ Show 260 more lines ─+ click$/)
+    expect(rows().filter((line) => line.strip).map((line) => line.fold)).toEqual([FOLD_CARD])
     t.toggleDetails(itemIds[0]!, FOLD_CARD)
-    expect(text().filter((line) => /\+ added \d+/.test(line))).toHaveLength(40)
-    expect(text().at(-1)).toContain("lines 1-40 of 100")
+    expect(added(text())).toBe(300)
+    expect(text().at(-1)).toMatch(/▴ Show less ─+ click$/)
+    t.toggleDetails(itemIds[0]!, FOLD_CARD)
+    expect(added(text())).toBe(40)
+    const minimal = view(events, { mode: "minimal" })
+    expect(added(minimal.text())).toBe(0)
+    expect(minimal.rows().filter((line) => line.fold === FOLD_CARD)).toHaveLength(1)
+    minimal.t.toggleDetails(itemIds[0]!, FOLD_CARD)
+    expect(added(minimal.text())).toBe(300)
+    minimal.t.toggleDetails(itemIds[0]!, FOLD_CARD)
+    expect(minimal.text()).toHaveLength(1)
+  })
+
+  test("minimal keeps each change on its own row between the runs of other calls, so every diff can be opened", () => {
+    const { turn, tool, events } = stream()
+    const turnId = turn()
+    for (const title of ["read: a.ts", "read: b.ts", "edit: a.ts", "edit: b.ts", "read: c.ts", "ls: ."]) tool(turnId, title, title.startsWith("edit") ? diff(3) : "x")
+    expect(view(events, { mode: "minimal" }).text()).toEqual(["◆ 2 tools · read: b.ts ✓", "◆ edit: a.ts ✓", "◆ edit: b.ts ✓", "◆ 2 tools · ls: . ✓"])
+  })
+
+  test("the full view shows a diff whole at every density and tool output, and a click folds it", () => {
+    const { events, itemIds } = calls([{ title: "edit: src/a.ts", text: diff(300) }, { title: "read: b.ts", text: numbered(3) }])
+    for (const toolDensity of ["calm", "standard", "dense"] as const) for (const toolOutput of ["auto", "expanded"]) expect(added(view(events, { mode: "full", toolDensity, toolOutput }).text())).toBe(300)
+    expect(added(view(events, { mode: "full", toolOutput: "collapsed" }).text())).toBe(16)
+    const { t, text } = view(events, { mode: "full" })
+    t.toggleDetails(itemIds[0]!, FOLD_CARD)
+    expect(added(text())).toBe(40)
+  })
+
+  test("`diffLength` sets the rows in any view but minimal", () => {
+    const { events } = calls([{ title: "edit: src/a.ts", text: diff(300) }])
+    const shown = (mode: PresentationMode, diffLength: "auto" | "16" | "40" | "full") => {
+      const { t, text } = view(events, { mode })
+      t.setAppearance({ reasoning: "auto", toolOutput: "auto", toolDensity: "dense", diffLength })
+      return added(text())
+    }
+    expect([shown("balanced", "16"), shown("balanced", "40"), shown("balanced", "full")]).toEqual([16, 40, 300])
+    expect([shown("full", "16"), shown("full", "40"), shown("full", "auto")]).toEqual([16, 40, 300])
+    expect(shown("minimal", "full")).toBe(0)
+  })
+
+  test("a huge diff opens at 500 rows and each click adds the next ones below", () => {
+    const { events, itemIds } = calls([{ title: "edit: src/a.ts", text: diff(1200) }])
+    const { t, text } = view(events, { mode: "full", height: 2000 })
+    expect(added(text())).toBe(500)
+    expect(text().at(-1)).toMatch(/▾ Show 700 more lines ─+ click$/)
+    t.toggleDetails(itemIds[0]!, FOLD_PAGE)
+    expect(added(text())).toBe(1000)
+    expect(text().some((line) => line.includes("added 0"))).toBe(true)
+    t.toggleDetails(itemIds[0]!, FOLD_PAGE)
+    expect(added(text())).toBe(1200)
+    expect(text().at(-1)).toContain("Show less")
+  })
+
+  test("the strip never passes the width of the chat", () => {
+    const { events } = calls([{ title: "edit: src/a.ts", text: diff(300) }])
+    for (const width of [16, 24, 40, 100]) for (const line of view(events, { width }).rows()) expect(textWidth(line.text)).toBeLessThanOrEqual(width)
   })
 
   test("a write shows what it put in the file as added lines in balanced and full; minimal keeps it to its row", () => {
@@ -289,18 +348,25 @@ describe("expanding a card", () => {
       expect(shown[1]!.trimEnd()).toMatch(/1 \+ Prueba de escritura simple\.$/)
     }
     expect(view(events, { mode: "minimal" }).text().join("\n")).not.toContain("Prueba de escritura simple")
-    // A long write shows the rows an edit's diff does in the full view (40) and says how many lines are left, counting those it did not keep.
+    // A long write shows every line the session kept (400) and its strip opens the file for those it did not.
     const long = calls([{ title: "write: big.txt", text: "Created big.txt (9000 bytes)", options: { input: { path: "big.txt", content: names(1000, "line") } } }])
-    const shown = view(long.events, { mode: "full" }).text()
-    expect(shown.filter((line) => /\+ line\d+/.test(line))).toHaveLength(40)
-    expect(shown.at(-1)).toContain("+960 lines")
+    const shown = view(long.events, { mode: "full", height: 600 })
+    expect(shown.text().filter((line) => /\+ line\d+/.test(line))).toHaveLength(400)
+    expect(shown.text().at(-1)).toMatch(/▾ 600 more lines in the file ─+ open file$/)
+    expect(shown.rows().findLast((line) => line.strip)!.fold).toBe(FOLD_FILE)
+    expect(view(long.events).text().at(-1)).toContain("Show 960 more lines")
     // A call stored cut off at 4000 characters is not JSON: the card still shows the whole lines it has, then that more follow.
     const stored = JSON.stringify({ path: "big.txt", content: names(1000, "line \"q\"") }).slice(0, 4000)
     const cut = { ...long.events.at(-1)!, toolInput: stored } as SessionEvent
     const partial = view([...long.events.slice(0, -1), cut], { mode: "full" }).text()
     expect(partial[0]).toMatch(/Write big\.txt {2}created {2}9 KB$/)
     expect(partial[1]!.trimEnd()).toMatch(/1 \+ line "q"0$/)
-    expect(partial.at(-1)).toContain("more lines")
+    expect(partial.at(-1)).toMatch(/▾ The rest is in the file ─+ open file$/)
+    // Cut before its path, under a title too long to name the file: nothing to open, and the card still says it is not all.
+    const pathless = JSON.stringify({ content: names(1000, "line \"q\""), path: "big.txt" }).slice(0, 4000)
+    const lost = { ...long.events.at(-1)!, toolInput: pathless } as SessionEvent
+    const named = long.events.slice(0, -1).map((event) => (event.type === "item.started" && event.kind === "tool_call" ? { ...event, meta: { ...event.meta, tool: `write: ${"d/".repeat(100)}big.txt` } } : event))
+    expect(view([...named, lost], { mode: "full" }).text().at(-1)).toContain("The rest was cut")
     // Without the call's content (a result saved before it was kept) the card is its header, as before.
     expect(view(calls([{ title: "write: a.txt", text: "Created a.txt (3 bytes)" }]).events).text()).toHaveLength(1)
   })
@@ -533,6 +599,47 @@ describe("in the app", () => {
     }
   })
 
+  test("a long diff: its strip lights under the pointer and opens it whole, its name stays pinned while it is read, and a click there closes it", async () => {
+    let clock = 1_000_000
+    const h = appHarness({ dataDir: tempDir(), width: 100, height: 60, now: () => clock })
+    h.app.applySettings({ onboarded: true, view: "balanced" })
+    await Bun.sleep(10)
+    const chat = conversation(h.sessionId, h.app.onEvent)
+    for (let i = 0; i < 6; i++) chat.exchange(`question ${i}`, `answer ${i}`)
+    const turnId = ids("turn")
+    chat.emit({ type: "turn.started", turnId, queueId: ids("queue") })
+    const itemId = ids("item")
+    chat.emit({ type: "item.started", turnId, itemId, kind: "tool_call", meta: { tool: "edit: src/a.ts" } })
+    chat.emit({ type: "item.completed", itemId, status: "ok", text: diff(700) })
+    h.app.render()
+    const find = (text: string) => h.text().findIndex((line) => line.includes(text))
+    const click = async (at: number, col = 70) => {
+      clock += 2_000
+      await h.type(`\x1b[<0;${col};${at + 1}M`)
+      await h.type(`\x1b[<0;${col};${at + 1}m`)
+    }
+    const strip = find("Show 660 more lines")
+    expect(strip).toBeGreaterThan(0)
+    const tone = () => h.frames.at(-1)![strip]!.find((span) => span.text.includes("Show 660"))!.fg
+    expect(tone()).toBe("muted")
+    await h.type(`\x1b[<35;70;${strip + 1}M`)
+    expect(tone()).toBe("accent")
+    await click(strip)
+    const pinned = () => h.text().findIndex((line) => /▴ .*Edit src\/a\.ts.*─ close/.test(line))
+    expect(find("Edit src/a.ts")).toBeGreaterThanOrEqual(0)
+    expect(pinned()).toBe(-1)
+    // Down to the strip that adds the last 200 rows: they start where the strip was.
+    for (let i = 0; i < 400 && find("Show 200 more lines") < 0; i++) await h.type("\x1b[<65;50;10M")
+    const more = find("Show 200 more lines")
+    expect(more).toBeGreaterThan(0)
+    expect(pinned()).toBeGreaterThanOrEqual(0)
+    await click(more)
+    expect(h.text()[more]).toContain("added 500")
+    await click(pinned())
+    expect(find("Show 660 more lines")).toBeGreaterThan(0)
+    expect(pinned()).toBe(-1)
+  })
+
   test("a card taller than the screen opens at its header, not at its end", async () => {
     const h = appHarness({ dataDir: tempDir(), width: 100, height: 20 })
     h.app.applySettings({ onboarded: true, view: "balanced" })
@@ -552,6 +659,39 @@ describe("in the app", () => {
     expect(text).toContain("Read README.md  126 lines")
     expect(text).toMatch(/\n {8}1 {2}line 1\n/)
     expect(text).not.toContain("lines 121-126")
+  })
+
+  test("after a click on a card, moving off it gives the normal pointer back", async () => {
+    const h = appHarness({ dataDir: tempDir(), width: 100, height: 60 })
+    h.app.applySettings({ onboarded: true, view: "balanced" })
+    await Bun.sleep(10)
+    const chat = conversation(h.sessionId, h.app.onEvent)
+    const turnId = ids("turn")
+    chat.emit({ type: "turn.started", turnId, queueId: ids("queue") })
+    const itemId = ids("item")
+    chat.emit({ type: "item.started", turnId, itemId, kind: "tool_call", meta: { tool: "edit: src/a.ts" } })
+    chat.emit({ type: "item.completed", itemId, status: "ok", text: diff(700) })
+    h.app.render()
+    const row = h.text().findIndex((line) => line.includes("Show 660 more lines"))
+    expect(row).toBeGreaterThan(0)
+    const shapes = () => h.written.filter((data) => data.startsWith("\x1b]22;"))
+    await h.type(`\x1b[<35;70;${row + 1}M`)
+    expect(shapes().at(-1)).toBe("\x1b]22;pointer\x1b\\")
+    await h.type(`\x1b[<0;70;${row + 1}M`)
+    await h.type(`\x1b[<0;70;${row + 1}m`)
+    expect(h.text().join("\n")).not.toContain("Show 660 more lines")
+    // Read on until the card's name is pinned on top, and close it there.
+    const pinned = () => h.text().findIndex((line) => /▴ .*Edit src\/a\.ts.*─ close/.test(line))
+    for (let i = 0; i < 100 && pinned() < 0; i++) await h.type("\x1b[<65;50;10M")
+    const name = pinned()
+    expect(name).toBeGreaterThanOrEqual(0)
+    await h.type(`\x1b[<35;10;${name + 1}M`)
+    expect(shapes().at(-1)).toBe("\x1b]22;pointer\x1b\\")
+    await h.type(`\x1b[<0;10;${name + 1}M`)
+    await h.type(`\x1b[<0;10;${name + 1}m`)
+    expect(pinned()).toBe(-1)
+    await h.type("\x1b[<35;1;30M")
+    expect(shapes().at(-1)).toBe("\x1b]22;default\x1b\\")
   })
 
   test("the full view shows the head of the file and minimal folds the turn", async () => {
@@ -578,4 +718,51 @@ test("a graph result saved before detail nodes draws the map only, opened or not
   expect(text(true)).toContain("Project map")
   expect(text(true)).not.toContain("hub3")
   expect(text(true)).not.toContain("Hub symbols")
+})
+
+describe("a file edit's card and its controls", () => {
+  const long = `${"deep/".repeat(40)}notes.txt`
+  const body = Array.from({ length: 500 }, (_, i) => `row ${i}`).join("\n")
+
+  test("a write keeps the path it was called with, whole or cut, for its open-file control", () => {
+    const whole = callArgs("write", JSON.stringify({ path: long, content: body }))
+    expect(whole?.written?.path).toBe(long)
+    expect(callArgs("write", JSON.stringify({ file_path: long, content: body }))?.written?.path).toBe(long)
+    expect(callArgs("write", JSON.stringify({ path: long, content: body }).slice(0, 900))?.written?.path).toBe(long)
+  })
+
+  test("find turns to the right page of a write that shows no content", () => {
+    const notes = Array.from({ length: 100 }, (_, i) => (i === 80 ? "the needle" : `note ${i}`)).join("\n")
+    const { events } = calls([{ title: "write: a.txt", text: `Created a.txt (5 bytes)\n${notes}` }])
+    const v = view(events)
+    v.t.revealFind("needle", 100)
+    expect(v.text().some((line) => line.includes("the needle"))).toBe(true)
+  })
+
+  /** A chat whose first block is an edit, with room to spare under it. */
+  async function edited(rows: number, height: number) {
+    let clock = 1_000_000
+    const h = appHarness({ dataDir: tempDir(), width: 100, height, now: () => clock })
+    h.app.applySettings({ onboarded: true, view: "balanced" })
+    await Bun.sleep(10)
+    const chat = conversation(h.sessionId, h.app.onEvent)
+    const turnId = ids("turn")
+    chat.emit({ type: "turn.started", turnId, queueId: ids("queue") })
+    const itemId = ids("item")
+    chat.emit({ type: "item.started", turnId, itemId, kind: "tool_call", meta: { tool: "edit: src/a.ts" } })
+    chat.emit({ type: "item.completed", itemId, status: "ok", text: diff(rows) })
+    h.app.render()
+    return { h, later: () => (clock += 2_000) }
+  }
+
+  test("a short open diff that fits on screen is not named twice", async () => {
+    const { h, later } = await edited(60, 120)
+    const strip = h.text().findIndex((line) => line.includes("more lines"))
+    later()
+    await h.type(`\x1b[<0;70;${strip + 1}M`)
+    await h.type(`\x1b[<0;70;${strip + 1}m`)
+    h.app.render()
+    expect(h.text().some((line) => line.includes("added 59"))).toBe(true)
+    expect(h.text().filter((line) => line.includes("Edit src/a.ts"))).toHaveLength(1)
+  })
 })

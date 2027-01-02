@@ -59,7 +59,7 @@ test("a rule that names one known project is assigned to it; an ambiguous or unn
 const rows = (h: NativeHarness) => h.store.memories.list({ directory: h.project })
 
 test("extraction refreshes a near-identical saved memory instead of adding another", async () => {
-  const h = await boot({ dreamEligible: () => true, steps: [stop("a"), stop("b")], extractMemory: async () => [{ scope: "user", text: "Responder siempre en español", category: "preferences" }] })
+  const h = await boot({ dreamEligible: () => true, steps: [stop("a"), stop("b")], extractMemory: async () => [{ scope: "user", text: "Responder siempre en español", category: "preferences", quote: "From now on reply in Spanish" }] })
   all.push(h)
   const id = await openSession(h)
   await h.client.send({ type: "settings.set", patch: { memoryGenerate: true, memoryReviewEveryTurns: 2, memoryRequireApproval: false, memoryPolicies: { preferences: "auto" } } })
@@ -73,7 +73,7 @@ test("extraction refreshes a near-identical saved memory instead of adding anoth
 })
 
 test("extraction saves a user rule that names a known project as that project's memory", async () => {
-  const h = await boot({ dreamEligible: () => true, steps: [stop("a"), stop("b")], extractMemory: async () => [{ scope: "user", text: "Vorlen se despliega con el script del VPS", category: "commands" }] })
+  const h = await boot({ dreamEligible: () => true, steps: [stop("a"), stop("b")], extractMemory: async () => [{ scope: "user", text: "Vorlen se despliega con el script del VPS", category: "commands", quote: "From now on deploy with the script" }] })
   all.push(h)
   const id = await openSession(h)
   await h.client.send({ type: "settings.set", patch: { memoryGenerate: true, memoryReviewEveryTurns: 2, memoryRequireApproval: false, memoryPolicies: { commands: "auto" } } })

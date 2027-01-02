@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { DEFAULT_FOOTER } from "@mendcode/protocol"
+import { fastFor } from "@mendcode/protocol/wire"
+import { createQuickSettings } from "../src/ui/app/quick-settings"
 import { glyphs, type Line } from "../src/ui/theme"
 import { externalEngine, fastApplies, fastReach } from "../src/view/fast-mode"
 import { renderFooterRows } from "../src/view/footer-rows"
@@ -24,6 +26,31 @@ function input(patch: Partial<FooterInput> = {}): FooterInput {
 }
 
 describe("fast mode", () => {
+  test("/fast all preserves legacy and local choices; status distinguishes the receipt", async () => {
+    const state = { settingsNow: { serviceTier: "fast" }, modelReport: { ...catalog, session: { fast: false } }, effectiveModel: { model: "gpt-6-sol" }, transcript: { recentCalls: [{ model: "gpt-6-sol", tiers: ["priority", "default"] }] } }
+    const notices: string[] = []
+    const { quickCommand } = createQuickSettings({ state, requestFrame() {}, say: (s: string) => notices.push(s), input: { send: async ({ patch }: { patch: object }) => ({ ok: true, result: { settings: { ...state.settingsNow, ...patch } } }) } } as never, { changeProfile() {} })
+    await quickCommand("/fast all on")
+    await quickCommand("/fast status")
+    expect(notices[1]).toContain("fast mode on")
+    expect(notices[1]).toContain("requested: priority · answered: default · fast requested, unconfirmed")
+    await quickCommand("/fast all off")
+    await quickCommand("/fast status")
+    expect(notices[3]).toContain("fast mode off")
+    expect(state.settingsNow).toEqual({ serviceTier: "fast", fastGpt: false })
+    state.transcript.recentCalls[0]!.tiers = ["priority"]
+    await quickCommand("/fast status")
+    expect(notices.at(-1)).toContain("fast requested, unconfirmed")
+    state.transcript.recentCalls[0]!.tiers = ["priority", "priority"]
+    await quickCommand("/fast status")
+    expect(notices.at(-1)).not.toContain("unconfirmed")
+  })
+  test("global GPT overrides local off, not Claude or unsupported routes", () => {
+    expect(catalog.models.map(m => fastFor({ fastGpt: true }, m, false))).toEqual([true, true, false, false, false, true])
+    expect(fastFor({ fastGpt: true }, { id: "gpt", noPriority: true })).toBe(false)
+    expect(fastFor({ serviceTier: "fast" }, { engine: "claude", id: "opus" })).toBe(true)
+    expect(fastFor({ serviceTier: "fast" }, { id: "gpt" }, false)).toBe(false)
+  })
   test("it reaches the ChatGPT subscription, the OpenAI API provider, Codex and Claude Code's Opus, and nothing else", () => {
     expect(fastApplies("gpt-6-sol", catalog)).toBe(true)
     expect(fastApplies("openai:gpt-6-luna", catalog)).toBe(true)
@@ -48,6 +75,7 @@ describe("fast mode", () => {
     expect(text(segmentSpans("model", input({ model: "GPT-6-Sol", fast: true })))).toBe("GPT-6-Sol fast")
     expect(text(segmentSpans("model", input({ model: "GPT-6-Sol", fast: true, icons: { mode: "none" } })))).toBe("GPT-6-Sol fast")
     expect(text(segmentSpans("model", input({ model: "GPT-6-Sol", fast: true, icons: { mode: "glyph" } })))).toBe("GPT-6-Sol ⚡")
+    expect(text(segmentSpans("model", input({ model: "GPT-6-Sol", fast: true, fastPending: true, icons: { mode: "glyph" } })))).toBe("GPT-6-Sol ⚡?")
     expect(text(segmentSpans("model", input({ model: "GPT-6-Sol", fast: true, icons: { mode: "nerd" } })))).toBe("GPT-6-Sol \u{F0E7}")
     // ASCII chrome never draws an icon.
     expect(text(segmentSpans("model", input({ model: "GPT-6-Sol", fast: true, icons: { mode: "nerd", ascii: true } })))).toBe("GPT-6-Sol fast")

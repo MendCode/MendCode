@@ -6,6 +6,8 @@ import { shownState, type ShownState } from "./view/bot-state-mark"
 export type BotView = {
   name: string
   displayName?: string | undefined
+  /** The team it is listed under. */
+  team?: string
   /** `mendcode`, the connector id of the app the bot lives in, or where one kept as a file here says it came from. */
   origin: string
   /** It is an agent file of this computer: its chats run as that agent, whatever its `origin` says. */
@@ -31,7 +33,7 @@ const clean = (text: string) => text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")
 const STATE_WORDS: Record<ShownState, string> = { working: "working", waiting: "waiting for you", idle: "idle", problem: "problem", offline: "offline" }
 
 function ownView(bot: BotInfo): BotView {
-  return { name: bot.name, displayName: bot.identity.displayName, origin: bot.identity.origin, own: true, state: bot.state, ...(bot.description ? { description: bot.description } : {}), ...(bot.model ? { model: bot.model } : {}), ...(bot.permission ? { permission: bot.permission } : {}), projects: bot.projects, schedules: bot.schedules ?? [], chats: [] }
+  return { name: bot.name, displayName: bot.identity.displayName, ...(bot.identity.team ? { team: bot.identity.team } : {}), origin: bot.identity.origin, own: true, state: bot.state, ...(bot.description ? { description: bot.description } : {}), ...(bot.model ? { model: bot.model } : {}), ...(bot.permission ? { permission: bot.permission } : {}), projects: bot.projects, schedules: bot.schedules ?? [], chats: [] }
 }
 
 function externalView(bot: ExternalBotInfo): BotView {
@@ -107,6 +109,7 @@ export function botListText(report: BotListReport, now: number): string {
       ...(waiting ? [`${waiting} waiting for you`] : []),
       ...(newest || bot.chats[0]?.at ? [`last ${ago(Math.max(newest, ...bot.chats.map((chat) => chat.at ?? 0)), now)}`] : []),
       ...(bot.model ? [clean(bot.model)] : []),
+      ...(bot.team ? [`team ${clean(bot.team)}`] : []),
       ...(bot.schedules.length ? [plural(bot.schedules.length, "schedule")] : []),
       ...(bot.origin !== "mendcode" ? [origin(bot)] : []),
     ]
@@ -118,14 +121,16 @@ export function botListText(report: BotListReport, now: number): string {
 
 /** One bot: what it runs on, then each folder with its chats (newest first) and the bot's schedules. */
 export function botShowText(bot: BotView, now: number): string {
-  const head = [STATE_WORDS[bot.state], ...doingText(bot, now), ...(bot.model ? [clean(bot.model)] : []), ...(bot.permission ? [`permission ${bot.permission}`] : []), ...(bot.origin !== "mendcode" ? [origin(bot)] : [])]
+  const head = [STATE_WORDS[bot.state], ...doingText(bot, now), ...(bot.model ? [clean(bot.model)] : []), ...(bot.permission ? [`permission ${bot.permission}`] : []), ...(bot.team ? [`team ${clean(bot.team)}`] : []), ...(bot.origin !== "mendcode" ? [origin(bot)] : [])]
   const lines = [`${clean(bot.displayName ?? bot.name)}  ${head.join(" · ")}`, ...(bot.displayName ? [`  identifier: ${bot.name}`] : [])]
   if (bot.description) lines.push(`  ${clean(bot.description)}`)
   if (!bot.projects.length && !bot.chats.length) lines.push("", "No chats yet.")
   for (const project of bot.projects) {
     lines.push("", `${clean(project.directory)}  ${STATE_WORDS[project.state]} · ${plural(project.sessions.length, "chat")}`)
     for (const session of [...project.sessions].sort((a, b) => b.updatedAt - a.updatedAt)) {
-      lines.push(`  ${clean(session.status).padEnd(18)} ${ago(session.updatedAt, now).padStart(8)}  ${session.sessionId}  ${clean(session.title) || "(untitled)"}`)
+      const used = session.usedModel
+      const suffix = used ? ` · ${used.different ? "ran on" : "last used"} ${clean(used.provider)}/${clean(used.model)}${used.different && session.configuredModel ? ` instead of ${clean(session.configuredModel.model)}` : ""}` : ""
+      lines.push(`  ${clean(session.status).padEnd(18)} ${ago(session.updatedAt, now).padStart(8)}  ${session.sessionId}  ${clean(session.title) || "(untitled)"}${suffix}`)
     }
   }
   if (bot.chats.length) {

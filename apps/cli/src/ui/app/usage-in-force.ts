@@ -1,3 +1,4 @@
+import { findModel } from "@mendcode/protocol/wire"
 import type { AppState } from "./context"
 
 /** Engines that keep their own conversation and report their usage under their own name. */
@@ -11,7 +12,7 @@ type Usage = NonNullable<AppState["transcript"]["lastUsage"]>
  */
 function engineOf(model: string, report: AppState["modelReport"]): string | undefined {
   if (model.startsWith("acp:")) return "acp"
-  const entry = report?.models.find((candidate) => candidate.id === model)
+  const entry = findModel(report?.models ?? [], model)
   return entry?.engine ?? (report?.engine === "native" ? "native" : undefined)
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { connectPatiently, isTransientConnectError } from "../src/connect-patiently"
+import { connectPatiently, slowDaemonNote, isTransientConnectError } from "../src/connect-patiently"
 
 function fakeClients(failures: Error[]) {
   const built: Array<{ closed: boolean }> = []
@@ -125,4 +125,10 @@ test("a note longer than the terminal is cut to its row, so it never wraps and s
   expect(text.length).toBeLessThan(30)
   expect(text).toStartWith(" the daemon did not answer")
   expect(text).not.toContain("\n")
+})
+
+test("a daemon that does not answer is named with what was read of it, never with a guess about the computer's memory", () => {
+  expect(slowDaemonNote({ pid: 42, nice: 15 })).toBe("the daemon (process 42) runs at low priority (nice 15) and is slow to answer; still trying…")
+  expect(slowDaemonNote({ pid: 42, nice: 0 })).toBe("the daemon (process 42) is busy and has not answered yet; still trying…")
+  expect(slowDaemonNote(undefined)).not.toContain("memory")
 })

@@ -1,6 +1,6 @@
 import type { ExtensionLayer } from "@mendcode/packages"
 import path from "node:path"
-import { askingLine, MAX_FRAME_BYTES, redactSecrets, sameFolder, summarizeWorkflow, WORKFLOW_PERMISSION_RANK, type LedgerPage, type ErrorCode, type PermissionMode, type QueueId, type SessionEvent, type SessionId, type TurnId, type WorkflowId, type WorkflowPlan, type WorkflowPlanInput, type WorkflowRun, type WorkflowSummary } from "@mendcode/protocol"
+import { askingLine, MAX_FRAME_BYTES, redactSecrets, sameFolder, summarizeWorkflow, WORKFLOW_PERMISSION_RANK, workflowSessionIds, type LedgerPage, type ErrorCode, type PermissionMode, type QueueId, type SessionEvent, type SessionId, type TurnId, type WorkflowId, type WorkflowPlan, type WorkflowPlanInput, type WorkflowRun, type WorkflowSummary } from "@mendcode/protocol"
 import type { CheckRunner } from "@mendcode/loops"
 import type { WorkflowPort } from "@mendcode/tools"
 import type { ScriptHostPort, ScriptJournalPort, ScriptMergePort, WorkflowDefinitionsPort, WorkflowService, WorkflowStorePort } from "@mendcode/workflows"
@@ -304,7 +304,8 @@ export function createWorkflowsHost(options: {
     return appliedPermission(plan.permission, options.defaultPermission(command.directory))
   }
 
-  async function handle(command: WorkflowCommand, access: WorkflowAccess = LOCAL): Promise<Reply> {
+  /** `actor` is who gave a pause or stop: the workflow tools say `agent`, every other caller is the user. */
+  async function handle(command: WorkflowCommand, access: WorkflowAccess = LOCAL, actor: "user" | "agent" = "user"): Promise<Reply> {
       if (command.type === "workflow.saved") {
         if (!access.local) return fail("forbidden", SCRIPT_LOCAL_ONLY)
         return { ok: true, result: { saved: await savedWorkflows(command.directory) } }
@@ -398,7 +399,7 @@ export function createWorkflowsHost(options: {
       // A retried task keeps its session, so a retry or a verify limits the sessions the run already has, not only the ones it makes.
       const works = command.type === "workflow.permissions" || command.type === "workflow.retry-phase" || command.type === "workflow.control" && (command.action === "retry" || command.action === "verify")
       if (works && access.limits) {
-        for (const sessionId of [run.rootSessionId, ...run.tasks.flatMap((task) => (task.sessionId ? [task.sessionId] : [])), ...run.verifications.flatMap((round) => (round.audit ? [round.audit.sessionId] : []))]) { access.limits.touch?.(sessionId); access.limits.untouch?.(sessionId) }
+        for (const sessionId of workflowSessionIds(run)) { access.limits.touch?.(sessionId); access.limits.untouch?.(sessionId) }
       }
       if (command.type === "workflow.permissions" || command.type === "workflow.retry-phase") {
         const result = command.type === "workflow.permissions" ? workflows.permissions(command.workflowId, command) : workflows.control(command.workflowId, "retry-phase", command)
@@ -406,11 +407,10 @@ export function createWorkflowsHost(options: {
       }
       if (command.action === "delete") {
         // Sessions go first: a run whose session cannot be removed stays listed.
-        const sessions = [run.rootSessionId, ...run.tasks.flatMap((task) => (task.sessionId ? [task.sessionId] : [])), ...run.verifications.flatMap((round) => (round.audit ? [round.audit.sessionId] : []))]
         if (!["completed", "failed", "stopped"].includes(run.state)) return fail("busy", "stop the workflow before deleting it")
-        for (const sessionId of sessions) if (!options.deleteSession(sessionId)) return fail("busy", "a workflow session still has a turn running")
+        for (const sessionId of workflowSessionIds(run)) if (!options.deleteSession(sessionId)) return fail("busy", "a workflow session still has a turn running")
       }
-      const result = workflows.control(command.workflowId, command.action, { ...(command.taskId ? { taskId: command.taskId } : {}), ...(command.reason ? { reason: command.reason } : {}) })
+      const result = workflows.control(command.workflowId, command.action, { ...(command.taskId ? { taskId: command.taskId } : {}), ...(command.reason ? { reason: command.reason } : {}), actor })
       if ("error" in result) return fail("busy", result.error)
       return { ok: true, result: command.action === "delete" ? {} : { workflow: summarize(result.run) } }
   }
@@ -490,7 +490,7 @@ export function createWorkflowsHost(options: {
           }
           const limits = options.limitsFor?.(sessionId)
           const { callId: _callId, ...options_ } = extra
-          const reply = await handle({ type: "workflow.control", workflowId: workflowId as WorkflowId, action, ...options_ }, limits ? { ...LOCAL, limits } : LOCAL)
+          const reply = await handle({ type: "workflow.control", workflowId: workflowId as WorkflowId, action, ...options_ }, limits ? { ...LOCAL, limits } : LOCAL, "agent")
           return reply.ok ? { ok: true, output: action === "delete" ? `Deleted workflow ${workflowId}` : statusReceipt(reply.result!.workflow as WorkflowSummary) } : { ok: false, message: reply.message }
         },
       }
@@ -607,12 +607,14 @@ const HUMAN_HINT = "A human step waits for the user: they approve or reject it i
 
 /** A bounded status receipt for the model: a waiting task names what it asks for and how to answer it. */
 function statusReceipt(run: WorkflowSummary) {
-  const done = run.tasks.filter((task) => task.state === "done").length
+  // A script run lists its newest tasks only: the totals count them all.
+  const done = run.script?.counts.done ?? run.tasks.filter((task) => task.state === "done").length
+  const total = run.tasks.length + (run.script?.omitted ?? 0)
   const last = run.verification
   const waiting = run.tasks.filter((task) => task.state === "needs_input")
   const taskLine = (task: WorkflowSummary["tasks"][number]) => task.state === "needs_input" && task.kind !== "human" ? `- ${task.id}: needs_input — waits for approval: ${task.asking ? askingLine(task.asking) : "a request in its session"}` : `- ${task.id}: ${task.state}${task.reason ? ` — ${task.reason}` : ""}`
   return redactSecrets([
-    `${run.workflowId} "${run.name}" · ${run.state}${run.reason ? ` (${run.reason})` : ""} · ${done}/${run.tasks.length} tasks`,
+    `${run.workflowId} "${run.name}" · ${run.state}${run.reason ? ` (${run.reason})` : ""} · ${done}/${total} tasks`,
     ...(run.revisionId ? [`definition_id: ${run.definitionId}`, `revision_id: ${run.revisionId} (#${run.revision})`, `plan_hash: ${run.planHash}`] : []),
     ...(waiting.some((task) => task.kind !== "human") ? [ANSWER_HINT] : []),
     ...(waiting.some((task) => task.kind === "human") ? [HUMAN_HINT] : []),
