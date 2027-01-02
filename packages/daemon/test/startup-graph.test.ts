@@ -116,6 +116,8 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   expect(inputs.has("packages/daemon/src/session-places.ts")).toBe(false)
   // /today's controller loads with its first command; the daemon's brief, rules and file with the first `today.open` or Today turn.
   for (const file of ["apps/cli/src/ui/app/today.ts", "packages/daemon/src/today.ts"]) expect(inputs.has(file), file).toBe(false)
+  // A Blueprint's panel loads with the first draft or `/blueprints`; its documents with the first one read or written.
+  for (const file of ["apps/cli/src/ui/app/blueprints.ts", "apps/cli/src/view/blueprint-panel.ts", "packages/daemon/src/blueprint-draft.ts", "packages/daemon/src/blueprint-commands.ts"]) expect(inputs.has(file), file).toBe(false)
   // /marketplace's controller, keys and drawing load with the page; what a profile would take over loads with the first preview.
   for (const file of ["apps/cli/src/view/marketplace-page.ts", "apps/cli/src/ui/app/marketplace-controller.ts", "apps/cli/src/ui/app/marketplace-takeover.ts", "apps/cli/src/extensions/activation.ts"]) expect(inputs.has(file), file).toBe(false)
   // The pet system and the built-in MendGirl (module and sheet) load with the pet list or a chosen pet, never at start.

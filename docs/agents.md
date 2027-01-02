@@ -229,7 +229,7 @@ Children inherit the caller's effective permission, lowered by their profile's c
 
 Their tools follow the profile's allow/deny lists and exclude main-only controls: no `advisor`, no `workflow_*` tools, no `loop` or `threads`, on every engine.
 
-A child on Claude Code, Codex or an ACP agent is lent the same reduced set of MendCode's tools, and Claude Code's own sub-agents are refused them.
+A child on Claude Code, Codex or an ACP agent is lent the same reduced set of MendCode's tools, and Claude Code's own sub-agents are refused them, except that they can list, read and search your other chats with the approvals of the chat they work for.
 
 A child gets `task` (or, on another engine, the thread bridge) only while its depth is below `subagentDepth`, so with the default `subagentDepth` of 1 it never starts sub-agents of its own; a workflow's agent only when the limit is above 1.
 
@@ -251,7 +251,7 @@ Restart marks unfinished children interrupted. After an orderly stop, [restart r
 
 A child works in its parent's directory unless the parent asks for isolation (below): there is no automatic worktree per sub-agent (the `worktree` tool is the main session's, and a child session cannot change worktree), and no scratch folder per session (`/scratch` is one private note per project, 8,000 characters, that never reaches a model).
 
-A conversation tree can start at most 256 children over its whole life, finished ones included (`subagent accumulated-spawn limit reached`; continue an existing `task_id` instead).
+A conversation tree can start at most 256 children between two messages you write in its main chat, finished ones included (`subagent accumulated-spawn limit reached`; continue an existing `task_id`, or write in the chat). It stops agents that go on starting others by themselves.
 
 ### Worktree isolation
 

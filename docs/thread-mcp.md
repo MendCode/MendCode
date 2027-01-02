@@ -142,10 +142,10 @@ Not included: HTTP MCP injection into pi, or projection of engine-internal neste
 | Changed arguments | Conflict |
 | Pending receipt after a crash | Reports unknown dispatch outcome and never repeats the effect; inspect the target before deliberately choosing a new ID |
 
-Owners retain at most 256 receipts; old keys are not evicted and silently reused. ACK records dispatch, while child task/turn state owns completion.
+An owner adds at most 256 receipts between two messages you write in its chat; old keys are not evicted and silently reused. ACK records dispatch, while child task/turn state owns completion.
 
 ### Native task retries
 
 Native `task.run` also accepts `input.clientRequestId`; its durable receipt references the original task/generation. Retry does not create a child or resend a prompt.
 
-A resumed newer generation/deleted child makes the old receipt unreplayable. Accumulated admissions are capped at 256 per task root independently of active-child/descendant caps; resuming an existing task remains possible. Wait timeouts still do not cancel.
+A resumed newer generation/deleted child makes the old receipt unreplayable. Accumulated admissions are capped at 256 per task root between two messages you write in it, independently of active-child/descendant caps; resuming an existing task remains possible. Wait timeouts still do not cancel.
