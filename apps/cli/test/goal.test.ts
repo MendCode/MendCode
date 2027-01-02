@@ -447,6 +447,10 @@ describe("the goal's row over the prompt", () => {
     }
   })
 
+  test("its name is cut to a terminal narrower than the usual least", () => {
+    for (const width of [8, 12, 14]) expect(text(line({ objective: "a very long objective that goes on and on" }, { width }).rows[0]!).length).toBeLessThanOrEqual(width)
+  })
+
   test("open, the whole objective and its limit are under it, cut to the room there is", () => {
     const { rows } = line({ objective: "one\ntwo\nthree\nfour\nfive", tokenBudget: 50_000 }, { open: true, room: 4 })
     const shown = rows.slice(1).map((row) => text(row).trim())

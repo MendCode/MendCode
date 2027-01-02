@@ -89,17 +89,32 @@ describe("what an agent-origin client may ask", () => {
 
   test("a session cancelling its own turn does not stop a foreground sub-agent above it", () => {
     let background = false
-    const g = createAgentGate({ modeOf: (id) => modes.get(id), below: () => [{ taskId: "ses_other_full", background }] })
+    const g = createAgentGate({ modeOf: (id) => modes.get(id), below: () => [{ taskId: "ses_other_full", parentId: "ses_ask", background }] })
     const cancel = command({ type: "turn.cancel", sessionId: "ses_ask", turnId: "turn_1" })
     expect(g.check(ask, cancel)).toContain("more authority")
     background = true
     expect(g.check(ask, cancel)).toBeUndefined()
+    background = false
+    expect(g.check(ask, command({ type: "turn.cancel", sessionId: "ses_ask", turnId: "turn_1", spareAgents: true }))).toBeUndefined()
+  })
+
+  test("a foreground sub-agent behind a background one is not reached by a turn cancel", () => {
+    let background = true
+    const launchers = new Map([["ses_other_ask", "ses_ask"]])
+    // The grandchild is listed first: the walk must not depend on the order of the rows.
+    const g = createAgentGate({ modeOf: (id) => modes.get(id), launchers, below: () => [{ taskId: "ses_other_full", parentId: "ses_mid", background: false }, { taskId: "ses_mid", parentId: "ses_other_ask", background }] })
+    const cancel = command({ type: "turn.cancel", sessionId: "ses_other_ask", turnId: "turn_1" })
+    const stop = command({ type: "session.control", sessionId: "ses_other_ask", action: "stop" })
+    expect(g.check(ask, cancel)).toBeUndefined()
+    expect(g.check(ask, stop)).toContain("more authority")
+    background = false
+    expect(g.check(ask, cancel)).toContain("more authority")
   })
 
   test("stopping an authorized child does not reach a sub-agent above the caller", () => {
     const launchers = new Map([["ses_other_ask", "ses_ask"]])
     let background = true
-    const g = createAgentGate({ modeOf: (id) => modes.get(id), launchers, below: (target) => target === "ses_other_ask" ? [{ taskId: "ses_other_full", background }] : [] })
+    const g = createAgentGate({ modeOf: (id) => modes.get(id), launchers, below: (target) => target === "ses_other_ask" ? [{ taskId: "ses_other_full", parentId: "ses_other_ask", background }] : [] })
     const stop = command({ type: "session.control", sessionId: "ses_other_ask", action: "stop" })
     const cancel = command({ type: "turn.cancel", sessionId: "ses_other_ask", turnId: "turn_1" })
     expect(g.check(ask, stop)).toContain("more authority")

@@ -619,6 +619,15 @@ describe("OpenAI Responses adapter", () => {
     }
   })
 
+  test("a replay after an empty 400 still falls back when it is refused for tool search", async () => {
+    const replies = [badRequest, { error: { type: "invalid_request_error", code: "unsupported_value", param: "tools", message: "Unsupported tool type: tool_search" } }]
+    let posts = 0
+    const p = createResponsesProvider({ id: "openai", model: "test", baseUrl: "https://invalid.example", clientToolSearch: true, headers: async () => ({}), fetch: async () =>
+      posts < replies.length ? Response.json(replies[posts++], { status: 400 }) : (posts++, new Response(sse([{ type: "response.completed", response: {} }]))) })
+    await collect(p.stream({ ...request(), tools: [{ name: "tool_search", description: "find", parameters: {} }] }))
+    expect(posts).toBe(3)
+  })
+
   test("429 and 5xx are retryable with Retry-After; 4xx is a hard error", async () => {
     const limited = provider(() => new Response("slow down", { status: 429, headers: { "retry-after": "2" } }))
     const error = await collect(limited.p.stream(request())).catch((e) => e)
