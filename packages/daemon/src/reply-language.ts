@@ -59,13 +59,41 @@ export function isMachineNotice(text: string): boolean {
 const MACHINE_ENVELOPES = /^(?:task-notification|system-reminder|local-command-[a-z-]+|command-[a-z-]+|bash-[a-z-]+|monitor-[a-z-]+|user-prompt-submit-hook|cross-session-message)$/
 
 /**
+ * The user's own words in a message that comments on an answer, or in several sent together (`<mendcode_comments>`, apps/cli/src/view/reply-comments.ts): the
+ * envelope's explanation is English and the quotes are the model's words, so only the comments, the note and what surrounds them count.
+ * A quote is verbatim, closing tags included, inside a fence nothing in it closes: the quotes go first, and a tag left is the format's.
+ * A quote is known by its tag, which a comment cannot write, so a fence the user left open never pairs with one. The user's own
+ * fenced code names no language and goes too, within its comment. A custom entry (`commentEntry`) may have no tags: there every fenced block goes.
+ * In a custom envelope an introduction and an untagged note look the same here, so the place decides: what stands before the first
+ * tagged comment or note introduces them and is left out, what follows is the user's. An untagged note put first then names no
+ * language, and the replies keep the one they had: never a switch the user did not write.
+ */
+export function withoutCommentEnvelope(text: string): string {
+  const start = text.search(/^<mendcode_comments(?: [^<>\n]*)?>$/m)
+  if (start < 0) return text
+  const sent = text.slice(start)
+  const tagged = sent.replace(/^<quote\b[^>\n]*>\n(`{3,})\n[\s\S]*?\n\1\n<\/quote>$/gm, " ")
+  const unquoted = tagged !== sent
+    ? tagged.replace(/^(`{3,})[^`\n]*\n(?:(?!^<\/?(?:comment|note)\b)[\s\S])*?\n\1$/gm, " ")
+    : sent.replace(/^(`{3,})[^`\n]*\n[\s\S]*?\n\1$/gm, " ")
+  return text.slice(0, start) + unquoted.replace(/<mendcode_comments\b[^>]*>([\s\S]*?)<\/mendcode_comments>/g, (_whole, body: string) => {
+    const first = /^<comment n="/m.test(body) ? body.search(/^<(?:comment n="|note>$)/m) : 0
+    return body.slice(first).replace(COMMENTS_PREFACE, " ").replace(/<\/?(?:comment|note|quote)\b[^>]*>/g, " ")
+  })
+}
+
+/** The envelope's explanation (`PREFACE`, apps/cli/src/view/reply-comments.ts; Space writes the same line). */
+const COMMENTS_PREFACE = /^Comments on your answer\. Each <comment> has a verbatim <quote>.*$/m
+
+/**
  * `replyLanguageLine` per session: the language last found in the user's own words is kept, so a notice or a message too short or
  * mixed to judge keeps the replies where the user left them instead of following the notice's English or a guess.
  */
 export function createReplyLanguage() {
   const last = new Map<string, string>()
-  return (sessionId: string, setting: string | undefined, text: string): string => {
-    if (isMachineNotice(text)) return replyLanguageLine(setting, "", last.get(sessionId))
+  return (sessionId: string, setting: string | undefined, message: string): string => {
+    if (isMachineNotice(message)) return replyLanguageLine(setting, "", last.get(sessionId))
+    const text = withoutCommentEnvelope(message)
     const detected = messageLanguage(text)
     if (detected) {
       last.delete(sessionId)

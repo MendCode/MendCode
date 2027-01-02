@@ -223,6 +223,8 @@ export type TuiProfile = {
   reasoningLabel: string
   /** Where the working row (spinner, phase, elapsed) sits: its own row in the transcript, over the prompt's top rule, inside the prompt's first row, or not at all. */
   activityPlacement: "transcript" | "above" | "inside" | "off"
+  /** Where the session's goal shows: a row of its own over the prompt, the footer's short indicator, or nowhere (`/goal` still opens it). */
+  goalPlacement: "above" | "footer" | "off"
   /** The parts it shows, in order (`ACTIVITY_PARTS`); a part the old `show*` toggles switch off stays hidden. */
   activityParts: string
   /** How the parts are laid out: `inline` (`Generating… (2m 53s · ↓ 4.3k tokens)`) or `classic` (one run of parts, blanks between). */
@@ -580,6 +582,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   toastPosition: "prompt",
   reasoningLabel: "",
   activityPlacement: "transcript",
+  goalPlacement: "above",
   activityParts: ACTIVITY_PARTS_DEFAULT,
   activityStyle: "inline",
   activityTokens: "",
@@ -982,6 +985,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     toastPosition: oneOf(["prompt", "corner"] as const, source.toastPosition) ?? "prompt",
     reasoningLabel: oneLine(source.reasoningLabel, 40),
     activityPlacement: oneOf(["transcript", "above", "inside", "off"] as const, source.activityPlacement) ?? "transcript",
+    goalPlacement: oneOf(["above", "footer", "off"] as const, source.goalPlacement) ?? "above",
     activityParts: normalizeActivityParts(source.activityParts),
     activityStyle: oneOf(ACTIVITY_STYLES, source.activityStyle) ?? "inline",
     activityTokens: typeof source.activityTokens === "string" && !unknownActivityTokens(source.activityTokens).length && source.activityTokens.length <= 32 ? source.activityTokens.split(",").map((name) => name.trim()).filter(Boolean).join(",") : "",

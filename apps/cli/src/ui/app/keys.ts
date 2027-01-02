@@ -40,7 +40,7 @@ import { createOptionKeys } from "./option-keys"
 import { createBlockCopy } from "./block-copy"
 import { footerShowsModel } from "../../view/tui-profile"
 import { fileInSlot, panelWanted, sideChatWide } from "./file-slot"
-import { HANDED_OVER, queuePolicy, takeableQueue, userQueue } from "./queue-policy"
+import { HANDED_OVER, queuePolicy, sendNowQueue, takeableQueue, userQueue } from "./queue-policy"
 import { fastStep, wheelStep } from "./page-wheel"
 
 /** The arrows of a terminal in application-cursor mode, as the list reads them. */
@@ -721,6 +721,12 @@ export function createKeys(ctx: AppContext, actions: {
       if (state.requestArea && hit) return state.requestArea.kind === "approval" ? pickApproval(hit.index) : pickQuestion(hit.index)
       const chip = state.sendChipArea
       if (chip && click.row === chip.row && click.col >= chip.from && click.col < chip.to) return promoteQueued()
+      const goalHit = state.goalArea?.hits.findLast((hit) => click.row === state.goalArea!.top + hit.row && click.col >= hit.from && click.col < hit.to)
+      if (goalHit && goalHit.action !== "toggle") return actions.goalAction(goalHit.action)
+      if (goalHit) {
+        state.goalPrompt = state.goalArea!.open ? undefined : { kind: "summary" }
+        return requestFrame()
+      }
       const goalButton = state.goalPrompt && state.goalButtons?.row === click.row ? state.goalButtons.regions.find((region) => click.col >= region.from && click.col < region.to) : undefined
       if (goalButton) return actions.goalAction(goalButton.action)
       if (await actions.limitClick(click.row, click.col)) return
@@ -1181,10 +1187,10 @@ export function createKeys(ctx: AppContext, actions: {
 
   /** Ctrl+S and the ` ↗ SEND ` chip: the first queued message goes now. */
   async function promoteQueued() {
-    const first = userQueue(state.transcript.queue)[0]
+    const first = sendNowQueue(state.transcript.queue, state.transcript.activeTurn !== undefined)
     // Nothing queued but a turn paused by a usage limit: the key continues it (Resume at reset).
     if (!first) {
-      if (await actions.limitKey()) requestFrame()
+      if (!userQueue(state.transcript.queue).length && await actions.limitKey()) requestFrame()
       return
     }
     const reply = await input.send({ type: "queue.promote", sessionId: state.sessionId, queueId: first.queueId })

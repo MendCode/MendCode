@@ -188,6 +188,25 @@ describe("MendCode's own ChatGPT model list", () => {
     expect(server.calls).toHaveLength(0)
   })
 
+  test("only a fresh plan list for this account can exclude priority; refusals outlive refreshes", async () => {
+    const dir = temp(), clock = { now: 1_000_000 }
+    let account = "one"
+    const server = backend(Response.json({ models: [entry("yes", { service_tiers: [{ id: "priority" }] }), entry("no", { service_tiers: [] }), entry("unknown")] }))
+    const catalog = createChatgptModelCatalog({ dir, headers: async () => ({}), planAccount: () => account, signedIn: () => true, fetch: server.fetch, now: () => clock.now })
+    await catalog.settle()
+    expect(catalog.list(true).filter(m => m.noPriority).map(m => m.id)).toEqual(["no"])
+    expect(JSON.parse(readFileSync(path.join(dir, "chatgpt-models.json"), "utf8")).models[0].priority).toBe(true)
+    account = "two"
+    expect(catalog.allowsPriority("no")).toBe(true)
+    account = "one"
+    clock.now += CHATGPT_MODELS_TTL_MS
+    expect(catalog.allowsPriority("no")).toBe(true)
+    expect(catalog.refusePriority("yes")).toBe(true)
+    expect(catalog.refusePriority("yes")).toBe(false)
+    await catalog.discover()
+    expect(catalog.allowsPriority("yes")).toBe(false)
+  })
+
   test("a Sign in with ChatGPT login lists from api.openai.com, drops models the API route does not serve, and never shows the backend's list for it", async () => {
     const dir = temp()
     const server = backend(listed(["gpt-6-luna"]), new Response(JSON.stringify({ models: [entry("gpt-6.1-sol", { supported_in_api: true }), entry("gpt-6-astra", { supported_in_api: false }), entry("gpt-6-luna")] })))

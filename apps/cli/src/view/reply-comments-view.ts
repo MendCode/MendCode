@@ -1,5 +1,6 @@
 import { DEFAULT_BINDINGS, inlineKeyNames, type KeyAction } from "../ui/keymap"
 import type { Glyphs, Line, Span } from "../ui/theme"
+import { messageRows } from "./chat-blocks"
 import { fit } from "./deck"
 import { PROMPT_MARGIN } from "./prompt-chrome"
 import type { ReplyComment, ReplyUnit } from "./reply-comments"
@@ -100,8 +101,11 @@ export function composeHeader({ quote, width, draftKept, keys = REPLY_KEYS, edit
   return fit(tail && gap >= 1 ? [...left, { text: " ".repeat(gap) }, { text: tail, fg: "muted" }] : left, width)
 }
 
-/** How a comment shows in the chip row. `earlier` (an arrow after its number): its passage is in an older answer than the newest, or in none any more. */
-export type ChipModel = { n: number; quote: string; earlier?: boolean }
+/** How a comment shows in the chip row. `earlier` (an arrow after its number): its passage is in an older answer than the newest, or in none any more. `files`: how many images and files go with it. */
+export type ChipModel = { n: number; quote: string; earlier?: boolean; files?: number }
+
+/** The mark of a comment's files on its chip, the square the transcript puts before an attachment. */
+const filesMark = (chip: ChipModel) => (chip.files ? ` ■${chip.files}` : "")
 
 const chipSpans = (chip: ChipModel, share: number, focused: boolean): Line => {
   const fill = focused ? { bg: "element" as const } : {}
@@ -109,6 +113,7 @@ const chipSpans = (chip: ChipModel, share: number, focused: boolean): Line => {
     { text: REPLY_MARKS.chipOpen, fg: "muted", ...fill },
     { text: `${chip.n}${chip.earlier ? REPLY_MARKS.up : ""}`, fg: "commentMark", bold: true, ...fill },
     { text: ` ${quoteLabel(chip.quote, share)}`, fg: "commentQuote", ...(chip.earlier ? { dim: true } : {}), ...fill },
+    ...(chip.files ? [{ text: filesMark(chip), fg: "commentMark" as const, ...fill }] : []),
     { text: REPLY_MARKS.chipClose, fg: "muted", ...fill },
   ]
 }
@@ -137,7 +142,7 @@ export function chipRow({ chips, width, listing, style = "chips", collapse = CHI
   if (style === "chips") {
     for (const withHint of [true, false]) {
       const free = room(withHint) - (chips.length - 1)
-      const share = Math.floor(free / chips.length) - CHIP_FIXED - String(chips.length).length
+      const share = Math.floor(free / chips.length) - CHIP_FIXED - String(chips.length).length - Math.max(...chips.map((chip) => textWidth(filesMark(chip))))
       if (share < collapse) continue
       const row: Line = [{ text: INSET }]
       chips.forEach((chip, index) => row.push(...(index ? [{ text: " " }] : []), ...chipSpans(chip, Math.min(share, textWidth(chip.quote.replace(/\s+/g, " ").trim()) + 2), focused === chip.n)))
@@ -145,7 +150,8 @@ export function chipRow({ chips, width, listing, style = "chips", collapse = CHI
     }
   }
   const earlier = chips.filter((chip) => chip.earlier).length
-  const count: Line = [{ text: INSET }, { text: `${chips.length} ${chips.length === 1 ? "comment" : "comments"}`, fg: "commentMark", bold: true }, ...(earlier ? [{ text: `${sep(g)}${earlier} earlier`, fg: "muted" } as Span] : [])]
+  const files = chips.reduce((sum, chip) => sum + (chip.files ?? 0), 0)
+  const count: Line = [{ text: INSET }, { text: `${chips.length} ${chips.length === 1 ? "comment" : "comments"}`, fg: "commentMark", bold: true }, ...(files ? [{ text: ` ■${files}`, fg: "commentMark" } as Span] : []), ...(earlier ? [{ text: `${sep(g)}${earlier} earlier`, fg: "muted" } as Span] : [])]
   const tails = [`${sep(g)}${keys.list} list${sep(g)}${keys.send} sends`, `${sep(g)}${keys.list} list`, ""]
   const tail = tails.find((text) => lineWidth(count) + textWidth(text) + PROMPT_MARGIN <= width) ?? ""
   return fit([...count, ...(listing || !tail ? [] : [{ text: tail, fg: "muted" } as Span])], width)
@@ -181,8 +187,8 @@ export function commentList({ comments, selected, width, maxRows, lastItemId, li
     const quote = quoteLabel(comment.quote, Math.max(8, width - INSET.length - lead.length - (note ? note.length + 4 : 0) - PROMPT_MARGIN))
     const top: Line = [{ text: INSET }, { text: lead, fg: on ? "commentMark" : "muted", bold: on }, { text: quote, fg: "commentQuote" }, ...(note ? [{ text: `  ${note}`, fg: "muted", dim: true } as Span] : [])]
     const words = truncateEnd(comment.text.replace(/\s+/g, " "), Math.max(4, width - INSET.length - lead.length - PROMPT_MARGIN))
-    const bottom: Line = [{ text: INSET }, { text: " ".repeat(lead.length) }, { text: words, fg: "text" }]
-    for (const row of [top, bottom]) rows.push(on ? fit(row, width).map((span) => ({ ...span, bg: "element" as const })) : fit(row, width))
+    const bottom: Line = [{ text: INSET }, { text: " ".repeat(lead.length) }, ...(messageRows(words, (comment.attachments ?? []).map((item) => ({ mime: "ref" in item ? item.ref.mime : "text/plain", label: item.label! })), width, [])[0] ?? [])]
+    for (const row of [top, bottom]) rows.push(on ? fit(row, width).map((span) => ({ ...span, bg: span.bg ?? ("element" as const) })) : fit(row, width))
   })
   return rows
 }
