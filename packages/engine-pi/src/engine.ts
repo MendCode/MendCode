@@ -515,7 +515,7 @@ export function createPiEngine(options: PiEngineOptions): EnginePort & { stop():
     options.bindings?.set(connection.sessionId, file)
   }
 
-  async function connectionFor(sessionId: SessionId, pattern: string): Promise<Connection> {
+  async function connectionFor(sessionId: SessionId, pattern: string, strict = false): Promise<Connection> {
     const cwd = options.cwdFor(sessionId)
     const trusted = options.projectTrusted?.(cwd) === true
     const sandbox = options.sandbox?.({ sessionId, cwd })
@@ -527,8 +527,8 @@ export function createPiEngine(options: PiEngineOptions): EnginePort & { stop():
     }
     const environment = options.environment?.(sessionId)
     const host = await options.host?.(sessionId).catch(() => undefined)
-    // The bridge's address changes when the daemon restarts, and the feature may be turned on or off: either needs a new process.
-    const policy = { cwd, trusted, sandbox, environment, host, key: JSON.stringify([cwd, trusted, sandbox, environmentKey(environment), host?.url ?? ""]) }
+    // The bridge's address changes when the daemon restarts, the feature may be turned on or off, and a Blueprint draft adds a tool while it is open: each needs a new process.
+    const policy = { cwd, trusted, sandbox, environment, host, key: JSON.stringify([cwd, trusted, sandbox, environmentKey(environment), host?.url ?? "", strict]) }
     let connection = connections.get(sessionId)
     // Trust revocation and sandbox changes must not reuse a less confined process; new `/env` credentials need a new one too.
     if (connection && (connection.pattern !== pattern || connection.policyKey !== policy.key)) {
@@ -611,7 +611,7 @@ export function createPiEngine(options: PiEngineOptions): EnginePort & { stop():
       const pattern = options.config.patternOf(choice?.model) ?? ""
       let connection: Connection
       try {
-        connection = await connectionFor(input.sessionId, pattern)
+        connection = await connectionFor(input.sessionId, pattern, input.strictReadOnly === true)
       } catch (error) {
         return startMessage(error)
       }
@@ -630,7 +630,7 @@ export function createPiEngine(options: PiEngineOptions): EnginePort & { stop():
       const body = await content(input, connection)
       const planNote = planNotes.next(input.sessionId, input.permissionMode() === "plan", input.readOnlyRun === true)
       if (planNote) body.message = `${body.message}\n${planNote}`
-      const language = await Promise.resolve(options.replyLanguage?.(input.sessionId, input.authority?.synthetic ? "" : input.text)).catch(() => undefined)
+      const language = await Promise.resolve(options.replyLanguage?.(input.sessionId, input.authority?.synthetic ? "" : input.authority?.text ?? input.text)).catch(() => undefined)
       if (language) body.message = `${body.message}\n(${language})`
       // A cancel while pi started or the attachments were read: its abort event is gone, so nothing may be sent now.
       if (input.signal.aborted) {

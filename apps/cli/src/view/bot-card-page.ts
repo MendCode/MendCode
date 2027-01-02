@@ -19,6 +19,7 @@ export type BotCardActions = {
   openSession(sessionId: string): Promise<void>
   /** A new session of this bot in `directory`, opened. */
   newSession(directory: string): Promise<void>
+  newHomeSession?(): Promise<void>
   /** Opens the bot form on this bot. */
   edit(): Promise<void>
   /** Opens the delete confirmation of this bot. */
@@ -130,6 +131,7 @@ export function createBotCard({ folders, actions, face, ...given }: BotCardBot &
     if (row.id === "edit") return actions.edit()
     if (row.id === "memory") return actions.memory()
     if (row.id === "delete") return actions.delete()
+    if (!external && bot.identity.home && actions.newHomeSession) return actions.newHomeSession()
     picking = { selected: 0 }
     actions.redraw()
   }

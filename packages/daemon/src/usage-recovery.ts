@@ -109,7 +109,7 @@ async function claudeAgentLogs(sessionLog: string) {
   return logs
 }
 
-export async function recoverUsage(store: Store, command: { sessionId: SessionId; engine: Engine; action: "preview" | "apply" | "undo"; file?: string | undefined; fingerprint?: string | undefined }) {
+export async function recoverUsage(store: Store, command: { sessionId: SessionId; engine: Engine; action: "preview" | "apply" | "undo"; file?: string | undefined; fingerprint?: string | undefined }, restore?: import("./session-import-source").BeforeResume) {
   if (!store.hasSession(command.sessionId)) throw new Error("Unknown MendCode session")
   if (store.sessionsWithActiveTurn().some((s) => s.sessionId === command.sessionId)) throw new Error("Stop the session before recovering usage")
   if (command.action === "undo") { store.usageRecovery.undo(command.sessionId, command.engine); return { undone: true } }
@@ -118,9 +118,16 @@ export async function recoverUsage(store: Store, command: { sessionId: SessionId
   if (store.engineBindings.owners(command.engine, binding).length !== 1) throw new Error("Shared harness binding is ambiguous; recovery refused")
   if (!command.file?.endsWith(".jsonl")) throw new Error("Select a harness session .jsonl file")
   const parser = createRecoveryParser(command.engine)
-  await readLogLines(command.file, parser.line)
-  // Claude Code keeps each sub-agent's calls beside the session's log (`<session>/subagents/agent-*.jsonl`), under the same session id.
-  for (const log of command.engine === "claude" ? await claudeAgentLogs(command.file) : []) await readLogLines(log, parser.line)
+  const file = command.file
+  const read = async () => {
+    await readLogLines(file, parser.line)
+    // Keep the reservation through the last sub-agent, not just the main log.
+    if (command.engine === "claude") for (const log of await claudeAgentLogs(file)) await readLogLines(log, parser.line)
+  }
+  if (command.engine === "claude" && restore) {
+    const { withClaudeLog } = await import("./session-import-source")
+    await withClaudeLog(binding, restore, read)
+  } else await read()
   const parsed = parser.result()
   const matches = command.engine === "pi" ? command.file === binding : parsed.ids.length === 1 && parsed.ids[0] === binding
   if (!matches) throw new Error("Log does not match this session's harness binding")

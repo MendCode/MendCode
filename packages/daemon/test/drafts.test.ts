@@ -13,6 +13,7 @@ import { withRunLimitGuard } from "../src/run-limit-guard"
 import { withAcpEngine } from "@mendcode/engine-acp"
 import { withPiEngine } from "@mendcode/engine-pi"
 
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
@@ -176,6 +177,32 @@ describe("a draft in session lists", () => {
     await client.send({ type: "draft.set", sessionId, text: " \n ", attachments: [] })
     expect((await listed(client)).find((session) => session.sessionId === sessionId)?.draft).toBeUndefined()
     expect(await client.send({ type: "draft.get", sessionId })).toEqual({ ok: true, result: {} })
+  })
+
+  test("a secret masked in a draft or a message leaves each file at its own token", async () => {
+    const { daemon } = await boot(tempDir())
+    const client = await connect(daemon.socketPath)
+    const sessionId = await untitled(client)
+    const text = `${"ghp_" + "a1B2".repeat(9)}\n> old [Image #1]\nmine [Image #1]`
+    const attachments = [{ sha256: "a".repeat(64), bytes: 9, mime: "image/png", label: "[Image #1]", at: text.length }]
+    expect(await client.send({ type: "draft.set", sessionId, text, attachments })).toEqual({ ok: true })
+    const { draft } = (await client.send({ type: "draft.get", sessionId }) as unknown as { result: { draft: { text: string; attachments: Array<{ at: number }> } } }).result
+    expect(draft.text).not.toContain("ghp_")
+    expect(draft.attachments[0]!.at).toBe(draft.text.length)
+    const { attachment } = (await client.send({ type: "attachment.put", name: "a.png", data: PNG }) as unknown as { result: { attachment: (typeof attachments)[number] } }).result
+    expect(await client.send({ type: "user.submit", sessionId, text, attachments: [{ ...attachment, label: "[Image #1]", at: text.length }] })).toMatchObject({ ok: true })
+    const added = daemon.store.readAfter(sessionId, 0, 50).find((event) => event.type === "queue.added")!
+    expect(added.text).not.toContain("ghp_")
+    expect(added.attachments[0]!.at).toBe(added.text.length)
+  })
+
+  test("a draft holds as many files as a message", async () => {
+    const { daemon } = await boot(tempDir())
+    const client = await connect(daemon.socketPath)
+    const sessionId = await untitled(client)
+    const attachments = Array.from({ length: 32 }, (_, n) => ({ sha256: "a".repeat(64), bytes: 9, mime: "image/png", label: `[Image #${n + 1}]` }))
+    expect(await client.send({ type: "draft.set", sessionId, text: "all", attachments })).toEqual({ ok: true })
+    expect(await client.send({ type: "draft.get", sessionId })).toMatchObject({ result: { draft: { attachments } } })
   })
 
   test("a draft keeps an untitled session in the people's list, and clearing it lets the empty chat go again", async () => {

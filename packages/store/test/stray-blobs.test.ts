@@ -52,6 +52,20 @@ test("the idle sweep never touches a sent image, a queued one, a tool image or o
   store.close()
 })
 
+test("a queued copy survives removal of the last sent reference", () => {
+  const { store, session } = setup()
+  try {
+    const other = ids("session")
+    store.createSession({ id: other, directory: "/repo", title: "queued" })
+    const ref = store.putBlob(image(5), "image/png")
+    send(store, session, [ref])
+    store.sessionSink.append({ type: "queue.added", sessionId: other, queueId: ids("queue"), text: "later", attachments: [ref] })
+    store.deleteSession(session)
+    expect(store.collectBlobs().removed).toBe(0)
+    expect(new Uint8Array(store.readBlob(ref.sha256))).toEqual(image(5))
+  } finally { store.close() }
+})
+
 test("an image pasted twice is stored once and both sessions read the same bytes after a reopen", () => {
   const { dir, store, session } = setup()
   const other = ids("session") as SessionId

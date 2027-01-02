@@ -138,7 +138,7 @@ MendCode does not call a model after every turn. It reviews a session's memory a
 
 A review is one redacted digest (at most 3 000 characters, no tool or reasoning output) of the turns since the last review: every message you wrote in them, each shortened only as much as the budget needs (start and end kept), and the agent's answer of each turn in what is left. Notices MendCode writes on your side of the chat, sub-agent briefs and shell commands are left out. Each session has one review slot: a review still waiting is replaced by a newer one that also covers its turns, and a checkpoint that arrives while a review runs is made again when it ends. Greetings and acknowledgements without a tool call are not substantive. With fewer than two substantive unreviewed turns nothing is sent.
 
-These sessions are never reviewed: temporary folders, folders that no longer exist, linked git worktrees (lanes), the data directory, child and task sessions, loop, workflow and PR review sessions, and scripted runs. They use the same filter as Dream's scheduled runs.
+Automatic proposals use the same folder rules as scheduled Dream runs. They require a full Git checkout and skip temporary or missing folders, linked worktrees, tool-created clones, the data directory, and hidden or sensitive folders. You can still save a memory or run Dream manually there. Child and task sessions, loop, workflow and PR review sessions, and scripted runs are never reviewed.
 
 A daily cap (`memoryReviewDailyCap`: 12 in balanced, 30 in full, `0` stops automatic extraction) bounds the calls in 24 hours. Turns reviewed or skipped are not carried over: a capped review is dropped. Saving a fact yourself (`/remember`, the `memory` tool, "remember this") is immediate and never waits for a checkpoint.
 
@@ -152,6 +152,8 @@ Every review job and every skip except "too little to review yet" leaves one row
 
 A review is one durable job per session. One worker persists queued/running/completed/skipped/failed state, attempts and retry deadlines, with 128 pending jobs retained; a job that finished leaves no row, and only the newest 20 failed or skipped ones stay to be retried.
 
+Automatic review skips objectives and progress reports. Each proposed fact needs a quote from a user message in the reviewed exchange. The quote is checked, not saved. You can still save objectives yourself or import notes explicitly. A rule that reverses a saved rule waits in Pending as an update, even with automatic approval, a Today accept rule or nightly consolidation.
+
 A call times out after 45 seconds, retries twice with backoff, and never applies a late result after timeout or shutdown.
 
 Restart recovers interrupted jobs; settlement writes proposals and completion in one transaction. Disabling generation while a call runs discards its result. Without an extractor, jobs remain queued with a reason.
@@ -160,7 +162,9 @@ The native daemon uses the tool-free `memoryExtractor` role (fallback `small`, t
 
 ### Pending that nobody decides
 
-An agent proposal that waits in Pending longer than `memoryPendingDays` (default 14; `0` keeps them until you decide) is archived, where it can still be restored; a pending Dream revision (update or archive) is dropped instead. Proposals you made yourself and assistant drafts never expire. The check runs with the maintenance after each turn, so it needs no timer.
+Maintenance after each turn checks Pending across all projects, even those you haven't reopened. Set `memoryPendingDays` globally or per project (whole days from 0 to 365, default 14). A project with memory off or a limit of `0` keeps its proposals. User-scope proposals use the global settings.
+
+An agent proposal moves to Archived only when its age since creation exceeds the limit. You can restore it from there. A pending Dream revision (update or archive) is dropped instead, leaving the original intact. Proposals you wrote, pinned entries and assistant drafts never expire.
 
 ### Repeated proposals
 

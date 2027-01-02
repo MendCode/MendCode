@@ -34,14 +34,12 @@ export function createProviderRouter(input: { fallback: ModelProvider; providers
     },
     async *stream(request: ModelRequest): AsyncIterable<ModelEvent> {
       const routed = target(request.model)
-      if (!routed) {
-        latest = fallback
-        yield* fallback.stream(request)
-        return
-      }
-      if (!routed.provider) throw new Error(`[PROVIDER]: no provider "${routed.split.providerId}" for model ${request.model}; add it with providers.set or pick another model`)
-      latest = routed.provider
-      yield* routed.provider.stream({ ...request, model: routed.split.model })
+      if (routed && !routed.provider) throw new Error(`[PROVIDER]: no provider "${routed.split.providerId}" for model ${request.model}; add it with providers.set or pick another model`)
+      latest = routed?.provider ?? fallback
+      const events = latest.stream(routed ? { ...request, model: routed.split.model } : request)
+      // This frame lives as long as the answer streams; it must not keep the history the adapter lets go of.
+      request = { system: "", messages: [], tools: [], signal: request.signal }
+      yield* events
     },
     // A provider that cannot be probed is not reported online: its network wait runs its normal delay. Streams of other sessions
     // move `latest`, so the waiting call names its own model.

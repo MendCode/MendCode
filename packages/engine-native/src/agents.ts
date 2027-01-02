@@ -7,6 +7,8 @@ export type AgentProfile = Pick<AgentDefinition, "name" | "description" | "mode"
   botTurn?: true
   /** Set by the daemon for a Today chat (docs/today.md): the `today` tool is offered to it and to no other session. */
   todayTurn?: true
+  /** Set by the daemon for a chat with a Blueprint draft open (docs/blueprints.md): the `blueprint` tool is offered to it and to no other session. */
+  blueprintTurn?: true
 }
 
 /** The engine's view of custom agents; the daemon reads the agent files (and their trust) behind it. */

@@ -16,8 +16,72 @@ export const defaultHomes = (env: NodeJS.ProcessEnv = process.env): Required<For
   codex: env.CODEX_HOME?.trim() || path.join(os.homedir(), ".codex"),
 })
 
+export type BeforeResume = (externalId: string) => Promise<void>
+
+// Reserve synchronously, before any disk I/O. A pack skips a busy id; a reader waits for a pack already in flight.
+let pending: Map<string, Promise<void>> | undefined
+let packing: Map<string, AbortController> | undefined
+async function exclusive<T>(id: string, work: () => Promise<T>): Promise<T> {
+  const locks = pending ??= new Map<string, Promise<void>>()
+  const previous = locks.get(id)
+  let release!: () => void
+  const done = new Promise<void>((resolve) => { release = resolve })
+  locks.set(id, done)
+  try {
+    if (previous) await previous
+    return await work()
+  } finally {
+    if (locks.get(id) === done) locks.delete(id)
+    release()
+  }
+}
+
+export async function tryPackClaude<T>(id: string, pack: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> {
+  if (pending?.has(id)) return undefined
+  return exclusive(id, async () => {
+    const controller = new AbortController()
+    const active = packing ??= new Map<string, AbortController>()
+    active.set(id, controller)
+    try { return await pack(controller.signal) } finally { active.delete(id) }
+  })
+}
+
+/** Pass the raw restore function, not the already locked engine callback. */
+export function withClaudeLog<T>(id: string, restore: BeforeResume, read: () => Promise<T>): Promise<T> {
+  packing?.get(id)?.abort()
+  return exclusive(id, async () => {
+    await restore(id)
+    return read()
+  })
+}
+
+export function claudeBeforeResume(restore: BeforeResume): BeforeResume {
+  return (id) => withClaudeLog(id, restore, async () => {})
+}
+
+/** Shared by the Claude engine and explicit readers. Private data directories have no implicit foreign home. */
+export function claudeRestore(store: import("@mendcode/store").Store, dir: string, projectsDir: string): BeforeResume {
+  return async externalId => {
+    if (!/^[a-zA-Z0-9_-]{1,160}$/.test(externalId)) return
+    if (!projectsDir) {
+      const target = path.join(dir, "claude-cold", `${externalId}.mzc`)
+      if (statSync(target, { throwIfNoEntry: false }) || statSync(`${target}.pending`, { throwIfNoEntry: false })) throw new Error("[COLD]: restore with the original Claude home before resuming this session")
+      return
+    }
+    const { restoreClaudeSession } = await import("./claude-cold/pack")
+    if (await restoreClaudeSession({ projectsDir, coldDir: path.join(dir, "claude-cold"), externalId, privacy: store.privacyFiles })) {
+      store.cold.forget("claude", externalId)
+    }
+  }
+}
+
 /** Regular file only, no symlink at the end, bounded, decoded leniently (transcripts may carry odd bytes). */
-export async function readRegular(file: string, max = FOREIGN_MAX_BYTES): Promise<{ text: string; mtime: number }> {
+export async function readRegular(file: string, max = FOREIGN_MAX_BYTES, restore?: BeforeResume): Promise<{ text: string; mtime: number }> {
+  if (restore && file.endsWith(".jsonl")) {
+    const dir = path.dirname(file)
+    const owner = path.basename(dir) === "subagents" ? path.basename(path.dirname(dir)) : path.basename(file, ".jsonl")
+    return withClaudeLog(owner, restore, () => readRegular(file, max))
+  }
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const info = await handle.stat()
@@ -30,9 +94,16 @@ export async function readRegular(file: string, max = FOREIGN_MAX_BYTES): Promis
 const safe = <T>(read: () => T[]): T[] => { try { return read() } catch { return [] } }
 
 /** Claude Code keeps a project's sessions in `projects/<path with every non-alphanumeric character as "-">/`. */
-function claudeFiles(home: string, directory: string): Candidate[] {
+type ClaudeLogs = import("@mendcode/store").Store["cold"]["claudeLogs"]
+function claudeFiles(home: string, directory: string, logs?: ClaudeLogs): Candidate[] {
   const root = path.join(home, "projects", path.resolve(directory).replace(/[^a-zA-Z0-9]/g, "-"))
-  return safe(() => readdirSync(root).filter((name) => name.endsWith(".jsonl")).map((name) => candidate({ file: path.join(root, name), kind: "claude-code" })))
+  const files = safe(() => readdirSync(root)).filter(name => name.endsWith(".jsonl")).flatMap(name => safe(() => [candidate({ file: path.join(root, name), kind: "claude-code" })]))
+  for (const { externalId, mtime } of logs?.(path.basename(root)) ?? []) {
+    if (!/^[\w-]{1,160}$/.test(externalId)) continue
+    const file = path.join(root, `${externalId}.jsonl`)
+    if (!files.some(entry => entry.file === file)) files.push({ file, kind: "claude-code", mtime, version: `cold:${mtime}` })
+  }
+  return files
 }
 
 /** A transcript file: when it was last written (newest first) and `version`, which changes whenever its content does. */
@@ -73,8 +144,8 @@ function headOf(file: string): string {
 }
 
 /** Newest first, from the tools' default locations; `from` narrows to one tool. */
-export function latestCandidates({ directory, from, homes }: { directory: string; from: "auto" | ForeignKind; homes: Required<ForeignHomes> }) {
-  const all = [...(from === "codex" ? [] : claudeFiles(homes.claude, directory)), ...(from === "claude-code" ? [] : codexFiles(homes.codex, directory))]
+export function latestCandidates({ directory, from, homes, logs }: { directory: string; from: "auto" | ForeignKind; homes: Required<ForeignHomes>; logs?: ClaudeLogs | undefined }) {
+  const all = [...(from === "codex" ? [] : claudeFiles(homes.claude, directory, logs)), ...(from === "claude-code" ? [] : codexFiles(homes.codex, directory))]
   return all.sort((a, b) => b.mtime - a.mtime).slice(0, CANDIDATES)
 }
 

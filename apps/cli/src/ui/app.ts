@@ -104,7 +104,7 @@ import type { TranscriptHooks } from "../extensions/hooks"
 import { createEditor } from "../view/editor"
 import { attachmentLabels } from "../view/attachments"
 import { createLazyVim } from "../view/vim-lazy"
-import { createDraftSync } from "./drafts"
+import { createDraftSync, filesCut } from "./drafts"
 import { createComments } from "./app/comments"
 import { osc52Copy } from "./osc52"
 import { createPromptStash } from "./prompt-stash"
@@ -130,6 +130,7 @@ import { createKeys } from "./app/keys"
 import { createTuiControl } from "./app/tui-control"
 import { createInput } from "./app/input"
 import { createPlanReview } from "./app/plan-review"
+import { createBlueprintSlot } from "./app/blueprint-slot"
 import { createRequests } from "./app/requests"
 import { createPalette } from "./app/palette"
 import { createRender } from "./app/render"
@@ -548,7 +549,7 @@ export function createApp(input: AppInput) {
   const editor = createEditor({ tokens: () => [...attachmentLabels(appState.attachments), ...appState.pastes.map((paste) => paste.label)] })
   const scratchEditor = createEditor({ wordWrap: true })
   const stash = createPromptStash({ dataDir: input.dataDir, now })
-  const drafts = createDraftSync({ send: input.send, comments: (sessionId) => ctx.comments.draftView(sessionId) })
+  const drafts = createDraftSync({ send: input.send, comments: (sessionId) => ctx.comments.draftView(sessionId), onFilesCut: (kept) => { appState.notice = filesCut(kept); requestFrame() } })
   const env = input.env ?? process.env
   const quotas = new Map<string, Quota>()
   const codegraph = new Map<string, Extract<GlobalEvent, { type: "codegraph.status" }>>()
@@ -801,8 +802,8 @@ export function createApp(input: AppInput) {
   const today = { command: async (args: string) => (await loadToday()).command(args) }
   const { titleCommand, pinCommand, tuckCommand, snoozeCommand, chatPlace, prMetadata } = createSessionLifecycle(ctx, reloadSessions, {
     switchSession: (id) => switchSession(id),
-    openNew: async (id) => {
-      const stayed = await placeNewSession(id)
+    openNew: async (id, placed) => {
+      const stayed = placed ? undefined : await placeNewSession(id)
       await switchSession(id)
       startNewChatPanel(ctx)
       if (stayed) say(stayed, "info")
@@ -834,7 +835,8 @@ export function createApp(input: AppInput) {
   const { openPermissions, revokeGrant, approveRetry } = createPermissions(ctx)
   const { diagramLayout, openDiagram } = createDiagram(ctx)
   const fileOpen = createFileOpen(ctx, { insertPrompt: (text) => { editor.insert(text); syncMentions(); requestFrame() } })
-  const rightBar = createRightSidebar(ctx, (...args) => slotContext(...args), fileOpen, async (node) => {
+  const blueprints = createBlueprintSlot(ctx)
+  const rightBar = createRightSidebar(ctx, (...args) => slotContext(...args), fileOpen, blueprints, async (node) => {
     if (node.kind === "file") {
       await runSlash("/changes session")
       const selected = appState.changesReport?.files.findIndex((file) => file.path === node.target) ?? -1
@@ -980,6 +982,7 @@ export function createApp(input: AppInput) {
     sessionNav,
     whatsNew,
     today,
+    blueprints,
     sessionTree,
     copyAnswer,
     rewind,
@@ -1384,6 +1387,7 @@ export function createApp(input: AppInput) {
     noteQueue,
     voiceLive,
     noteFileMaybeChanged: () => fileOpen.refresh(),
+    noteBlueprint: blueprints.note, draftOpen: blueprints.draftOpen,
     noteMessageRevision: (event) => { noteMessageRevision(event); sessionTree.noteRevision(event) },
     noteAudio: audio.note,
     peerCommandsChanged: (source, target) => {
@@ -1600,6 +1604,8 @@ export function createApp(input: AppInput) {
     onConnection(state: typeof appState.connection) {
       const back = state === "connected" && appState.connection !== "connected"
       appState.connection = state
+      // Its end may pass while the link is down: the daemon says it again on connecting if it still holds.
+      if (state !== "connected") appState.hostLoad = undefined
       // A watch belongs to the connection, so a reconnect asks again.
       if (back && appState.statusLoaded) watchStatus()
       if (back) void tuiControl.register()
