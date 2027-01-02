@@ -595,6 +595,17 @@ describe("the mouse", () => {
     expect(has(screen(s.h), "Comments")).toBe(true)
   })
 
+  test("with the goal's row over the prompt, a click on the chip row still opens the list", async () => {
+    const s = await scene({ width: 120, height: 40 })
+    await comment(s, OPUS, "slow")
+    const goal = { sessionId: s.h.sessionId, objective: "ship it", status: "active", createdAt: 0, updatedAt: 0, tokensUsed: 0, timeUsedSeconds: 0 }
+    s.talk.emit({ type: "goal.changed", change: "status", goal: goal as never, by: "user" })
+    const rows = screen(s.h)
+    expect(has(rows, "Ship it")).toBe(true)
+    await key(s, mouse(0, 6, rows.findIndex((line) => line.includes("alt+l list"))))
+    expect(has(screen(s.h), "Comments")).toBe(true)
+  })
+
   test("a click on the pill of a kept selection comments", async () => {
     const s = await scene({ width: 120, height: 40 }, { profile: { copyOnSelect: false } })
     await dragOver(s, CODEX)
