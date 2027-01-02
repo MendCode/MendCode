@@ -666,9 +666,11 @@ export function createSidebarBots(ctx: AppContext) {
     let typed: Set<string> | undefined
     /** What a person wrote lately in any chat of a family counts for the ones above it, as the list draws them. */
     const typedLately = () => (typed ??= typedFamilies({ sessions: [...all().values()], known: all(), typed: (session) => typedWithin(session, now(), recentWindow(state.tuiProfile.sidebarRecentDays)), away: isAway }))
+    // Recent draws the home folder too: what works there has a row to turn.
+    const eligible = state.sidebarRecent ? (directory: string) => probe.eligible(directory) || recentHome(directory) : probe.eligible
     const lists = (session: SessionSummary, depth = 0): boolean => {
       if (isAway(session)) return false
-      if (projectListsSession({ session: { directory: probe.canonical(session.directory), updatedAt: session.updatedAt, lastHumanAt: session.lastHumanAt }, typed: () => typedLately().has(session.sessionId), opened: probe.canonical(openedDirectory()), now: now(), isProject: probe.isProject, eligible: probe.eligible, hidden: hiddenSet() })) return true
+      if (projectListsSession({ session: { directory: probe.canonical(session.directory), updatedAt: session.updatedAt, lastHumanAt: session.lastHumanAt }, typed: () => typedLately().has(session.sessionId), opened: probe.canonical(openedDirectory()), now: now(), isProject: probe.isProject, eligible, hidden: hiddenSet() })) return true
       const above = session.launchedBy ?? session.parentId
       const parent = above && depth < 32 ? all().get(above) : undefined
       return parent !== undefined && lists(parent, depth + 1)
