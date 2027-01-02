@@ -557,8 +557,8 @@ launching session (or another session of its project) open gets one card, drawn 
 (`title · tool: detail`).
 
 Allow all answers exactly the requests the card listed, once each, not ones that arrived later;
-**One by one** opens a card per child (**Allow once** or **Reject**). A choice a child asks with options (such as a `mendcode_settings` proposal) is shown the same way and your pick is
-forwarded.
+**One by one** opens a card per child (**Allow once** or **Reject**). A choice a child asks with options (such as a `mendcode_settings` proposal) is shown the same way,
+with the explanation of each option and the name of the chat that asks; your pick, or an answer of your own where the question takes one, is forwarded.
 
 Every other terminal of yours, on any session, shows a notice with the child's and the launcher's names and
 `child approvals · /approvals` in the footer's agents segment; `/approvals` opens the launching session, where the card is. The

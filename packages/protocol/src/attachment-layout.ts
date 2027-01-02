@@ -130,3 +130,10 @@ export function inlineTexts<T extends PlacedRef>(text: string, refs: readonly T[
   const body = parts ? parts.map((part) => ("text" in part ? part.text : texts.get(part.ref) ?? "")).join("") : text + [...texts.values()].join("")
   return { text: body, refs: refs.filter((_, index) => !texts.has(index)) }
 }
+
+/** What the user wrote when `text` (their message as sent) says nothing outside its attachments' labels: the pasted texts. Undefined when they typed words of their own. */
+export function onlyPasted(text: string, refs: readonly PlacedRef[], texts: ReadonlyMap<number, string>): string | undefined {
+  if (!texts.size) return undefined
+  const typed = refs.reduce((rest, ref) => (ref.label ? rest.replace(ref.label, " ") : rest), text)
+  return /\p{L}/u.test(typed) ? undefined : attachmentOrder(text, refs).map((index) => texts.get(index) ?? "").join("")
+}

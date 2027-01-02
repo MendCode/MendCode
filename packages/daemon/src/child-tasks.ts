@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import type { Store } from "@mendcode/store"
 import type { BlobRef, ModelChoice, PermissionMode, QueueId, SessionEvent, SessionId, TaskInput, TaskRecord } from "@mendcode/protocol"
 import { featureOn } from "@mendcode/protocol/wire"
+import { markRunBudgets, RUN_BUDGET, runBudget } from "./run-budget"
 import { worktreeFooter, type TaskWorktrees } from "./task-worktree"
 import type { ToolLimits } from "./tool-inheritance"
 
@@ -72,11 +73,13 @@ export function createChildTasks(options: {
     const saved = store.meta.get(`orchestration.lineage:${id}`)
     return saved ? JSON.parse(saved) : { rootId: id, depth: 0 }
   }
+  /** Counted for the whole tree: a person's message in its root chat starts it again. */
+  const budget = (key: string, rootId: SessionId) => runBudget(store.meta, key, store.sessionSummary(rootId)?.lastHumanAt)
+  markRunBudgets(store.meta, now())
   const admit = (rootId: SessionId) => {
-    const key = `orchestration.spawns:${rootId}`
-    const count = Number(store.meta.get(key) ?? store.tasks.list().filter((task) => task.rootId === rootId).length)
-    if (count >= 256) throw new Error("subagent accumulated-spawn limit reached; resume an existing task")
-    store.meta.set(key, String(count + 1))
+    const spawns = budget(`orchestration.spawns:${rootId}`, rootId)
+    if (spawns.spent) throw new Error(`subagent accumulated-spawn limit reached: ${RUN_BUDGET} sub-agents started since the user last wrote in this conversation; continue a finished one with its task_id, or go on when the user writes again`)
+    spawns.spend()
   }
   const change = (task: TaskRecord, patch: Partial<TaskRecord>, announce = true) => {
     const next = { ...task, ...patch, updatedAt: now() }
@@ -138,13 +141,12 @@ export function createChildTasks(options: {
         if (!input.background && !command && ACTIVE.has(task.state)) return wait(parentId, task.taskId, Number.MAX_SAFE_INTEGER, signal)
         return task
       }
-      const requestCountKey = `orchestration.task-request-count:${parentId}`
-      const requestCount = Number(store.meta.get(requestCountKey) ?? 0)
-      if (requestKey && requestCount >= 256) throw new Error("Task receipt limit reached")
+      const parent = lineage(parentId)
+      const receipts = requestKey ? budget(`orchestration.task-request-count:${parentId}`, parent.rootId) : undefined
+      if (receipts?.spent) throw new Error(`Task receipt limit reached: ${RUN_BUDGET} calls with a clientRequestId since the user last wrote in this conversation; call without one, or go on when the user writes again`)
       const previous = input.task_id ? get(input.task_id) : undefined
       if (input.task_id && (!previous || previous.parentId !== parentId)) throw new Error("task_id is not a child of this session")
       if (previous && ACTIVE.has(previous.state)) throw new Error("task is already active")
-      const parent = lineage(parentId)
       const depth = previous?.depth ?? parent.depth + 1
       const rootId = parent.rootId
       const settings = store.settings.get()
@@ -170,15 +172,17 @@ export function createChildTasks(options: {
       if (limitsRefusal) throw new Error(limitsRefusal)
       // Logical admissions, not active concurrency. Deleting old task rows cannot reset this tree's budget.
       const taskId = previous?.taskId ?? options.id()
-      // A resumed child stays where it is; only a new one gets a worktree, made before it counts against the budget.
+      const isolate = !previous && input.isolation === "worktree"
+      const refused = isolate ? options.isolation ? options.isolation.refused(parentId) : "isolation is not available here" : undefined
+      if (refused) throw new Error(`isolation: "worktree" ${refused}`)
+      // Counted before anything waits, so no other call or message comes between the check and the count, and a refused child leaves no
+      // worktree behind. A worktree that then fails to be made still counts.
+      if (!previous) admit(rootId)
+      receipts?.spend()
+      // A resumed child stays where it is; only a new one gets a worktree.
       let isolated: Awaited<ReturnType<TaskWorktrees["create"]>> | undefined
-      if (!previous && input.isolation === "worktree") {
-        const refused = options.isolation ? options.isolation.refused(parentId) : "isolation is not available here"
-        if (refused) throw new Error(`isolation: "worktree" ${refused}`)
-        isolated = await options.isolation!.worktrees.create(store.sessionDirectory(parentId)!, taskId)
-      }
+      if (isolate) isolated = await options.isolation!.worktrees.create(store.sessionDirectory(parentId)!, taskId)
       if (!previous) {
-        admit(rootId)
         store.meta.set(`orchestration.lineage:${taskId}`, JSON.stringify({ rootId, depth }))
         store.createSession({ id: taskId, directory: isolated?.directory ?? store.sessionDirectory(parentId)!, title: input.description, parentId })
         store.secrets.copy(parentId, taskId)
@@ -201,10 +205,7 @@ export function createChildTasks(options: {
       const run = options.describe?.(parentId, model ?? store.sessionModel(taskId))
       if (run) task.run = run
       store.tasks.put(task)
-      if (requestKey) {
-        store.meta.set(requestCountKey, String(requestCount + 1))
-        store.meta.set(requestKey, JSON.stringify({ digest, taskId, generation: task.generation }))
-      }
+      if (requestKey) store.meta.set(requestKey, JSON.stringify({ digest, taskId, generation: task.generation }))
       options.changed(task)
       if (task.background) options.background(task)
       // The parent's turn stopped: its child stops too, unless it was detached meanwhile or the user stopped only the turn
