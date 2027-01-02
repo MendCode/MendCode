@@ -1,6 +1,6 @@
 # /btw
 
-Ask something about the current session without interrupting it. The question and its answer stay on a card in the prompt's place; nothing of it enters the conversation. It can read files, search, and run read-only commands (`git status`, `git log`, `git diff`) to check before answering.
+Ask something about the current session without interrupting it. The question and its answer stay on a card in the prompt's place; nothing of it enters the conversation. It runs the model of your session and knows your project, your memory and what the chat did. Beside a session with full access it can do what that session can: work with files and commands, use the computer and the browser, and look into other sessions. Beside any other it only reads.
 
 ## Ask a side question
 
@@ -44,15 +44,19 @@ Add a `sidechat` widget to the [sidebar spec](sidebar.md) and the side chat stay
 
 ## The model
 
-The side chat uses the `aside` model role, then `small`, then the session's own native model. Set it in the settings file, or with `/model roles`:
+The side chat uses the `aside` model role when you set one, or the model of the session. Set it in the settings file, or with `/model roles`:
 
 ```json
 { "models": { "aside": { "model": "gpt-6-luna", "effort": "low" } } }
 ```
 
-`models` is per profile and per project like the other roles ([providers](providers.md#model-roles)). A cheap model is the usual choice: the first question reads a prompt of several thousand tokens.
+`models` is per profile and per project like the other roles ([providers](providers.md#model-roles)). A cheaper model saves quota: the first question reads a prompt of up to about 25,000 tokens.
 
-Claude Code, pi and ACP models never serve a role; those sessions use a native model for it.
+| Session runs on | The side chat runs on |
+|---|---|
+| A model of a connected provider | The same model. |
+| Claude Code, full access | Claude Code, with the same model. |
+| Claude Code in any other mode, Codex, pi, ACP | `main`, then `small`, then the default model, whichever is the first of a connected provider. |
 
 ## What it sees
 
@@ -60,7 +64,7 @@ It sees the main session, but as text, not as the main agent's own context:
 
 | Included | Limit |
 |---|---|
-| User and assistant messages | The most recent ~24,000 characters of the transcript, at most the last 4,000 events. |
+| User and assistant messages | The most recent ~80,000 characters of the transcript, at most the last 4,000 events. |
 | Tools | Each tool's name and the first 600 characters of its result. |
 | Running turn | What it has written so far. |
 | Reasoning | Not included. |
@@ -81,9 +85,17 @@ In the right panel, the row under the name shows the side model's last prompt an
 
 ## Tools and permissions
 
-The side session runs the read-only `explore` agent: read, grep, glob, list, shell, web, and the code graph tools when they are on.
+The side session follows the main session's permission mode, read again with each question.
 
-It takes the main session's permission mode with two changes: full-access counts as `smart`, and the side session is read-only whatever the mode.
+### Full access
+
+It has a sub-agent's tools: files, shell, the computer, the browser, the web, images, memory and other sessions. It runs them without asking, like the main session. Taking full access from the session takes it from the side chat at once, also in the middle of an answer.
+
+It cannot start sub-agents or workflows, message other chats, run a command as admin, or ask you something in the middle of an answer. It is told to answer a question without changing anything, and to leave alone the files the main session is working on.
+
+### Any other mode
+
+It runs the read-only `explore` agent: read, grep, glob, list, shell, web, and the code graph tools when they are on. It is read-only whatever the mode.
 
 | Shell operation | Rule |
 |---|---|
@@ -96,7 +108,7 @@ It takes the main session's permission mode with two changes: full-access counts
 - It has no edit, write or patch tools, and a command that would change files, install, commit or push needs an approval; nobody can give one in the side chat, so it is refused (a `needed approval: refused in the side chat` row) and the model says what to run instead.
 - Reads and allow-listed read-only commands run exactly as in the main session's mode. In `ask` and `edits` modes shell commands ask in the main session too, so they are refused here; `plan` stays read-only.
 
-The main agent may be editing the same files or running a build. A second writer in the same folder, with no one watching the side chat's tool calls, could turn a question into a conflict.
+The main agent may be editing the same files or running a build. A second writer in the same folder could turn a question into a conflict, so only the mode where you already let the session act on its own lets the side chat act too.
 
 Approvals and "approve for this session" grants of the main session do not carry over.
 
@@ -112,4 +124,4 @@ Closing the card, switching sessions and restarting keep it. A daemon restart ma
 
 The main session's transcript, export, timeline and compaction never contain side messages. One side answer runs at a time per session.
 
-Claude Code and ACP sessions use a native model for it. A daemon without the native engine refuses side questions.
+A daemon without the native engine refuses side questions.

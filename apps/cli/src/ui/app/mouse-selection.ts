@@ -348,9 +348,12 @@ export function createMouseSelection(ctx: AppContext, scroll: { by: (rows: numbe
     const map = state.selectionMap
     const inBody = !!map && row >= map.bodyTop && row < map.bodyTop + map.body.length && !state.selection
     const link = inBody && scroll.openUrl ? urlAt(map!, { row, col }) : undefined
-    if (link === state.hoverLink) return
+    const line = inBody ? map!.body[row - map!.bodyTop] : undefined
+    const strip = line?.strip ? line.itemId : state.pinnedCard?.row === row && col >= 0 && !state.selection ? "pinned" : undefined
+    if (link === state.hoverLink && strip === state.hoverStrip) return
     state.hoverLink = link
-    ctx.input.screen.write?.(link ? "\x1b]22;pointer\x1b\\" : "\x1b]22;default\x1b\\")
+    state.hoverStrip = strip
+    ctx.input.screen.write?.(link || strip ? "\x1b]22;pointer\x1b\\" : "\x1b]22;default\x1b\\")
     requestFrame()
   }
 

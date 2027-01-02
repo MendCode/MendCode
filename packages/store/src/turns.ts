@@ -206,7 +206,7 @@ export function createTurns(input: { db: Database; codec?: Codec; history?: Engi
     stackCount: db.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM undo_stack WHERE session_id = ?"),
     stackDrop: db.query("DELETE FROM undo_stack WHERE session_id = ? AND n = ?"),
     stash: db.query("INSERT INTO undone_messages(session_id, n, engine, idx, payload) VALUES (?, ?, ?, ?, ?)"),
-    stashed: db.query<{ engine: string; idx: number; payload: string }, [string, number]>("SELECT engine, idx, payload FROM undone_messages WHERE session_id = ? AND n = ? ORDER BY engine, idx"),
+    stashed: db.query<{ engine: string; idx: number; payload: string | Uint8Array }, [string, number]>("SELECT engine, idx, payload FROM undone_messages WHERE session_id = ? AND n = ? ORDER BY engine, idx"),
     stashDrop: db.query("DELETE FROM undone_messages WHERE session_id = ? AND n = ?"),
   }
 
@@ -463,7 +463,7 @@ export function createTurns(input: { db: Database; codec?: Codec; history?: Engi
       },
       /** The messages the top entry took out, by engine. */
       stashed(sessionId: SessionId, n: number) {
-        return q.stashed.all(sessionId, n)
+        return q.stashed.all(sessionId, n).map(row => ({ ...row, payload: codec.unpackText(row.payload) }))
       },
       /**
        * Puts the top entry's messages back and drops it. Throws a RangeError when an engine's history is no longer the
@@ -474,6 +474,9 @@ export function createTurns(input: { db: Database; codec?: Codec; history?: Engi
         const first = new Map<string, number>()
         for (const row of rows) if (!first.has(row.engine)) first.set(row.engine, row.idx)
         for (const [engine, idx] of first) if (history.count(sessionId, engine) !== idx) throw new RangeError(`[STORE]: the ${engine} history changed after the undo`)
+        if (rows.some(({ payload }) => typeof payload !== "string" && payload[4] === 69 && payload[41] === 0)) {
+          db.query("INSERT OR IGNORE INTO meta(key,value) VALUES(?, '1')").run(`cold.group:${sessionId}`)
+        }
         for (const row of rows) history.insert(sessionId, row.engine, row.idx, row.payload)
         q.stashDrop.run(sessionId, n)
         q.stackDrop.run(sessionId, n)

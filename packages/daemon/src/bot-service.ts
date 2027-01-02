@@ -64,6 +64,7 @@ export function lookFromText(text: string): { color?: (typeof BOT_COLORS)[number
 }
 
 export type BotContext = {
+  fromAgent?: boolean
   /** The daemon's data directory: `agents/` and `bots/` live in it. */
   dir: string
   /** The agents of the user's layers. */
@@ -81,6 +82,8 @@ export type BotContext = {
   now?(): number
   /** The schedules (loops) owned by `name`; absent when the host has no loops. */
   schedules?(name: string): BotSchedule[]
+  /** Lets the host answer everyone else when this has worked for a while (pacer.ts); awaited between the bots of the list. */
+  rest?(): Promise<void> | undefined
 }
 
 const isBot = (agent: AgentsReport["agents"][number]) => agent.bot !== undefined && agent.source === "user" && agent.trusted
@@ -127,12 +130,14 @@ function withChats(bot: ExternalBotInfo, context: BotContext, now: number): Exte
 export async function listBots(context: BotContext, asked: { fresh?: boolean | undefined; bot?: string | undefined } = {}): Promise<BotListReport> {
   const report = context.agents()
   const now = (context.now ?? Date.now)()
-  const bots: BotInfo[] = report.agents.filter(isBot).map((agent) => {
+  const bots: BotInfo[] = []
+  for (const agent of report.agents.filter(isBot)) {
+    await context.rest?.()
     // A chat left for later is in Later, not under its bot.
     const sessions = context.sessions(agent.name).filter((session) => !session.later)
     const byProject = new Map<string, SessionDetail[]>()
     for (const session of sessions) byProject.set(session.directory, [...(byProject.get(session.directory) ?? []), session])
-    return {
+    bots.push({
       name: agent.name,
       description: agent.description,
       identity: agent.bot!,
@@ -147,14 +152,18 @@ export async function listBots(context: BotContext, asked: { fresh?: boolean | u
         state: botStateOf(group, now),
         sessions: group.map(botSession),
       })).sort((a, b) => a.directory.localeCompare(b.directory)),
-    }
-  })
+    })
+  }
   const problems = [...report.problems]
   const external: ExternalBotInfo[] = []
   let refreshing = false
   for (const connector of context.connectors()) {
     try {
-      external.push(...(await connector.list(asked)).map((bot) => withChats(bot, context, now)))
+      const listed = await connector.list(asked)
+      for (const bot of listed) {
+        await context.rest?.()
+        external.push(withChats(bot, context, now))
+      }
       const problem = connector.problem?.()
       if (problem) problems.push({ file: `connector:${connector.id}`, message: problem })
       if (connector.pending?.()) refreshing = true
@@ -188,6 +197,14 @@ function find(context: BotContext, name: string): { agent: AgentsReport["agents"
   return { agent }
 }
 
+export class RemoteHomeRefusal extends Error {
+  constructor() { super("[BOT]: only a person can assign a bot to another device") }
+}
+
+function homeLines(home: Extract<Command, { type: "bot.save" }>["home"]) {
+  return home ? ["  home:", `    directory: ${JSON.stringify(home.directory)}`, ...(home.deviceId ? [`    deviceId: ${JSON.stringify(home.deviceId)}`] : [])] : []
+}
+
 export async function createBot(input: {
   dir: string
   command: Extract<Command, { type: "bot.create" }>
@@ -204,7 +221,7 @@ export async function createBot(input: {
   const look = lookFromText(command.description)
   const shape = command.shape ?? look.shape
   const color = command.color ?? look.color
-  const extraFrontmatter = ["permission: smart", "bot:", ...(displayName ? [`  displayName: ${JSON.stringify(displayName)}`] : []), ...(shape ? [`  shape: ${shape}`] : []), ...(color ? [`  color: ${color}`] : []), "  origin: mendcode"]
+  const extraFrontmatter = ["permission: smart", "bot:", ...homeLines(command.home), ...(displayName ? [`  displayName: ${JSON.stringify(displayName)}`] : []), ...(shape ? [`  shape: ${shape}`] : []), ...(color ? [`  color: ${color}`] : []), "  origin: mendcode"]
   return input.write(input.dir, {
     id: command.id, clientId: command.clientId, type: "agent.create", directory: command.directory, scope: "user",
     ...(command.name ? { name: command.name } : {}), description: command.description, mode: "primary",
@@ -223,6 +240,7 @@ export async function duplicateBot(context: BotContext, command: Extract<Command
   const parsed = parseAgentFile({ text, stem: command.newName, file, source: "user" })
   if ("problem" in parsed) throw new Error(`[BOT]: ${parsed.problem}`)
   if (parsed.agent.name !== command.newName) throw new Error(`[BOT]: the copy would still be named ${parsed.agent.name}`)
+  if (context.fromAgent && parsed.agent.bot?.home?.deviceId) throw new RemoteHomeRefusal()
   checkSize(text)
   await mkdir(path.dirname(file), { recursive: true })
   try { await writeFile(file, text, { flag: "wx", mode: 0o600 }) } catch (error) {
@@ -231,6 +249,18 @@ export async function duplicateBot(context: BotContext, command: Extract<Command
   }
   const { prompt: _prompt, ...agent } = parsed.agent
   return { file, agent: { ...agent, trusted: true }, generation: "deterministic", callsProviders: false }
+}
+
+const edits = new Map<string, Promise<void>>()
+async function editFile<T>(file: string, edit: () => Promise<T>): Promise<T> {
+  const previous = edits.get(file)
+  const next = Promise.withResolvers<void>()
+  edits.set(file, next.promise)
+  try { await previous; return await edit() }
+  finally {
+    next.resolve()
+    if (edits.get(file) === next.promise) edits.delete(file)
+  }
 }
 
 /** The bot's file as written, or (with `text`) replaced after the text is checked: it must still be this bot. */
@@ -247,9 +277,18 @@ export async function botFile(context: BotContext, command: Extract<Command, { t
   if ("problem" in parsed) throw new Error(`[BOT]: ${parsed.problem}`)
   if (parsed.agent.name !== command.name) throw new Error(`[BOT]: the name must stay ${command.name}; /bot duplicate ${command.name} <new> makes another bot`)
   if (!parsed.agent.bot) throw new Error("[BOT]: the file lost its bot: block, so it would stop being a bot")
-  checkSize(command.text)
-  await replaceFile(file, command.text)
-  return { file, text: command.text, saved: true }
+  const text = command.text
+  const home = parsed.agent.bot.home
+  return editFile(file, async () => {
+    if (context.fromAgent && home?.deviceId) {
+      const current = parseAgentFile({ text: await readFile(file, "utf8"), stem: command.name, file, source: "user" })
+      const before = "agent" in current && current.agent.bot?.home
+      if (!before || before.deviceId !== home.deviceId || before.directory !== home.directory) throw new RemoteHomeRefusal()
+    }
+    checkSize(text)
+    await replaceFile(file, text)
+    return { file, text, saved: true }
+  })
 }
 
 /** A frontmatter split into its top-level blocks (a `key:` line and the indented or blank lines under it) and the body after it. */
@@ -269,7 +308,7 @@ function splitFile(text: string): { blocks: Array<{ key: string; lines: string[]
  * The agent file with the form's fields applied: description (when given), model, permission and the `bot:` block are rewritten,
  * every other frontmatter block is kept as it was, and the body becomes the personality.
  */
-export function applyBotFields(text: string, fields: Pick<Extract<Command, { type: "bot.save" }>, "displayName" | "description" | "prompt" | "shape" | "color" | "avatar" | "model" | "permission">): string | undefined {
+export function applyBotFields(text: string, fields: Pick<Extract<Command, { type: "bot.save" }>, "displayName" | "team" | "home" | "description" | "prompt" | "shape" | "color" | "avatar" | "model" | "permission">): string | undefined {
   const parts = splitFile(text)
   if (!parts) return undefined
   const old = parts.blocks.find((block) => block.key === "bot")
@@ -284,7 +323,9 @@ export function applyBotFields(text: string, fields: Pick<Extract<Command, { typ
     ...(fields.model ? [`model: ${JSON.stringify(fields.model)}`] : []),
     ...(fields.permission !== undefined ? [`permission: ${fields.permission}`] : parts.blocks.some((block) => block.key === "permission") ? [] : ["permission: smart"]),
     "bot:",
+    ...homeLines(fields.home),
     ...(fields.displayName ? [`  displayName: ${JSON.stringify(fields.displayName)}`] : []),
+    ...(fields.team?.trim() ? [`  team: ${JSON.stringify(fields.team.trim())}`] : []),
     ...(fields.shape ? [`  shape: ${fields.shape}`] : []),
     ...(fields.color ? [`  color: ${fields.color}`] : []),
     ...(fields.avatar ? [`  avatar: ${JSON.stringify(fields.avatar)}`] : []),
@@ -328,11 +369,17 @@ export async function saveBot(context: BotContext, command: Extract<Command, { t
   if ("error" in found) throw new Error(found.error)
   const file = found.agent.file!
   if (!ownFile(context, file)) throw new Error(`[BOT]: ${command.name} is not in your own agents folder, so it cannot be edited here`)
-  const text = applyBotFields(await readFile(file, "utf8"), { ...command, prompt: command.prompt.trim() ? command.prompt : found.agent.description })
-  const agent = checked(text, file)
-  checkSize(text!)
-  await replaceFile(file, text!)
-  return report(file, agent)
+  return editFile(file, async () => {
+    const text = await readFile(file, "utf8")
+    const current = checked(text, file)
+    const team = command.team ?? current.bot?.team
+    const home = command.home ?? current.bot?.home
+    const next = applyBotFields(text, { ...command, team, home, prompt: command.prompt.trim() ? command.prompt : current.description })
+    const agent = checked(next, file)
+    checkSize(next!)
+    await replaceFile(file, next!)
+    return report(file, agent)
+  })
 }
 
 /** What the model would write for a description, not written: the form shows it to confirm. */

@@ -186,7 +186,7 @@ export type CallArgs = { pattern?: string; agent?: string; model?: string; backg
  * A write's content from its call: the first `WRITTEN_LINES` lines (at most `WRITTEN_BYTES`) and how many it has in all; `cut`
  * when the event kept only the start of the call (a call's arguments are stored up to 4000 characters), so the total is unknown.
  */
-export type WrittenText = { lines: string[]; total: number; cut?: true }
+export type WrittenText = { lines: string[]; total: number; cut?: true; /** The file, whole: the card's title stops at 160 characters. */ path?: string }
 const WRITTEN_LINES = 400
 const WRITTEN_BYTES = 64 * 1024
 
@@ -230,6 +230,12 @@ function writtenText(content: string, cut = false): WrittenText {
   return { lines, total: all.length, ...(cut ? { cut: true as const } : {}) }
 }
 
+/** The path argument of a cut call, only when its string is whole. */
+function cutPath(input: string): string | undefined {
+  const found = /[{,]\s*"(?:path|file_path)"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(input)?.[1]
+  try { return found ? JSON.parse(found) as string : undefined } catch { return undefined }
+}
+
 export function callArgs(tool: string, input: string): CallArgs | undefined {
   try {
     const args = JSON.parse(input) as Record<string, unknown> | null
@@ -254,11 +260,16 @@ export function callArgs(tool: string, input: string): CallArgs | undefined {
       return { ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(description ? { description } : {}), ...(taskId ? { taskId } : {}), ...(args.background === true ? { background: true } : {}) }
     }
     // The card shows what a write put in the file: its tool says only the path and the size.
-    if (tool === "write" && typeof args.content === "string") return { written: writtenText(args.content) }
+    if (tool === "write" && typeof args.content === "string") {
+      const path = typeof args.path === "string" ? args.path : typeof args.file_path === "string" ? args.file_path : undefined
+      return { written: { ...writtenText(args.content), ...(path ? { path } : {}) } }
+    }
     return undefined
   } catch {
     // Arguments stored cut off are not JSON: a write still shows the start of what it wrote.
     const content = tool === "write" ? cutContent(input) : undefined
-    return content ? { written: writtenText(content, true) } : undefined
+    if (!content) return undefined
+    const path = cutPath(input)
+    return { written: { ...writtenText(content, true), ...(path ? { path } : {}) } }
   }
 }

@@ -402,10 +402,10 @@ describe("daemon commands", () => {
     expect(await client.send({ type: "session.model.set", sessionId, choice: { model: "anthropic:claude-sonnet-5-5", effort: "xhigh" } })).toMatchObject({ ok: false })
   })
 
-  test("/btw uses the aside role, then small, then the session's model", async () => {
+  test("/btw uses the aside role, then the session's model; a Claude Code session keeps its own only with full access", async () => {
     const catalog: ModelCatalog = {
       selectable: true,
-      list: () => [{ id: "gpt-6-luna", name: "luna", efforts: [] }, { id: "gpt-6-sol", name: "sol", efforts: [] }, { id: "groq:llama", name: "llama", efforts: [], provider: "groq" }],
+      list: () => [{ id: "gpt-6-luna", name: "luna", efforts: [] }, { id: "gpt-6-sol", name: "sol", efforts: [] }, { id: "groq:llama", name: "llama", efforts: [], provider: "groq" }, { id: "claude-opus", name: "opus", efforts: [], engine: "claude" }],
       defaults: { model: "gpt-6-luna" },
     }
     const { client, sessionId } = await boot({ models: catalog, complete: async () => "" })
@@ -416,7 +416,11 @@ describe("daemon commands", () => {
     await client.send({ type: "session.model.set", sessionId, choice: { model: "gpt-6-sol" } })
     expect(await model()).toBe("sol")
     await client.send({ type: "settings.set", patch: { models: { small: { model: "groq:llama" } } } })
+    expect(await model()).toBe("sol")
+    await client.send({ type: "session.model.set", sessionId, choice: { model: "claude-opus" } })
     expect(await model()).toBe("llama")
+    await client.send({ type: "session.permission.set", sessionId, mode: "full" })
+    expect(await model()).toBe("opus")
     await client.send({ type: "settings.set", patch: { models: { small: { model: "groq:llama" }, aside: { model: "gpt-6-luna" } } } })
     expect(await model()).toBe("luna")
   })

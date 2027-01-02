@@ -20,6 +20,10 @@ export const ID_PREFIXES = {
 
 export type IdKind = keyof typeof ID_PREFIXES
 
+export function isSessionId(value: unknown): value is SessionId {
+  return typeof value === "string" && /^ses_[0-9A-HJKMNP-TV-Z]{16}(?:[0-9A-HJKMNP-TV-Z]{10})?$/.test(value)
+}
+
 type IdOf = {
   session: SessionId
   turn: TurnId

@@ -78,6 +78,8 @@ export type UserMessageModel = MessageCommon & Readonly<{
     /** Text that came before or after the comments in the same message (an editor selection, a pasted file). */
     head?: string
     tail?: string
+    /** Which comment each of `attachments` goes with: its index, or -1 for one outside every comment. Undefined for one that does not say: its token is looked for. */
+    places?: ReadonlyArray<number | undefined>
   }>
 }>
 

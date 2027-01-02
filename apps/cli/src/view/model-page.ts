@@ -204,12 +204,13 @@ const contextLabel =(tokens: number | undefined) => (tokens ? `${Math.round(toke
 function inherited(row: ModelPageRow, report: ModelsReport): string {
   if (row === "main") return `default · ${describe(report.defaults, report)}`
   if (row === "session") return `main · ${describe(report.roles.main ?? report.defaults, report)}`
-  // /btw asks the aside role, then small, then the session's own model.
+  // /btw asks the aside role, then the session's own model.
   if (row === "memoryAssistant") return report.roles.memoryExtractor ? `memoryExtractor · ${describe(report.roles.memoryExtractor, report)}` : report.roles.small ? `small · ${describe(report.roles.small, report)}` : "memoryExtractor, small, else main"
   if (row === "memoryConsolidator") return "unset: deterministic Dream consolidation"
   if (row === "advisor") return "unset: no advisor (/advisor <model>)"
   if (row === "permissionReviewer") return "unset: no reviewer runs"
-  if (row === "aside" || row === "memoryExtractor" || row === "title" || row === "summary") return report.roles.small ? `small · ${describe(report.roles.small, report)}` : "small, else this session's model"
+  if (row === "aside") return "this session's model"
+  if (row === "memoryExtractor" || row === "title" || row === "summary") return report.roles.small ? `small · ${describe(report.roles.small, report)}` : "small, else this session's model"
   return "same as main"
 }
 

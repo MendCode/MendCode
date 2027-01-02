@@ -23,7 +23,7 @@ export function compactNoticeConfig(settings: TierSettings & { compactNoticePerc
 type Call = { provider: string; model: string; at: number; input: number; cacheRead: number; cacheWrite: number; context: number; longTtl?: true }
 
 /** One model call's timing, from the engine's request profile (absent for engines that do not report one). */
-export type CallStats = { at: number; model: string; output: number; reasoning: number; firstTokenMs: number | null; durationMs: number | undefined; toolCount: number }
+export type CallStats = { at: number; model: string; output: number; reasoning: number; firstTokenMs: number | null; durationMs: number | undefined; toolCount: number; tiers?: [string | null, string | null] }
 const RECENT_CALLS = 12
 export type { ContextSample }
 const RECENT_CONTEXTS = 8
@@ -122,6 +122,7 @@ export function createUsageNotes(options: { notice?: () => CompactNoticeConfig |
       models.set(bucket, model)
       if (event.costMicros !== undefined) spent = (spent ?? 0) + event.costMicros
       recent.push({ at: event.at, model: event.model, output: event.output, reasoning: event.reasoning, firstTokenMs: event.profile?.firstTokenMs ?? null, durationMs: event.profile?.durationMs, toolCount: event.profile?.toolCount ?? 0 })
+      if (event.tiers) recent[recent.length - 1]!.tiers = event.tiers
       if (recent.length > RECENT_CALLS) recent.shift()
       if (compacting) {
         tally ??= { input: 0, output: 0, ...(previous ? { before: previous.context } : {}) }

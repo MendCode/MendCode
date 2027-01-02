@@ -1,4 +1,5 @@
 import type { ModelChoice, ModelInfo, ModelsReport } from "@mendcode/protocol"
+import { findModel } from "@mendcode/protocol/wire"
 import type { Line } from "../ui/theme"
 import { panelGrid, clip } from "./deck"
 import { pickerFrame } from "./picker-frame"
@@ -46,7 +47,7 @@ export type VariantState = { selected: number }
 export function variantOptions(report: ModelsReport | undefined): Array<{ name: string; choice: ModelChoice }> {
   if (!report?.selectable) return []
   const current = report.effective ?? report.roles.main ?? report.defaults
-  const model = report.models.find((entry) => entry.id === current.model)
+  const model = findModel(report.models, current.model)
   const choices: Array<{ name: string; choice: ModelChoice }> = [{ name: "Default", choice: { model: current.model } }]
   if (model?.variants) for (const name of Object.keys(model.variants)) choices.push({ name, choice: { model: current.model, variant: name } })
   else for (const effort of model?.efforts ?? []) choices.push({ name: effort, choice: { model: current.model, effort } })
@@ -56,7 +57,7 @@ export function renderVariantPicker(input: { report: ModelsReport | undefined; s
   const { report, state, width, height } = input
   const options = variantOptions(report)
   const current = report?.session ?? report?.roles.main ?? report?.defaults
-  const info = report?.models.find((model) => model.id === current?.model)
+  const info = findModel(report?.models ?? [], current?.model ?? "")
   const optionsModel = (report?.effective ?? report?.roles.main ?? report?.defaults)?.model
   const saved = optionsModel ? input.prefs?.defaults?.[optionsModel] : undefined
   const isSaved = (choice: ModelChoice) => saved !== undefined && choice.effort === saved.effort && choice.variant === saved.variant

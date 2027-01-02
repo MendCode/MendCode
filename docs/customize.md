@@ -809,6 +809,8 @@ Changes apply immediately through `settings.set`. Choosing a default can clear a
 | Compaction: background | **ahead start** and **ahead swap** set when to write and use a summary. **ahead turns** limits its age. **ahead on idle** uses a ready summary when the chat goes idle. |
 | Compaction: idle | **on idle** switches compaction before cache expiry on or off. The **idle compact** row in Behavior sets its token threshold. See [compaction](compaction.md). |
 
+MendCode does not [pack idle chats](storage.md#sleeping-chats) by default. To enable packing, set `coldAfterDays` through `settings.set` to 1–365 whole days. Use `0` to stop packing or `null` to restore the default (`0`). This is separate from retention.
+
 For a terminal control, use `/settings` with its exact [customize row name](customize-keys.md), for example `/settings jumpHint`. This opens the control rather than filtering the groups above.
 
 ## /status
@@ -1376,6 +1378,13 @@ The width is the chat column's (the terminal less the sidebars, margins and scro
 A file that only gains or only loses lines (a new file, a deletion) stays unified.
 
 `/changes` keeps its unified diff, where comments attach to rows.
+#### Diff length
+
+(Look > Diff length, `diffLength`): how many lines of a diff a card shows before you click it.
+
+`auto` (the default) shows the whole diff in the full view and its first 40 lines in balanced; `16` and `40` set that number in both; `full` shows it whole in both. The minimal view always keeps one row.
+
+A click opens or closes a diff in any view and wins over the setting ([layout](layout.md#open-and-fold-cards)).
 
 Three more keys shape these cards and have no row on the page; set them in the profile file or with `customize_ui`.
 

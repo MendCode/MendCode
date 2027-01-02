@@ -232,7 +232,7 @@ describe("extension files", () => {
   test("the manifest asks for bookmarks and sessions, bumps the version and is valid JSON", () => {
     const parsed = JSON.parse(manifest.replace("__KEY__", "k")) as { version: string; permissions: string[] }
     expect(parsed.permissions).toEqual(expect.arrayContaining(["tabs", "tabGroups", "bookmarks", "sessions"]))
-    expect(parsed.version).toBe("0.2.1")
+    expect(parsed.version).toBe("0.2.2")
   })
 
   test("the popup has the switch, off until the user sets it", () => {

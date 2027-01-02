@@ -1,4 +1,4 @@
-import type { Command } from "@mendcode/protocol"
+import type { Command, SessionId } from "@mendcode/protocol"
 
 /**
  * What a `scope: "bot"` token may do (docs/remote.md, "Bot bridge"): the token of a chat bot on another machine that sends each of
@@ -18,17 +18,18 @@ export const insideRoot = (root: string, directory: string) => directory === roo
  * The reason a bot token may not send `command`, or undefined. `sessionDirectory` answers the folder of an existing session and
  * `canonical` resolves a folder the way the daemon keys projects (symlinks followed), so a link inside the root cannot lead out.
  */
-export function botPeerRefusal(input: { command: Command; root: string; sessionDirectory(sessionId: string): string | undefined; canonical(directory: string): string }): string | undefined {
+export function botPeerRefusal(input: { command: Command; root: string; sessionDirectory(sessionId: SessionId): string | undefined; canonical(directory: string): string }): string | undefined {
   const { command, root, sessionDirectory, canonical } = input
   if (!BOT_COMMANDS.has(command.type)) return "[BOT]: a bot token only runs turns in its own folder"
   if (command.type === "session.create") {
+    if (command.directory === undefined) return "[BOT]: a bot session needs an explicit folder"
     if (command.parentId || command.agent) return "[BOT]: a bot session has no parent and no custom agent"
-    return insideRoot(root, canonical(command.directory)) ? undefined : "[BOT]: the folder is outside this bot's folder"
+    return insideRoot(canonical(root), canonical(command.directory)) ? undefined : "[BOT]: the folder is outside this bot's folder"
   }
   if (command.type === "user.submit" && (command.attachments.length > 0 || command.selection?.agent)) return "[BOT]: a bot message carries text only"
   if ("sessionId" in command && command.sessionId !== undefined) {
     const directory = sessionDirectory(command.sessionId)
-    if (!directory || !insideRoot(root, canonical(directory))) return "[BOT]: the session is outside this bot's folder"
+    if (!directory || !insideRoot(canonical(root), canonical(directory))) return "[BOT]: the session is outside this bot's folder"
   }
   return undefined
 }
