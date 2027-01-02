@@ -1423,7 +1423,11 @@ export function createNativeEngine(options: {
           const ref = message.attachments[at]!
           if (ref.mime.startsWith("image/")) {
             const marked = light && marks.includes(at)
-            const image = (marked ? prepared?.get(imageKey(ref)) : undefined) ?? await requestImage(ref, marked)
+            // The copy made when the message arrived serves its first request only; later ones read the converted file again,
+            // so a long turn does not hold every image it ever showed.
+            const ready = marked ? prepared?.get(imageKey(ref)) : undefined
+            if (ready) prepared!.delete(imageKey(ref))
+            const image = ready ?? await requestImage(ref, marked)
             if (image) slots.set(at, { image: images.push(image) - 1 })
             else missing++
             continue
@@ -2959,7 +2963,12 @@ export function createNativeEngine(options: {
       if (target.name !== requested && !target.capped) return { output: "The destination is no longer available or trusted. Ask the user to select a destination again.", truncated: false, title: "plan destination", isError: true }
       if ((target.capped && target.profile?.permission === "plan") || (toolset.agent?.permission === "plan" && toolset.agent.name !== "plan")) return { output: "Plan approved, but this agent is read-only: it cannot implement. Give the user the approved plan as your answer.", truncated: false, title: "plan approved", isError: false }
       options.agents?.select?.(input.sessionId, target.name)
-      Object.assign(toolset, withAgent(withSubagents(withProjectTools(mainToolset, toolset.extras ?? []), [...(toolset.subagents?.values() ?? [])]), target.profile), { agent: target.profile })
+      // The session's Huddle tool is not one of the project's `extras`: it is offered again by the rules of the turn's start.
+      const cwd = options.cwdFor(input.sessionId)
+      const hidden = options.hiddenTools?.(cwd)?.some((pattern) => permissionMatch("huddle", pattern))
+      const room = !options.huddle || !huddleOn() || hidden || !canReadHuddle(input, target.profile) ? undefined : options.huddle(input.sessionId)
+      const offered = room ? [...(toolset.extras ?? []), (await room).tool()] : toolset.extras ?? []
+      Object.assign(toolset, withAgent(withSubagents(withProjectTools(mainToolset, offered), [...(toolset.subagents?.values() ?? [])]), target.profile), { agent: target.profile })
       lastAgent.set(input.sessionId, target.profile)
       lastSpecs.set(input.sessionId, toolset.specs)
       // The reviewer's choice, full access unless they picked another: the session runs the approved plan without asking again (docs/plan-review.md).
@@ -3445,10 +3454,12 @@ export function createNativeEngine(options: {
           nativeItemId = input.newItemId()
           input.emit({ type: "item.started", itemId: nativeItemId, kind: "compaction", meta: { ...meta, compactionMethod: "native" } })
           try {
-            const result = await compactionDeadline(input.signal, config.timeout_ms ?? DEFAULT_COMPACTION_TIMEOUT_MS, async (signal) => {
+            const result = await compactionDeadline(input.signal, config.timeout_ms ?? DEFAULT_COMPACTION_TIMEOUT_MS, async (signal, extend) => {
               const projection = await checkpointContext(options.provider, request)
               const provider = imageProvider(active)
-              return options.provider.compact!({ ...request, ...projection, messages: await withImages(projection.messages, provider, pending?.prepared), signal })
+              // A provider pause is not the compaction's own time: it says why it waits and moves the deadline by as long.
+              const onProviderWait = (_: "pause", delayMs: number) => { extend(delayMs); input.emit({ type: "retrying", attempt: 1, delayMs, message: OPENAI_SHORT_PAUSE }) }
+              return options.provider.compact!({ ...request, ...projection, messages: await withImages(projection.messages, provider, pending?.prepared), signal, onProviderWait })
             })
             if (!Array.isArray(result.output) || !result.output.length || result.output.some((item) => !item || typeof item !== "object" || Array.isArray(item))) throw new NativeCompactionError("malformed", "Native checkpoint is malformed")
             if (Buffer.byteLength(JSON.stringify(result.output)) > 4 * 1024 * 1024) throw new NativeCompactionError("oversized", "Native checkpoint exceeds 4 MiB")

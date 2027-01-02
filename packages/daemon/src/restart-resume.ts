@@ -35,8 +35,10 @@ export function createRestartResume(deps: {
   title(sessionId: SessionId): string
   queueId(): QueueId
   log(level: "info" | "warn", message: string): void
-  /** What the previous stop killed in each session (commands, background tasks), as the text the session reads; read once per start. */
+  /** What earlier stops killed in each session (commands, background tasks), as the text the session reads; read once per start. */
   lost?(): Promise<Map<string, string>>
+  /** The session has its `lost` text: until then it is kept, so a daemon that stops first tells it next time. */
+  lostTold?(sessionId: string): void
   /** Tells a session that is not resumed what the stop killed in it. */
   tellLost?(sessionId: SessionId, text: string): Promise<unknown>
 }) {
@@ -104,7 +106,7 @@ export function createRestartResume(deps: {
               resumed.set(id, entry.attempts + 1)
               const killed = lost.get(id)
               if (await deps.resume(id, killed ? `${RESUME_TEXT}\n\n${killed}` : RESUME_TEXT)) {
-                lost.delete(id)
+                if (lost.delete(id)) deps.lostTold?.(id)
                 spread = true
                 deps.log("info", `[DAEMON]: session ${id} resumed after the daemon restart`)
               } else {
@@ -124,7 +126,11 @@ export function createRestartResume(deps: {
       // Sessions whose stop killed background work but had no turn to resume (or were not resumed) are told on their own.
       for (const [sessionId, text] of lost) {
         if (stopped) return
-        if (deps.store.hasSession(sessionId as SessionId)) await deps.tellLost?.(sessionId as SessionId, text).catch(() => undefined)
+        try {
+          if (deps.store.hasSession(sessionId as SessionId)) await deps.tellLost?.(sessionId as SessionId, text)
+          if (stopped) return
+          deps.lostTold?.(sessionId)
+        } catch { /* kept for the next start */ }
       }
     },
     stop() { stopped = true },

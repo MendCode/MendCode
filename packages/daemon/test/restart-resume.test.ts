@@ -6,11 +6,12 @@ import { createRestartResume, RESUME_MAX_AGE_MS, RESUME_MAX_ATTEMPTS, RESUME_TEX
 const id = (value: string) => value as SessionId
 const interrupted = (turnId: string, ...extra: SessionEvent[]) => [{ type: "turn.started", turnId }, ...extra, { type: "turn.interrupted", turnId, reason: "restart", cause: "daemon_shutdown" }] as unknown as SessionEvent[]
 
-function setup(overrides: { enabled?: boolean; sessions?: Record<string, { turn?: SessionEvent[]; launcher?: string }>; resume?: (sessionId: string) => boolean } = {}) {
+function setup(overrides: { enabled?: boolean; sessions?: Record<string, { turn?: SessionEvent[]; launcher?: string }>; resume?: (sessionId: string) => boolean; lost?: Map<string, string> } = {}) {
   const rows = new Map<string, PendingResume>()
   const sessions = overrides.sessions ?? {}
   const told: Array<{ launcher: string; text: string }> = []
   const resumed: Array<{ sessionId: string; text: string }> = []
+  const kept = new Map(overrides.lost)
   let time = 1_000_000
   const resumer = createRestartResume({
     store: {
@@ -30,8 +31,11 @@ function setup(overrides: { enabled?: boolean; sessions?: Record<string, { turn?
     title: (sessionId) => `title of ${sessionId}`,
     queueId: () => "queue_1" as QueueId,
     log: () => {},
+    lost: async () => new Map(kept),
+    lostTold: (sessionId) => void kept.delete(sessionId),
+    tellLost: async () => {},
   })
-  return { rows, told, resumed, resumer, advance: (ms: number) => { time += ms } }
+  return { rows, told, resumed, resumer, get kept() { return [...kept.keys()] }, advance: (ms: number) => { time += ms } }
 }
 
 describe("resuming the turns a daemon shutdown interrupted", () => {
@@ -162,5 +166,18 @@ describe("resuming the turns a daemon shutdown interrupted", () => {
     await running
     expect(h.resumed).toHaveLength(1)
     expect(h.rows.has("b")).toBe(true)
+  })
+
+  test("stopping before every notice is sent keeps the unsent ones for the next start", async () => {
+    const h = setup({
+      sessions: { a: { turn: interrupted("1") }, b: { turn: interrupted("2") }, c: {} },
+      lost: new Map([["a", "lost in a"], ["b", "lost in b"], ["c", "lost in c"]]),
+    })
+    h.resumer.record(id("a"), "1"); h.resumer.record(id("b"), "2")
+    const running = h.resumer.start()
+    await Bun.sleep(10)
+    h.resumer.stop()
+    await running
+    expect(h.kept).toEqual(["b", "c"])
   })
 })

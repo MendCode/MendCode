@@ -330,6 +330,17 @@ describe("/goal in the app", () => {
     expect(h.text().join("\n")).not.toContain("◎ goal")
   })
 
+  test.each([[[["model"]]], [[["model"], ["goal"]]]])("with footer rows %j the indicator in the footer shows once", (footerRows) => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), "mc-goal-rows-"))
+    writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, goalPlacement: "footer", footerPack: "off", footerRows })
+    const h = appHarness({ dataDir, width: 160, height: 40 })
+    const chat = conversation(h.sessionId, (event) => h.app.onEvent(event))
+    chat.exchange("hello", "hi")
+    chat.emit({ type: "goal.changed", change: "status", goal: goalOf({ tokenBudget: 50_000 }, h.sessionId), by: "user" })
+    h.app.render()
+    expect(h.text().join("\n").split("◎ goal 12k/50k").length - 1).toBe(1)
+  })
+
   test("pause, clear and budget send their own commands", async () => {
     const { h, chat } = setup((command) => (command.type === "goal.update" ? goalReply(goalOf({ status: command.status === "paused" ? "paused" : "active" })) : undefined))
     chat.emit({ type: "goal.changed", change: "created", goal: goalOf({}, h.sessionId), by: "user" })
@@ -500,6 +511,21 @@ describe("the goal's row over the prompt", () => {
     expect(h.text().join("\n")).toContain("no token limit")
     await click(at(), h.text()[at()]!.indexOf("pause"))
     expect(h.sentOf("goal.update")).toEqual([{ type: "goal.update", sessionId: h.sessionId, status: "paused" }])
+  })
+
+  test("a card over the goal's row takes its clicks: nothing under it runs and the question stays", async () => {
+    const { h, change, at } = app()
+    change({ objective: "make the tests pass" })
+    const row = at()
+    const cols = ["cancel", "Make"].map((word) => h.text()[row]!.indexOf(word))
+    await h.type("/goal resume\r")
+    change({ status: "paused" })
+    await h.type("/goal resume\r")
+    expect(h.text().join("\n")).toContain("Resume paused goal?")
+    expect(h.text()[row]).not.toContain("cancel")
+    for (const col of cols) { await h.type(`\x1b[<0;${col + 1};${row + 1}M`); await h.type(`\x1b[<0;${col + 1};${row + 1}m`) }
+    expect(h.sent.filter((command) => command.type === "goal.clear")).toEqual([])
+    expect(h.text().join("\n")).toContain("Resume paused goal?")
   })
 
   test("a finished goal stays until the person writes again", () => {

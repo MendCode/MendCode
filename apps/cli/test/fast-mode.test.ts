@@ -33,17 +33,17 @@ describe("fast mode", () => {
     await quickCommand("/fast all on")
     await quickCommand("/fast status")
     expect(notices[1]).toContain("fast mode on")
-    expect(notices[1]).toContain("pedido: priority · respuesta: default · rápido pedido, sin confirmar")
+    expect(notices[1]).toContain("requested: priority · answered: default · fast requested, unconfirmed")
     await quickCommand("/fast all off")
     await quickCommand("/fast status")
     expect(notices[3]).toContain("fast mode off")
     expect(state.settingsNow).toEqual({ serviceTier: "fast", fastGpt: false })
     state.transcript.recentCalls[0]!.tiers = ["priority"]
     await quickCommand("/fast status")
-    expect(notices.at(-1)).toContain("rápido pedido, sin confirmar")
+    expect(notices.at(-1)).toContain("fast requested, unconfirmed")
     state.transcript.recentCalls[0]!.tiers = ["priority", "priority"]
     await quickCommand("/fast status")
-    expect(notices.at(-1)).not.toContain("sin confirmar")
+    expect(notices.at(-1)).not.toContain("unconfirmed")
   })
   test("global GPT overrides local off, not Claude or unsupported routes", () => {
     expect(catalog.models.map(m => fastFor({ fastGpt: true }, m, false))).toEqual([true, true, false, false, false, true])

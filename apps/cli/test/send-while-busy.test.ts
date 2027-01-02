@@ -26,7 +26,8 @@ test("a message sent while the daemon is busy leaves the prompt and shows in the
   free()
   await sending
   const chat = conversation(h.sessionId, (event) => h.app.onEvent(event))
-  const turnId = ids("turn"), itemId = ids("item")
+  // The daemon stores the message under the id the terminal sent with it.
+  const turnId = ids("turn"), itemId = (h.sentOf("user.submit")[0] as unknown as { messageId: ReturnType<typeof ids<"item">> }).messageId
   chat.emit({ type: "turn.started", turnId, queueId: ids("queue") })
   chat.emit({ type: "item.started", turnId, itemId, kind: "user_message" })
   chat.emit({ type: "item.completed", itemId, status: "ok", text: "what changed today" })

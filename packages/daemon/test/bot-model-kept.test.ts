@@ -316,4 +316,7 @@ test("a mirrored hub chat uses the hub bot and catalog", async () => {
   while (hub.store.turns.list(id).at(-1)?.status !== "completed" && Date.now() < deadline) await Bun.sleep(10)
   expect(hub.store.turns.list(id).at(-1)?.status).toBe("completed")
   expect(calls).toEqual([{ where: "hub", model: "gpt-6-luna" }])
+  // The device's own agent file and default say nothing about a chat the hub runs.
+  const read = await client.send({ type: "session.get", sessionId: id })
+  expect(read.ok && (read.result as { session: { configuredModel?: unknown } }).session.configuredModel).toBeUndefined()
 }, 30000)
