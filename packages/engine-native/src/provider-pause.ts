@@ -46,13 +46,15 @@ export function createProviderPause(clock: PauseClock = {
         let timer: ReturnType<typeof setTimeout>
         const abort = () => { clock.clearTimeout(timer); reject(signal.reason) }
         const sleep = (ms: number) => {
+          // What is reported is what is slept, scatter included: a deadline moved by it loses nothing to the pause.
+          const held = Math.min(ms + scatter(), 2_147_483_647)
           timer = clock.setTimeout(() => {
             const left = remaining(key)
             if (left) return sleep(left)
             signal.removeEventListener("abort", abort)
             resolve()
-          }, Math.min(ms + scatter(), 2_147_483_647))
-          guard("pause", () => notify?.("pause", ms), log)
+          }, held)
+          guard("pause", () => notify?.("pause", held), log)
         }
         signal.throwIfAborted()
         signal.addEventListener("abort", abort, { once: true })

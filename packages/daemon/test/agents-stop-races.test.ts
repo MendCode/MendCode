@@ -1,3 +1,4 @@
+import { joinInstructions } from "../src/child-tasks"
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { mkdirSync } from "node:fs"
@@ -239,6 +240,7 @@ test("steering into an existing turn completes the task and permits another gene
   await until(() => h.store.readAfter(child, 0, 100).filter((e) => e.type === "turn.completed").length === 2)
   expect(JSON.stringify(h.requests[2]?.messages).match(/obsolete instruction/g)).toHaveLength(1)
   expect(h.store.tasks.get(child)).toMatchObject({ generation: 2, state: "completed", result: "steered answer" })
+  expect(h.store.meta.get(`task.pending-delivery:${child}`)).toBeUndefined()
   expect((await run("fresh instruction", child)).ok).toBe(true)
   await until(() => h.requests.length === 4)
   expect(JSON.stringify(h.requests[3]?.messages)).toContain("fresh instruction")
@@ -536,6 +538,47 @@ test("stopping the parent after a restart still removes the instruction waiting 
   expect(next.requests).toHaveLength(0)
 })
 
+/** The daemon ends with the instruction still waiting in the child, which the next one holds paused. */
+async function restarted() {
+  const { h, root, child } = await held()
+  await h.daemon.stop()
+  h.client.close()
+  const next = await boot({ dir: h.dir, project: h.project, steps: [hang] })
+  all.unshift(next)
+  await control(next, child, "pause")
+  return { next, root, child, run: (prompt: string) => next.client.send({ type: "task.run", sessionId: root, input: { description: "Work", prompt, background: true, task_id: child } }) }
+}
+
+test("stopping a child directly after a restart removes the instruction waiting in it", async () => {
+  const { next, child } = await restarted()
+  expect((await control(next, child)).ok).toBe(true)
+  expect(next.store.queueOf(child)).toEqual([])
+  await control(next, child, "resume")
+  expect(next.requests).toHaveLength(0)
+})
+
+test("a task resumed after a restart keeps the waiting instruction in its one entry, which a stop removes", async () => {
+  const { next, root, child, run } = await restarted()
+  expect((await run("fresh instruction")).ok).toBe(true)
+  expect(next.store.queueOf(child).map((entry) => entry.text)).toEqual(["obsolete instruction\n\nfresh instruction"])
+  expect((await control(next, root)).ok).toBe(true)
+  expect(next.store.queueOf(child)).toEqual([])
+})
+
+test("the instruction waiting after a restart is replaced only once the joined one is stored, and the two fit one entry", async () => {
+  const { next, child, run } = await restarted()
+  const long = "x".repeat(65_530)
+  expect((await next.client.send({ type: "queue.edit", sessionId: child, queueId: next.store.queueOf(child)[0]!.queueId, text: long })).ok).toBe(true)
+  const before = next.store.readAfter(child, 0, 100).at(-1)!.seq
+  expect((await run("fresh instruction")).ok).toBe(true)
+  const queued = next.store.queueOf(child)
+  expect(queued).toHaveLength(1)
+  expect(queued[0]!.text).toHaveLength(65_536)
+  expect(queued[0]!.text.endsWith("x\n\nfresh instruction")).toBe(true)
+  const changes = next.store.readAfter(child, before, 100).filter((event) => event.type === "queue.changed")
+  expect(changes.filter((event) => event.type === "queue.changed" && !event.queue.length)).toEqual([])
+})
+
 test("removing a delivery from a disposed child also updates the queue its events describe", async () => {
   const { h, root, child } = await held()
   expect((await h.client.send({ type: "server.dispose" })).ok).toBe(true)
@@ -578,4 +621,19 @@ test("a restart recovers a waiting task behind more than a thousand stale rows",
   expect((await control(next, root)).ok).toBe(true)
   expect(next.store.queueOf(child)).toEqual([])
   expect(next.store.meta.list("task.pending-delivery:0")).toEqual([])
+})
+
+test("joined instructions never pass one message, and say when the start is missing", () => {
+  const limit = 65_536
+  expect(joinInstructions("old", "new", limit)).toEqual({ text: "old\n\nnew", cut: false })
+  expect(joinInstructions("a".repeat(limit - 5), "new", limit)).toMatchObject({ cut: false })
+  for (const next of [100, limit - 200, limit - 3, limit - 2, limit - 1, limit]) {
+    const both = joinInstructions("a".repeat(limit), "n".repeat(next), limit)
+    expect(both.cut).toBe(true)
+    expect(both.text.length).toBeLessThanOrEqual(limit)
+    expect(both.text.endsWith("n".repeat(next))).toBe(true)
+    if (both.text.length > next) expect(both.text).toStartWith("[the beginning of an earlier instruction is missing]")
+  }
+  // No room for any old word, room for the mark.
+  expect(joinInstructions("a".repeat(limit), "n".repeat(limit - 54), limit).text).toBe(`[the beginning of an earlier instruction is missing]\n\n${"n".repeat(limit - 54)}`)
 })

@@ -453,14 +453,15 @@ test("a client bound to one checkout gets no live event through a sibling's memb
     const room = HuddleId.parse(created.result!.room)
     expect(await bound.subscribe(one)).toMatchObject({ ok: true })
     expect(await bound.send({ type: "huddle.read", sessionId: one, room })).toMatchObject({ ok: false, error: { code: "target_mismatch" } })
-    await client.send({ type: "huddle.post", sessionId: one, room, post: { detail: "sibling only", mentions: [], kind: "note" } })
+    expect(await client.send({ type: "huddle.post", sessionId: one, room, post: { detail: "sibling only", mentions: [], kind: "note" } })).toMatchObject({ ok: true })
     await bound.send({ type: "session.list" })
     expect(delivered()).toHaveLength(0)
-    await bound.subscribe(two)
-    await client.send({ type: "huddle.post", sessionId: one, room, post: { detail: "own member", mentions: [], kind: "note" } })
+    expect(await bound.subscribe(two)).toMatchObject({ ok: true })
+    expect(await client.send({ type: "huddle.post", sessionId: one, room, post: { detail: "own member", mentions: [], kind: "note" } })).toMatchObject({ ok: true })
     const deadline = Date.now() + 3000
     while (!delivered().length && Date.now() < deadline) await Bun.sleep(5)
     expect(delivered()).toHaveLength(1)
+    expect(JSON.stringify(delivered()[0])).toContain("own member")
   } finally { bound.close(); client.close(); await daemon.stop(); rmSync(dir, { recursive: true, force: true }) }
 })
 

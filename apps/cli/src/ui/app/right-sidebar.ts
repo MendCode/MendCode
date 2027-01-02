@@ -166,17 +166,20 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
   /** A frame drew the panel's cards since the last tick; a tick that finds none stops. */
   let panelDrawn = false
   let orbitHeight = 12
-  /** The rows the cards under the galaxy last needed, kept a while after they need fewer (see `roomFor`). */
-  let held: { key: string; rows: number; /** When the cards first needed fewer. */ since?: number } = { key: "", rows: 0 }
+  /** The rows each card under the galaxy last needed, kept a while after it needs fewer (see `steady`). */
+  let held: { key: string; cards: Array<{ rows: number; last: number; /** When the card last changed while needing fewer. */ since: number }> } = { key: "", cards: [] }
   /**
    * A card that is empty for a moment (an extension that starts again, a link that drops) must not move the bar: its rows stay taken
-   * for a minute, or the galaxy's own cards would come in below it and leave again when it fills.
+   * for a minute, or what stands below it would move up and back down when it fills.
    */
-  const roomFor = (rows: number, key: string) => {
-    if (key !== held.key || rows >= held.rows) held = { key, rows }
-    else if (held.since === undefined) held.since = now()
-    else if (now() - held.since > 60_000) held = { key, rows }
-    return held.rows
+  const steady = (cards: Line[][], width: number, key: string) => {
+    if (key !== held.key) held = { key, cards: [] }
+    return cards.flatMap((card, index) => {
+      let kept = held.cards[index]
+      if (kept && card.length < kept.rows && card.length !== kept.last) Object.assign(kept, { last: card.length, since: now() })
+      else if (!kept || card.length >= kept.rows || now() - kept.since > 60_000) kept = held.cards[index] = { rows: card.length, last: card.length, since: 0 }
+      return card.length < kept.rows ? [...card, ...Array.from({ length: kept.rows - card.length }, () => fit([], width))] : card
+    })
   }
   /** The layout as text, written again only when the list is replaced: this is asked on every frame. */
   let written: { widgets: SidebarWidget[]; text: string } | undefined
@@ -651,12 +654,12 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
     // The galaxy first in the bar keeps its own layout (sphere, then Focus, Recent and Top); the cards after it are drawn under those.
     if (widgets[0]?.type === "orbit" && widgets.slice(1).every((widget) => widget.type !== "orbit" && widget.type !== "sidechat")) {
       const inner = width - 2
-      const extra = widgets.slice(1).flatMap(cardPanel)
+      const extra = steady(widgets.slice(1).map(cardPanel), width, `${state.sessionId}:${width}x${height}:${layoutKey(widgets)}`)
       // The galaxy takes the width it has (a card, its rule and a four-row legend around it); what is left of a tall bar goes to cards about the same graph.
       // The disc's rows plus the one status row under it and the card's two.
       const sphereRows = Math.min(36, Math.round((inner - 5) / Math.max(1.5, Math.min(3, cellAspect ?? 2))) + 3)
       // The cards the user added come before the galaxy's own detail cards when the bar cannot hold both.
-      const room = roomFor(extra.length, `${state.sessionId}:${width}x${height}:${layoutKey(widgets)}`)
+      const room = extra.length
       const below = height - 1 - (sphereRows + 2) - room
       const split = !!orbit && below >= 5
       orbitHeight = split ? sphereRows : Math.min(36, Math.max(room ? 3 : 1, height - 2 - room))

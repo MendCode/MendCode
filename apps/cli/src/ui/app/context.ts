@@ -734,6 +734,7 @@ export type AppState = {
   botsKnown?: boolean
   /** Bots, or all projects: the module that draws the left list, there once the first frame that needs it loaded it. */
   sidebarBots?: import("./sidebar-bots").SidebarBots
+  folderRetry?: (() => Promise<void>) | undefined
   /** The left list's search, there once the first `/` (or `sidebar.search`) loaded it. */
   sidebarSearch?: import("./sidebar-search").SidebarSearch
   /** The "Go to" window (chats, bots, projects, devices), there once the first use loaded it. */

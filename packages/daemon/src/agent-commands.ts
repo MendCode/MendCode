@@ -377,7 +377,7 @@ export function createAgentCommands(input: {
         for (const queueId of startedQueueIds(event)) started.set(queueId, event.turnId)
         turns.set(event.turnId, { answer: "" })
         trim(started)
-        trim(turns, (turnId) => byTurn.has(turnId))
+        trim(turns, (turnId, turn) => byTurn.has(turnId) || !turn.ended)
         let answers = false
         for (const queueId of startedQueueIds(event)) {
           const id = byQueue.get(queueId)

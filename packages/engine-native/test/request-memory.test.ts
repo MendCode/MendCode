@@ -276,6 +276,23 @@ test("prepared bodies and request carriers can be collected before headers", asy
   watchdog.dispose()
 })
 
+test("a Chat Completions call lets go of its messages and body while it waits for the answer", async () => {
+  const refs: WeakRef<object>[] = []
+  let pending: ((response: Response) => void) | undefined
+  const provider = createChatCompletionsProvider({ id: "example", model: "example", baseUrl: "https://example.com/v1", apiKey: () => "fixture", fetch: () => new Promise<Response>((resolve) => { pending = resolve }) })
+  function start() {
+    const message = { role: "user" as const, content: "x".repeat(100_000) }
+    refs.push(new WeakRef(message))
+    return consume(provider.stream({ system: "system", messages: [message], tools: [], signal: new AbortController().signal, transformBody: async (body) => { const copy = { ...body }; refs.push(new WeakRef(copy)); return copy } }))
+  }
+  const call = start()
+  for (let i = 0; i < 20 && !pending; i++) await tick()
+  for (let i = 0; i < 4; i++) { await tick(); Bun.gc(true) }
+  expect(refs.map((ref) => ref.deref())).toEqual([undefined, undefined])
+  pending!(new Response('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'))
+  await call
+})
+
 test("a stalled hook does not delay another request", async () => {
   let releaseFirst: (() => void) | undefined
   const provider = createResponsesProvider({ id: "example", model: "example", baseUrl: "https://example.com/v1", headers: async () => ({}), fetch: async () => complete() })

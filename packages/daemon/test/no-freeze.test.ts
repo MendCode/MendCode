@@ -106,6 +106,29 @@ test("a row read again for what happened meanwhile still passes the list's filte
   expect(automation.reread(paced, options, new Set([id]))).toEqual([])
 })
 
+test("a row read again still matches the search and the archive filter, also in a list asked by id", () => {
+  const { dir, store, automation } = boot()
+  const [renamed, archived] = [sid(1), sid(2)]
+  for (const id of [renamed, archived]) store.createSession({ id, directory: dir, title: "invoice" })
+  const found = automation.list({ search: "invoice" })
+  store.renameSession(renamed, "Holiday")
+  expect(automation.reread(found, { search: "invoice" }, new Set([renamed])).map((chat) => chat.sessionId)).toEqual([archived])
+  const options = { ids: [archived] }
+  const asked = automation.list(options)
+  store.setSessionArchived(archived, true)
+  expect(automation.reread(asked, options, new Set([archived]))).toEqual([])
+})
+
+test("a short list does not read every id of a long one", () => {
+  const { dir, store, automation } = boot()
+  for (let n = 0; n < 501; n++) store.createSession({ id: sid(n), directory: dir, title: `Chat ${n}` })
+  const all = store.sessionIds.bind(store)
+  let read = 0
+  store.sessionIds = (query) => (read++, all(query))
+  expect(automation.list({ limit: 1 })).toHaveLength(1)
+  expect(read).toBe(0)
+})
+
 test("a chat too long for one answer is cut from its largest part, oldest first, without measuring it again for every entry", () => {
   const { dir, store, automation } = boot()
   const id = sid(1)

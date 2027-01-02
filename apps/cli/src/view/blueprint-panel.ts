@@ -101,9 +101,11 @@ export function blueprintPanel(input: Draw): { rows: Line[]; hits: BlueprintHit[
   if (input.view === "list" && input.list?.length) shown.forEach((_, index) => hits.push({ row: 1 + gap + index, from: 0, to: width, action: { kind: "open", index: scroll + index } }))
   while (shown.length < room) shown.push([])
 
-  const lines: Line[] = [head, ...(gap ? [[]] : []), ...shown, ...(foot.length && gap ? [[]] : []), ...foot].slice(0, height)
-  if (buttons.length) {
-    const row = lines.length - foot.length + (input.error ? foot.length - 1 - (hint && height >= 8 ? 1 : 0) : 0)
+  const all: Line[] = [head, ...(gap ? [[]] : []), ...shown, ...(foot.length && gap ? [[]] : []), ...foot]
+  const lines = all.slice(0, height)
+  // The buttons' row, above the hint: cut off with the rest on a very short panel, and then nothing there is clickable.
+  const row = all.length - 1 - (hint && height >= 8 ? 1 : 0)
+  if (buttons.length && row < lines.length) {
     for (const region of buttonRow(buttons, 2, ascii).regions) hits.push({ row, from: region.from, to: region.to, action: region.action })
   }
   while (lines.length < height) lines.push([])

@@ -20,7 +20,7 @@ import type { AppContext } from "./context"
 import { fileAttachment } from "./paste-upload"
 import { preload } from "../lazy-pages"
 
-export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A saved workflow typed as `/name args`: started by the terminal, no model turn. */ runWorkflow(command: { name: string; args: string; kind: "script" | "plan" }): Promise<void> }) {
+export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A saved workflow typed as `/name args`: started by the terminal, no model turn. */ runWorkflow(command: { name: string; args: string; kind: "script" | "plan" }): Promise<void>; setAside(put: (() => void) | undefined): boolean | undefined }) {
   const { input, state, drafts, editor, requestFrame, fail, say, stash, env } = ctx
   const { extOn } = actions
 
@@ -158,13 +158,16 @@ export function createPrompt(ctx: AppContext, actions: { extOn(): boolean; /** A
       const saved = parseCommentDraft(draft.text)
       const words = wordsOf(draft.text, saved)
       const missing = notRestored(words, heldBy(saved))
-      if (nothingHere()) {
+      // A question's open field holds the prompt: the draft goes behind it (with comments of its own, to the stash).
+      const plain = !saved?.typing && !ctx.comments.composing() && !ctx.comments.store.count
+      const aside = actions.setAside(plain ? () => place(draft, saved, "draft") : undefined)
+      if (aside ?? nothingHere()) {
         // As it was, the cursor at the end, with no notice: it is simply the session's prompt.
-        place(draft, saved, "draft")
+        if (!aside) place(draft, saved, "draft")
         if (missing) say(missing, "warning")
         syncMentions()
         requestFrame()
-      } else if (draft.images.length || draft.text !== editor.text || ctx.comments.composing()) {
+      } else if (aside === false || draft.images.length || draft.text !== editor.text || ctx.comments.composing()) {
         // Written before the draft arrived: the screen stays as it is, and the next save would replace the draft.
         const files = attachmentsOf(draft.images)
         // With comments, each file keeps its place in the saved text (`place` reads it).
