@@ -1,11 +1,12 @@
 /** What the model may ask of the user's own Chromium browser through the MendCode extension; the daemon owns the bridge. */
 export type UserBrowserInput =
   | { action: "status" }
-  | { action: "install" }
+  | { action: "install"; visual?: boolean }
   | { action: "allow_site"; origin: string }
   | { action: "open"; url: string }
   | { action: "tabs" }
-  | { action: "read"; tabId: number }
+  | { action: "read"; tabId: number; offset?: number }
+  | { action: "batch"; tabId: number; origin: string; steps: BrowserStep[]; timeoutMs: number }
   | { action: "click"; tabId: number; selector: string }
   | { action: "type"; tabId: number; selector: string; text: string; submit?: boolean }
   | { action: "close"; tabId: number }
@@ -25,7 +26,13 @@ export type TabPlan = {
   close?: number[] | undefined
 }
 
-export type UserBrowserOutcome = { ok: true; text: string } | { ok: false; error: string }
+export type BrowserStep = {
+  op: string; selector?: string | undefined; expect?: string | undefined; to?: string | undefined
+  url?: string | undefined; key?: string | undefined; text?: string | undefined; capture?: string | undefined
+  x?: number | undefined; y?: number | undefined; ms?: number | undefined; timeoutMs?: number | undefined
+  scope?: string | undefined
+}
+export type UserBrowserOutcome = { ok: true; text: string; images?: { mime: 'image/jpeg'; bytes: Uint8Array }[] } | { ok: false; error: string }
 
 export type UserBrowserPort = {
   run(input: UserBrowserInput, signal: AbortSignal): Promise<UserBrowserOutcome>

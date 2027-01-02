@@ -8,6 +8,7 @@ export const MemoryConfigPatch = lazySchema(() => z.strictObject({
   memoryGenerate: z.boolean().optional(),
   memoryMaxPromptTokens: z.number().int().min(1).max(32_000).optional(),
   memoryMaxEntries: z.number().int().min(1).max(10_000).optional(),
+  memoryPendingDays: z.number().int().min(0).max(365).optional(),
   memoryProjectMaxEntries: z.number().int().min(1).max(10_000).optional(),
   memoryGlobalCompactionMaxEntries: z.number().int().min(1).max(10_000).optional(),
   dreamConsolidationPolicy: z.enum(["disabled", "preview", "auto-consolidate"]).optional(),

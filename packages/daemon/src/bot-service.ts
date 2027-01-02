@@ -269,7 +269,7 @@ function splitFile(text: string): { blocks: Array<{ key: string; lines: string[]
  * The agent file with the form's fields applied: description (when given), model, permission and the `bot:` block are rewritten,
  * every other frontmatter block is kept as it was, and the body becomes the personality.
  */
-export function applyBotFields(text: string, fields: Pick<Extract<Command, { type: "bot.save" }>, "displayName" | "description" | "prompt" | "shape" | "color" | "avatar" | "model" | "permission">): string | undefined {
+export function applyBotFields(text: string, fields: Pick<Extract<Command, { type: "bot.save" }>, "displayName" | "team" | "description" | "prompt" | "shape" | "color" | "avatar" | "model" | "permission">): string | undefined {
   const parts = splitFile(text)
   if (!parts) return undefined
   const old = parts.blocks.find((block) => block.key === "bot")
@@ -285,6 +285,7 @@ export function applyBotFields(text: string, fields: Pick<Extract<Command, { typ
     ...(fields.permission !== undefined ? [`permission: ${fields.permission}`] : parts.blocks.some((block) => block.key === "permission") ? [] : ["permission: smart"]),
     "bot:",
     ...(fields.displayName ? [`  displayName: ${JSON.stringify(fields.displayName)}`] : []),
+    ...(fields.team?.trim() ? [`  team: ${JSON.stringify(fields.team.trim())}`] : []),
     ...(fields.shape ? [`  shape: ${fields.shape}`] : []),
     ...(fields.color ? [`  color: ${fields.color}`] : []),
     ...(fields.avatar ? [`  avatar: ${JSON.stringify(fields.avatar)}`] : []),
@@ -328,7 +329,9 @@ export async function saveBot(context: BotContext, command: Extract<Command, { t
   if ("error" in found) throw new Error(found.error)
   const file = found.agent.file!
   if (!ownFile(context, file)) throw new Error(`[BOT]: ${command.name} is not in your own agents folder, so it cannot be edited here`)
-  const text = applyBotFields(await readFile(file, "utf8"), { ...command, prompt: command.prompt.trim() ? command.prompt : found.agent.description })
+  // A form that does not know teams says nothing about them, so the bot stays in its own.
+  const team = command.team ?? found.agent.bot?.team
+  const text = applyBotFields(await readFile(file, "utf8"), { ...command, ...(team ? { team } : {}), prompt: command.prompt.trim() ? command.prompt : found.agent.description })
   const agent = checked(text, file)
   checkSize(text!)
   await replaceFile(file, text!)
