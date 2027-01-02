@@ -20,9 +20,16 @@ export function localOnlySettings(patch: object): string[] {
   return Object.keys(patch).filter((key) => LOCAL_ONLY_SETTINGS.has(key))
 }
 
+// Persisted prompts and inherited limits from before Huddle carry this complete set.
+const previousPeerTools = ["threads", "profiles", "packages", "pr_watch", "review_config", "pr_review", "session_meta", "graph_*", "webfetch", "memory", "memory_graph", "remember", "workflow_script", "today", "tell"]
+
+export function needsHuddleExclusion(excluded: readonly string[] = []): boolean {
+  return excluded.includes("huddle") === false && previousPeerTools.every((name) => excluded.includes(name))
+}
+
 /** Native turns from a peer must not acquire the new host-local tool surfaces. */
 export function remoteTurnOptions(options?: TurnOptions): TurnOptions {
-  return { ...options, excludeTools: [...new Set([...(options?.excludeTools ?? []), "threads", "profiles", "packages", "pr_watch", "review_config", "pr_review", "session_meta", "graph_*", "webfetch", "memory", "memory_graph", "remember", "workflow_script", "today", "tell"])] }
+  return { ...options, excludeTools: [...new Set([...(options?.excludeTools ?? []), ...previousPeerTools, "huddle"])] }
 }
 
 /**

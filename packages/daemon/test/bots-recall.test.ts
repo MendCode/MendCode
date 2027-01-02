@@ -195,7 +195,7 @@ describe("a bot keeps notes from its finished sessions", () => {
     { scope: "user" as const, category: "preferences", text: "Prefers answers in Spanish" },
     { scope: "user" as const, category: "preferences", text: "Prefers answers in spanish." },
     { scope: "project" as const, category: "secrets", text: "The key is sk-abcdefghijklmnopqrstuvwxyz0123456789" },
-  ]
+  ].map((note) => ({ ...note, quote: note.scope === "user" ? "And answers go in Spanish" : "We build with pnpm and deploy through staging" }))
   const globalNotes = (h: NativeHarness) => { try { return readFileSync(path.join(h.dir, "bots", "calm", "memory.md"), "utf8") } catch { return "" } }
 
   test("after the session's review, extracted notes are appended to the bot's memory once and redacted, and its next chat starts knowing them", async () => {

@@ -5,7 +5,8 @@ import { stat } from "node:fs/promises"
 import path from "node:path"
 import { MAX_SYNC_BLOB_CHUNK_BYTES, MAX_SYNC_UPLOAD_BLOB_BYTES, MAX_SYNC_UPLOAD_FILE_BYTES, type Command, type QueueId, SYNC_PAGE_BYTES, SYNC_PAGE_EVENTS, SYNC_ROSTER_SESSIONS, SYNC_TAIL_SESSIONS, type SessionEvent, type SessionId, type SyncCodeSnapshot, type SyncPeerInput, type SyncProjectRef } from "@mendcode/protocol"
 import type { SyncSessionRow, SyncState } from "@mendcode/store"
-import { PORTABLE_SETTINGS } from "../config-bundle/classify"
+import { SYNCED_SETTINGS } from "../config-bundle/classify"
+import { syncEvents, transferable } from "../sync-blobs"
 import { FOLDER_READS as FOLDER_READS_LIST, hubLacksFolders } from "./run-peer"
 import { HUB_ASK_COMMANDS, HUB_COMMANDS, HUB_NOW_COMMANDS, HUB_ONCE, hubOnlyRefusal } from "./hub-commands"
 import { blobRefs, canonical, settledPrefix, syncedMessages, SyncRefusal, withDirectory } from "./ingest"
@@ -409,7 +410,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
 
   /** Every local event of a session after `after`, in pages (bounded by the page size). */
   function localPage(sessionId: SessionId, after: number) {
-    return ports.store.projectSync.sessionHistory(sessionId, after)
+    const page = ports.store.projectSync.sessionHistory(sessionId, after)
+    return page && { ...page, events: syncEvents(ports.store, page.events) }
   }
 
   async function uploadBlobs(events: readonly SessionEvent[]) {
@@ -419,6 +421,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   async function putBlob(ref: { sha256: string; bytes: number; mime: string }, counted: boolean) {
     if (uploaded.has(ref.sha256)) return
     const bytes = shrunk.get(ref.sha256) ?? ports.store.readBlob(ref.sha256)
+    if (bytes.length !== ref.bytes || createHash("sha256").update(bytes).digest("hex") !== ref.sha256) throw new SyncRefusal("invalid", "attachment content does not match its hash")
     const put = (offset: number) => call({ op: "blob-put", input: { sha256: ref.sha256, bytes: ref.bytes, mime: ref.mime, offset, data: Buffer.from(bytes.subarray(offset, offset + MAX_SYNC_BLOB_CHUNK_BYTES)).toString("base64") } }, counted)
     const offsets = Array.from({ length: Math.ceil(bytes.length / MAX_SYNC_BLOB_CHUNK_BYTES) }, (_, at) => at * MAX_SYNC_BLOB_CHUNK_BYTES)
     // A picture the hub already holds (sent before, to this chat or another) is not sent again: one small question instead of its bytes.
@@ -458,7 +461,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   /** Starts copying an attachment of a prompt being written, so the prompt finds it on the hub already; false for a chat this machine runs or a hub that is away. */
   async function stage(sessionId: SessionId, ref: { sha256: string; bytes: number; mime: string }): Promise<boolean> {
     const row = rows.get(sessionId)
-    if (row?.role !== "mirror" || row.state !== "ok" || ref.bytes > MAX_SYNC_UPLOAD_BLOB_BYTES) return false
+    if (row?.role !== "mirror" || row.state !== "ok" || ref.bytes > MAX_SYNC_UPLOAD_BLOB_BYTES || !transferable(ports.store, ref)) return false
     try {
       await exclusive(async () => { await connect(); await putBlob(await hubRef(ref), false) })
       return true
@@ -482,6 +485,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     if (command.type !== "user.submit") return command
     const sent = []
     for (const original of (command as unknown as { attachments: Array<{ sha256: string; bytes: number; mime: string }> }).attachments) {
+      if (!transferable(ports.store, original)) throw new SyncRefusal("invalid", "prompt not sent: reattach the original image to verify its SHA")
       const ref = await hubRef(original)
       await putBlob(ref, false)
       sent.push(ref)
@@ -523,7 +527,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     let missing = 0
     for (const ref of refs.copied) {
       for (;;) {
-        try { if (ports.store.readBlob(ref.sha256).length === ref.bytes) break } catch {}
+        if (ports.store.blobStored(ref.sha256, ref.bytes, true)) break
         // Pulls overlap (the round, the pushed tail, an opened chat): one blob is fetched by one of them; the others wait for it and look again.
         const running = downloading.get(ref.sha256)
         if (running) { await running; continue }
@@ -557,6 +561,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     const bytes = Buffer.concat(chunks)
     if (bytes.length !== ref.bytes || createHash("sha256").update(bytes).digest("hex") !== ref.sha256) throw new SyncRefusal("invalid", `blob ${ref.sha256.slice(0, 12)} arrived damaged`)
     ports.store.putBlob(bytes, ref.mime)
+    if (!ports.store.blobStored(ref.sha256, ref.bytes, true)) throw new SyncRefusal("invalid", "downloaded attachment failed local SHA verification")
   }
 
   /**
@@ -1184,12 +1189,13 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   async function syncSettings() {
     const remote = (await call({ op: "settings" }) as { values: Record<string, unknown> }).values
     const all = ports.store.settings.get() as Record<string, unknown>
-    const local = Object.fromEntries(Object.entries(all).filter(([key]) => PORTABLE_SETTINGS.has(key)))
+    const local = Object.fromEntries(Object.entries(all).filter(([key]) => SYNCED_SETTINGS.has(key)))
     let seen: Record<string, unknown> = {}
     try { seen = JSON.parse(state.meta.get("settings-seen") ?? "{}") } catch {}
     const push: Record<string, unknown> = {}
     const take: Record<string, unknown> = {}
     for (const key of new Set([...Object.keys(local), ...Object.keys(remote)])) {
+      if (!SYNCED_SETTINGS.has(key)) continue
       const [l, r, s] = [canonical(local[key]), canonical(remote[key]), canonical(seen[key])]
       if (l === r) continue
       if (r === s) push[key] = local[key] ?? null
@@ -1198,7 +1204,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     if (Object.keys(push).length) await call({ op: "settings-put", patch: push })
     if (Object.keys(take).length) await ports.applySettings(take)
     const now = ports.store.settings.get() as Record<string, unknown>
-    state.meta.set("settings-seen", JSON.stringify(Object.fromEntries(Object.entries(now).filter(([key]) => PORTABLE_SETTINGS.has(key)))))
+    state.meta.set("settings-seen", JSON.stringify(Object.fromEntries(Object.entries(now).filter(([key]) => SYNCED_SETTINGS.has(key)))))
   }
 
   /**

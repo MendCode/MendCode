@@ -36,6 +36,12 @@ describe("Copilot native transport", () => {
       expect(sent.body.max_output_tokens).toBeUndefined()
     }
   })
+  test("a failure keeps what the adapter learned about it through the wrapper", async () => {
+    const down = adapter(() => { throw Object.assign(new Error("connection failed"), { code: "ENETDOWN" }) })
+    expect(await collect(down.provider.stream(request({ model: "gpt-4o" }))).catch((error) => error)).toMatchObject({ kind: "network", hostUnreachable: true })
+    const cut = adapter(() => sse([CHAT[0]!]))
+    expect(await collect(cut.provider.stream(request({ model: "gpt-4o" }))).catch((error) => error)).toMatchObject({ incompleteStream: true })
+  })
   test("tool loops and synthetic image/subagent calls are agent initiated; vision uses the sent content", async () => {
     const h = adapter(() => sse(CHAT))
     await collect(h.provider.stream(request({ model: "gpt-4o", messages: [{ role: "user", content: "Read" }, { role: "assistant", content: "", toolCalls: [{ callId: "c1", name: "read", args: {} }] }, { role: "tool", callId: "c1", name: "read", output: "File", isError: false }] })))

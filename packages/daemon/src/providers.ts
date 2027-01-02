@@ -493,7 +493,7 @@ export function createProviderService(options: { dir: string; env?: Env; fetch?:
     models: provider.models,
     ...(provider.parameters ? { parameters: provider.parameters } : {}),
     // `/fast` applies to OpenAI's own host only; other "openai"-typed endpoints may reject the field.
-    ...(provider.id === "openai" && provider.type === "openai" ? { serviceTier: () => options.settings?.().serviceTier === "fast" ? "priority" as const : undefined } : {}),
+    ...(provider.id === "openai" && provider.type === "openai" && options.settings ? { fastSettings: options.settings } : {}),
     ...(provider.timeout !== undefined ? { timeout: provider.timeout } : {}),
     ...(provider.chunkTimeout !== undefined ? { chunkTimeout: provider.chunkTimeout } : {}),
     ...(provider.compaction ? { compaction: provider.compaction } : {}),
@@ -836,7 +836,9 @@ export function createProviderService(options: { dir: string; env?: Env; fetch?:
         table[provider.id] = { ...adapter, async *stream(request) {
           const name = request.model ?? adapter.model
           if (!provider.models.some((model) => model.id === name)) throw new Error(`[PROVIDER]: ${provider.id}:${name} is excluded from the model catalog`)
-          yield* adapter.stream(request)
+          const events = adapter.stream(request)
+          request = { system: "", messages: [], tools: [], signal: request.signal }
+          yield* events
         } }
       }
       return table

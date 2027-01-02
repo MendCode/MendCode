@@ -63,6 +63,9 @@ test("daemon/client scope transport filters project, directory and explicit proj
   expect(directory.days[0]!.input).toBe(150)
   expect(directory.sessions).toBe(2)
   expect(other.days[0]!.input).toBe(1000)
+  // Chats opened follow the same scopes; deleted sessions have no folder left to place them by.
+  expect([global, project, directory, other].map((report) => report.launched?.chats.automatic)).toEqual([7, 5, 2, 1])
+  expect([global.launched?.deleted, project.launched?.deleted]).toEqual([0, undefined])
   expect(project.quotas).toEqual(global.quotas)
   expect(await client.usage({ from: "2026-10-01", to: "2026-09-01" })).toMatchObject({ ok: false, error: { code: "invalid_command" } })
 })

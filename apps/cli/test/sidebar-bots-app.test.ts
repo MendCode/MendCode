@@ -438,7 +438,7 @@ describe("the first load", () => {
     const h = chatApp({ height: 40, home: true })
     await h.type("/settings\r")
     expect(h.app.page).not.toBe("chat")
-    expect(asked(h)).toBe(false)
+    expect(asked(h)).toBe(true)
     h.clock.at += 1000
     await until(h, "Other project")
     expect(sidebarText(h)).toContain("calm")

@@ -18,4 +18,6 @@ test("oversized references are refused without reading their bytes", async () =>
   let reads = 0
   await expect(recentImageReferences(messages, 1, async () => { reads++; return new Uint8Array() })).rejects.toThrow("50 MB")
   expect(reads).toBe(0)
+  expect(await recentImageReferences(messages, 1, async () => new Uint8Array([1]), () => 1)).toHaveLength(1)
+  await expect(recentImageReferences(messages, 1, async () => ({ length: 51 * 1024 ** 2 } as Uint8Array), () => 1)).rejects.toThrow("50 MB")
 })

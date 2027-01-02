@@ -83,25 +83,30 @@ async function readOne({ path, offset, limit }: ReadEntry, context: ToolContext)
     const title = `Read ${shown}`
     if (context.signal.aborted) return fail({ title, message: "cancelled" })
     try {
-      const info = await stat(abs)
-      if (info.isDirectory()) {
+      // A stored image can exist only in its packed form at a sibling path.
+      const info = await stat(abs).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT" || !context.readStoredFile) throw error
+        return undefined
+      })
+      if (info?.isDirectory()) {
         const { entries, total, more } = await directoryEntries(abs, offset ?? 1, Math.min(limit ?? DEFAULT_LIMIT, DEFAULT_LIMIT), 45_000)
         const capped = truncateText({ text: `<path>${abs}</path>\n<type>directory</type>\n<entries>\n${entries.join("\n")}\n</entries>`, ...(context.outputLimits ? { limits: { maxBytes: 8 * 1024 * 1024, maxLines: 100000 } } : {}) })
         return succeed({ title, output: `${capped.text}\n(${entries.length} of ${total} entries${more ? `; use offset=${(offset ?? 1) + entries.length} to continue` : ""})`, truncated: more || capped.truncated, meta: { path: abs, entries: entries.length, total } })
       }
-      if (!info.isFile()) return fail({ title, message: `${shown} is not a regular file` })
-      const stored = context.readStoredFile?.(abs)
+      if (info && !info.isFile()) return fail({ title, message: `${shown} is not a regular file` })
+      const stored = await context.readStoredFile?.(abs)
+      if (!info && !stored) throw new Error("file not found")
       const sample = stored ? stored.subarray(0, 8192) : new Uint8Array(await Bun.file(abs).slice(0, 8192).arrayBuffer())
       const mime = detectMediaMime(sample)
       if (mime) {
-        if ((stored?.length ?? info.size) > MAX_INLINE_MEDIA_BYTES) return fail({ title, message: `${shown} exceeds the 5 MiB inline media limit` })
+        if ((stored?.length ?? info!.size) > MAX_INLINE_MEDIA_BYTES) return fail({ title, message: `${shown} exceeds the 5 MiB inline media limit` })
         const bytes = stored ?? new Uint8Array(await Bun.file(abs).slice(0, MAX_INLINE_MEDIA_BYTES + 1).arrayBuffer())
         if (context.signal.aborted) return fail({ title, message: "cancelled" })
         if (bytes.length > MAX_INLINE_MEDIA_BYTES) return fail({ title, message: `${shown} exceeds the 5 MiB inline media limit` })
         const instructions = await readInstructions(abs, context)
         return { ...succeed({ title, output: (mime === "application/pdf" ? "PDF read successfully" : "Image read successfully") + instructions.text, meta: { path: abs, mime, bytes: bytes.length } }), attachments: [{ mime, bytes, name: basename(abs) }], ...(instructions.loaded.length ? { loadedInstructions: instructions.loaded } : {}) }
       }
-      if (sampleIsBinary(sample)) return fail({ title, message: `${shown} is a binary file (${(stored?.length ?? info.size).toLocaleString("en-US")} bytes); not shown. Use shell with file, xxd | head, or strings to inspect it` })
+      if (sampleIsBinary(sample)) return fail({ title, message: `${shown} is a binary file (${(stored?.length ?? info!.size).toLocaleString("en-US")} bytes); not shown. Use shell with file, xxd | head, or strings to inspect it` })
       const start = (offset ?? 1) - 1
       const stream = stored ? Readable.from([Buffer.from(stored).toString("utf8")]) : createReadStream(abs, { encoding: "utf8", signal: context.signal })
       const numbered: string[] = []
