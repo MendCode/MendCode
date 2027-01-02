@@ -391,6 +391,36 @@ describe("the bot form's commands", () => {
     expect((await list(h)).bots[0]!.identity.displayName).toBeUndefined()
   })
 
+  test("a team persists through save, list, duplicate and a save that does not know it; empty takes the bot out", async () => {
+    const h = await start()
+    const send = async (command: Record<string, unknown>) => result(await h.client.send(command as never))
+    const teams = async () => Object.fromEntries((await list(h)).bots.map((bot) => [bot.name, bot.identity.team]))
+    await send({ type: "bot.save", name: "motor", create: true, team: " Deriva ", prompt: "Build." })
+    await send({ type: "bot.duplicate", name: "motor", newName: "motor2" })
+    await send({ type: "bot.save", name: "motor", create: false, prompt: "Build again." })
+    expect(await teams()).toEqual({ motor: "Deriva", motor2: "Deriva" })
+    await send({ type: "bot.save", name: "motor2", create: false, team: "Apps", prompt: "Build." })
+    await send({ type: "bot.save", name: "motor", create: false, team: "", prompt: "Build." })
+    expect(await teams()).toEqual({ motor: undefined, motor2: "Apps" })
+    expect(readFileSync(path.join(h.dir, "agents", "motor.md"), "utf8")).not.toContain("team")
+    expect(error(await h.client.send({ type: "bot.save", name: "motor", create: false, team: "a\nb", prompt: "x" } as never)).code).toBeDefined()
+  })
+
+  test("a bad team in the file is left out with a note and the bot stays; a file without one reads as before", async () => {
+    const h = await start()
+    const file = (name: string) => path.join(h.dir, "agents", `${name}.md`)
+    put(file("plain"), botFile())
+    const bad = { long: `"${"x".repeat(41)}"`, lines: '"a\\nb"', number: "7", list: "[a, b]", blank: '" "' }
+    for (const [name, value] of Object.entries(bad)) put(file(name), botFile(`  team: ${value}\n`))
+    put(file("empty"), botFile("  team:\n"))
+    const report = await list(h)
+    expect(report.bots.map((bot) => bot.name).sort()).toEqual([...Object.keys(bad), "empty", "plain"].sort())
+    for (const bot of report.bots) expect(bot.identity).toEqual({ shape: "circle", color: "success", origin: "mendcode" })
+    expect(report.problems.map((problem) => path.basename(problem.file, ".md")).sort()).toEqual(Object.keys(bad).sort())
+    for (const problem of report.problems) expect(problem.message).toContain("bot.team ignored")
+    expect(parseAgentFile({ text: botFile(), stem: "plain", file: file("plain"), source: "user" })).not.toHaveProperty("warnings")
+  })
+
   test("capitalized creation derives the file identifier and preserves the visible name", async () => {
     const h = await start()
     const made = result(await h.client.send({ type: "bot.create", directory: h.project, name: "Ágil Review", description: "Reviews code" }))

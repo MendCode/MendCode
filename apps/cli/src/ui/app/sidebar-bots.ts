@@ -1,7 +1,7 @@
 import type { BotListReport, Command, ExternalBotInfo, ModelChoice, SessionId, SessionSummary } from "@mendcode/protocol"
 import { MAX_FRAME_BYTES } from "@mendcode/protocol/wire"
 import type { GoChats, GoToRequest, HubStart } from "./go-to"
-import { botKey, botMoreName, botName, externalActivityOf, externalBotOf, groupDirectory, hostKey, placeOfId, isBotId, isBotMoreId, isExternalActivityId, isExternalBotId, isExternalGroupId, isGroupId, externalBotId, isMoreId, isMoreProjectsId, isNewChatId, moreDirectory, multiFoldState, multiSectionStarts, multiStops, reachesBot, renderMultiSidebar, REVEAL_PAGE, type MultiInput, type SidebarHold, recentWindow } from "../../view/sidebar-multi"
+import { botKey, botMoreName, botName, externalActivityOf, externalBotOf, groupDirectory, hostKey, placeOfId, isBotId, isBotMoreId, isExternalActivityId, isExternalBotId, isExternalGroupId, isGroupId, externalBotId, isMoreId, isMoreProjectsId, isNewChatId, isTeamId, moreDirectory, multiFoldState, multiSectionStarts, multiStops, reachesBot, renderMultiSidebar, REVEAL_PAGE, type MultiInput, type SidebarHold, recentWindow } from "../../view/sidebar-multi"
 import { createProjectProbe, eligibleDirectory, FRESH_MS, projectListsSession, typedFamilies, typedWithin, type ProjectInspection } from "../../view/sidebar-projects"
 import { isAway, markAnimates, restingWorkflow, sessionMark, sidebarKind, waitsOnYou } from "../../view/sidebar"
 import { familyKey, familyOfKey } from "../../view/sidebar-family"
@@ -728,8 +728,8 @@ export function createSidebarBots(ctx: AppContext) {
   const stops = () => multiStops(drawnModel())
   /** The first row of every section drawn, for Tab and Shift+Tab. */
   const sectionStarts = () => multiSectionStarts(drawnModel())
-  /** The first bot's row, which `b` jumps to; undefined while no bot is listed. */
-  const firstBot = () => stops().find(isBotId)
+  /** The first bot's row, or its folded team's, which `b` jumps to; undefined while no bot is listed. */
+  const firstBot = () => stops().find((id) => isBotId(id) || isTeamId(id))
 
   /**
    * A more row: reveals one more page and puts the cursor on the first row that appeared (the one right after where the list
@@ -775,7 +775,8 @@ export function createSidebarBots(ctx: AppContext) {
   const toggleBotMore = (name: string) => pageOf(hostKey(name))
 
   /**
-   * Enter or a click on a row: a header (a project, a bot, another app's bots) folds or opens and starts nothing, a more
+   * Enter or a click on a row: a header (a project, a bot, another app's bots) folds or opens and starts nothing (a bot
+   * with nothing to fold opens its page), a more
    * row reveals a page, the `+ New chat…` row opens the "Go to" window on its projects, a row of what a bot does in its own app opens it to read, a
    * session opens. A chat is started only by `newChat` (the `+` that ends a row, or `n`).
    */
@@ -784,6 +785,8 @@ export function createSidebarBots(ctx: AppContext) {
     if (isMoreProjectsId(id)) return pageMore({ bump: () => { projectsRevealed += REVEAL_PAGE }, reset: () => { projectsRevealed = 0 } })
     if (isMoreId(id)) return toggleMore(id)
     if (isBotMoreId(id)) return toggleBotMore(botMoreName(id))
+    // A bot with nothing to fold opens its page: a click on a bot always leads somewhere.
+    if ((isBotId(id) || isExternalBotId(id)) && foldState(id) === undefined) return openPage(id, deps)
     if (isGroupId(id) || isExternalGroupId(id) || isBotId(id) || isExternalBotId(id) || placeOfId(id)) return toggleFold(id)
     if (isExternalActivityId(id)) return openActivity(id)
     state.sidebarFocus = false
