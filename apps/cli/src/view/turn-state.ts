@@ -1,7 +1,6 @@
 import type { BlobRef, ItemId, ItemKind, QueueId, RequestId, SessionEvent } from "@mendcode/protocol"
 import { placedInShown } from "@mendcode/protocol/wire"
-import { providerWait } from "@mendcode/engine-native/network-wait"
-import { OPENAI_LIMIT_NEAR, OPENAI_SHORT_PAUSE } from "@mendcode/protocol"
+import { OPENAI_LIMIT_NEAR, OPENAI_SHORT_PAUSE, providerWait } from "@mendcode/protocol/wire"
 
 export type RetryState = { attempt: number; nextAt: number; message: string; offlineSince?: number; localTime?: string; unresponsive?: { provider: string; since: number } }
 

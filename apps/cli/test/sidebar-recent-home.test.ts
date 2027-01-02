@@ -42,6 +42,19 @@ test("Today stays in Recent after switching folders and rebuilding the list with
   expect(daily.title).toBe("Generated")
 })
 
+test("an earlier day's daily chat keeps its dated title in Recent", () => {
+  const sessions = [
+    chat("daily", { title: "Today · now", today: true, createdAt: now - 1_000, lastHumanAt: now - 1_000 }),
+    chat("before", { title: "Brief of May 3", today: true, createdAt: now - 26 * 60 * 60_000, lastHumanAt: now - 2_000 }),
+  ]
+  for (const style of ["quiet", "classic"] as const) {
+    const input = { ...recent(sessions), style }
+    expect(label(input, "daily")).toContain("Today")
+    expect(label(input, "before")).toContain("Brief of May 3")
+    expect(label(input, "before")).not.toContain("Today")
+  }
+})
+
 test("home matches exactly and a background update alone never counts as writing", () => {
   const sessions = [chat("written", { directory: `${home}/`, lastHumanAt: now }), chat("idle"), chat("empty", { today: true, lastSeq: 0 }), chat("old", { lastHumanAt: now - folders.FRESH_MS }), chat("automatic", { createdAt: now })]
   expect(ids(recent(sessions)).filter((id) => sessions.some((s) => s.sessionId === id))).toEqual(["written"])

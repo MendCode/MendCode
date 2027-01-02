@@ -54,6 +54,14 @@ export function tokenName(name: string): string {
   return text || "file"
 }
 
+const fileTokenBase = (name: string, size: number) => `File: ${tokenName(name)} · ${formatAttachmentBytes(size)}`
+
+/** Whether `label` is a token `attachmentToken` gives a file of this name and size. */
+export const isFileToken = (label: string, name: string, size: number): boolean => {
+  const start = `[${fileTokenBase(name, size)}`
+  return label.startsWith(start) && /^(?: #\d+)?\]$/.test(label.slice(start.length))
+}
+
 /**
  * The token for an attachment about to join `pending`: `[Image #N]` with N one past the highest image number any pending attachment
  * holds or the session already sent (`sent`, from `sentImageNumber`; a token that was deleted may come back with undo, so its number is
@@ -67,7 +75,7 @@ export function attachmentToken(pending: readonly PendingAttachment[], item: Pen
     while (written.includes(`[Image #${number}]`)) number++
     return `[Image #${number}]`
   }
-  const base = item.kind === "file" ? `File: ${tokenName(item.name)} · ${formatAttachmentBytes(item.size)}` : item.kind === "document" ? `PDF ${tokenName(item.name)}` : `${tokenName(item.name)}${item.directory ? "/" : ""}`
+  const base = item.kind === "file" ? fileTokenBase(item.name, item.size) : item.kind === "document" ? `PDF ${tokenName(item.name)}` : `${tokenName(item.name)}${item.directory ? "/" : ""}`
   const taken = new Set(pending.flatMap((other) => (other.label ? [other.label] : [])))
   let label = `[${base}]`
   for (let n = 2; taken.has(label) || written.includes(label); n++) label = `[${base} #${n}]`

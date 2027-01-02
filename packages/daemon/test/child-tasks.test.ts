@@ -159,7 +159,7 @@ test("native task tool forwards an explicit configured engine/model to the child
   expect(child.state).toBe("completed")
   expect(h.store.sessionModel(child.taskId)?.model).toBe("gpt-6-sol")
   expect(h.requests[1]!.model).toBe("gpt-6-sol")
-  const mode = "model: gpt-6-sol · rápido pedido, sin confirmar"
+  const mode = "model: gpt-6-sol · fast requested, unconfirmed"
   expect(JSON.stringify(h.requests[2]!.messages)).toContain(mode)
   const status = await h.client.send({ type: "task.status", sessionId: parent, taskId: child.taskId })
   expect(status.ok && status.result?.text).toContain(mode)
