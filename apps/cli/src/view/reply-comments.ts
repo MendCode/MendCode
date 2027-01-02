@@ -1,6 +1,6 @@
 import type { BlobRef } from "@mendcode/protocol"
 import { redactSecrets } from "@mendcode/protocol/wire"
-import { liveAttachments, type PendingAttachment, type Span } from "./attachments"
+import { isFileToken, liveAttachments, type PendingAttachment, type Span } from "./attachments"
 
 /**
  * Comments on passages of the assistant's answer: the pure model behind the chips. A comment is a quoted passage plus the user's
@@ -266,24 +266,32 @@ export const MAX_DRAFT_FILE_DATA = 16_384
 
 /**
  * A file that goes by its path has no stored copy for the draft's attachments: what it is rides in the envelope, with its entry's index,
- * on a last line of its own so a preview of the draft's start does not spend itself on it. Encoded, a secret in a name or a path would
- * pass the draft's masking: such a file is left out.
+ * on a last line of its own so a preview of the draft's start does not spend itself on it. It is plain JSON: the daemon masks the secrets
+ * it knows as they are or as JSON holds them, not in any other encoding. A file with a secret seen here is left out, and one with an angle
+ * bracket, which the envelope could read as a tag.
  */
 function filesLine(entries: ReadonlyArray<{ text: string; attachments?: readonly PendingAttachment[] | undefined }>): string {
-  const clear = (value: string) => redactSecrets(value).text === value
-  const files = entries.flatMap(({ text, attachments = [] }, index) => liveAttachments(attachments, text).flatMap((item) => item.kind === "file" && clear(item.name) && clear(item.path) ? [[index, item.name, item.path, item.size, item.type, item.label]] : []))
-  const line = files.length ? `<files>${encodeURIComponent(JSON.stringify(files))}</files>` : ""
+  const clear = (value: string) => redactSecrets(value).text === value && !/[<>]/.test(value)
+  const files = entries.flatMap(({ text, attachments = [] }, index) => liveAttachments(attachments, text).flatMap((item) => item.kind === "file" && clear(item.name) && clear(item.path) && clear(item.type) ? [[index, item.name, item.path, item.size, item.type, item.label]] : []))
+  const line = files.length ? `<files>${JSON.stringify(files)}</files>` : ""
   return line.length <= MAX_DRAFT_FILE_DATA ? line : ""
 }
 
-/** The files of that line, by entry. One that is not there or cannot be read is left out: its token stays, and the restore says it did not come back. */
+const MASKED = /‹(?:secret:\d+|env:[^›]*)›|\[redacted:[^\]]*\]/
+/** A field of a stored file that can be used: no control character, which would add lines to what is sent, and nothing masked. */
+const usable = (value: unknown): value is string => typeof value === "string" && !/[\x00-\x1f\x7f]/.test(value) && !MASKED.test(value)
+
+/**
+ * The files of that line, by entry. One that is not there or cannot be read is left out: its token stays, and the restore says it did not
+ * come back. The envelope may be pasted text, so only a token the program writes for that very file counts.
+ */
 function filesIn(draft: string): PendingAttachment[][] {
   const found = /\n<files>([^<>\n]+)<\/files>\n<\/mendcode_comments>\s*$/.exec(draft)
   const entries: PendingAttachment[][] = []
   if (!found) return entries
   try {
-    for (const [index, name, path, size, type, label] of JSON.parse(decodeURIComponent(found[1]!))) {
-      if (Number.isInteger(index) && index >= 0 && typeof name === "string" && typeof path === "string" && typeof size === "number" && typeof type === "string" && typeof label === "string") (entries[index] ??= []).push({ kind: "file", name, path, size, type, label })
+    for (const [index, name, path, size, type, label] of JSON.parse(found[1]!)) {
+      if (Number.isInteger(index) && index >= 0 && usable(name) && usable(path) && usable(type) && Number.isInteger(size) && size >= 0 && usable(label) && isFileToken(label, name, size)) (entries[index] ??= []).push({ kind: "file", name, path, size, type, label })
     }
   } catch {}
   return entries
@@ -377,7 +385,8 @@ export function parseCommentDraft(text: string): CommentDraft | undefined {
   const edit = typed && typed.of.length > TYPING_OF.length ? Number(typed.of.slice(TYPING_OF.length + 1)) : undefined
   const pastes = typed ? pastesIn(text, typed.text) : []
   const files = filesIn(text)
-  const held = (comment: ParsedComment) => { const own = files[parsed.comments.indexOf(comment)]; return own ? { attachments: own } : {} }
+  // A file no token of its comment names would be sent without being seen.
+  const held = (comment: ParsedComment) => { const own = files[parsed.comments.indexOf(comment)]?.filter((file) => comment.text.includes(file.label!)); return own?.length ? { attachments: own } : {} }
   const typing = typed ? { quote: typed.quote, text: typed.text, ...held(typed), ...(pastes.length ? { pastes } : {}), ...(typed.item ? { itemId: typed.item } : {}), ...(edit !== undefined && Number.isInteger(edit) ? { edit } : {}) } : undefined
   const comments = parsed.comments.filter((comment) => !isTyping(comment)).map((comment, index) => ({ ...replyComment(comment, index, comment.item), ...held(comment) }))
   return { comments, draft: parsed.note, parked: parsed.parked === true, ...(typing ? { typing } : {}) }

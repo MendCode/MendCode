@@ -1938,9 +1938,14 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     return model ? { model: catalogModel(catalog, model)?.id ?? model } : undefined
   }
   function modelDetails(sessionId: SessionId) {
+    // A chat the hub runs uses the hub's agents and default: this device's say nothing about it.
+    if (syncHubOf?.(sessionId)) {
+      const used = store.usageCalls.lastModel(sessionId)
+      return used?.model ? { usedModel: { ...used, different: false } } : {}
+    }
     let missing: ModelChoice | undefined
     const agent = agentModelOf(sessionId, catalog, undefined, (choice) => { missing = choice })
-    const configuredModel = agent ?? missing ?? store.sessionModel(sessionId) ?? followedDefault(sessionId)
+    const { parameters: _private, ...configuredModel } = agent ?? missing ?? store.sessionModel(sessionId) ?? followedDefault(sessionId)
     const last = store.usageCalls.lastModel(sessionId)
     const canonical = (name: string) => catalogModel(catalog, name)?.id ?? claudeFamilyId(catalog, name) ?? name
     const sameFamilyVersion = (short: string, full: string) => {
@@ -1989,7 +1994,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   type LoopNote = { text: string; runs: number; seq: number }
   const loopNotes = new Map<SessionId, Map<string, LoopNote>>()
   /** What each session's latest turn runs with: a queued message that names the same model and agent can join it (`runsAs`). */
-  const turnRuns = new Map<SessionId, { turnId: string; model: ModelChoice; agent: string; selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined }>()
+  const turnRuns = new Map<SessionId, { turnId: string; model: ModelChoice; /** The model the engine routers were handed, if the turn named one. */ named: ModelChoice | undefined; agent: string; selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined; /** Its plan was approved: nothing else joins it. */ closed?: true }>()
   const agentNow = (sessionId: SessionId) => livePermission(sessionId) === "plan" ? "plan" : store.sessionAgent(sessionId) ?? "build"
   const agentWins = (agent: ModelChoice | undefined, selected?: ModelChoice) => Boolean(agent && (!selected || modelEngine(agent, catalog) || agent.model.startsWith("acp:")))
   const resolveTurn = (sessionId: SessionId, selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined) => {
@@ -2004,7 +2009,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const modelOfTurn = (sessionId: SessionId, selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined) => resolveTurn(sessionId, selection).model
   function runsAs(sessionId: SessionId, turnId: string, selection: { model?: ModelChoice | undefined; agent?: string | undefined }): boolean {
     const turn = turnRuns.get(sessionId)
-    if (turn?.turnId !== turnId) return false
+    if (turn?.turnId !== turnId || turn.closed) return false
     // A turn that named no agent follows the session's: once that changed, a message for either one gets its own turn.
     if (selection.agent && (selection.agent !== turn.agent || (!turn.selection?.agent && agentNow(sessionId) !== turn.agent))) return false
     if (!selection.model) return true
@@ -2058,10 +2063,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       keepSessionEngine(turn.sessionId, true, turn.selection?.agent)
       const model = modelOfTurn(turn.sessionId, turn.selection)
       if (retiredEngineChoice(model)) return retiredEngineError
-      turnRuns.set(turn.sessionId, { turnId: turn.turnId, model, agent: turn.selection?.agent ?? agentNow(turn.sessionId), selection: turn.selection })
+      turnRuns.set(turn.sessionId, { turnId: turn.turnId, model, named: resolved.selection?.model, agent: turn.selection?.agent ?? agentNow(turn.sessionId), selection: turn.selection })
       const setPermissionMode = turn.setPermissionMode
       // An approved plan ends the plan agent inside the turn: a message that still names an agent waits for its own turn.
-      turn = { ...turn, setPermissionMode: (mode) => { if (mode !== "plan") turnRuns.delete(turn.sessionId); setPermissionMode(mode) } }
+      // What it ran with is kept, for its compaction and side answers.
+      turn = { ...turn, setPermissionMode: (mode) => { const run = turnRuns.get(turn.sessionId); if (run && mode !== "plan") run.closed = true; setPermissionMode(mode) } }
       // Every engine router reads the turn's selection, so a bot names its model even when it uses the native engine.
       if (resolved.selection !== turn.selection) turn = { ...turn, selection: resolved.selection }
       // A recorded notice (`actor.record`, the PR reviewer's news): already in the transcript, answered by no model on any engine. Only
@@ -2156,7 +2162,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             },
           })
           // `args` stays a getter: each start of the process reads it, and it writes Claude Code's config again when it is gone.
-          if (lease) { const bridge = lease; routed.externalMcp = { get args() { return bridge.args }, servers: lease.servers, instructions: lease.instructions, cwd: directory, scrub: lease.scrub, waiting: lease.waiting, stream: lease.stream } }
+          if (lease) { const bridge = lease; routed.externalMcp = { get args() { return bridge.args }, servers: lease.servers, instructions: lease.instructions, cwd: directory, scrub: lease.scrub, waiting: lease.waiting, stream: lease.stream, keep: lease.keep } }
         }
         // Calls Claude Code, Codex, pi or an ACP agent makes to MendCode's tools during this turn run as calls of this turn.
         const leave = key === "claude" || key === "codex" || key === "pi" || key?.startsWith("acp:") ? hostBridge.enter(routed) : undefined
@@ -2170,7 +2176,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         throw error
       } finally { lease?.release() }
     },
+    needsCompaction: (sessionId) => rawEngine.needsCompaction(sessionId, turnRuns.get(sessionId)?.named),
     async compact(turn) {
+      // The automatic compaction of a turn names nothing of its own: it runs with what that turn ran with.
+      const run = turnRuns.get(turn.sessionId)
+      if (!turn.selection && run?.turnId === turn.turnId && run.selection) turn = { ...turn, selection: run.selection }
       const resolved = resolveTurn(turn.sessionId, turn.selection)
       if (resolved.refusal) return resolved.refusal
       const selected = resolved.model
