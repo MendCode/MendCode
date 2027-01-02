@@ -1,3 +1,4 @@
+import { foldText } from "@mendcode/protocol/wire"
 import { looksLikePath } from "./folder-browse"
 
 /**
@@ -64,8 +65,8 @@ export function folderChoices({ folders, opened, query, home, browseRoot, ...fou
     for (const completion of completions.slice(closer)) add(completion.directory, completion.typed, completion.git)
     return rows.slice(0, MAX_CHOICES)
   }
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
-  const kept = folders.filter((directory) => words.every((word) => directory.toLowerCase().includes(word)))
+  const words = foldText(query).split(/\s+/).filter(Boolean)
+  const kept = folders.filter((directory) => words.every((word) => foldText(directory).includes(word)))
   const labels = folderLabels(kept)
   const rows = kept.slice(0, MAX_CHOICES).map((directory, at): FolderChoice => ({ directory, label: labels[at]!, detail: tilde(directory, home), kind: directory === opened ? "open" : "known" }))
   if (!words.length && browseRoot) rows.splice(Math.min(rows.length, 1), 0, browseRow(browseRoot))

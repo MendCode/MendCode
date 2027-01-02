@@ -63,7 +63,7 @@ describe("/customize sidebar rows", () => {
   test("the recent-days row sits under Projects shown: 7 by default, 0 is no limit, steps within 0..365", () => {
     expect(rowShown("sidebarRecentDays", DEFAULT_TUI_PROFILE, {})).toBe(true)
     expect(CUSTOMIZE_ROWS.indexOf("sidebarRecentDays")).toBe(CUSTOMIZE_ROWS.indexOf("sidebarProjectCount") + 1)
-    expect(press("sidebarRecentDays", RIGHT).action).toEqual({ type: "set", patch: { sidebarRecentDays: 8 } })
+    expect(press("sidebarRecentDays", RIGHT).action).toEqual({ type: "set", patch: { sidebarRecentDays: 1 } })
     expect(press("sidebarRecentDays", "\x1b[D", { ...DEFAULT_TUI_PROFILE, sidebarRecentDays: 1 }).action).toEqual({ type: "set", patch: { sidebarRecentDays: 0 } })
     expect(press("sidebarRecentDays", RIGHT, { ...DEFAULT_TUI_PROFILE, sidebarRecentDays: 365 }).action).toEqual({ type: "set", patch: { sidebarRecentDays: 365 } })
     const open = press("sidebarRecentDays", "\r").state

@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite"
-import type { SessionEvent } from "@mendcode/protocol"
+import type { SessionEvent, StorageReport } from "@mendcode/protocol"
 import { createCodec, eventFromRow, eventPayload, compactEnvelope, type EventRow, type Codec } from "./compress"
 import type { EventObjects } from "./event-objects"
 import type { TurnsStore } from "./turns"
@@ -14,7 +14,8 @@ const COMPRESSIBLE_ROW = 1024
 export type StorageUpkeep = ReturnType<typeof createStorageUpkeep>
 
 export type EventTypeBytes = { type: string; count: number; bytes: number }
-export type StorageExtras = {
+/** The daemon adds cold counters from its idle pass, never by walking archives during a report. */
+export type StorageExtras = Pick<StorageReport, "cold"> & {
   turns: number
   eventTypes: EventTypeBytes[]
   snapshotBytes: number

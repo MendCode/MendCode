@@ -3,7 +3,7 @@ import type { createIdFactory, LoopGate, QueueId, SessionEvent, SessionId, TurnI
 import { addTaskUsage, budgetReason, emptyTaskUsage, taskExecution, totalTaskUsage } from "./routing"
 import { selectOutput, taskSpec } from "./composition"
 import { captureOutput } from "./outputs"
-import { createScriptEngine, type ScriptUserMessages, type ScriptHostPort, type ScriptJournalPort, type ScriptMergePort, type WorktreeSummary } from "./script-engine"
+import { capHint, createScriptEngine, MAX_RECORD_BYTES, type ScriptUserMessages, type ScriptHostPort, type ScriptJournalPort, type ScriptMergePort, type WorktreeSummary } from "./script-engine"
 import {
   acceptRun,
   advanceMaps,
@@ -22,6 +22,8 @@ import {
   reconcileAfterRestart,
   recordScriptApproval,
   resetScriptHost,
+  discardScriptTasks,
+  trimScriptRecord,
   retryTask,
   retryPhase,
   setLatest,
@@ -31,7 +33,31 @@ import {
   type AuditOutcome,
   type TaskEnd,
 } from "./run"
-import { effectiveScriptBudget, sameFolder, startedQueueIds, WORKFLOW_PERMISSION_RANK, WORKFLOW_SESSION_PREFIX } from "@mendcode/protocol"
+import { effectiveScriptBudget, MAX_WORKFLOW_RUN_BYTES, sameFolder, startedQueueIds, WORKFLOW_PERMISSION_RANK, WORKFLOW_SESSION_PREFIX } from "@mendcode/protocol"
+
+/** The states whose time counts against a run's caps. */
+const ACTIVE = new Set<WorkflowRun["state"]>(["running", "needs_input", "verifying"])
+
+/**
+ * The active time of a row up to `updatedAt`. A row without `activeMs` (it may be old, with idle time in it): zero while
+ * queued, else the time any of its tasks was running, overlaps once, never more than `updatedAt - startedAt`.
+ */
+function worked(run: WorkflowRun) {
+  if (run.activeMs !== undefined) return run.activeMs
+  if (run.state === "queued" || run.queuedBehind) return 0
+  const spans = run.tasks.flatMap((task) => {
+    // A task put back to pending has no known end: its interval is left out.
+    const end = task.endedAt ?? (task.state === "running" || task.state === "needs_input" ? run.updatedAt : undefined)
+    return task.startedAt !== undefined && end !== undefined ? [{ from: task.startedAt, end }] : []
+  }).sort((a, b) => a.from - b.from)
+  let total = 0
+  let until = 0
+  for (const { from, end } of spans) {
+    total += Math.max(0, end - Math.max(from, until))
+    until = Math.max(until, end)
+  }
+  return Math.min(total, Math.max(0, run.updatedAt - run.startedAt))
+}
 
 type IdFactory = ReturnType<typeof createIdFactory>
 type TimerHandle = { cancel(): void }
@@ -203,12 +229,17 @@ export function createWorkflowService(options: {
   userMessages?: ScriptUserMessages
 }) {
   const { store, clock, ids } = options
+  /** Time before this service existed is not active time: no daemon was running it. */
+  const bootAt = clock.now()
   const runs = new Map<WorkflowId, WorkflowRun>(store.all().map((run) => [run.workflowId, run]))
+  /** Where the current active stretch of a run starts counting. */
+  const anchor = (run: WorkflowRun) => Math.max(run.updatedAt, bootAt)
   const bySession = new Map<SessionId, Live>()
   const cancelledSessions = new Map<SessionId, Live>()
   const verifications = new Map<WorkflowId, AbortController>()
   const checks = new Map<string, AbortController>()
   const policyExecutions = new Map<SessionId, WorkflowTaskExecution>()
+  const full = new Set<WorkflowId>()
   let timer: TimerHandle | undefined
   /** After dispose, late answers (a check or submit resolving) must not touch the closed store. */
   let disposed = false
@@ -241,14 +272,34 @@ export function createWorkflowService(options: {
     ...(options.auditTimeoutMs ? { auditTimeoutMs: options.auditTimeoutMs } : {}),
   })
 
-  function put(run: WorkflowRun) {
+  function put(changed: WorkflowRun) {
     if (disposed) return
-    const before = runs.get(run.workflowId)
+    const before = runs.get(changed.workflowId)
+    const used = before ? Math.min(Number.MAX_SAFE_INTEGER, worked(before) + (ACTIVE.has(before.state) ? Math.max(0, changed.updatedAt - anchor(before)) : 0)) : 0
+    // Rows retire only now, once the active time they prove was read.
+    const { activeMs: _activeMs, ...rest } = scripts.fit({ ...changed, activeMs: used }, before)
+    // A row that left (retired here, or dropped by an edit or a restart) takes its session's policy with it.
+    if (policyExecutions.size && (rest.tasks !== changed.tasks || before && rest.tasks.length < before.tasks.length)) {
+      const resident = new Set(rest.tasks.map((task) => task.sessionId))
+      for (const task of [...before?.tasks ?? [], ...changed.tasks]) if (task.sessionId && !resident.has(task.sessionId)) policyExecutions.delete(task.sessionId)
+    }
+    // Stored only when the row read without it would give another value, so what is loaded is what was saved.
+    const kept: WorkflowRun = worked(rest) === used ? rest : { ...rest, activeMs: used }
+    const bytes = kept.script ? scripts.measured() : 0
+    const run = bytes > MAX_WORKFLOW_RUN_BYTES ? trimScriptRecord(kept, MAX_WORKFLOW_RUN_BYTES) : kept
     store.save(run)
     runs.set(run.workflowId, run)
     options.onChange?.(run)
     if (run.state === "verifying" && before?.state !== "verifying") void verify(run)
-    if (run.script) scripts.onChanged(run)
+    if (run.script) {
+      scripts.onChanged(run)
+      scripts.release(run)
+    }
+    // `pump` pauses it, between two steps.
+    if (bytes > MAX_RECORD_BYTES && (run.state === "running" || run.state === "needs_input")) {
+      full.add(run.workflowId)
+      queueMicrotask(() => pump(run.workflowId))
+    }
   }
 
   const liveOf = (run: WorkflowRun, taskId: string) => [...bySession.values()].find((live) => live.workflowId === run.workflowId && live.taskId === taskId)
@@ -283,10 +334,17 @@ export function createWorkflowService(options: {
       const predecessors = queued.queuedAfter ?? (queued.queuedBehind ? [queued.queuedBehind] : [])
       if (predecessors.some((id) => runs.has(id) && !FINISHED.has(runs.get(id)!.state))) return
       const { queuedBehind: _queuedBehind, queuedAfter: _queuedAfter, ...rest } = queued
-      put({ ...rest, state: "running", startedAt: clock.now(), updatedAt: clock.now() })
+      const at = clock.now()
+      put({ ...rest, state: "running", startedAt: at, updatedAt: at })
     }
+    // Active time already used up: the deadline, due now, pauses or stops the run before anything more is started.
+    if (deadlines().some((due) => due.workflowId === workflowId && !due.retry && !due.taskId && due.at <= clock.now())) return arm()
     scripts.ensureHost(workflowId)
     for (let run = runs.get(workflowId); run; run = runs.get(workflowId)) {
+      if (full.delete(workflowId)) {
+        scripts.checkCaps(workflowId)
+        run = runs.get(workflowId)!
+      }
       const advanced = advanceMaps(run, clock.now())
       if (advanced !== run) {
         put(advanced)
@@ -434,7 +492,8 @@ export function createWorkflowService(options: {
         // A script decides what a failing check means: it gets `{ ok, detail }`, the task itself is done.
         if (current.script) {
           const pass = gate?.status === "pass"
-          scripts.recordCheck(current, taskId, pass, gate?.detail ?? (pass ? "pass" : `${command} failed`), whole)
+          const unstored = scripts.recordCheck(current, taskId, pass, gate?.detail ?? (pass ? "pass" : `${command} failed`), whole)
+          if (unstored) return finishTask(current, taskId, { outcome: "failed", reason: unstored, failure: "terminal", final: true, at: clock.now() })
           return compactScriptTask(finishTask(current, taskId, { outcome: "done", result: `${command}: ${pass ? "pass" : "fail"}`, at: clock.now() }), taskId)
         }
         return finishTask(current, taskId, gate?.status === "pass" ? { outcome: "done", result: `${command}: pass`, at: clock.now() } : { outcome: "failed", reason: gate?.detail ?? `${command} failed`, failure: "quality", at: clock.now() })
@@ -453,7 +512,8 @@ export function createWorkflowService(options: {
         if (!latest) return
         if (end.outcome === "done" && spec?.kind === "agent") {
           const recorded = scripts.recordAgent(latest, live.taskId, live.answer, diff)
-          if (!recorded.ok) end = { outcome: "failed", reason: recorded.error, failure: "quality" }
+          // A journal that cannot take the result would not take it on a retry either.
+          if (!recorded.ok) end = { outcome: "failed", reason: recorded.error, failure: recorded.unstored ? "terminal" : "quality", ...(recorded.unstored ? { final: true as const } : {}) }
         }
         change(live.workflowId, (run) => compactScriptTask(finishTask(run, live.taskId, { ...end, at: clock.now() }), live.taskId))
       }
@@ -510,10 +570,12 @@ export function createWorkflowService(options: {
       const retryAt = run.state === "running" || run.state === "needs_input" ? nextRetryAt(run) : undefined
       if (retryAt !== undefined) out.push({ at: retryAt, workflowId: run.workflowId, retry: true })
       const runLimits = [run.plan.maxRuntimeMinutes !== undefined ? run.plan.maxRuntimeMinutes * 60_000 : undefined, run.plan.budget?.maxRuntimeMs].filter((value): value is number => value !== undefined)
-      if (runLimits.length && run.state !== "paused" && run.state !== "blocked") out.push({ at: run.startedAt + Math.min(...runLimits), workflowId: run.workflowId })
+      // Run caps count active time: what is left of them runs from the current stretch.
+      const due = (limit: number) => anchor(run) + limit - worked(run)
+      if (runLimits.length && ACTIVE.has(run.state)) out.push({ at: due(Math.min(...runLimits)), workflowId: run.workflowId })
       // A script's minute cap pauses the run (the user raises it and resumes) instead of stopping it.
       const minutes = run.script ? effectiveScriptBudget(run).minutes : undefined
-      if (minutes !== undefined && run.state !== "paused" && run.state !== "blocked") out.push({ at: run.startedAt + minutes * 60_000, workflowId: run.workflowId, cap: true })
+      if (minutes !== undefined && ACTIVE.has(run.state)) out.push({ at: due(minutes * 60_000), workflowId: run.workflowId, cap: true })
       for (const task of run.tasks) {
         const spec = taskSpec(run, task.id)
         const limits = [spec?.kind === "agent" && spec.timeoutMinutes !== undefined ? spec.timeoutMinutes * 60_000 : undefined, task.execution?.budget?.maxRuntimeMs].filter((value): value is number => value !== undefined)
@@ -540,13 +602,16 @@ export function createWorkflowService(options: {
       if (entry.at > now) continue
       const run = runs.get(entry.workflowId)
       if (!run) continue
+      // An earlier entry of this pass may have paused or stopped the run.
+      if (!entry.retry && !entry.taskId && !ACTIVE.has(run.state)) continue
       if (entry.retry) {
         // The backoff is over: the scheduler starts the task (readyTasks no longer skips it).
         pump(entry.workflowId)
         continue
       }
       if (entry.cap) {
-        scripts.pauseForCap(entry.workflowId, `runtime cap reached (${effectiveScriptBudget(run).minutes} min)`)
+        const minutes = effectiveScriptBudget(run).minutes!
+        scripts.pauseForCap(entry.workflowId, `runtime cap reached (${minutes} min)`, capHint({ minutes: minutes + 1 }))
         continue
       }
       if (entry.taskId) {
@@ -634,7 +699,7 @@ export function createWorkflowService(options: {
     if (event.type === "item.started" && event.turnId === live.turnId) {
       if (event.kind === "agent_message") live.answerItems.add(event.itemId)
       const tool = event.meta?.tool
-      if (event.kind === "tool_call" && typeof tool === "string") change(live.workflowId, (run) => setLatest(run, live.taskId, tool))
+      if (event.kind === "tool_call" && typeof tool === "string") change(live.workflowId, (run) => setLatest({ ...run, updatedAt: clock.now() }, live.taskId, tool))
     }
     if (event.type === "item.completed" && event.text && live.answerItems.has(event.itemId)) live.answer = event.text
     if (event.type === "server.request" && event.turnId === live.turnId) change(live.workflowId, (run) => setWaiting(run, live.taskId, true, clock.now(), askingOf(event)))
@@ -733,21 +798,23 @@ export function createWorkflowService(options: {
           ...(run.originSessionId ? { originSessionId: run.originSessionId } : {}),
           beforeCall: () => {
             const current = runs.get(run.workflowId)!
-            const taskNow = current.tasks.find((entry) => entry.id === task.id)!
-            if (taskNow.state !== "running" && taskNow.state !== "needs_input") return "workflow task is no longer running"
+            // A finished script task may have left the record.
+            const taskNow = current.tasks.find((entry) => entry.id === task.id)
+            if (!taskNow || (taskNow.state !== "running" && taskNow.state !== "needs_input")) return "workflow task is no longer running"
             const total = totalTaskUsage(current)
             const exhausted = budgetReason(current.plan.budget, total) ?? budgetReason(taskNow.execution?.budget, taskNow.usage ?? emptyTaskUsage())
-            if (!exhausted) put({ ...current, tasks: current.tasks.map((entry) => entry.id === task.id ? { ...entry, usage: { ...(entry.usage ?? emptyTaskUsage()), calls: (entry.usage?.calls ?? 0) + 1 } } : entry) })
+            if (!exhausted) put({ ...current, updatedAt: clock.now(), tasks: current.tasks.map((entry) => entry.id === task.id ? { ...entry, usage: { ...(entry.usage ?? emptyTaskUsage()), calls: (entry.usage?.calls ?? 0) + 1 } } : entry) })
             return exhausted
           },
           reserveChild: () => {
             const current = runs.get(run.workflowId)!
-            const taskNow = current.tasks.find((entry) => entry.id === task.id)!
+            const taskNow = current.tasks.find((entry) => entry.id === task.id)
+            if (!taskNow) return false
             const usage = taskNow.usage ?? emptyTaskUsage()
             const budget = taskNow.execution?.budget
             const all = totalTaskUsage(current)
             if ((budget?.maxDepth !== undefined && budget.maxDepth <= 1) || (budget?.maxChildren !== undefined && usage.children >= budget.maxChildren) || (current.plan.budget?.maxChildren !== undefined && all.children >= current.plan.budget.maxChildren)) return false
-            put({ ...current, tasks: current.tasks.map((entry) => entry.id === task.id ? { ...entry, usage: { ...usage, children: usage.children + 1 } } : entry) })
+            put({ ...current, updatedAt: clock.now(), tasks: current.tasks.map((entry) => entry.id === task.id ? { ...entry, usage: { ...usage, children: usage.children + 1 } } : entry) })
             return true
           },
         }
@@ -768,18 +835,15 @@ export function createWorkflowService(options: {
       // Live turns share the effective object; the frozen task execution remains unchanged.
       for (const task of next.tasks) if (task.sessionId && task.execution && policyExecutions.has(task.sessionId)) Object.assign(policyExecutions.get(task.sessionId)!, runtimeExecution(next, task.execution))
       put(next)
-      return { run: next }
+      return { run: runs.get(workflowId)! }
     },
     /** A user action on a run; `{ error }` when it does not apply. Delete returns the removed run (its sessions go with it). */
-    control(workflowId: WorkflowId, action: WorkflowAction, extra: { taskId?: string | undefined; phaseId?: string | undefined; reason?: string | undefined } = {}): { run: WorkflowRun } | { error: string } {
+    control(workflowId: WorkflowId, action: WorkflowAction, extra: { taskId?: string | undefined; phaseId?: string | undefined; reason?: string | undefined; actor?: "user" | "agent" | undefined } = {}): { run: WorkflowRun } | { error: string } {
       const run = runs.get(workflowId)
       if (!run) return { error: "unknown workflow" }
       const now = clock.now()
       try {
-        const controlled = (current: WorkflowRun, action: "pause" | "resume" | "stop") => {
-          const next = controlRun(current, action, now)
-          return extra.reason && next !== current ? { ...next, reason: extra.reason } : next
-        }
+        const controlled = (current: WorkflowRun, action: "pause" | "resume" | "stop") => controlRun(current, action, now, extra.actor, extra.reason)
         switch (action) {
           case "pause":
             verifications.get(workflowId)?.abort()
@@ -795,6 +859,7 @@ export function createWorkflowService(options: {
             if (action === "retry" && !extra.taskId) return { error: "retry needs a task" }
             if (action === "retry-phase" && !extra.phaseId) return { error: "retry needs a phase" }
             if (run.script && action === "retry-phase") return { error: "script workflows have no static phases; retry a task" }
+            if (run.script && action === "retry" && !run.tasks.some((task) => task.id === extra.taskId) && scripts.retired(workflowId, extra.taskId!)) return { error: `task ${extra.taskId} has left the run record and cannot be retried; start a new run to run it again` }
             let next = resetScriptHost(action === "retry-phase" ? retryPhase(run, extra.phaseId!, now, extra.reason) : retryTask(run, extra.taskId!, now, extra.reason))
             // A script agent that had finished is asked again: its journaled answer goes, so the replay waits for the new one.
             let hostStopped = false
@@ -805,9 +870,12 @@ export function createWorkflowService(options: {
             }
             // Agents the stopped script started with the old answer (a script's tasks list no `needs`) are still running. Their sessions end and the tasks leave the run: the replay asks for whatever the new answer needs and creates it then, so nothing starts before the script asks for it and nothing obsolete runs beside it.
             const orphans = hostStopped ? run.tasks.filter((task) => task.id !== extra.taskId && (task.state === "running" || task.state === "needs_input")) : []
-            if (orphans.length) next = { ...next, tasks: next.tasks.filter((task) => !orphans.some((orphan) => orphan.id === task.id)), retiredUsage: orphans.reduce((sum, orphan) => addTaskUsage(sum, orphan.usage ?? emptyTaskUsage()), next.retiredUsage ?? emptyTaskUsage()) }
+            if (orphans.length) next = discardScriptTasks({ ...next, tasks: next.tasks.filter((task) => !orphans.some((orphan) => orphan.id === task.id)), retiredUsage: orphans.reduce((sum, orphan) => addTaskUsage(sum, orphan.usage ?? emptyTaskUsage()), next.retiredUsage ?? emptyTaskUsage()) }, orphans)
             cancelTasks(run, run.tasks.filter((task) => (!next.tasks.some((entry) => entry.id === task.id) || next.tasks.find((entry) => entry.id === task.id)?.state === "pending") && (task.state === "running" || task.state === "needs_input")).map((task) => task.id))
-            return { run: change(workflowId, () => next)! }
+            const saved = change(workflowId, () => next)!
+            // After the save, and before the script host can ask again.
+            scripts.forgetCredit(workflowId, orphans)
+            return { run: saved }
           }
           case "approve":
           case "reject":

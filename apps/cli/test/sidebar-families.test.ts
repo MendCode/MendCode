@@ -63,6 +63,30 @@ describe("a chat another one started", () => {
   })
 })
 
+describe("a chat one bot starts for another", () => {
+  const bot = (name: string, ...ids: string[]) => ({ name, description: "", identity: { origin: "mendcode", displayName: name.toUpperCase(), team: "Crew" }, file: `/d/${name}.md`, state: "idle", projects: ids.length ? [{ directory: "/work/app", state: "idle", sessions: ids.map((id) => ({ sessionId: id, title: `Chat ${id}`, status: "idle", updatedAt: NOW })) }] : [] })
+  const report = { bots: [bot("lead", "mother"), bot("hand", "given")], external: [], problems: [] } as unknown as BotListReport
+  const mother = chat("mother", { agent: "lead", state: "generating" })
+  const over = { bots: report, sections: ["bots", "projects"] as MultiInput["sections"], current: "none", open: new Map([["xgroup:team/crew", true], ["bot:lead", true], ["bot:hand", true]]) }
+  const after = (list: readonly string[], title: string, name: string) => list.findIndex((row) => row.includes(title)) > list.findIndex((row) => row.includes(name))
+
+  test("stands once, under the bot that does the work, with what it started in turn", () => {
+    const list = rows([mother, chat("given", { agent: "hand", launchedBy: "mother", state: "generating" }), chat("deeper", { launchedBy: "given" })], over)
+    expect(rowOf(list, "Chat given")).toHaveLength(1)
+    expect(list.findIndex((row) => row.includes("Chat given"))).toBe(list.findIndex((row) => row.includes("HAND")) + 1)
+    expect(list.findIndex((row) => row.includes("Chat deeper"))).toBe(list.findIndex((row) => row.includes("Chat given")) + 1)
+  })
+
+  test("stays in the family when it is the same bot's, no bot's, a sub-agent, or the bots are not shown", () => {
+    for (const child of [{ agent: "lead", launchedBy: "mother" }, { launchedBy: "mother" }, { agent: "hand", parentId: "mother" }]) {
+      const drawn = renderMultiSidebar(input([mother, chat("kid", { ...child, state: "generating" })], over)).rows.map(plain)
+      expect(after(drawn, "Chat kid", "HAND")).toBe(false)
+    }
+    const list = rows([chat("mother"), chat("given", { agent: "hand", launchedBy: "mother" })], { bots: report, sections: ["projects"] })
+    expect(list.findIndex((row) => row.includes("Chat given"))).toBe(list.findIndex((row) => row.includes("Chat mother")) + 1)
+  })
+})
+
 describe("a family", () => {
   test("only untouched launched chats finish quietly while their launcher works or waits", () => {
     const quiet = (state: string, extra = {}) => quietCompletion([chat("owner", { state }), chat("child", { launchedBy: "owner", ...extra })] as never, "child")
@@ -85,6 +109,32 @@ describe("a family", () => {
     const list = rows(five({ c5: { state: "waiting_approval" } }))
     expect(rowOf(list, "Chat c5")[0]).toMatch(/\? Chat c5/)
     expect(list.join("\n")).toMatch(/\+ 1 more/)
+  })
+
+  test("one a person wrote in today shows past the three, itself or through a chat under it, up to eight of them", () => {
+    const today = { lastHumanAt: NOW - 60 * MINUTE }
+    const own = rows(five({ c5: today }))
+    expect(rowOf(own, "Chat c5")).toHaveLength(1)
+    expect(own.join("\n")).toMatch(/\+ 1 more/)
+    expect(rowOf(rows([...five(), chat("under", { launchedBy: "c5", ...today })]), "Chat c5")).toHaveLength(1)
+    expect(rowOf(rows(five({ c5: { lastHumanAt: NOW - 2 * 24 * 60 * MINUTE } })), "Chat c5")).toEqual([])
+    const many = [chat("mother"), ...Array.from({ length: 12 }, (_, n) => chat(`c${n}`, { launchedBy: "mother", createdAt: NOW - n * MINUTE, ...today }))]
+    expect(rows(many).filter((row) => /Chat c\d/.test(row))).toHaveLength(8)
+    // Opening one that waits behind the row takes a place, so the family keeps its height whichever chat is open.
+    const opened = rows(many, { current: "c11" })
+    expect(opened.filter((row) => /Chat c\d/.test(row))).toHaveLength(8)
+    expect(rowOf(opened, "Chat c11")).toHaveLength(1)
+    // Three first ones, eight of today, one more: a page brings that one instead of counting again those already shown.
+    const mixed = many.map((each, at) => at > 0 && (at <= 3 || at === 12) ? { ...each, lastHumanAt: undefined } : each)
+    expect(rows(mixed).join("\n")).toMatch(/\+ 1 more/)
+    expect(rows(mixed, { revealed: new Map([[familyKey("mother"), 8]]) }).filter((row) => /Chat c\d/.test(row))).toHaveLength(12)
+  })
+
+  test("the open chat keeps its row at the last step, where the chat that started it stands beside it", () => {
+    const list = [chat("mother"), chat("child", { launchedBy: "mother" }), ...[1, 2, 3].map((n) => chat(`g${n}`, { launchedBy: "child", createdAt: NOW - n * MINUTE })), chat("mine", { launchedBy: "g1", createdAt: NOW - 9 * MINUTE })]
+    const drawn = rows(list, { current: "mine" })
+    expect(rowOf(drawn, "Chat mine")).toHaveLength(1)
+    expect(drawn.filter((row) => /Chat (g\d|mine)/.test(row))).toHaveLength(3)
   })
 
   test("folded, the chat's row counts the others and moves while one works; only one that waits for you keeps its row", () => {
@@ -132,6 +182,13 @@ describe("Later and Tucked away", () => {
     expect(rowOf(list, "Chat soon")[0]).toMatch(/in 2h/)
     expect(rowOf(list, "Chat done")).toHaveLength(1)
     expect(list.join("\n")).toContain("+ 39 more")
+  })
+
+  test("the open chat of a tucked family keeps its branch, though its first three children come before it", () => {
+    const away = { archivedAt: NOW }
+    const held = [chat("top", away), ...[1, 2, 3, 4].map((n) => chat(`k${n}`, { launchedBy: "top", createdAt: NOW - n * MINUTE, ...away })), chat("mine", { launchedBy: "k4", ...away })]
+    const drawn = rows([chat("mother")], { current: "mine", open: new Map([[placeId("tucked"), true]]), places: { later: { count: 0, rows: [] }, tucked: { count: held.length, rows: held as never } } })
+    for (const title of ["Chat k4", "Chat mine"]) expect(rowOf(drawn, title)).toHaveLength(1)
   })
 
   test("the open chat in a closed group marks that group's row and takes no row among the projects", () => {

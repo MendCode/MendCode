@@ -34,6 +34,8 @@ export type DiscoverySource = {
 type Known = { providers: Record<string, string[]>; pending: Array<{ id: string; name: string }> }
 
 export type ModelDiscoveryOptions = {
+  /** Whether the daemon is stopping: then no source is asked and nothing is read, also when this part finished loading after that. */
+  stopping?: () => boolean
   dir: string
   /** The sources to ask on this sweep; read on every sweep so a login or a provider added later is included. */
   sources(): readonly DiscoverySource[]
@@ -67,7 +69,9 @@ export function createModelDiscovery(options: ModelDiscoveryOptions) {
   let timer: { cancel(): void } | undefined
   let sweeping: Promise<string[]> | undefined
   let failures = 0
-  let stopped = false
+  let ended = false
+  /** Stopped, or made by a load that ended after the daemon began to stop: nobody could call `stop` on this one. */
+  const stopped = () => ended || options.stopping?.() === true
 
   function read(): Known | undefined {
     try {
@@ -109,12 +113,15 @@ export function createModelDiscovery(options: ModelDiscoveryOptions) {
   /** Resolves with the names of the sources that could not be asked: the timer only waits less, an explicit refresh says so. */
   async function sweep(): Promise<string[]> {
     const failed: string[] = []
+    if (stopped()) return failed
     for (const source of options.sources()) {
       const ok = await source.refresh().catch((error: unknown) => {
         options.log?.(`${source.name} model list not refreshed: ${error instanceof Error ? error.message : String(error)}`)
         return false
       })
       if (!ok) failed.push(source.name)
+      // Stopped meanwhile: what the catalog reads may be closed already.
+      if (stopped()) return failed
     }
     const found = observe()
     if (found.length) {
@@ -126,11 +133,15 @@ export function createModelDiscovery(options: ModelDiscoveryOptions) {
   }
 
   function arm(ms: number) {
-    if (stopped) return
+    if (stopped()) return
     timer?.cancel()
     timer = setTimer(ms, () => {
       timer = undefined
-      void run().finally(() => arm(failures ? Math.min(DISCOVERY_SWEEP_MS, DISCOVERY_RETRY_MS * 2 ** (failures - 1)) : DISCOVERY_SWEEP_MS))
+      // A terminal can host the daemon: what fails here is a line in the log, never its crash screen.
+      void run().catch((error: unknown) => {
+        failures += 1
+        options.log?.(`model lists not refreshed: ${error instanceof Error ? error.message : String(error)}`)
+      }).finally(() => arm(failures ? Math.min(DISCOVERY_SWEEP_MS, DISCOVERY_RETRY_MS * 2 ** (failures - 1)) : DISCOVERY_SWEEP_MS))
     })
   }
 
@@ -140,10 +151,10 @@ export function createModelDiscovery(options: ModelDiscoveryOptions) {
   return {
     /** Arms the first sweep DISCOVERY_START_DELAY_MS from now; the daemon calls it once. */
     start(delayMs = DISCOVERY_START_DELAY_MS) {
-      if (!timer && !stopped) arm(delayMs)
+      if (!timer && !stopped()) arm(delayMs)
     },
     stop() {
-      stopped = true
+      ended = true
       timer?.cancel()
     },
     /** A sweep now (`mendcode models --refresh`), with the sources that failed; the hourly one carries on after it. */
@@ -153,6 +164,8 @@ export function createModelDiscovery(options: ModelDiscoveryOptions) {
      * start and on /model), so a model found while no terminal was open is still said once.
      */
     flush() {
+      // A refresh the daemon's stop cut short comes here too: what is unsaid stays for the next start.
+      if (stopped()) return
       const known = read()
       if (!known?.pending.length) return
       save({ providers: known.providers, pending: [] })

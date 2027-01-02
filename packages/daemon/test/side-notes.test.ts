@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import type { TurnInput } from "@mendcode/kernel"
 import type { SessionId } from "@mendcode/protocol"
+import { withExternalAgent, withHandoff } from "../src/external-turn"
 import { createSideNotes } from "../src/side-notes"
 
 const S = "ses_1" as SessionId
@@ -51,4 +52,23 @@ test("another program gets a note alone only while its tools run, and is woken f
   notes.add(S, { message: "x", answer: "y" })
   notes.forget(S)
   expect(notes.take(S)).toBeUndefined()
+})
+
+const QUOTED = "> see [a.txt]\nuse [a.txt] here"
+const PLACED = { sha256: "1".repeat(64), bytes: 3, mime: "text/plain", label: "[a.txt]", at: QUOTED.indexOf("[a.txt] here") + 7 }
+
+test("a note put before a message leaves its file where the user put it", async () => {
+  const notes = createSideNotes()
+  notes.add(S, { message: "fixed?", answer: "Not yet." })
+  const input = { sessionId: S, takeQueued: async () => ({ text: QUOTED, attachments: [PLACED] }) } as unknown as TurnInput
+  const taken = (await notes.attach(input, false).takeQueued!())!
+  expect(taken.text.slice(0, taken.attachments[0]!.at)).toEndWith("use [a.txt]")
+})
+
+test("an agent's instructions and an earlier conversation do too", () => {
+  const input = { text: QUOTED, attachments: [PLACED] } as unknown as TurnInput
+  for (const turn of [withExternalAgent(input, { name: "plan", prompt: "Plan first." }), withHandoff(input, ["Before: [a.txt]"])]) {
+    expect(turn.text.length).toBeGreaterThan(QUOTED.length)
+    expect(turn.text.slice(0, turn.attachments[0]!.at)).toEndWith("use [a.txt]")
+  }
 })

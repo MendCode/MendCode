@@ -30,6 +30,8 @@ export const scriptSpecRegistry = {
     let specs = scriptSpecs.get(workflowId)
     if (!specs) scriptSpecs.set(workflowId, (specs = new Map()))
     specs.set(spec.id, spec)
+    // A script run admits thousands: what is dropped here comes back through its loader.
+    if (specs.size > 512 && scriptSpecLoaders.size) specs.delete(specs.keys().next().value!)
   },
   get(workflowId: string, taskId: string): WorkflowTaskSpec | undefined {
     const known = scriptSpecs.get(workflowId)?.get(taskId)

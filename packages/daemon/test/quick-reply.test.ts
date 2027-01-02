@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, writeFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { createClient } from "@mendcode/client"
 import { createFauxEngine } from "@mendcode/engine-faux"
 import type { GlobalEvent, SessionEvent, SessionId } from "@mendcode/protocol"
 import { startDaemon } from "../src"
+import { AUTHOR_HEADER, LOCAL_KEY_FILE, LOCAL_KEY_HEADER } from "../src/http"
+import { remoteTokens } from "../src/remote"
 import { createQuickReplies, lastModelAt, messageState, QUICK_REPLY, quickReplyPrompt, quickReplyText } from "../src/quick-reply"
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -66,6 +68,28 @@ describe("the request", () => {
 
   test("a turn longer than the events read is named by the chat's title", () => {
     expect(quickReplyPrompt({ events: said("u", "user_message", "one more thing"), messages: ["?"], title: "Homepage", afterStep: false, read: false, now: 0 })).toContain("Your task:\nHomepage")
+  })
+
+  test("the running turn's request is what the agent read, never the part of it that is only shown", () => {
+    const turn = (sent: string | undefined, shown: string, request?: string) => quickReplyPrompt({ asked: (id) => (id === "u1" ? request : undefined), events: [
+      ...(sent === undefined ? [] : [event({ type: "queue.added", queueId: "q0", messageId: "u1", text: sent, displayText: shown, attachments: [] })]), event({ type: "turn.started", turnId: "t", queueId: "q0" }),
+      event({ type: "item.started", itemId: "u1", turnId: "t", kind: "user_message" }), event({ type: "item.completed", itemId: "u1", status: "ok", text: shown, authorityText: shown })], messages: ["?"], title: "Homepage", afterStep: false, read: false, now: 0 })
+    expect(turn("fix the header", "fix the header\nSHOWN-ONLY")).toContain("Your task:\nfix the header\n\n")
+    expect(turn("fix the header", "fix the header\nSHOWN-ONLY")).not.toContain("SHOWN-ONLY")
+    // Files and instructions stand around it: the app said which part is the request, whatever the files repeat.
+    const file = `File notes [1].md:\n${"line of the file\n".repeat(100)}`
+    expect(turn(`${file}\nBe brief.\nExplain it\n${file}`, "Explain it\n[file notes  1 .md]\nline of the file", "Explain it")).toContain("Your task:\nExplain it\n\n")
+    // It was not kept (the daemon restarted since): the beginning and the end of what the agent read, never what is only shown.
+    expect(turn(`${file}\nfix the header`, "[file notes  1 .md]\nSHOWN-ONLY\nfix the header")).toMatch(/Your task:\nFile notes \[1\]\.md:\n[^]*\n…\n[^]*\nfix the header\n\n/)
+    expect(turn(`${file}\nfix the header`, "[file notes  1 .md]\nSHOWN-ONLY\nfix the header")).not.toContain("SHOWN-ONLY")
+    // Nothing of it is shown: its beginning and its end.
+    expect(turn(`${file}\nsummarize it`, "/sum")).toMatch(/Your task:\nFile notes \[1\]\.md:\n[^]*\n…\n[^]*\nsummarize it\n\n/)
+    // Its lines are all in what the agent read, in another order: still not what it was asked.
+    expect(turn("second\nfirst", "first\nsecond")).toContain("Your task:\nsecond\nfirst\n\n")
+    expect(turn("Review the diff of this branch", "/review")).toContain("Your task:\nReview the diff of this branch\n\n")
+    // Its record is older than the events read: named by the chat's title.
+    expect(turn(undefined, "SHOWN-ONLY")).toContain("Your task:\nHomepage")
+    expect(turn("[Instructions for this turn]\nBe brief.\nfix the header", "fix the header")).toContain("Your task:\nfix the header\n\n")
   })
 
   test("the answer is one short paragraph", () => {
@@ -166,19 +190,21 @@ describe("when it answers", () => {
   })
 })
 
-async function boot(tier: "minimalist" | "balanced", side = true) {
+async function boot(tier: "minimalist" | "balanced", side = true, http = false, native = false, extension?: string) {
   const dir = mkdtempSync(path.join(tmpdir(), "mendd-quick-"))
+  if (extension) { mkdirSync(path.join(dir, "extensions")); writeFileSync(path.join(dir, "extensions", "ask.ts"), `export default { name: "ask", daemon(api) { ${extension} } }\n`) }
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  const token = http ? remoteTokens(dir).create({ name: "app" }).token : ""
   const calls: string[] = []
   const images: unknown[] = []
   /** Calls of the helper model: a quick answer never makes one. */
   const helper: string[] = []
   const taken: string[] = []
   const daemon = await startDaemon({
-    dir, socketPath: path.join(dir, "mendd.sock"),
+    dir, socketPath: path.join(dir, "mendd.sock"), ...(http ? { http: { enabled: true, port: 0 }, defaultDirectory: dir } : {}), ...(native ? { info: { engine: "native", model: "engine default" } } : {}),
     engine: ({ clock }) => {
       const faux = createFauxEngine({ clock, deltaMs: 1, ...(side ? { side: (question) => { calls.push(question.question); images.push(...question.attachments); return "Going well." } } : {}) })
-      return { ...faux, runTurn: (turn) => { taken.push(turn.text); return faux.runTurn(turn) } }
+      return { ...faux, runTurn: (turn) => { taken.push(turn.text); return faux.runTurn(turn.text.split("\n").includes("/hang") ? { ...turn, text: "/hang" } : turn) } }
     },
     complete: async ({ prompt }) => { if (prompt.includes("how is it going?")) helper.push(prompt); return "From another model." },
   })
@@ -191,7 +217,7 @@ async function boot(tier: "minimalist" | "balanced", side = true) {
   const created = await client.send({ type: "session.create", directory: dir, title: "t" })
   const sessionId = (created.ok ? created.result?.sessionId : undefined) as SessionId
   await client.subscribe(sessionId, 0)
-  return { client, sessionId, events, globals, calls, daemon, images, helper, taken }
+  return { dir, token, client, sessionId, events, globals, calls, daemon, images, helper, taken }
 }
 const until = async (check: () => boolean, ms = 6_000) => { const end = Date.now() + ms; while (!check()) { if (Date.now() > end) throw new Error("timed out"); await pause(10) } }
 
@@ -282,6 +308,212 @@ describe("in the daemon", () => {
     await until(() => events.some((entry) => entry.type === "turn.started"))
     await client.send({ type: "user.submit", sessionId, text: "Review the diff and report.", displayText: "/check the diff", attachments: [] })
     await pause(QUICK_REPLY.waitMs + 400)
+    expect(calls).toEqual([])
+  }, 15_000)
+
+  test("over HTTP only a message the user's own app says a person typed is answered, and its answer reaches the app's event stream", async () => {
+    const { dir, token: full, sessionId, events, calls, daemon } = await boot("balanced", true, true)
+    const observer = remoteTokens(dir).create({ name: "observer", readOnly: true }).token
+    const key = { [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }, person = { [AUTHOR_HEADER]: "person" }
+    const post = async (text: string, headers: Record<string, string>, token = full, route = "prompt_async") => {
+      const response = await fetch(new URL(`/session/${sessionId}/${route}`, daemon.httpUrl!), { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...headers }, body: JSON.stringify({ parts: [{ type: "text", text }] }) })
+      return response.status
+    }
+    const row = (text: string) => events.findLast((entry) => entry.type === "queue.added" && entry.text === text) as Extract<SessionEvent, { type: "queue.added" }> | undefined
+    const lastHuman = () => daemon.store.sessionSummary(sessionId)?.lastHumanAt
+    const stream = new AbortController()
+    cleanups.push(() => stream.abort())
+    let received = ""
+    const feed = await fetch(new URL("/global/event", daemon.httpUrl!), { headers: { authorization: `Bearer ${full}` }, signal: stream.signal })
+    void (async () => { const text = new TextDecoder(); for await (const chunk of feed.body!) received += text.decode(chunk as Uint8Array) })().catch(() => {})
+
+    expect(await post("/hang", key)).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    // None of these is a person: no header, no local key, a tunnel, another value, a read-only token.
+    expect(await post("no header", key)).toBe(204)
+    expect(await post("no key", person)).toBe(204)
+    expect(await post("tunnel", { ...key, ...person, "x-forwarded-for": "203.0.113.9" })).toBe(204)
+    expect(await post("other value", { ...key, [AUTHOR_HEADER]: "true" })).toBe(204)
+    expect(await post("read only", { ...key, ...person }, observer)).toBe(403)
+    await until(() => row("other value") !== undefined)
+    for (const text of ["no header", "no key", "tunnel", "other value"]) expect(row(text)).toMatchObject({ origin: "tui", program: true })
+    expect(row("read only")).toBeUndefined()
+    expect(lastHuman()).toBeUndefined()
+
+    expect(await post("how is it going?", { ...key, ...person })).toBe(204)
+    await until(() => received.includes('"quick.reply"'))
+    expect(row("how is it going?")!.program).toBeUndefined()
+    expect(lastHuman()).toBeNumber()
+    const line = received.split("\n").find((entry) => entry.includes('"quick.reply"'))!
+    const { payload } = JSON.parse(line.slice(line.indexOf("{")))
+    expect(payload).toMatchObject({ type: "quick.reply", properties: { sessionId, queueId: row("how is it going?")!.queueId, message: "how is it going?", text: "Going well." } })
+    expect(payload.properties.sentAt).toBeNumber()
+    // One call, for the one message a person typed; the next message without the header is a program's again.
+    expect(await post("after", key)).toBe(204)
+    await until(() => row("after") !== undefined)
+    expect(row("after")!.program).toBe(true)
+    await pause(QUICK_REPLY.waitMs + 500)
+    expect(calls.length).toBe(1)
+  }, 15_000)
+
+  test("a prompt a person types that starts with a path is no command, also with instructions only the model reads", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }
+    const post = async (body: unknown, extra: Record<string, string> = {}) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) })).status
+    expect(await post({ parts: [{ type: "text", text: "/hang" }] })).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post({ system: "Be brief.", parts: [{ type: "text", text: "/tmp is full, what should I do?" }] }, { [AUTHOR_HEADER]: "person" })).toBe(204)
+    await until(() => calls.length > 0)
+    expect(calls).toHaveLength(1)
+  }, 15_000)
+
+  test("a prompt for another model or agent than the running turn's gets no quick answer from the running one", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }
+    const post = async (text: string, extra: Record<string, unknown> = {}, author: Record<string, string> = { [AUTHOR_HEADER]: "person" }) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers: { ...headers, ...author }, body: JSON.stringify({ parts: [{ type: "text", text }], ...extra }) })).status
+    expect(await post("/hang", {}, {})).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post("only for the planner", { agent: "plan" })).toBe(204)
+    await until(() => events.some((entry) => entry.type === "queue.added" && entry.text === "only for the planner" && entry.selection?.agent === "plan"))
+    await pause(QUICK_REPLY.waitMs + 500)
+    expect(calls).toEqual([])
+    // One that names what already runs is answered.
+    expect(await post("and how is it going?", { agent: "build" })).toBe(204)
+    await until(() => calls.length > 0)
+    expect(calls[0]).not.toContain("only for the planner")
+  }, 15_000)
+
+  test("what the running agent may not read, a prompt with fewer tools, is answered and never reaches it as a note", async () => {
+    const { dir, token, sessionId, events, globals, taken, daemon } = await boot("balanced", true, true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim(), [AUTHOR_HEADER]: "person" }
+    const post = async (body: unknown) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers, body: JSON.stringify(body) })).status
+    expect(await post({ parts: [{ type: "text", text: "/tool 2500" }] })).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post({ tools: { shell: false }, parts: [{ type: "text", text: "how is it going?" }] })).toBe(204)
+    await until(() => globals.some((entry) => entry.type === "quick.reply"))
+    await until(() => taken.length === 2)
+    expect(taken[1]).toBe("how is it going?")
+  }, 15_000)
+
+  test("a prompt a person records with noReply moves the chat up and calls no model", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }
+    const post = async (body: unknown, extra: Record<string, string> = {}) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) })).status
+    expect(await post({ parts: [{ type: "text", text: "/hang" }] })).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post({ noReply: true, parts: [{ type: "text", text: "for the record" }] }, { [AUTHOR_HEADER]: "person" })).toBe(204)
+    await until(() => events.some((entry) => entry.type === "queue.added" && entry.text === "for the record"))
+    expect(daemon.store.sessionSummary(sessionId)?.lastHumanAt).toBeNumber()
+    await pause(QUICK_REPLY.waitMs + 500)
+    expect(calls).toEqual([])
+  }, 15_000)
+
+  test("a prompt with a part marked ignored gets no quick answer: that part is shown and never reaches a model", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }
+    const post = async (parts: unknown[], extra: Record<string, string> = {}) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify({ parts }) })).status
+    expect(await post([{ type: "text", text: "/hang" }])).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post([{ type: "text", text: "how is it going?" }, { type: "text", text: "only for the transcript", ignored: true }], { [AUTHOR_HEADER]: "person" })).toBe(204)
+    await until(() => events.some((entry) => entry.type === "queue.added" && entry.text === "how is it going?"))
+    expect(daemon.store.sessionSummary(sessionId)?.lastHumanAt).toBeNumber()
+    await pause(QUICK_REPLY.waitMs + 500)
+    expect(calls).toEqual([])
+  }, 15_000)
+
+  test("a prompt without words the person typed gets no quick answer: the transcript only shows a stand-in for them", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }
+    const post = async (parts: unknown[], extra: Record<string, string> = {}) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify({ parts }) })).status
+    expect(await post([{ type: "text", text: "/hang" }])).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post([{ type: "text", text: "how is it going?", synthetic: true }], { [AUTHOR_HEADER]: "person" })).toBe(204)
+    await until(() => events.some((entry) => entry.type === "queue.added" && entry.text === "how is it going?" && entry.displayText === "(context)"))
+    expect(daemon.store.sessionSummary(sessionId)?.lastHumanAt).toBeNumber()
+    await pause(QUICK_REPLY.waitMs + 500)
+    expect(calls).toEqual([])
+    // Hidden words beside typed ones: the typed ones are the question.
+    expect(await post([{ type: "text", text: "HIDDEN", synthetic: true }, { type: "text", text: "are you done?" }], { [AUTHOR_HEADER]: "person" })).toBe(204)
+    await until(() => calls.length > 0)
+    expect(JSON.stringify(calls)).toContain("are you done?")
+    expect(JSON.stringify(calls)).not.toContain("(context)")
+  }, 15_000)
+
+  test("a part marked ignored in the prompt that runs is not in the question of a later quick answer", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim(), [AUTHOR_HEADER]: "person" }
+    const post = async (parts: unknown[]) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers, body: JSON.stringify({ parts }) })).status
+    expect(await post([{ type: "text", text: "/hang" }, { type: "text", text: "SHOWN-ONLY", ignored: true }])).toBe(204)
+    await until(() => events.some((entry) => entry.type === "item.completed" && entry.text?.includes("SHOWN-ONLY")))
+    expect(await post([{ type: "text", text: "how is it going?" }])).toBe(204)
+    await until(() => calls.length === 1)
+    expect(JSON.stringify(calls)).toContain("Your task")
+    expect(JSON.stringify(calls)).not.toContain("SHOWN-ONLY")
+  }, 15_000)
+
+  test("the task of a quick answer is what the person wrote, not a line of the file sent with it or of a part only the chat shows", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim(), [AUTHOR_HEADER]: "person" }
+    const post = async (parts: unknown[]) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers, body: JSON.stringify({ parts }) })).status
+    const line = "a longer line that the file and the chat share"
+    const file = { type: "file", mime: "text/plain", filename: "log.txt", url: `data:text/plain;base64,${Buffer.from(`${line}\n`.repeat(40)).toString("base64")}` }
+    expect(await post([file, { type: "text", text: "/hang" }, { type: "text", text: "HIDDEN", synthetic: true }, { type: "text", text: line, ignored: true }])).toBe(204)
+    await until(() => events.some((entry) => entry.type === "item.completed" && entry.text?.includes(line)))
+    expect(await post([{ type: "text", text: "how is it going?" }])).toBe(204)
+    await until(() => calls.length === 1)
+    expect(JSON.stringify(calls)).toContain("Your task:\\n/hang\\n\\n")
+    expect(JSON.stringify(calls)).not.toContain(line)
+  }, 15_000)
+
+  /** What a quick answer is asked while a message with a file runs, sent by the person's own app. */
+  async function askedWhileRuns(text: string, extension?: string) {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true, true, extension)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim(), [AUTHOR_HEADER]: "person" }
+    const post = async (parts: unknown[]) => (await fetch(new URL(`/session/${sessionId}/prompt_async`, daemon.httpUrl!), { method: "POST", headers, body: JSON.stringify({ parts }) })).status
+    const file = { type: "file", mime: "text/plain", filename: "log.txt", url: `data:text/plain;base64,${Buffer.from("a line\n".repeat(300)).toString("base64")}` }
+    expect(await post([file, { type: "text", text }])).toBe(204)
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    expect(await post([{ type: "text", text: "how is it going?" }])).toBe(204)
+    await until(() => calls.length === 1)
+    return calls[0]!
+  }
+
+  test("a quick answer never gets a private key of the request, also one longer than what is kept of it", async () => {
+    const question = await askedWhileRuns(`/hang\nuse this\n-----BEGIN PRIVATE KEY-----\n${"MIIEvQIBADANBgkq\n".repeat(100)}-----END PRIVATE KEY-----`)
+    expect(question).toContain("Your task:\n/hang\nuse this\n")
+    expect(question).not.toContain("MIIEvQ")
+  }, 15_000)
+
+  test("the task of a quick answer is what an extension made of the request when it replaced it", async () => {
+    const question = await askedWhileRuns("REPLACED", `api.on("input", (e) => (e.text.includes("REPLACED") ? { text: "/hang\\nanother task" } : undefined))`)
+    expect(question).toContain("Your task:\n/hang\nanother task\n\n")
+    expect(question).not.toContain("REPLACED")
+  }, 15_000)
+
+  test("the stream that carries every chat's text opens with a full token only, not with one made for sync", async () => {
+    const { dir, token, daemon } = await boot("balanced", true, true)
+    const open = async (bearer: string) => {
+      const stream = new AbortController()
+      const response = await fetch(new URL("/global/event", daemon.httpUrl!), { headers: { authorization: `Bearer ${bearer}` }, signal: stream.signal })
+      stream.abort()
+      return response.status
+    }
+    expect(await open(token)).toBe(200)
+    for (const run of [false, true]) expect(await open(remoteTokens(dir).create({ sync: true, run }).token)).toBe(403)
+  }, 15_000)
+
+  test("a custom command run in the user's own app moves the chat up and is no question to answer", async () => {
+    const { dir, token, sessionId, events, calls, daemon } = await boot("balanced", true, true)
+    const headers = { "content-type": "application/json", authorization: `Bearer ${token}`, [LOCAL_KEY_HEADER]: readFileSync(path.join(dir, LOCAL_KEY_FILE), "utf8").trim() }
+    const post = (route: string, body: unknown, extra: Record<string, string> = {}) => fetch(new URL(`/session/${sessionId}/${route}`, daemon.httpUrl!), { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) })
+    await post("prompt_async", { parts: [{ type: "text", text: "/hang" }] })
+    await until(() => events.some((entry) => entry.type === "turn.started"))
+    void post("command", { command: "init", arguments: "" }, { [AUTHOR_HEADER]: "person" }).catch(() => {})
+    const queued = () => events.filter((entry) => entry.type === "queue.added")
+    await until(() => queued().length === 2)
+    expect(queued()[1]).not.toHaveProperty("program")
+    expect(daemon.store.sessionSummary(sessionId)?.lastHumanAt).toBeNumber()
+    await pause(QUICK_REPLY.waitMs + 500)
     expect(calls).toEqual([])
   }, 15_000)
 

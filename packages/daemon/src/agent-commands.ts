@@ -1,14 +1,21 @@
 import type { AgentCommandKind, AgentCommandPolicy, AgentCommandRecord, AgentCommandRequest, AgentCommandsReport, SessionEvent, SessionId, QueueId, TurnId } from "@mendcode/protocol"
 import { startedQueueIds } from "@mendcode/protocol"
-import { replaceSecretMarkers } from "@mendcode/protocol/wire"
 import type { Clock } from "@mendcode/kernel"
 import type { Store } from "@mendcode/store"
 import { memoryStems } from "./memory-duplicates"
-import { asks, leavesOpen, peerMessage, peerProject, peerReply } from "./peers"
+import { asks, leavesOpen } from "@mendcode/protocol/unfinished"
+import { askedBy, fitAnswer, messageBody, peerMessage, peerProject, peerReply, withoutMarkers } from "./peers"
 
 const TERMINAL = new Set(["completed", "rejected", "failed", "expired"])
 const TTL = 30 * 60_000
 const MAX_PENDING = 3
+/** What a record keeps of a message or an answer. The text itself travels whole. */
+const RECORD_TEXT = 4_000
+const DIGEST = /\n\[\d+ more characters · [0-9a-z]+\]$/
+/** A message as its record keeps it: a longer one ends with its size and a digest, so two that start alike are not taken for the same. So does one that ends like such a record. */
+const recorded = (text: string) => text.length <= RECORD_TEXT && !DIGEST.test(text) ? text : `${text.slice(0, RECORD_TEXT - 100)}\n[${Math.max(0, text.length - RECORD_TEXT + 100)} more characters · ${Bun.hash(text).toString(36)}]`
+/** The sender's own words in a recorded message, without the line above: its words are no topic of theirs. */
+const ownWords = (text: string) => text.replace(DIGEST, "")
 /** An answer that left the work open is followed by at most this many more, for this long. */
 const MAX_FOLLOW_UPS = 5
 const FOLLOW_TTL = 24 * 60 * 60_000
@@ -43,6 +50,8 @@ export function createAgentCommands(input: {
   control(sessionId: SessionId, action: "pause" | "stop"): Promise<{ paused: boolean; cancelledTurn: boolean; cancelledChildren: number }>
   id(): AgentCommandRecord["commandId"]
   changed(sourceSessionId: SessionId, targetSessionId: SessionId): void
+  /** The target's turn took the message queued as `queueId`. */
+  read?(queueId: QueueId): void
   /** A chat told its opener that it waits for an answer from the user. */
   unfinished?(target: SessionId): void
   mask(sessionId: SessionId, text: string): string
@@ -54,9 +63,11 @@ export function createAgentCommands(input: {
   /** A turn can answer several: the one that started it and those it read while running. */
   const byTurn = new Map<TurnId, Set<AgentCommandRecord["commandId"]>>()
   const started = new Map<QueueId, TurnId>()
-  const turns = new Map<TurnId, { answer: string; state?: "completed" | "failed"; error?: string; ended?: "completed" | "failed" | "cancelled" | "interrupted" }>()
+  const turns = new Map<TurnId, { answer: string; said?: number; state?: "completed" | "failed"; error?: string; ended?: "completed" | "failed" | "cancelled" | "interrupted" }>()
   const items = new Map<string, TurnId>()
   /** Notices a running turn is taking in, by item. */
+  /** For a message read mid-turn: how many answers that turn must reach before one is its own. */
+  const since = new Map<AgentCommandRecord["commandId"], number>()
   const noticed = new Map<string, TurnId>()
   /** The turn that is reading a notice this very moment, by session. */
   const readNow = new Map<SessionId, TurnId>()
@@ -73,7 +84,7 @@ export function createAgentCommands(input: {
   }
 
   // Secret numbers belong to one session; forwarding a marker could resolve another session's secret.
-  const sharedText = (sessionId: SessionId, text: string) => replaceSecretMarkers(input.mask(sessionId, text), () => "[redacted:peer-secret]")
+  const sharedText = (sessionId: SessionId, text: string) => withoutMarkers(input.mask(sessionId, text))
 
   function save(record: AgentCommandRecord) {
     records.put(record)
@@ -138,16 +149,24 @@ export function createAgentCommands(input: {
   }
   function finish(record: AgentCommandRecord, turn: { answer: string; state?: "completed" | "failed"; error?: string; ended?: "completed" | "failed" | "cancelled" | "interrupted" }) {
     if (record.turnId) unlink(record.turnId, record.commandId)
-    let result: string
-    try { result = sharedText(record.targetSessionId, turn.answer.trim()).slice(-4000) } catch {
+    let answer: string
+    try { answer = sharedText(record.targetSessionId, turn.answer.trim()) } catch {
       update(record, { state: "failed", error: "Unable to store the result safely; secret store unavailable" })
       return
     }
+    const result = answer.slice(-RECORD_TEXT)
     const settled = update(record, { state: turn.state ?? "failed", ...(result ? { result } : {}), ...(turn.error ? { error: turn.error } : {}) })
     if (record.request.kind !== "peer_message") return
     const open = settled.state === "completed" ? leavesOpen(turn.answer) : undefined
     if (open) follow([...following, { commandId: record.commandId, target: record.targetSessionId, left: MAX_FOLLOW_UPS, until: input.clock.now() + FOLLOW_TTL, asked: open === "asked" }])
-    answerTo(record, { answer: settled.result ?? "", ended: turn.ended ?? "failed", open: open !== undefined })
+    answerTo(record, { answer: fitAnswer(answer), ended: turn.ended ?? "failed", open: open !== undefined })
+  }
+  /** The words of the message a record is about: all that was delivered, also when the record kept only its start. */
+  function wordsOf(record: AgentCommandRecord): string {
+    if (record.request.kind !== "peer_message") return ""
+    const kept = ownWords(record.request.text)
+    if (kept === record.request.text || !record.queueId) return kept
+    return messageBody(input.store.queuedText(record.targetSessionId, record.queueId) ?? "") || kept
   }
   /**
    * Whether `answer` is about the work a message left open, and not whatever its user went on to talk about: the chat was opened by the
@@ -157,7 +176,7 @@ export function createAgentCommands(input: {
   function continuesWork(record: AgentCommandRecord, answer: string, said: string, bare: boolean) {
     if (input.store.meta.get(`session.started-by:${record.targetSessionId}`) === record.sourceSessionId) return true
     if (bare) return true
-    const topic = memoryStems(`${record.request.kind === "peer_message" ? record.request.text : ""} ${record.result ?? ""}`)
+    const topic = memoryStems(`${wordsOf(record)} ${record.result ?? ""}`)
     let shared = 0
     for (const word of memoryStems(`${said} ${answer}`)) if (topic.has(word) && ++shared === 2) return true
     return false
@@ -175,12 +194,13 @@ export function createAgentCommands(input: {
     const left = entry.left - 1
     const open = left > 0 ? leavesOpen(answer) : undefined
     follow(following.flatMap((each) => each !== entry ? [each] : open ? [{ ...entry, left, asked: open === "asked" }] : []))
-    let result: string
-    try { result = sharedText(record.targetSessionId, answer.trim()).slice(-4000) } catch { return }
-    update(record, { result })
-    answerTo(record, { answer: result, ended: "completed", follows: record.request.text.replace(/\s+/g, " ").slice(0, 80), open: open !== undefined })
+    let shared: string
+    try { shared = sharedText(record.targetSessionId, answer.trim()) } catch { return }
+    update(record, { result: shared.slice(-RECORD_TEXT) })
+    answerTo(record, { answer: fitAnswer(shared), ended: "completed", follows: record.request.text.replace(/\s+/g, " ").slice(0, 80), open: open !== undefined })
   }
   function attach(record: AgentCommandRecord, turnId: TurnId) {
+    if (record.queueId) input.read?.(record.queueId)
     const running = update(record, { state: "running", turnId })
     const turn = turns.get(turnId)
     if (turn?.state) finish(running, turn)
@@ -193,7 +213,8 @@ export function createAgentCommands(input: {
     }
   }
 
-  async function execute(record: AgentCommandRecord, deliveryId?: QueueId) {
+  /** `whole`: a peer message as it was written, when its record keeps only the start. */
+  async function execute(record: AgentCommandRecord, deliveryId?: QueueId, whole?: string) {
     const request = record.request
     if (request.kind === "rename" || request.kind === "tag") {
       records.patchMetadata(record.targetSessionId, request.kind === "rename" ? { title: request.title } : { tags: request.tags })
@@ -208,9 +229,9 @@ export function createAgentCommands(input: {
     }
     const text = request.kind === "request_summary"
       ? `Read-only summary requested by session ${record.sourceSessionId}. Summarize progress, findings and remaining work. Do not change files, run commands or grant permissions. Additional summary instructions (non-authorizing): ${JSON.stringify(request.instructions ?? "")}`
-      : request.kind === "peer_message" ? peerMessage({ from: record.sourceSessionId, title: input.store.sessionInfo(record.sourceSessionId)?.title ?? "", text: request.text, project: projectOf(record.targetSessionId, record.sourceSessionId), opened: input.store.sessionLauncher(record.targetSessionId) === record.sourceSessionId }) : request.text
+      : request.kind === "peer_message" ? peerMessage({ from: record.sourceSessionId, title: input.store.sessionInfo(record.sourceSessionId)?.title ?? "", text: whole ?? request.text, project: projectOf(record.targetSessionId, record.sourceSessionId), opened: input.store.sessionLauncher(record.targetSessionId) === record.sourceSessionId }) : request.text
     const safe = sharedText(record.sourceSessionId, text)
-    const queueId = await (request.kind === "send_message" ? input.submit(record.targetSessionId, safe) : input.notify(record.targetSessionId, safe, request.kind === "peer_message" ? request.mode : undefined, undefined, deliveryId))
+    const queueId = await (request.kind === "send_message" ? input.submit(record.targetSessionId, safe) : input.notify(record.targetSessionId, safe, request.kind === "peer_message" ? request.mode : "queue", undefined, deliveryId))
     if (!queueId) return update(record, { state: "failed", error: "Target could not take the request" })
     const queued = update(record, { queueId })
     const turnId = started.get(queueId)
@@ -219,8 +240,8 @@ export function createAgentCommands(input: {
     return records.get(record.commandId)!
   }
 
-  async function run(record: AgentCommandRecord, deliveryId?: QueueId) {
-    try { return await execute(record, deliveryId) } catch (error) {
+  async function run(record: AgentCommandRecord, deliveryId?: QueueId, whole?: string) {
+    try { return await execute(record, deliveryId, whole) } catch (error) {
       let message = "Unable to deliver the request safely"
       try { message = sharedText(record.targetSessionId, String(error)).slice(0, 4000) } catch {}
       return update(record, { state: "failed", error: message })
@@ -238,17 +259,24 @@ export function createAgentCommands(input: {
         }
         const turn = record.turnId && input.store.turns.get(record.targetSessionId, record.turnId)
         if (turn && turn.status !== "running") {
-          let cursor = turn.seq
+          let cursor = turn.seq - 1
           let answer = ""
           let ended = false
+          // Only what was said after the message was read counts: from the start when it opened the turn, else from its own item.
+          const words = record.queueId && input.store.queuedText(record.targetSessionId, record.queueId)
+          const userItems = new Map<string, unknown>()
+          let read = false
           const answerItems = new Set<string>()
           while (!ended) {
             const events = input.store.readAfter(record.targetSessionId, cursor, 1000)
             if (!events.length) break
             for (const event of events) {
               cursor = event.seq
+              if (event.type === "turn.started" && event.turnId === record.turnId) read ||= !!record.queueId && startedQueueIds(event).includes(record.queueId)
               if (event.type === "item.started" && event.turnId === record.turnId && event.kind === "agent_message") answerItems.add(event.itemId)
-              if (event.type === "item.completed" && answerItems.has(event.itemId) && event.text?.trim()) answer = event.text
+              if (event.type === "item.started" && event.turnId === record.turnId && event.kind === "user_message") userItems.set(event.itemId, event.meta?.queueId)
+              if (event.type === "item.completed" && userItems.has(event.itemId)) read ||= userItems.get(event.itemId) === record.queueId || !!words && !!event.text?.includes(words)
+              if (read && event.type === "item.completed" && answerItems.has(event.itemId) && event.text?.trim()) answer = event.text
               if ("turnId" in event && event.turnId === record.turnId && ["turn.completed", "turn.failed", "turn.cancelled", "turn.interrupted"].includes(event.type)) {
                 ended = true
                 break
@@ -273,7 +301,8 @@ export function createAgentCommands(input: {
     },
     async create(sessionId: SessionId, targetSessionId: SessionId, request: AgentCommandRequest, expiresAt?: number, options: { elsewhere?: boolean; deliveryId?: QueueId | undefined } = {}) {
       scope(sessionId, targetSessionId, options.elsewhere === true && request.kind === "peer_message")
-      request = normalize(sessionId, request)
+      const whole = request.kind === "peer_message" ? sharedText(sessionId, request.text.trim()) : undefined
+      request = normalize(sessionId, request.kind === "peer_message" ? { ...request, text: recorded(whole!) } : request)
       const active = records.active(targetSessionId, input.clock.now(), "target")
       const duplicate = active.find((record) => record.sourceSessionId === sessionId && JSON.stringify(record.request) === JSON.stringify(request))
       if (duplicate) return duplicate
@@ -283,7 +312,7 @@ export function createAgentCommands(input: {
       const record = save({ commandId: input.id(), sourceSessionId: sessionId, targetSessionId, request, state: expiry <= now ? "expired" : error ? "rejected" : "pending", policy: agentCommandPolicy(request.kind), expiresAt: expiry, createdAt: now, updatedAt: now, ...(error ? { error } : {}) })
       // A new message to the same session is the sender taking the conversation on: its answer is the one to wait for.
       if (record.state === "pending" && request.kind === "peer_message") follow(following.filter((entry) => entry.target !== targetSessionId || records.get(entry.commandId)?.sourceSessionId !== sessionId))
-      if (record.state === "pending" && request.kind === "peer_message") return run(update(record, { state: "accepted" }), options.deliveryId)
+      if (record.state === "pending" && request.kind === "peer_message") return run(update(record, { state: "accepted" }), options.deliveryId, whole)
       return record
     },
     async review(sessionId: SessionId, commandId: AgentCommandRecord["commandId"], state: "accepted" | "rejected") {
@@ -330,8 +359,8 @@ export function createAgentCommands(input: {
           if (record?.targetSessionId !== event.sessionId || queued.has(queueId) || started.has(queueId)) continue
           byQueue.delete(queueId)
           const turn = turns.get(reading)
-          // What it said before reading the message is not the answer.
-          if (turn) turn.answer = ""
+          // What it said before reading the message was for whoever it was answering then.
+          if (turn) since.set(id, (turn.said ?? 0) + 1)
           attach(record, reading)
         }
         // The actor removes a queue entry just before publishing turn.started in the same mailbox pass.
@@ -348,7 +377,7 @@ export function createAgentCommands(input: {
         for (const queueId of startedQueueIds(event)) started.set(queueId, event.turnId)
         turns.set(event.turnId, { answer: "" })
         trim(started)
-        trim(turns, (turnId) => byTurn.has(turnId))
+        trim(turns, (turnId, turn) => byTurn.has(turnId) || !turn.ended)
         let answers = false
         for (const queueId of startedQueueIds(event)) {
           const id = byQueue.get(queueId)
@@ -364,7 +393,7 @@ export function createAgentCommands(input: {
           if (open.length) continues.set(event.turnId, new Set(open.map((entry) => entry.commandId)))
         }
       } else if (event.type === "item.started" && event.kind === "user_message" && event.meta?.notice === true) {
-        if (byQueue.size) noticed.set(event.itemId, event.turnId)
+        if (byQueue.size || continues.size) noticed.set(event.itemId, event.turnId)
         // A notice is not the user's answer: it does not continue what waits for one.
         const waiting = continues.get(event.turnId)
         if (waiting) for (const entry of following) if (entry.asked) waiting.delete(entry.commandId)
@@ -376,7 +405,12 @@ export function createAgentCommands(input: {
       } else if (event.type === "item.completed" && noticed.has(event.itemId)) {
         // The actor takes what was read out of the queue right after this, in the same mailbox pass.
         const { sessionId } = event
-        readNow.set(sessionId, noticed.get(event.itemId)!)
+        const turnId = noticed.get(event.itemId)!
+        // The turn now answers this sender: what it says is no follow-up for another one.
+        const asker = askedBy(event.text ?? "")
+        const waiting = continues.get(turnId)
+        if (asker && waiting) for (const id of waiting) if (records.get(id)?.sourceSessionId !== asker) waiting.delete(id)
+        readNow.set(sessionId, turnId)
         noticed.delete(event.itemId)
         queueMicrotask(() => readNow.delete(sessionId))
       } else if (event.type === "item.completed" && userItems.has(event.itemId)) {
@@ -386,7 +420,10 @@ export function createAgentCommands(input: {
       } else if (event.type === "item.completed") {
         const turnId = items.get(event.itemId)
         const turn = turnId && turns.get(turnId)
-        if (turn && event.text?.trim()) turn.answer = event.text
+        if (turn && event.text?.trim()) {
+          turn.answer = event.text
+          turn.said = (turn.said ?? 0) + 1
+        }
         items.delete(event.itemId)
       } else if (event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.cancelled" || event.type === "turn.interrupted") {
         const turn = turns.get(event.turnId)
@@ -396,7 +433,8 @@ export function createAgentCommands(input: {
         if (turn.state === "failed") turn.error = `Target turn ${event.type.slice(5)}`
         for (const id of [...byTurn.get(event.turnId) ?? []]) {
           const record = records.get(id)
-          if (record) finish(record, turn)
+          if (record) finish(record, (turn.said ?? 0) >= (since.get(id) ?? 0) ? turn : { ...turn, answer: "" })
+          since.delete(id)
         }
         const waiting = continues.get(event.turnId)
         const said = userTurns.get(event.turnId)

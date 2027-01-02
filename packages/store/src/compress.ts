@@ -18,6 +18,16 @@ const KIND_DICT = 0x44
 const HEADER_BYTES = 9
 const SHA_BYTES = 32
 
+// Keep the E header and hash at the same offsets: the existing shared-message
+// indexes, undo, fork handoff and orphan collection then need no new state.
+// A normal E envelope starts with JSON, never a zero byte.
+export function coldMessageRef(hash: string, offset: number, length: number): Uint8Array {
+  const body = new Uint8Array(SHA_BYTES + 5)
+  body.set(hexToBytes(hash))
+  new DataView(body.buffer).setUint32(SHA_BYTES + 1, offset)
+  return wrap(KIND_MESSAGE, length, body)
+}
+
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
@@ -117,6 +127,16 @@ export function createCodec(options: { enabled?: boolean; objects?: { put(text: 
         const hash = bytesToHex(body.subarray(0, SHA_BYTES))
         const based = options.objects?.load(hash)
         if (based === undefined) throw new RangeError("[STORE]: shared model content is not available")
+        if (body[SHA_BYTES] === 0) {
+          if (body.length !== SHA_BYTES + 5) throw new RangeError("[STORE]: invalid cold message reference")
+          const start = new DataView(body.buffer, body.byteOffset).getUint32(SHA_BYTES + 1)
+          const end = start + rawBytesOf(value)
+          const block = Bun.zstdDecompressSync(Buffer.from(based, "base64"))
+          if (end > block.length || block.length > 32768) throw new RangeError("[STORE]: invalid cold message range")
+          const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(block.subarray(start, end))
+          JSON.parse(text)
+          return text
+        }
         const message = JSON.parse(decoder.decode(body.subarray(SHA_BYTES))) as Record<string, unknown>
         message.content = decoder.decode(Bun.zstdDecompressSync(Buffer.from(based, "base64")))
         return JSON.stringify(message)

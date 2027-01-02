@@ -1008,4 +1008,16 @@ describe("plan mode note", () => {
     await turn("again")
     expect(commands("prompt").map((message) => String(message.message))).toEqual(["review it", "again"])
   })
+
+  test("a chat that starts or stops thinking an idea through gets a new process, whose tools are the ones it may use", async () => {
+    const { engine, spawned } = setup()
+    const sessionId = ids("session")
+    const turn = (text: string, strictReadOnly: boolean) => engine.runTurn({ ...turnInput({ sessionId, text, mode: () => "plan" }).input, readOnlyRun: true, ...(strictReadOnly ? { strictReadOnly } : {}) })
+    const counts: number[] = []
+    for (const strict of [false, false, true, true, false]) {
+      await turn("think", strict)
+      counts.push(spawned.length)
+    }
+    expect(counts).toEqual([1, 1, 2, 2, 3])
+  })
 })

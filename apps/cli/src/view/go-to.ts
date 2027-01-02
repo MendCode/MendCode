@@ -7,7 +7,7 @@ import { clip, fit, spread } from "./deck"
 import { baseName, type FolderChoice } from "./folder-choices"
 import { relativeTime } from "./session-list"
 import { sessionActivityAt } from "./session-label"
-import { botNameOf, KIND_BOT, KIND_DEVICE, KIND_PROJECT, KIND_SESSION, marked, type SearchIndex } from "./sidebar-search"
+import { botNameOf, isLoose, KIND_BOT, KIND_DEVICE, KIND_PROJECT, KIND_SESSION, marked, type SearchIndex } from "./sidebar-search"
 import { markSymbol, sessionMark, waitsOnYou, type SessionMark } from "./sidebar"
 import { lineWidth, truncateEnd, wrap } from "./wrap"
 
@@ -43,7 +43,7 @@ export type GoLine = { head: string; total: number } | { row: GoRow; at: number 
 export type GoList = { lines: GoLine[]; rows: GoRow[]; total: number }
 
 /** What a project or device row says besides its name; by row id. */
-export type GoPlace = { directory: string; shown: string; hub?: string; open?: boolean; at?: number; projects?: number }
+export type GoPlace = { directory: string; shown: string; hub?: string; open?: boolean; at?: number; projects?: number; /** No chat was in it yet: listed only once something is typed. */ fresh?: boolean }
 
 const KIND_OF_TAB: Record<number, number> = { [TAB_CHATS]: KIND_SESSION, [TAB_BOTS]: KIND_BOT, [TAB_PROJECTS]: KIND_PROJECT, [TAB_DEVICES]: KIND_DEVICE }
 const ORDER = [KIND_SESSION, KIND_BOT, KIND_PROJECT, KIND_DEVICE]
@@ -71,6 +71,8 @@ export type GoSources = {
   botOf(session: SessionSummary): { name: string; shape?: BotShape | undefined; color?: BotColor | undefined } | undefined
   /** How many chats a bot has, by row id. */
   botChats: ReadonlyMap<string, number>
+  /** The row picked by hand: it stays in its section, last, also when better matches leave no place for it. */
+  keep?: string | undefined
   ascii?: boolean | undefined
 }
 
@@ -81,24 +83,38 @@ export type GoSources = {
 export function goSections(input: GoSources): GoList {
   const { index, tab } = input
   const byKind = new Map<number, number[]>(ORDER.map((kind) => [kind, []]))
-  for (let at = 0; at < index.hitCount; at++) {
+  const own = KIND_OF_TAB[tab]
+  // Loose letters count when nothing this tab can show holds the words: a match in another tab does not empty this one.
+  const loose: number[] = []
+  let held = false
+  for (let at = 0; at < index.scanned; at++) {
     const item = index.hits[at]!
-    if (input.scope && index.kind[item] === KIND_PROJECT && input.places.get(index.id[item]!)?.hub !== input.scope.hub) continue
-    byKind.get(index.kind[item]!)!.push(item)
+    const kind = index.kind[item]!
+    if (own !== undefined && kind !== own) continue
+    if (input.scope && kind === KIND_PROJECT && input.places.get(index.id[item]!)?.hub !== input.scope.hub) continue
+    if (!index.query && input.places.get(index.id[item]!)?.fresh) continue
+    if (isLoose(index, item)) { loose.push(item); continue }
+    held = true
+    byKind.get(kind)!.push(item)
   }
+  if (!held) for (const item of loose) byKind.get(index.kind[item]!)!.push(item)
   const typed = Boolean(index.query)
   for (const items of byKind.values()) items.sort((a, b) => (typed ? index.score[b]! - index.score[a]! : 0) || index.recency[b]! - index.recency[a]! || a - b)
-  const own = KIND_OF_TAB[tab]
+  const kept = input.keep === undefined ? -1 : index.id.indexOf(input.keep)
   const shown = (own === undefined ? ORDER : [own]).filter((kind) => byKind.get(kind)!.length)
   if (typed && own === undefined) shown.sort((a, b) => index.score[byKind.get(b)![0]!]! - index.score[byKind.get(a)![0]!]!)
+  if (kept >= 0 && !shown.includes(index.kind[kept]!) && (own === undefined || own === index.kind[kept])) shown.push(index.kind[kept]!)
   const list: GoList = { lines: [], rows: [], total: 0 }
   for (const kind of shown) {
     const items = byKind.get(kind)!
+    if (kept >= 0 && index.kind[kept] === kind && !items.includes(kept)) items.push(kept)
     list.total += items.length
     const recent = !typed && kind === KIND_SESSION
     if (own === undefined) list.lines.push({ head: recent ? "RECENT CHATS" : HEAD[kind]!, total: items.length })
     const limit = own !== undefined ? OWN : typed ? TYPED : recent ? 7 : kind === KIND_BOT ? 3 : 2
-    for (const item of items.slice(0, limit)) pushRow(list, rowOf(input, item))
+    const rows = items.slice(0, limit)
+    if (kept >= 0 && !rows.includes(kept) && items.includes(kept)) rows.push(kept)
+    for (const item of rows) pushRow(list, rowOf(input, item))
   }
   return list
 }

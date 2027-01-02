@@ -151,6 +151,37 @@ describe("bridge with a fake extension", () => {
     return { socket, next }
   }
 
+  test("completed browser requests release their abort listeners", async () => {
+    const { home, dataDir } = sandbox()
+    installUserBrowser({ dataDir, home, platform: "darwin" })
+    const bridge = createUserBrowserBridge({ enabled: true, dataDir, home, requestTimeoutMs: 100 })
+    bridge.start()
+    await Bun.sleep(30)
+    const extension = await connect(bridgeFiles(dataDir).socket, readReceipt(dataDir)!.token)
+    await extension.next()
+    try {
+      for (const outcome of ["success", "error", "abort", "timeout", "stop"] as const) {
+        const controller = new AbortController(), listeners = new Set<unknown>()
+        const add = controller.signal.addEventListener.bind(controller.signal)
+        const remove = controller.signal.removeEventListener.bind(controller.signal)
+        controller.signal.addEventListener = (...args: Parameters<typeof add>) => { if (args[0] === "abort") listeners.add(args[1]); add(...args) }
+        controller.signal.removeEventListener = (...args: Parameters<typeof remove>) => { if (args[0] === "abort") listeners.delete(args[1]); remove(...args) }
+        // A timeout disconnects the bridge; reconnect before checking shutdown.
+        const channel = outcome === "stop" ? await connect(bridgeFiles(dataDir).socket, readReceipt(dataDir)!.token) : extension
+        if (channel !== extension) await channel.next()
+        const result = bridge.port().run({ action: "tabs" }, controller.signal)
+        const request = await channel.next()
+        expect(listeners.size).toBe(1)
+        if (outcome === "success" || outcome === "error") channel.socket.write(encodeFrame({ id: request.id, ok: outcome === "success", data: [], error: "failed" }))
+        else if (outcome === "abort") { controller.abort(); await channel.next() }
+        else if (outcome === "stop") bridge.stop()
+        expect((await result).ok).toBe(outcome === "success")
+        expect(listeners.size).toBe(0)
+        if (channel !== extension) channel.socket.destroy()
+      }
+    } finally { extension.socket.destroy(); bridge.stop() }
+  })
+
   test("a wrong token is dropped; the right one gets the allowed sites and answers requests", async () => {
     const { home, dataDir } = sandbox()
     const bridge = createUserBrowserBridge({ enabled: true, dataDir, home, platform: "darwin" })

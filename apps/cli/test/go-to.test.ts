@@ -142,6 +142,13 @@ test("Ctrl+N on a chat starts a new one where it lives: its folder, its bot, or 
   expect(did).toEqual(["start /work/site", "chat bot:calm in /work/site", "hub /srv/data"])
 })
 
+test("Ctrl+N on a chat of a bot with a usual folder starts there, not where the old chat was, on the hub either", async () => {
+  const { goTo, request, did, pick } = setup()
+  const chats = { ...request.chats!, botOf: () => ({ id: "bot:calm", name: "calm", home: true }) }
+  for (const name of ["Weekly report", "Nightly import"]) { await goTo.show({ ...request, chats }); await pick(name); await goTo.key(CTRL_N) }
+  expect(did).toEqual(["chat bot:calm", "chat bot:calm"])
+})
+
 test("a project starts a chat in its folder, the hub's on the hub; a device shows its projects and Ctrl+N starts in its first one", async () => {
   const { goTo, request, did, pick, names } = setup()
   for (const name of ["site", "data"]) { await goTo.show(request); await pick(name); await goTo.key("\r") }
@@ -206,4 +213,344 @@ test("with no bot the section says how to make one, and a remote terminal starts
   none.goTo.paste("/srv/elsewhere")
   await none.goTo.key("\r")
   expect(none.did).toEqual(["start /srv/elsewhere"])
+})
+
+test("typing also finds a chat the terminal does not hold, by its title or its folder, and asks once", async () => {
+  const asked: string[] = []
+  const rows = [chat("ses_ops", "Orbit OPS", "/srv/games/orbit-ops", 50, { hub: "vps", hubDirectory: "/srv/games/orbit-ops" } as never), chat("ses_plan", "Big plan", "/srv/games/orbit-ops", 40, { hub: "vps", hubDirectory: "/srv/games/orbit-ops" } as never)]
+  const { goTo, request, names, type } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, find: async (words) => { asked.push(words); return rows } } })
+  await type("orbit ops")
+  expect(names()).not.toContain("Orbit OPS")
+  for (let turn = 0; turn < 60 && !names().includes("Orbit OPS"); turn++) await Bun.sleep(10)
+  expect(names()).toEqual(expect.arrayContaining(["Orbit OPS", "Big plan"]))
+  expect(asked).toEqual(["orbit ops"])
+})
+
+test("one character is searched for too", async () => {
+  const { goTo, request, names, type } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, find: async (words) => words === "文" ? [chat("ses_one", "文", "/work/old", 5)] : [] } })
+  await type("文")
+  for (let turn = 0; turn < 60 && !names().includes("文"); turn++) await Bun.sleep(10)
+  expect(names()).toEqual(["文"])
+})
+
+test("an answer for words no longer typed, or for a closed window, changes nothing", async () => {
+  const answers: Array<(rows: SessionSummary[]) => void> = []
+  const late = [chat("ses_late", "Landings list", "/work/late", 10)]
+  const { goTo, request, names, type } = setup()
+  const shown = { ...request, chats: { ...request.chats!, find: () => new Promise<SessionSummary[]>((done) => { answers.push(done) }) } }
+  const asked = async (count: number) => { for (let turn = 0; turn < 100 && answers.length < count; turn++) await Bun.sleep(5); expect(answers).toHaveLength(count) }
+  await goTo.show(shown)
+  await type("land")
+  await asked(1)
+  // The late row matches the new words too, so only the check of what was asked keeps it out.
+  await type("i")
+  answers[0]!(late)
+  await Bun.sleep(5)
+  expect(names()).not.toContain("Landings list")
+  await asked(2)
+  goTo.close()
+  await goTo.show(shown)
+  await type("landi")
+  answers[1]!(late)
+  await Bun.sleep(5)
+  expect(names()).not.toContain("Landings list")
+  await asked(3)
+  answers[2]!(late)
+  await Bun.sleep(5)
+  expect(names()).toContain("Landings list")
+})
+
+test("loose letters still find a chat in its tab when only another tab holds the word", async () => {
+  const { goTo, request, names, type } = setup({ folders: ["/work/app", "/work/lpc"] })
+  await goTo.show(request)
+  await type("lpc")
+  expect(names()).toEqual(["lpc"])
+  await goTo.key(TAB)
+  expect(names()).toEqual(["Landing page copy"])
+})
+
+test("a full answer keeps its best chat, also when an earlier search had brought it", async () => {
+  const best = chat("ses_best", "Ledger", "/work/old", 1)
+  const many = (word: string, count: number) => Array.from({ length: count }, (_, n) => chat(`ses_${word}_${n}`, `Old ledger ${word} ${n}`, "/work/old", 5))
+  const answers: Record<string, SessionSummary[]> = { ledge: [best, ...many("first", 199)], ledger: [best, ...many("second", 199)] }
+  const { goTo, request, names, type } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, find: async (words) => answers[words] } })
+  await type("ledge")
+  for (let turn = 0; turn < 100 && !names().includes("Ledger"); turn++) await Bun.sleep(5)
+  expect(names()).toContain("Ledger")
+  await type("r")
+  for (let turn = 0; turn < 100 && !names().some((name) => name.includes("second")); turn++) await Bun.sleep(5)
+  expect(names()[0]).toBe("Ledger")
+  expect(names().some((name) => name.includes("second"))).toBe(true)
+})
+
+test("a chat found before and renamed since is found by its new title while the window is open", async () => {
+  const { goTo, request, names, type } = setup()
+  const answers: Record<string, SessionSummary[]> = { led: [chat("ses_far", "Ledger", "/work/old", 1)], bud: [chat("ses_far", "Budget", "/work/old", 1)] }
+  await goTo.show({ ...request, chats: { ...request.chats!, find: async (words) => answers[words] } })
+  await type("led")
+  for (let turn = 0; turn < 100 && !names().includes("Ledger"); turn++) await Bun.sleep(5)
+  for (let n = 0; n < 3; n++) await goTo.key("\x7f")
+  await type("bud")
+  for (let turn = 0; turn < 100 && !names().includes("Budget"); turn++) await Bun.sleep(5)
+  expect(names()).toContain("Budget")
+})
+
+test("the answer of an earlier question for the same words does not replace the last one's", async () => {
+  const answers: Array<(rows: SessionSummary[]) => void> = []
+  const { goTo, request, names, type } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, find: () => new Promise<SessionSummary[]>((done) => { answers.push(done) }) } })
+  const asked = async (count: number) => { for (let turn = 0; turn < 100 && answers.length < count; turn++) await Bun.sleep(5); expect(answers).toHaveLength(count) }
+  await type("ledger")
+  await asked(1)
+  await type("s")
+  await goTo.key("\x7f")
+  await asked(2)
+  answers[1]!([chat("ses_far", "Ledger of today", "/work/old", 1)])
+  await Bun.sleep(5)
+  answers[0]!([chat("ses_far", "Ledger of before", "/work/old", 1)])
+  await Bun.sleep(5)
+  expect(names()).toContain("Ledger of today")
+})
+
+test("a chat held since the window opened and renamed elsewhere is found by its new title", async () => {
+  const { goTo, request, names, type } = setup()
+  const now = chat("ses_site", "Budget", "/work/site", 800)
+  await goTo.show({ ...request, chats: { ...request.chats!, find: async (_words, held) => [now].filter((session) => !held(session.sessionId)) } })
+  await type("budget")
+  for (let turn = 0; turn < 100 && !names().includes("Budget"); turn++) await Bun.sleep(5)
+  expect(names()).toContain("Budget")
+})
+
+test("a chat that was archived as the window opened and is back since is found", async () => {
+  const { goTo, request, names, type } = setup()
+  const back = chat("ses_back", "Budget", "/work/site", 800)
+  const chats = { ...request.chats!, sessions: [...request.chats!.sessions, { ...back, archivedAt: 5 }], find: async (_words: string, held: (id: string) => boolean) => [back].filter((session) => !held(session.sessionId)) }
+  await goTo.show({ ...request, chats })
+  await type("budget")
+  for (let turn = 0; turn < 100 && !names().includes("Budget"); turn++) await Bun.sleep(5)
+  expect(names()).toContain("Budget")
+})
+
+test("a chat renamed and named back while the window is open is found by the title it has now", async () => {
+  const { goTo, request, names, type } = setup()
+  let now = chat("ses_site", "Ledger", "/work/site", 800)
+  const sessions = request.chats!.sessions.map((session) => session.sessionId === "ses_site" ? { ...session, title: "Budget" } : session)
+  await goTo.show({ ...request, chats: { ...request.chats!, sessions, find: async (_words, held) => [now].filter((session) => !held(session.sessionId)) } })
+  await type("ledger")
+  for (let turn = 0; turn < 100 && !names().includes("Ledger"); turn++) await Bun.sleep(5)
+  expect(names()).toContain("Ledger")
+  now = { ...now, title: "Budget" }
+  for (let n = 0; n < 6; n++) await goTo.key("\x7f")
+  await type("budget")
+  for (let turn = 0; turn < 100 && !names().includes("Budget"); turn++) await Bun.sleep(5)
+  expect(names()).toContain("Budget")
+})
+
+test("the same words asked twice keep the best of more matches than fit", async () => {
+  const ranked = [chat("ses_best", "Ledger", "/work/old", 1), ...Array.from({ length: 399 }, (_, n) => chat(`ses_many_${n}`, `Old ledger ${n}`, "/work/old", 5))]
+  const { goTo, request, names, type } = setup()
+  let asked = 0
+  await goTo.show({ ...request, chats: { ...request.chats!, find: async (_words, held) => { asked++; return ranked.filter((session) => !held(session.sessionId)).slice(0, 200) } } })
+  for (const time of [1, 2]) {
+    await type("ledger")
+    for (let turn = 0; turn < 100 && asked < time; turn++) await Bun.sleep(5)
+    await Bun.sleep(5)
+    expect(names()[0]).toBe("Ledger")
+    for (let n = 0; n < 6; n++) await goTo.key("\x7f")
+  }
+  expect(asked).toBe(2)
+})
+
+test("a row picked by hand stays, and stays picked, when better matches take the list", async () => {
+  const mine = [chat("ses_a", "Fix the sidebar", "/work/app", 900), chat("ses_b", "Find some bugs", "/work/app", 800), chat("ses_c", "Fast site build", "/work/app", 700)]
+  const answers = { one: [chat("ses_x", "fsb notes", "/work/old", 1)], many: Array.from({ length: 200 }, (_, n) => chat(`ses_y${n}`, `fsb ${n}`, "/work/old", 5)) }
+  for (const found of Object.values(answers)) for (const tab of [0, 1]) {
+    const { goTo, request, names, type } = setup()
+    await goTo.show({ ...request, chats: { ...request.chats!, sessions: mine, find: async () => found } })
+    for (let step = 0; step < tab; step++) await goTo.key(TAB)
+    await type("fsb")
+    await goTo.key(DOWN)
+    const picked = goTo.selected()!.id
+    expect(mine.map((session) => session.sessionId as string)).toContain(picked)
+    for (let turn = 0; turn < 100 && !names().some((name) => name.startsWith("fsb")); turn++) await Bun.sleep(5)
+    expect(names()[0]).toStartWith("fsb")
+    expect(goTo.selected()!.id).toBe(picked)
+    expect(goTo.rows().filter((row) => row.id === picked)).toHaveLength(1)
+    // More typing asks for the best again.
+    await type(" ")
+    expect(goTo.selected()!.name).toStartWith("fsb")
+  }
+})
+
+test("a chat an earlier search brought stays picked when the next answer fills the list", async () => {
+  const far = chat("ses_far", "Ledger quarterly", "/work/old", 1)
+  const many = Array.from({ length: 200 }, (_, n) => chat(`ses_m${n}`, `Ledger ${n}`, "/work/app", 900 + n))
+  let answer: ((rows: SessionSummary[]) => void) | undefined
+  const find = (words: string) => words === "ledger q" ? Promise.resolve([far]) : new Promise<SessionSummary[]>((done) => { answer = done })
+  const { goTo, request, names, type } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, sessions: [chat("ses_a", "Ledger here", "/work/app", 900)], find } })
+  await type("ledger q")
+  for (let turn = 0; turn < 100 && !names().includes("Ledger quarterly"); turn++) await Bun.sleep(5)
+  expect(names()).toContain("Ledger quarterly")
+  for (let n = 0; n < 2; n++) await goTo.key("\x7f")
+  expect(goTo.query()).toBe("ledger")
+  for (let step = 0; step < 5 && goTo.selected()?.id !== "ses_far"; step++) await goTo.key(DOWN)
+  expect(goTo.selected()?.id).toBe("ses_far")
+  for (let turn = 0; turn < 100 && !answer; turn++) await Bun.sleep(5)
+  answer!(many)
+  await Bun.sleep(20)
+  expect(names()).toContain("Ledger 9")
+  expect(goTo.selected()?.id).toBe("ses_far")
+  expect(goTo.rows().filter((row) => row.id === "ses_far")).toHaveLength(1)
+})
+
+test("a chat found before and gone since is no longer offered, unless it is the one picked", async () => {
+  const far = chat("ses_far", "Ledger", "/work/old", 1)
+  let answers: SessionSummary[] = [far]
+  let asked = 0
+  const { goTo, request, names, type } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, sessions: [chat("ses_a", "Ledger here", "/work/app", 900)], find: async () => { asked++; return answers } } })
+  const answered = async (count: number) => { for (let turn = 0; turn < 100 && asked < count; turn++) await Bun.sleep(5); await Bun.sleep(10) }
+  await type("ledger")
+  await answered(1)
+  expect(names()).toContain("Ledger")
+  // Archived meanwhile, and picked by hand before the service says so: it stays until the next key.
+  answers = []
+  await goTo.key("\x7f")
+  await goTo.key(DOWN)
+  for (let step = 0; step < 5 && goTo.selected()?.id !== "ses_far"; step++) await goTo.key(DOWN)
+  expect(goTo.selected()?.id).toBe("ses_far")
+  await answered(2)
+  expect(goTo.selected()?.id).toBe("ses_far")
+  await type("r")
+  await answered(3)
+  expect(names()).not.toContain("Ledger")
+  expect(names()).toContain("Ledger here")
+})
+
+test("a chat of the opening lists that was renamed since is not offered under its old title again", async () => {
+  const member = { bots: [{ name: "calm", description: "", identity: { origin: "mendcode" }, file: "", state: "idle", projects: [{ directory: "/work/app", sessions: [{ sessionId: "ses_b", title: "Invoice of the bot", updatedAt: 5, status: "idle" }] }] }], external: [], problems: [] } as never
+  for (const lists of [{ sessions: [chat("ses_b", "Invoice", "/work/app", 900)], bots: undefined }, { sessions: [], bots: member }]) {
+    const { goTo, request, names, type } = setup()
+    let asked = 0
+    const find = async (words: string) => { asked++; return words === "ledger" ? [chat("ses_b", "Ledger", "/work/app", 900)] : [] }
+    await goTo.show({ ...request, chats: { ...request.chats!, ...lists, find } })
+    const answered = async (count: number) => { for (let turn = 0; turn < 100 && asked < count; turn++) await Bun.sleep(5); await Bun.sleep(10) }
+    await type("ledger")
+    await answered(1)
+    expect(names()).toContain("Ledger")
+    await goTo.key("\x15")
+    await type("invoice")
+    await answered(2)
+    expect(names().filter((name) => name.startsWith("Invoice"))).toEqual([])
+    await goTo.key("\x15")
+    await type("ledger")
+    expect(names()).toContain("Ledger")
+  }
+})
+
+test("a renamed chat of the opening lists that is archived later is no longer offered, and is back when the service has it again", async () => {
+  const now = chat("ses_b", "Ledger", "/work/app", 900)
+  const answers: SessionSummary[][] = [[now], [], [], [now]]
+  let asked = 0
+  const { goTo, request, names, type } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [chat("ses_b", "Invoice", "/work/app", 900)], find: async () => answers[asked++], check: async () => ({ rows: [], whole: true }) } })
+  const answered = async (count: number) => { for (let turn = 0; turn < 100 && asked < count; turn++) await Bun.sleep(5); await Bun.sleep(10) }
+  await type("ledger")
+  await answered(1)
+  expect(names()).toContain("Ledger")
+  await goTo.key("\x7f")
+  await answered(2)
+  expect(names()).toEqual([])
+  // Neither by its old title.
+  await goTo.key("\x15")
+  await type("invoice")
+  await answered(3)
+  expect(names()).toEqual([])
+  await goTo.key("\x15")
+  await type("ledger")
+  await answered(4)
+  expect(names()).toContain("Ledger")
+})
+
+test("a chat of the opening lists the answer leaves out is asked for: gone, renamed, still there or not known", async () => {
+  const opened = [chat("ses_gone", "Ledger gone", "/work/app", 900), chat("ses_new", "Ledger before", "/work/app", 800), chat("ses_empty", "Ledger empty", "/work/app", 700), chat("ses_other", "Something else", "/work/app", 600)]
+  const bots = { bots: [{ name: "calm", description: "", identity: { origin: "mendcode" }, file: "", state: "idle", projects: [{ directory: "/work/app", sessions: [{ sessionId: "ses_member", title: "Ledger of the bot", updatedAt: 5, status: "idle" }] }] }], external: [], problems: [] } as never
+  for (const known of [true, false]) {
+    const { goTo, request, names, type } = setup()
+    const checked: string[][] = []
+    await goTo.show({ ...request, chats: { ...request.chats!, sessions: opened, bots, find: async () => [], check: async (ids) => { checked.push([...ids].sort()); return known ? { rows: [chat("ses_new", "Budget", "/work/app", 800), opened[2]!], whole: true } : { rows: [], whole: false } } } })
+    await type("ledger")
+    for (let turn = 0; turn < 100 && !checked.length; turn++) await Bun.sleep(5)
+    await Bun.sleep(10)
+    expect(checked).toEqual([["ses_empty", "ses_gone", "ses_member", "ses_new"]])
+    expect(names().filter((name) => name.startsWith("Ledger")).sort()).toEqual(known ? ["Ledger empty"] : ["Ledger before", "Ledger empty", "Ledger gone", "Ledger of the bot"])
+  }
+})
+
+test("the chat picked by hand stays when it turns out to be gone", async () => {
+  const { goTo, request, type } = setup()
+  let answer: (() => void) | undefined
+  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [chat("ses_a", "Ledger one", "/work/app", 900), chat("ses_b", "Ledger two", "/work/app", 800)], find: async () => [], check: () => new Promise((done) => { answer = () => done({ rows: [], whole: true }) }) } })
+  await type("ledger")
+  await goTo.key(DOWN)
+  expect(goTo.selected()?.id).toBe("ses_b")
+  for (let turn = 0; turn < 100 && !answer; turn++) await Bun.sleep(5)
+  answer!()
+  await Bun.sleep(10)
+  expect(goTo.selected()?.id).toBe("ses_b")
+  expect(goTo.rows().some((row) => row.id === "ses_a")).toBe(false)
+})
+
+test("a chat kept because it is picked takes no place from the last of a full answer", async () => {
+  const kept = chat("ses_kept", "Ledger kept", "/work/old", 1)
+  const full = Array.from({ length: 200 }, (_, n) => chat(`ses_n${n}`, `Ledge ${n}`, "/work/old", 5))
+  let asked = 0
+  const { goTo, request, type, pick } = setup()
+  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [], find: async () => asked++ ? full : [kept] } })
+  await type("ledger")
+  for (let turn = 0; turn < 100 && !goTo.rows().some((row) => row.id === "ses_kept"); turn++) await Bun.sleep(5)
+  await goTo.key("\x7f")
+  await goTo.key(DOWN)
+  await pick("Ledger kept")
+  for (let turn = 0; turn < 100 && asked < 2; turn++) await Bun.sleep(5)
+  await Bun.sleep(10)
+  expect(goTo.selected()?.id).toBe("ses_kept")
+  await goTo.key(TAB)
+  const ids = new Set(goTo.rows().map((row) => row.id))
+  expect(full.filter((session) => !ids.has(session.sessionId)).map((session) => session.sessionId)).toEqual([])
+})
+
+test("a chat archived and restored while the window is open is back, also when no answer has a row of it", async () => {
+  const { goTo, request, names, type } = setup()
+  const one = chat("ses_a", "Ledger one", "/work/app", 900)
+  let there = false
+  let checked = 0
+  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [one], find: async () => [], check: async () => { checked++; return { rows: there ? [one] : [], whole: true } } } })
+  const answered = async (count: number) => { for (let turn = 0; turn < 100 && checked < count; turn++) await Bun.sleep(5); await Bun.sleep(10) }
+  await type("ledge")
+  await answered(1)
+  expect(names()).toEqual([])
+  there = true
+  await type("r")
+  await answered(2)
+  expect(names()).toEqual(["Ledger one"])
+})
+
+test("what came of an answer that was cut short counts: a restored chat is back, and none is taken away", async () => {
+  const { goTo, request, names, type } = setup()
+  const [one, two] = [chat("ses_a", "Ledger one", "/work/app", 900), chat("ses_b", "Ledger two", "/work/app", 800)]
+  const answers = [{ rows: [two], whole: true }, { rows: [one], whole: false }]
+  let checked = 0
+  await goTo.show({ ...request, chats: { ...request.chats!, bots: undefined, sessions: [one, two], find: async () => [], check: async () => answers[checked++]! } })
+  const answered = async (count: number) => { for (let turn = 0; turn < 100 && checked < count; turn++) await Bun.sleep(5); await Bun.sleep(10) }
+  await type("ledge")
+  await answered(1)
+  expect(names()).toEqual(["Ledger two"])
+  await type("r")
+  await answered(2)
+  expect(names()).toEqual(["Ledger one", "Ledger two"])
 })

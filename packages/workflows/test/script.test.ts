@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { summarizeWorkflow, WorkflowRun, WorkflowSummary } from "@mendcode/protocol"
 import { splitScript, scanForbidden, parseScript } from "../src"
-import { output, scriptHarness, settle } from "./script-harness"
+import { memoryJournal, output, scriptHarness, settle } from "./script-harness"
 
 const META = `{ name: "t", description: "test", phases: [{ title: "Find" }, { title: "Check" }] }`
 const wf = (body: string, meta = META) => `export const meta = ${meta}\n${body}`
@@ -714,4 +714,17 @@ describe("the user's own words", () => {
     expect(parseScript(wf("return 1", "{ name: 'x', userApproval: true }")).ok).toBe(true)
     expect(parseScript(wf("return 1", "{ name: 'x', userApproval: 'yes' }")).ok).toBe(false)
   })
+})
+
+test("an agent whose result the journal cannot take fails for good, so retry does not run it again", async () => {
+  const memory = memoryJournal()
+  const journal = { ...memory, set: (id: string, key: string, payload: string) => {
+    if (key.startsWith("call:")) throw new Error("journal full")
+    memory.set(id, key, payload)
+  } }
+  const h = scriptHarness({ journal, responder: () => "done" })
+  const run = h.start(wf(`return await agent("first", { retry: { maxAttempts: 3, retryOn: ["quality", "terminal"] } })`))
+  await settle(40)
+  expect(h.prompts).toEqual(["first"])
+  expect(h.get(run).tasks[0]).toMatchObject({ state: "failed", attempt: 1 })
 })

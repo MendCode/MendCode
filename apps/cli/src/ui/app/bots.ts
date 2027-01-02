@@ -175,23 +175,31 @@ export async function runBotCommand(ctx: AppContext, args: string, options: { fr
     if (!listed.ok) return fail(strip(listed.error.message))
     const report = listed.result as BotListReport
     const { botPromptOf, deleteBotForm, editBotForm, newBotForm } = await import("../../view/bot-form")
-    const common = { models: await modelIds(ctx), taken: report.bots.map((bot) => bot.name), editor: Boolean(env.VISUAL?.trim() || env.EDITOR?.trim()), returnTo: from }
+    const common = { models: await modelIds(ctx), taken: report.bots.map((bot) => bot.name), teams: [...new Set(report.bots.flatMap((bot) => bot.identity.team ?? []))].sort((a, b) => a.localeCompare(b)), editor: Boolean(env.VISUAL?.trim() || env.EDITOR?.trim()), returnTo: from }
+    async function devices(saved?: string) {
+      const status = await input.send({ type: "sync.control", input: { action: "status", botHome: saved ?? true } })
+      const hub = status.ok ? status.result : undefined
+      const choices = hub?.connected === true && typeof hub.remote === "string" && typeof hub.deviceId === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(hub.deviceId) ? [{ id: hub.deviceId, name: hub.remote }] : []
+      if (saved && typeof hub?.saved === "string" && saved !== hub.deviceId) choices.push({ id: saved, name: `${hub.saved} (offline)` })
+      return choices
+    }
     if (words.kind === "new") {
-      if (!words.generate) return openBotForm(ctx, newBotForm({ ...common, name: words.name ?? "" }))
+      if (!words.generate) return openBotForm(ctx, newBotForm({ ...common, devices: await devices(), name: words.name ?? "" }))
       if (!directory) return say("a description needs a project directory for the model to work in", "warning")
       say("writing the bot…")
       const drafted = await input.send({ type: "bot.draft", directory, ...(words.name ? { name: words.name } : {}), description: words.description })
       if (!drafted.ok) return fail(strip(drafted.error.message))
       const draft = drafted.result as { name: string; displayName?: string; description: string; prompt: string; shape?: BotShape; color?: BotColor; fallback?: string }
       if (draft.fallback) say(`the model's draft was not used: ${draft.fallback} · the plain template is in the form`, "warning")
-      return openBotForm(ctx, newBotForm({ ...common, draft }))
+      return openBotForm(ctx, newBotForm({ ...common, devices: await devices(), draft }))
     }
     const bot = report.bots.find((candidate) => candidate.name === words.name)
     if (!bot) return say(`no bot named ${words.name} · /bot list shows them`, "warning")
     if (words.kind === "delete") return openBotForm(ctx, deleteBotForm({ ...common, bot }))
     const read = await input.send({ type: "bot.file", name: words.name })
     if (!read.ok) return fail(strip(read.error.message))
-    return openBotForm(ctx, editBotForm({ ...common, bot, prompt: (read.result as { prompt?: string }).prompt ?? botPromptOf((read.result as { text: string }).text) }))
+    const prompt = read.result?.prompt
+    return openBotForm(ctx, editBotForm({ ...common, devices: await devices(bot.identity.home?.deviceId), bot, prompt: typeof prompt === "string" ? prompt : botPromptOf(String(read.result?.text ?? "")) }))
   }
 
   if (words.kind === "duplicate") {

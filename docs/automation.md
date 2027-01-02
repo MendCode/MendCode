@@ -224,7 +224,7 @@ The check uses the command's project (`--cwd`/`--project`, otherwise the shell's
 
 | Attachment limit | Value |
 |---|---|
-| Text file or prompt | 200 KiB each |
+| Text file or prompt | 4 MiB each |
 | Images | 20 MiB |
 | Attachment count | 32 |
 | Directory listing | 1,000 entries |
@@ -339,6 +339,12 @@ The wait's pause never outlives it. Messages sent to a session during the wait q
 While it waits, `daemon status --json` shows `drain` (`waiting`, `asking` for the sessions waiting for you, `until`, `done`).
 
 An idle daemon restarts without waiting, and a daemon older than this wait restarts as before.
+
+### A daemon at low priority
+
+A process passes its priority to what it starts. A daemon started from a script run with `nice` or `taskpolicy`, or with `&` in zsh, would be slow for every terminal. At start the daemon leaves macOS's background mode by itself; a `nice` value stays, because the system lets only an administrator raise it.
+
+When it stays low, `daemon status` shows `Priority: low (nice 15)` (`priority` in `--json`) and the daemon log says so. `daemon restart` run at a lower priority than the running daemon refuses before stopping anything, also with `--force`: run it from a normal shell. The next terminal opened normally replaces a slowed daemon once it is idle.
 
 ### Check work killed by a stop
 
@@ -950,6 +956,8 @@ Keep these producer rules:
 2. Never put literal `</comment>`, `</note>`, `</quote>` or `</mendcode_comments>` in the user's words or note. The terminal writes `</\comment>`; `parseCommentMessage` in `apps/cli/src/view/reply-comments.ts` turns it back.
 3. Set `of` to `last answer`, `earlier answer` or `context`.
 4. Use `cut="N"` on `<quote>` for N characters dropped from an over-long quote; 2000 characters are kept.
+
+To attach an image or a file to one comment, put its token in that comment's words and send the file with the same `label` in `attachments` (`at` is the offset right after the token): `{"sha256": "…", "bytes": 2048, "mime": "image/png", "label": "[Image #1]", "at": 412}`. The model gets the file at that point of the text.
 
 Text may appear before or after the envelope. The whole message stays under 60,000 characters.
 

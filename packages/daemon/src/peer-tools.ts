@@ -1,6 +1,6 @@
 import { defineTool, fail } from "@mendcode/tools"
 import { z } from "zod"
-import { DEFAULT_PEER_SESSIONS, MAX_PEER_SESSIONS } from "./peers"
+import { DEFAULT_PEER_SESSIONS, MAX_PEER_MESSAGE, MAX_PEER_SESSIONS, tooLong } from "./peers"
 import { BOTS_ELSEWHERE, sessionListLines } from "./session-list-text"
 
 /**
@@ -54,7 +54,7 @@ export const sessionsTool = defineTool({
       return { output, truncated: false, title: `Session ${read}${cursor ? ` from ${cursor}` : ""}`, isError: false, meta: { read: true, ...(page.next ? { next: page.next } : {}) } }
     }
     if (stats) {
-      const report = context.peers.stats?.(stats) ?? { ok: false as const, message: "session figures are not available here" }
+      const report = await context.peers.stats?.(stats) ?? { ok: false as const, message: "session figures are not available here" }
       if (!report.ok) return fail({ title: `Session stats ${stats}`, message: report.message })
       return { output: report.output, truncated: false, title: `Session stats ${stats}`, isError: false, meta: { stats: true } }
     }
@@ -72,14 +72,14 @@ export const tellTool = defineTool({
   description: [
     "Send a plain-text message to one other session, by its exact id from sessions (other projects' too: sending there always asks the user and never reaches a session above this one's permission).",
     "Nothing else is shared: no history, files, reasoning or permissions, so make the message self-contained.",
-    "If the session is busy, the message waits for its turn to end, or with mode steer joins its running turn after the next tool result; it never interrupts.",
+    "If the session is busy, it reads the message after its next tool result, or when its turn ends if its queue or engine waits; mode queue always waits for the turn to end. It never interrupts.",
     "Its final answer comes back to you as a notice on its own. Do not poll, and do not use tell to answer a message you received: your answer goes back automatically.",
   ].join(" "),
   permission: "write",
   args: z.object({
     sessionId: z.string().min(1).describe("Exact session id from sessions; never guess one from a title"),
-    text: z.string().min(1).max(8_000).describe("The message; self-contained"),
-    mode: z.enum(["auto", "queue", "steer"]).optional().describe("auto (default) and queue wait for the session's turn to end; steer hands it to the session's running turn after its next tool result. Never interrupts"),
+    text: z.string().min(1).max(MAX_PEER_MESSAGE, { error: (issue) => tooLong(String(issue.input)) }).describe("The message; self-contained"),
+    mode: z.enum(["auto", "queue", "steer"]).optional().describe("auto (default) follows the session's queue: after its next tool result, or when its turn ends; queue waits for the turn to end; steer goes ahead of its queue after the next tool result. Never interrupts"),
     clientRequestId: z.string().min(1).max(128).optional().describe("Reuse the same id when retrying so the message is not sent twice"),
   }),
   // A message to another project's session asks in every mode but full access (see the `threads` tool).
@@ -95,7 +95,7 @@ export const tellTool = defineTool({
     const sent = await context.peers.tell(sessionId, text, { ...(mode ? { mode } : {}), ...(clientRequestId ? { clientRequestId } : {}), ...(elsewhere ? { elsewhere } : {}) })
     if (!sent.ok) return fail({ title: `tell ${sessionId}`, message: sent.message })
     return {
-      output: `Message queued for ${sessionId}. ${sent.waiting ? mode === "steer" ? "That session is busy; its running turn reads the message after its next tool result, or when the turn ends if its engine cannot take it sooner." : "That session is busy; it reads the message when its turn ends." : "That session is answering now."} Its answer arrives here as a notice; do not poll.`,
+      output: `Message queued for ${sessionId}. ${sent.waiting ? mode === "queue" ? "That session is busy; it reads the message when its turn ends." : "That session is busy; it reads the message after its next tool result, or when its turn ends if it cannot take it sooner." : "That session is answering now."} Its answer arrives here as a notice; do not poll.`,
       truncated: false,
       title: `Message → ${sessionId}`,
       isError: false,

@@ -88,9 +88,12 @@ To search inside a conversation, or read this project's chats kept by other prog
 Sends a plain-text message to one session by its id from `sessions` (the short form works).
 
 - Nothing else is shared: no history, files, reasoning or permissions.
-- The message arrives as a notice in the target's queue. A busy target reads it when its turn ends; it is never interrupted. After a user cancel it waits until the user acts, like any notice.
+- The message arrives as a notice in the target's queue. A busy target reads it after its next tool when its queue policy is `after-tools`, else when its turn ends; it is never interrupted. After a user cancel it waits until the user acts, like any notice.
 - When the turn that read it ends, the target's last answer is queued back to the sender as a notice, starting with `[reply from session … "title"]`. It says so if that turn failed, was cancelled or was interrupted.
-- A native target that takes the message in during a running turn answers it with that turn. Several messages read in one turn all get its answer.
+- A sender that is still working reads that answer after its next tool when its queue policy is `after-tools`, as it would read the result of `threads wait`; the turn's authority does not change. Under `after-response`, and on engines that take nothing mid-turn (Codex, ACP), it starts the next turn.
+- A target that takes the message in during a running turn answers it with that turn. A turn owes one chat at most: once it owes one, another chat's message is not read inside it and waits for a turn of its own, while more messages of the same chat are, and all get its answer.
+- The message never carries the user's authority. In a native target, what needs the user's own request (computer control) is refused for the rest of that turn.
+- Claude Code gets it while its tools run. If the turn stops before reading it, the message goes back to the queue.
 - A message that never reached a turn (removed from the queue, or lost in a restart) is reported to the sender as not delivered.
 
 ### When the work does not end in one turn
@@ -101,15 +104,16 @@ The target may have to ask its user first, or leave something running. Its first
 - After a question, only a turn the user starts continues it. After `[not finished]`, any turn does.
 - A turn the user starts continues it only when its answer is about that work: the sender opened the chat, or the answer shares words with the message or with what was answered before. What the user talks about besides it stays in that chat.
 - It ends with the first answer that leaves nothing open, after five more answers or 24 hours, or when the sender writes to that session again. It survives a daemon restart.
+- In the target's chat, the last answer of a turn that only other chats' messages started is one row, `Replied to <title>`, with its first words. A click or ctrl+o opens it. An answer that leaves the work open (`[not finished]`, or a question), or a turn that the user or a second chat also wrote in, is shown whole.
 - What the target says once the work has ended stays there. Sessions on other machines send back one answer.
 
 ### Delivery modes
 
 | `mode` | Delivery |
 | --- | --- |
-| `auto` (default) | Wait for the turn to end |
+| `auto` (default) | Follow the target's queue policy, in the queue's order: after the next tool result under `after-tools`, else when the turn ends. The first message to a chat just opened gets a turn of its own |
 | `queue` | Wait for the turn to end |
-| `steer` | Hand the notice to the target's running turn after its next tool result; native engine only, while Claude Code, Codex and ACP targets queue it |
+| `steer` | Go ahead of the target's queue, after its next tool result, whatever its policy; Codex and ACP targets queue it |
 
 There is no `restart`: a model never interrupts another session. `clientRequestId` makes a retry return the first answer and send nothing.
 
@@ -123,8 +127,10 @@ There is no `restart`: a model never interrupts another session. `clientRequestI
 | Other projects | Only through the rules in [Other projects](#other-projects) |
 | Waiting for an answer | At most 3 messages per session |
 | Rate | 20 per hour |
-| Message size | Up to 4,000 characters |
-| Reply size | Last 4,000 characters |
+| Message size | Up to 8,000 characters; a longer one is refused and nothing is sent |
+| First message of `threads start` | Up to 4,000 characters |
+| Reply size | Up to 8,000 characters; a longer one keeps its end and says how much of the start is missing |
+| An answer the sender has not read yet | The next message to that session is refused once, and the sender is told the answer waits in its queue; sending again goes through. An answer it already read with `threads wait` refuses nothing |
 
 Deliveries have a durable command lifecycle. After a restart, queued commands keep their existing queue id and wait for the user to resume.
 

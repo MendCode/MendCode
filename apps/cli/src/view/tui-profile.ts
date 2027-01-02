@@ -131,6 +131,8 @@ export const TOOL_DENSITIES = ["calm", "standard", "dense"] as const
  * loses lines, stay unified.
  */
 export const DIFF_VIEWS = ["unified", "split", "auto"] as const
+/** How much of a diff a card shows before a click: `auto` is all of it in the full view and 40 rows in balanced. The minimal view keeps one row. */
+export const DIFF_LENGTHS = ["auto", "16", "40", "full"] as const
 export { TIMESTAMP_PLACES }
 /**
  * Where the chat says the time. The setting was a boolean before it had places: `true` (the time over each message) reads as
@@ -223,6 +225,8 @@ export type TuiProfile = {
   reasoningLabel: string
   /** Where the working row (spinner, phase, elapsed) sits: its own row in the transcript, over the prompt's top rule, inside the prompt's first row, or not at all. */
   activityPlacement: "transcript" | "above" | "inside" | "off"
+  /** Where the session's goal shows: a row of its own over the prompt, the footer's short indicator, or nowhere (`/goal` still opens it). */
+  goalPlacement: "above" | "footer" | "off"
   /** The parts it shows, in order (`ACTIVITY_PARTS`); a part the old `show*` toggles switch off stays hidden. */
   activityParts: string
   /** How the parts are laid out: `inline` (`Generating… (2m 53s · ↓ 4.3k tokens)`) or `classic` (one run of parts, blanks between). */
@@ -295,6 +299,7 @@ export type TuiProfile = {
   codeMapCard: (typeof CODE_MAP_CARDS)[number]
   toolDensity: (typeof TOOL_DENSITIES)[number]
   diffView: (typeof DIFF_VIEWS)[number]
+  diffLength: (typeof DIFF_LENGTHS)[number]
   /** Unchanged lines a diff shows before and after each change. */
   diffContext: number
   /** Screen rows one long diff line may take before it ends in an ellipsis. */
@@ -580,6 +585,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   toastPosition: "prompt",
   reasoningLabel: "",
   activityPlacement: "transcript",
+  goalPlacement: "above",
   activityParts: ACTIVITY_PARTS_DEFAULT,
   activityStyle: "inline",
   activityTokens: "",
@@ -622,6 +628,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   codeMapCard: "auto",
   toolDensity: "calm",
   diffView: "unified",
+  diffLength: "auto",
   diffContext: 3,
   diffLineRows: 4,
   toolRail: TOOL_RAIL_DEFAULT,
@@ -754,7 +761,7 @@ export const DEFAULT_TUI_PROFILE: Readonly<TuiProfile> = {
   sidebarHiddenProjects: [],
   sidebarPreviewCount: 3,
   sidebarProjectCount: 0,
-  sidebarRecentDays: 7,
+  sidebarRecentDays: 0,
   sidebarLayout: "bots-first",
   sidebarSections: "",
   images: "auto",
@@ -982,6 +989,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     toastPosition: oneOf(["prompt", "corner"] as const, source.toastPosition) ?? "prompt",
     reasoningLabel: oneLine(source.reasoningLabel, 40),
     activityPlacement: oneOf(["transcript", "above", "inside", "off"] as const, source.activityPlacement) ?? "transcript",
+    goalPlacement: oneOf(["above", "footer", "off"] as const, source.goalPlacement) ?? "above",
     activityParts: normalizeActivityParts(source.activityParts),
     activityStyle: oneOf(ACTIVITY_STYLES, source.activityStyle) ?? "inline",
     activityTokens: typeof source.activityTokens === "string" && !unknownActivityTokens(source.activityTokens).length && source.activityTokens.length <= 32 ? source.activityTokens.split(",").map((name) => name.trim()).filter(Boolean).join(",") : "",
@@ -1023,6 +1031,7 @@ export function normalizeTuiProfile(raw: unknown): TuiProfile {
     codeMapCard: oneOf(CODE_MAP_CARDS, source.codeMapCard) ?? "auto",
     toolDensity: oneOf(TOOL_DENSITIES, source.toolDensity) ?? "calm",
     diffView: oneOf(DIFF_VIEWS, source.diffView) ?? "unified",
+    diffLength: oneOf(DIFF_LENGTHS, source.diffLength) ?? "auto",
     diffContext: boundedInt(source.diffContext, 0, 6, 3),
     diffLineRows: boundedInt(source.diffLineRows, 1, 50, 4),
     toolRail: typeof source.toolRail === "string" && !toolRailProblems(source.toolRail).length ? source.toolRail.trim() : TOOL_RAIL_DEFAULT,

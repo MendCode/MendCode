@@ -1,4 +1,5 @@
-import { createIdFactory, RestCommand, RestInit, RestModel, RestPartUpdate, RestPrompt, RestReadInput, RestSessionCreate, RestSessionUpdate, RestShell, RestSummarize, RestV2Prompt, RestSessionDto, RestMessageDto, RestAgentViewDto, SessionId, ItemId, RequestId, TurnOptions, type BlobRef, type RestMessage, type RestSession, type RestReadInput as ReadInput } from "@mendcode/protocol"
+import { ATTACHMENT_PART_BYTES, MAX_ATTACHMENT_LABEL, PROMPT_BODY_MAX_BYTES, createIdFactory, redactSecrets, RestCommand, RestInit, RestModel, RestPartUpdate, RestPrompt, RestReadInput, RestSessionCreate, RestSessionUpdate, RestShell, RestSummarize, RestV2Prompt, RestSessionDto, RestMessageDto, RestAgentViewDto, SessionId, ItemId, RequestId, TEXT_PUT_MAX_BYTES, TurnOptions, type BlobRef, type RestMessage, type RestSession, type RestReadInput as ReadInput } from "@mendcode/protocol"
+import { fitPrompt, MAX_ATTACHMENTS, PromptTooLong, tooLong, type PromptPiece } from "./http-prompt"
 import type { HttpPeer } from "./http"
 
 const INIT = "Analyze this repository and create or update its AGENTS.md with compact, verified project instructions. Read existing instructions, manifests, build/test configuration and representative entrypoints first. Preserve useful guidance; record only facts supported by the repository."
@@ -59,9 +60,12 @@ export function sessionRestOpenApi() {
   return paths
 }
 
+/** What is kept of a message's own words: a quick answer reads less. */
+const REQUEST_CHARS = 1_000
+
 export function createHttpSessions(input: {
   command(value: Record<string, unknown>, peer: HttpPeer, directory: string, signal: AbortSignal): Promise<Record<string, unknown>>
-  body(request: Request): Promise<unknown>
+  body(request: Request, limit?: number): Promise<unknown>
 }) {
   return async (request: Request, url: URL, peer: HttpPeer, directory: string): Promise<Response | undefined> => {
     const route = url.pathname
@@ -77,9 +81,9 @@ export function createHttpSessions(input: {
       return { model: found.id, ...(model.variant ? { variant: model.variant } : {}) }
     }
     const read = (query: ReadInput) => call({ type: "session.rest.read", directory, input: RestReadInput.parse(query) })
-    const body = async (): Promise<Record<string, unknown>> => {
+    const body = async (limit?: number): Promise<Record<string, unknown>> => {
       if (!request.body) return {}
-      const value = await input.body(request)
+      const value = await input.body(request, limit)
       if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("object body required")
       return value as Record<string, unknown>
     }
@@ -133,46 +137,92 @@ export function createHttpSessions(input: {
     const get = async (id: string) => (await read({ operation: "get", sessionId: SessionId.parse(id) })).value as RestSession
     const unsupported = (message: string) => json({ error: { code: "unsupported", message } }, 501)
     /** A `data:` URL's bytes. Local paths and remote URLs are never fetched for a REST client. */
-    const dataUrl = (url: string) => {
+    const dataUrl = (url: string, name: string) => {
       if (!url.startsWith("data:")) throw unsupported("File parts must be data: URLs; the daemon does not read local paths or URLs for REST clients")
       const comma = url.indexOf(",")
       if (comma < 0) throw new Error("invalid data URL")
       const base64 = url.slice(5, comma).endsWith(";base64")
       const payload = url.slice(comma + 1)
-      return base64 ? { base64: payload.replace(/\s+/g, ""), text: undefined } : { base64: undefined, text: decodeURIComponent(payload) }
+      const data = base64 ? { base64: payload.replace(/\s+/g, ""), text: undefined } : { base64: undefined, text: decodeURIComponent(payload) }
+      // The limit is the file's own size, however its URL encodes it.
+      const bytes = data.text === undefined ? Buffer.byteLength(data.base64, "base64") : Buffer.byteLength(data.text)
+      if (bytes > TEXT_PUT_MAX_BYTES) throw new PromptTooLong(`${name} is too long; the limit of a file is ${TEXT_PUT_MAX_BYTES.toLocaleString("en-US")} bytes`)
+      return data
+    }
+    /** Stores one file of the prompt; one longer than a command goes in pieces. */
+    const put = async (name: string, bytes: Uint8Array): Promise<BlobRef> => {
+      const upload = crypto.randomUUID()
+      const count = Math.max(1, Math.ceil(bytes.length / ATTACHMENT_PART_BYTES))
+      let stored: Record<string, unknown> = {}
+      for (let index = 0; index < count; index++) {
+        const data = Buffer.from(bytes.subarray(index * ATTACHMENT_PART_BYTES, (index + 1) * ATTACHMENT_PART_BYTES)).toString("base64")
+        stored = await call({ type: "attachment.put", name, data, ...(count > 1 ? { part: { upload, index, last: index === count - 1 } } : {}) })
+      }
+      return stored.attachment as BlobRef
+    }
+    /** The words of the prompt that stand for a file (`[Image #1]`), as its `source` tells: the file then goes right after them. `start` is where the client says they are. */
+    const labelOf = (source: unknown) => {
+      const { value, start, end } = (source as { text?: { value?: unknown; start?: unknown; end?: unknown } } | null | undefined)?.text ?? {}
+      if (typeof value !== "string" || !value || value.length > MAX_ATTACHMENT_LABEL) return undefined
+      return { label: value, ...(Number.isSafeInteger(start) && end === (start as number) + value.length ? { start: start as number } : {}) }
+    }
+    /**
+     * The files placed in the text the model reads. A range counts over what the person typed (`typed`: a long text comes in several
+     * parts, a line break between them) and holds only when the words stand there. Without one, the label alone says where.
+     */
+    const placeMedia = (media: ReadonlyArray<{ ref: BlobRef; label?: string; start?: number }>, typed: readonly PromptPiece[], { text, places }: Awaited<ReturnType<typeof fitPrompt>>): BlobRef[] => {
+      const taken: Array<{ from: number; to: number }> = []
+      return media.map(({ ref, label, start: from }) => {
+        if (label === undefined) return ref
+        const named = { ...ref, label }
+        if (from === undefined) return named
+        let before = 0
+        const piece = typed.find((each) => from >= before && from + label.length <= before + each.text.length || (before += each.text.length + 1, false))
+        const place = piece && places.get(piece)
+        if (!place || !piece.text.startsWith(label, from - before)) return named
+        const end = from - before + label.length
+        // Its words went with the rest of a long text, which is read before the files: last is right after them, and never at a quote that stayed.
+        if (end > place.kept) return text.includes(label) ? ref : named
+        const span = { from: place.start + end - label.length, to: place.start + end }
+        if (taken.some((other) => other.from < span.to && span.from < other.to)) return named
+        taken.push(span)
+        return { ...named, at: span.to }
+      })
     }
     /** Prompt parts to what the model reads (`text`), what the transcript shows (`displayText`) and the stored attachments. */
     const compose = async (parts: Array<{ type: string; [key: string]: unknown }>, system?: string) => {
-      const model: string[] = system ? [`[Instructions for this turn]\n${system}`] : []
-      const shown: string[] = []
-      const attachments: BlobRef[] = []
+      const pieces: PromptPiece[] = system ? [{ text: `[Instructions for this turn]\n${system}`, model: true, shown: false }] : []
+      const media: Array<{ ref: BlobRef; label?: string; start?: number }> = []
+      const typed: PromptPiece[] = []
       for (const part of parts) {
         if (part.type === "text") {
-          const text = String(part.text)
-          if (part.ignored) shown.push(text)
-          else { model.push(text); if (!part.synthetic) shown.push(text) }
+          const piece = { text: String(part.text), model: !part.ignored, shown: part.ignored === true || !part.synthetic }
+          pieces.push(piece)
+          if (piece.model && piece.shown) typed.push(piece)
         } else if (part.type === "file") {
-          const name = String(part.filename ?? "attachment"), mime = String(part.mime).toLowerCase(), data = dataUrl(String(part.url))
+          const name = String(part.filename ?? "attachment"), mime = String(part.mime).toLowerCase(), data = dataUrl(String(part.url), name)
           if (data.text !== undefined || mime.startsWith("text/") || mime === "application/json") {
             const text = data.text ?? Buffer.from(data.base64!, "base64").toString("utf8")
-            if (text.length > 64_000) throw new Error("text file too large")
-            model.push(`File ${name}:\n${text}`)
-            shown.push(`[file ${name}]`)
-          } else attachments.push((await call({ type: "attachment.put", name, data: data.base64! })).attachment as BlobRef)
+            pieces.push({ text, file: name, model: true, shown: true })
+          } else media.push({ ref: await put(name, Buffer.from(data.base64!, "base64")), ...labelOf(part.source) })
         } else if (part.type === "agent") {
           const hint = `Use the ${String(part.name)} agent for this request through the task tool.`
-          model.push(hint)
+          pieces.push({ text: hint, model: true, shown: false })
         } else if (part.type === "subtask") {
           const text = `Delegate this to the ${String(part.agent)} agent through the task tool${part.description ? ` (${String(part.description)})` : ""}:\n${String(part.prompt)}`
-          model.push(text)
-          shown.push(text)
+          pieces.push({ text, model: true, shown: true })
         }
       }
-      let text = model.join("\n")
+      const fitted = await fitPrompt(pieces, put, MAX_ATTACHMENTS - media.length)
+      const attachments = [...fitted.attachments, ...placeMedia(media, typed, fitted)]
+      let { text } = fitted
       if (!text.trim() && !attachments.length) throw new Error("empty prompt")
       if (!text.trim()) text = "See the attached file(s)."
-      const display = shown.join("\n")
-      return { text, attachments, ...(display !== text ? { displayText: display || "(context)" } : {}) }
+      const { display } = fitted
+      if (display === text) return { text, attachments }
+      const request = pieces.filter((piece) => piece.model && piece.shown && piece.file === undefined).map((piece) => piece.text).join("\n").trim()
+      if (request) peer = { ...peer, request: redactSecrets(request).text.slice(0, REQUEST_CHARS) }
+      return { text, attachments, displayText: display || "(context)" }
     }
     type Submission = { text: string; displayText?: string; attachments?: BlobRef[]; messageId?: string; agent?: string; model?: { providerID: string; modelID: string; variant?: string | undefined }; turnOptions?: TurnOptions }
     const submit = async (sessionId: string, payload: Submission, wait: boolean, v2 = false) => {
@@ -244,7 +294,8 @@ export function createHttpSessions(input: {
       }
       if (request.method !== "POST") return json({ error: { code: "not_found", message: "unknown session route" } }, 404)
       await get(sessionId)
-      const payload = await body()
+      // Only a prompt carries long text and files.
+      const payload = await body(["message", "prompt_async", "command"].includes(action) || isV2 && action === "prompt" ? PROMPT_BODY_MAX_BYTES : undefined)
       if (["abort", "interrupt", "wait", "cancel-turn"].includes(action)) {
         const allowed = action === "cancel-turn" ? ["targetMessageID"] : []
         if (Object.keys(payload).some((key) => !allowed.includes(key))) throw new Error("invalid control payload")
@@ -268,6 +319,10 @@ export function createHttpSessions(input: {
         const excludeTools = Object.entries(parsed.tools ?? {}).filter(([, enabled]) => !enabled).map(([name]) => name)
         const format = parsed.format?.type === "json_schema" ? { schema: parsed.format.schema, ...(parsed.format.retryCount !== undefined ? { retries: parsed.format.retryCount } : {}) } : undefined
         const turnOptions = TurnOptions.parse({ ...(parsed.noReply ? { noReply: true } : {}), ...(excludeTools.length ? { excludeTools } : {}), ...(format ? { format } : {}) })
+        // A quick answer reads what the transcript shows. An ignored part is shown but must never reach a model, and without words the person
+        // typed there is no question, only the transcript's stand-in for it: such a message gets none.
+        const typed = parsed.parts.some((part) => part.type === "text" && !part.synthetic && !part.ignored && part.text.trim())
+        if (peer.author && (!typed || parsed.parts.some((part) => part.type === "text" && part.ignored))) peer = { ...peer, author: "command" }
         const composed = await compose(parsed.parts, parsed.system)
         const model = await withVariant(sessionId, parsed.model, parsed.variant)
         const input = { ...composed, ...(parsed.messageID ? { messageId: parsed.messageID } : {}), ...(parsed.agent ? { agent: parsed.agent } : {}), ...(model ? { model } : {}), ...(Object.keys(turnOptions).length ? { turnOptions } : {}) }
@@ -350,7 +405,7 @@ export function createHttpSessions(input: {
       return json({ error: { code: "not_found", message: "unknown session route" } }, 404)
     } catch (error) {
       if (error instanceof Response) return error
-      return json({ error: { code: "invalid_command", message: "Invalid or unsupported session payload, query or cursor" } }, 400)
+      return json({ error: { code: "invalid_command", message: tooLong(error) ?? "Invalid or unsupported session payload, query or cursor" } }, 400)
     }
   }
 }

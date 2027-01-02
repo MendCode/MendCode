@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url"
+import { classifyConnectionError } from "./connection-error"
 import { RetryableProviderError, type ModelEvent, type ModelProvider, type ModelRequest } from "./provider"
 import type { ResolvedProvider } from "./provider-factory"
 
@@ -114,7 +115,7 @@ export function createSdkProvider(provider: ResolvedProvider, module: string): M
     } catch (cause) {
       const message = request.signal.aborted ? "[PROVIDER]: request cancelled" : `[PROVIDER]: ${provider.id} SDK request failed; check its local configuration`
       const error = object(cause)
-      if (!request.signal.aborted && (cause instanceof RetryableProviderError || error.isRetryable === true)) throw new RetryableProviderError(message, cause instanceof RetryableProviderError ? cause.retryAfterMs : undefined, cause instanceof RetryableProviderError ? cause.kind : "transient")
+      if (!request.signal.aborted && (cause instanceof RetryableProviderError || error.isRetryable === true)) throw cause instanceof RetryableProviderError ? classifyConnectionError(cause, message) : new RetryableProviderError(message)
       throw new Error(message)
     }
   } }

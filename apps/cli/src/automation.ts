@@ -7,13 +7,13 @@ import path from "node:path"
 import { MEMORY_USAGE, parseMemoryAutomation, type MemoryAutomation } from "./memory-automation"
 import type { Client } from "@mendcode/client"
 import type { GlobalEvent, Loop, MemoryEntry, PackageInfo, Area, RecipesReport, Settings, SessionEvent, SessionId, SessionSummary, StorageCleanResult, StorageReport, StorageWorktreesReport, UsageReport, UsageWasteReport, WorkflowRun, WorkflowSummary } from "@mendcode/protocol"
-import { AGENT_SHELL_ENV, MODEL_ROLES, TUI_OPERATIONS, DEFAULT_AREA, AREA_NAME, areaFor, promptCostLine, promptCostOf, promptCostWarning, usageTokens, type PromptStatus, type SchemaIndex, type SchemaPage } from "@mendcode/protocol/wire"
+import { AGENT_SHELL_ENV, isSessionId, MODEL_ROLES, TUI_OPERATIONS, DEFAULT_AREA, AREA_NAME, areaFor, promptCostLine, promptCostOf, promptCostWarning, usageTokens, type PromptStatus, type SchemaIndex, type SchemaPage } from "@mendcode/protocol/wire"
 import { createHeadlessRun, EXIT as RUN_EXIT } from "./run"
 import { COMPAT, compatEnvelope } from "./compat"
 import { isScriptFile, parseRunArguments } from "./view/workflow-script"
 import { relativeTime } from "./view/session-list"
 import { labelString, sessionLabel } from "./view/session-label"
-import { formatBytes } from "./view/storage-page"
+import { coldStorageRows, formatBytes } from "./view/storage-page"
 import { compact } from "./view/usage-page"
 import { auxiliaryLabel, auxiliaryOrder, auxiliaryTotals, callCount } from "./view/usage-auxiliary"
 import { statsText } from "./stats"
@@ -24,7 +24,7 @@ import { parseSession, sessionDirectories, type SessionAutomation } from "./sess
 import { activeTurnFromEnd } from "./active-turn"
 import { sessionHuman, sessionModelPrefix, sessionSelection } from "./session-output"
 import { parseGlobalOptions } from "./global-options"
-import { composeLongText } from "./long-text"
+import { composeLongText, readLongTextFile } from "./long-text"
 import { COMPLETION_SHELLS, completionScript, contextText, installChecks, systemText, type CompletionShell } from "./support-output"
 import packageJson from "../package.json"
 import { CATALOG_USAGE, parseCatalog, type CatalogAutomation } from "./catalog-args"
@@ -112,7 +112,7 @@ export type Automation = Common &
     | { kind: "workflow.control"; id: string; action: "pause" | "resume" | "stop" | "verify" | "delete" | "retry" | "accept" | "approve" | "reject"; taskId?: string; reason?: string; wait?: true; timeoutMs?: number }
     | { kind: "usage" | "stats"; days?: number; tools?: number; models?: true | number; scope?: "global" | "project" | "directory"; project?: string; waste?: true }
     | { kind: "usage.recover"; session: string; engine: "claude" | "codex" | "pi"; action: "preview" | "apply" | "undo"; file?: string; fingerprint?: string }
-    | { kind: "storage"; clean: boolean; olderThanDays?: number; dryRun: boolean; vacuum: boolean; compact: boolean; offline?: boolean; moveDir?: { from: string; to: string }; deltaIdleDays?: number; worktrees: boolean; worktreeIdleDays?: number }
+    | { kind: "storage"; clean: boolean; olderThanDays?: number; dryRun: boolean; vacuum: boolean; compact: boolean; offline?: boolean; thaw?: boolean; moveDir?: { from: string; to: string }; deltaIdleDays?: number; worktrees: boolean; worktreeIdleDays?: number }
     | { kind: "profile.list" }
     | { kind: "recipe.list" }
     | { kind: "area.list" }
@@ -398,7 +398,8 @@ function tokenize(argv: string[]) {
     const name = rawName!
     const packageAuthoring = ["profile", "profiles", "package", "packages", "marketplace"].includes(positionals[0] ?? "") && ["create", "update"].includes(positionals[1] ?? "") || positionals[0] === "control-plane" && ["profiles", "packages", "marketplace"].includes(positionals[1] ?? "") && ["create", "update"].includes(positionals[2] ?? "")
     const packageVersion = name === "version" && positionals[0] === "control-plane" && positionals[1] === "project" && positionals[2] === "package-set"
-    if (name === "version" && packageAuthoring) {
+    if (name === "thaw" && positionals[0] === "storage" && inline === undefined) flags.set(name, true)
+    else if (name === "version" && packageAuthoring) {
       const value = inline ?? argv[++i]
       if (!value || value.startsWith("--")) return bad("--version needs a value")
       flags.set(name, value)
@@ -689,6 +690,10 @@ export function parseAutomation(argv: string[]): ParseResult {
   }
 
   if (name === "storage") {
+    if (flags.has("thaw")) {
+      if (sub || repeated.size || [...flags.keys()].some(key => !["thaw", "dir", "format", "json"].includes(key))) return bad("--thaw cannot be combined with other storage actions")
+      return ok({ kind: "storage", thaw: true, offline: true, clean: false, dryRun: false, vacuum: false, compact: false, worktrees: false })
+    }
     const olderThan = str("older-than")
     const days = olderThan === undefined ? undefined : /^(\d+)d?$/.exec(olderThan)?.[1]
     if (olderThan !== undefined && days === undefined) return bad("--older-than needs a number of days like 90d")
@@ -1122,7 +1127,7 @@ const oneLine = (text: string) => text.replace(/\s+/g, " ").trim()
 
 export function workflowRows(workflows: WorkflowSummary[]) {
   if (workflows.length === 0) return "no workflows\n"
-  return workflows.map((w) => `${w.workflowId}  ${w.state.padEnd(11)}  ${w.tasks.filter((task) => task.state === "done").length}/${w.tasks.length} tasks  ${oneLine(w.name)}  working=${w.tasks.filter((task) => task.state === "running").length} blocked=${w.tasks.filter((task) => task.state === "failed" || task.state === "needs_input").length}`).join("\n") + "\n"
+  return workflows.map((w) => `${w.workflowId}  ${w.state.padEnd(11)}  ${w.script?.counts?.done ?? w.tasks.filter((task) => task.state === "done").length}/${w.tasks.length + (w.script?.omitted ?? 0)} tasks  ${oneLine(w.name)}  working=${w.tasks.filter((task) => task.state === "running").length} blocked=${w.tasks.filter((task) => task.state === "failed" || task.state === "needs_input").length}`).join("\n") + "\n"
 }
 
 /** Tasks that wait on a request, with the session where the user can answer. */
@@ -1146,7 +1151,10 @@ export function workflowText(run: WorkflowRun) {
   const lines = [`${run.workflowId}  ${run.state}  ${run.permission}  ${run.name}`, `objective: ${oneLine(run.objective)}`]
   if (run.reason) lines.push(`reason: ${oneLine(run.reason)}`)
   if (run.revisionId) lines.push(`definition_id: ${run.definitionId}`, `revision_id: ${run.revisionId} (#${run.revision})`, `plan_hash: ${run.planHash}`)
-  lines.push(`tasks ${run.tasks.filter((task) => task.state === "done").length}/${run.tasks.length}:`)
+  // Finished tasks of a long script leave the record and stay in its tallies.
+  const retired = run.script?.retired
+  const tallies = retired ? [...retired.phases, retired.other] : []
+  lines.push(`tasks ${tallies.reduce((sum, tally) => sum + tally.done, run.tasks.filter((task) => task.state === "done").length)}/${tallies.reduce((sum, tally) => sum + tally.done + tally.failed, run.tasks.length)}:`)
   for (const task of run.tasks) {
     const kind = task.kind === "check" ? "check" : `agent/${task.mode ?? "work"}`
     lines.push(`  ${TASK_MARK[task.state]} ${task.id}  ${task.state.padEnd(11)}  ${kind}  ${task.title}${task.attempt > 1 ? `  (attempt ${task.attempt})` : ""}${task.sessionId ? `  ${task.sessionId}` : ""}`)
@@ -1272,6 +1280,7 @@ export function storageText(report: StorageReport, now: number) {
     `orphaned blobs: ${compact(report.orphanBlobs)} (${formatBytes(report.orphanBytes)})`,
     `${compact(report.sessions)} sessions · ${compact(report.events)} events`,
   ]
+  for (const row of coldStorageRows(report)) lines.push(`${row.label}: ${row.value}`)
   if (report.turns) lines.push(`per turn: ${formatBytes(Math.round(report.eventBytes / report.turns))} of events · ${compact(report.turns)} turns`)
   if (report.eventTypes?.length) lines.push(`events by size: ${report.eventTypes.slice(0, 4).map((entry) => `${entry.type} ${formatBytes(entry.bytes)} (${compact(entry.count)})`).join(" · ")}`)
   if (report.snapshotBytes !== undefined) lines.push(`undo snapshots: ${formatBytes(report.snapshotBytes)} · ${compact(report.snapshotObjects ?? 0)} shared objects for ${compact(report.snapshotRefs ?? 0)} references`)
@@ -1623,8 +1632,19 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
         ? { ok: true as const, model: command.model ? { model: command.model, ...(command.variant ? { variant: command.variant } : {}), ...(command.effort ? { effort: command.effort } : {}), ...(command.fast ? { fast: true as const } : {}) } : undefined, agent: undefined }
         : await sessionSelection(client, command, { directory: dir })
       if (!selected.ok) return fail(selected.message)
+      let useHome = false
+      if (selected.agent && !command.projectDir && !command.parent) {
+        const listed = await daemon({ type: "agents.list", directory: dir })
+        if (!listed.ok) return fail(listed.message)
+        const agents = listed.result.agents
+        useHome = Array.isArray(agents) && agents.some((entry: unknown) => !!entry && typeof entry === "object" && "name" in entry && entry.name === selected.agent && "bot" in entry && !!entry.bot && typeof entry.bot === "object" && "home" in entry.bot && !!entry.bot.home)
+      }
       // `--hub`: the folder is the sync hub's own (`--dir` as typed, `~` when absent) and the chat runs there.
-      const reply = await daemon({ type: "session.create", directory: command.hub ? command.projectDir ?? "~" : dir, ...(command.hub ? { hub: true as const } : {}), title: command.title, ...(command.parent ? { parentId: command.parent as SessionId } : {}), ...(selected.agent ? { agent: selected.agent } : {}), ...(selected.model ? { choice: selected.model } : {}) })
+      const parentId = command.parent
+      if (parentId !== undefined && !isSessionId(parentId)) return fail("invalid parent session id")
+      const selection = { title: command.title, ...(selected.agent ? { agent: selected.agent } : {}), ...(selected.model ? { choice: selected.model } : {}) }
+      const reply = useHome ? await daemon({ type: "session.create", ...selection })
+        : await daemon({ type: "session.create", ...selection, directory: command.hub ? command.projectDir ?? "~" : dir, ...(command.hub ? { hub: true } : {}), ...(parentId ? { parentId } : {}) })
       if (!reply.ok) return fail(reply.message)
       return result({ sessionId: reply.result.sessionId }, `${reply.result.sessionId}\n`)
     }
@@ -1639,7 +1659,11 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
         const added = await daemon({ type: "attachment.paste", path: path.resolve(dir, file) })
         if (!added.ok) return fail(added.message)
         if (added.result.kind === "image") attachments.push(added.result.attachment as import("@mendcode/protocol").BlobRef)
-        else texts.push({ name: String(added.result.name), content: String(added.result.content) })
+        else if (added.result.kind === "file") {
+          const content = await readLongTextFile(String(added.result.path), Number(added.result.size))
+          if (content === undefined) return fail(`${added.result.name} is not a supported image, nor UTF-8 text of up to 4 MB`)
+          texts.push({ name: String(added.result.name), content })
+        } else texts.push({ name: String(added.result.name), content: String(added.result.content) })
       }
       const composed = await composeLongText({ send: async (put) => { const reply = await daemon(put); return reply.ok ? { ok: true, attachment: reply.result.attachment as import("@mendcode/protocol").BlobRef | undefined } : { ok: false, message: reply.message } }, prompt: command.text, files: texts })
       if (!composed.ok) return fail(composed.message)
@@ -2125,6 +2149,7 @@ export async function runAutomation(command: Automation, deps: AutomationDeps): 
     }
 
     case "storage": {
+      if (command.thaw) return fail("[COLD]: --thaw requires the local offline launcher")
       if (!command.clean) {
         if (command.worktrees) {
           const reply = await daemon({ type: "storage.worktrees", ...(command.worktreeIdleDays === undefined ? {} : { idleDays: command.worktreeIdleDays }) })

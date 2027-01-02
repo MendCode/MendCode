@@ -3,9 +3,10 @@ import { PROTOCOL_VERSION } from "@mendcode/protocol/wire"
 import { existsSync } from "node:fs"
 import { stat } from "node:fs/promises"
 import path from "node:path"
-import { MAX_SYNC_BLOB_CHUNK_BYTES, MAX_SYNC_UPLOAD_BLOB_BYTES, MAX_SYNC_UPLOAD_FILE_BYTES, type Command, type QueueId, SYNC_PAGE_BYTES, SYNC_PAGE_EVENTS, SYNC_ROSTER_SESSIONS, SYNC_TAIL_SESSIONS, type SessionEvent, type SessionId, type SyncCodeSnapshot, type SyncPeerInput, type SyncProjectRef } from "@mendcode/protocol"
+import { BOT_HOME_CAPABILITY, MAX_SYNC_BLOB_CHUNK_BYTES, MAX_SYNC_UPLOAD_BLOB_BYTES, MAX_SYNC_UPLOAD_FILE_BYTES, type Command, type QueueId, SYNC_PAGE_BYTES, SYNC_PAGE_EVENTS, SYNC_ROSTER_SESSIONS, SYNC_TAIL_SESSIONS, type SessionEvent, type SessionId, type SyncCodeSnapshot, type SyncPeerInput, type SyncProjectRef } from "@mendcode/protocol"
 import type { SyncSessionRow, SyncState } from "@mendcode/store"
-import { PORTABLE_SETTINGS } from "../config-bundle/classify"
+import { SYNCED_SETTINGS } from "../config-bundle/classify"
+import { syncEvents, transferable } from "../sync-blobs"
 import { FOLDER_READS as FOLDER_READS_LIST, hubLacksFolders } from "./run-peer"
 import { HUB_ASK_COMMANDS, HUB_COMMANDS, HUB_NOW_COMMANDS, HUB_ONCE, hubOnlyRefusal } from "./hub-commands"
 import { blobRefs, canonical, settledPrefix, syncedMessages, SyncRefusal, withDirectory } from "./ingest"
@@ -110,7 +111,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   const hub = config.remote
   const rows = new Map<string, SyncSessionRow>(state.sessions.list().map((row) => [row.sessionId, row]))
   const projects = createProjectIndex({ directories: () => ports.store.listSessions({ limit: 500, roots: true, archived: true }).map((session) => session.directory), rules: config.pathMap, now: ports.now, codeRoots: () => ports.codeRoots?.() ?? homeCodeRoots() })
-  let client: { send(command: { type: "sync.peer"; input: SyncPeerInput }): Promise<{ ok: true; result?: Record<string, unknown> } | { ok: false; error: { code: string; message: string } }>; close(): void } | undefined
+  type FolderLookup = Omit<Extract<Command, { type: "session.dirs" }>, "id" | "clientId">
+  let client: { send(command: { type: "sync.peer"; input: SyncPeerInput } | FolderLookup): Promise<{ ok: true; result?: Record<string, unknown> } | { ok: false; error: { code: string; message: string } }>; close(): void } | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let round: Promise<void> | undefined
   let stopped = false
@@ -303,7 +305,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   function routes(command: Command): boolean {
     // The model roles of a hub chat (the permission reviewer among them) are the hub's settings: the page names the chat it is changing them for.
     if (command.type === "settings.set" && command.sessionId) { const row = rows.get(command.sessionId); return row?.role === "mirror" && row.state === "ok" }
-    if (command.type === "session.create") return !command.parentId && (command.hub === true || remoteFolder(command.directory))
+    if (command.type === "session.create") return !!command.directory && !command.parentId && (command.hub === true || remoteFolder(command.directory))
     // Folders asked with no chat are the hub's: the terminal browsing them to start a chat there.
     if (command.type === "session.dirs" && !command.sessionId) return true
     // A sub-agent's own cancel is the task's cancel on its parent chat; its tasks and children are asked of the hub.
@@ -332,7 +334,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       const target = syncTarget(ports.dir, config)
       const { createClient } = await import("@mendcode/client")
       if (stopped) throw new TransportError("[SYNC]: stopping")
-      const next = createClient({ name: "sync", remote: target, reconnect: false, timeoutMs: 30_000, onGlobal: (body) => { void hubRuns?.changed(body as never); taskChanged(body as never) }, onConnection: (value) => { if (value === "closed" && client === next) { client = undefined; rosterKey = ""; dirty.roster = true; hubRuns?.lost() } } })
+      const next = createClient({ name: "sync", capabilities: [BOT_HOME_CAPABILITY], remote: target, reconnect: false, timeoutMs: 30_000, onGlobal: (body) => { void hubRuns?.changed(body as never); taskChanged(body as never) }, onConnection: (value) => { if (value === "closed" && client === next) { client = undefined; rosterKey = ""; dirty.roster = true; hubRuns?.lost() } } })
       openingLink = next
       try { await next.connect() } finally { openingLink = undefined }
       if (stopped) { next.close(); throw new TransportError("[SYNC]: stopping") }
@@ -409,7 +411,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
 
   /** Every local event of a session after `after`, in pages (bounded by the page size). */
   function localPage(sessionId: SessionId, after: number) {
-    return ports.store.projectSync.sessionHistory(sessionId, after)
+    const page = ports.store.projectSync.sessionHistory(sessionId, after)
+    return page && { ...page, events: syncEvents(ports.store, page.events) }
   }
 
   async function uploadBlobs(events: readonly SessionEvent[]) {
@@ -419,6 +422,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   async function putBlob(ref: { sha256: string; bytes: number; mime: string }, counted: boolean) {
     if (uploaded.has(ref.sha256)) return
     const bytes = shrunk.get(ref.sha256) ?? ports.store.readBlob(ref.sha256)
+    if (bytes.length !== ref.bytes || createHash("sha256").update(bytes).digest("hex") !== ref.sha256) throw new SyncRefusal("invalid", "attachment content does not match its hash")
     const put = (offset: number) => call({ op: "blob-put", input: { sha256: ref.sha256, bytes: ref.bytes, mime: ref.mime, offset, data: Buffer.from(bytes.subarray(offset, offset + MAX_SYNC_BLOB_CHUNK_BYTES)).toString("base64") } }, counted)
     const offsets = Array.from({ length: Math.ceil(bytes.length / MAX_SYNC_BLOB_CHUNK_BYTES) }, (_, at) => at * MAX_SYNC_BLOB_CHUNK_BYTES)
     // A picture the hub already holds (sent before, to this chat or another) is not sent again: one small question instead of its bytes.
@@ -458,7 +462,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   /** Starts copying an attachment of a prompt being written, so the prompt finds it on the hub already; false for a chat this machine runs or a hub that is away. */
   async function stage(sessionId: SessionId, ref: { sha256: string; bytes: number; mime: string }): Promise<boolean> {
     const row = rows.get(sessionId)
-    if (row?.role !== "mirror" || row.state !== "ok" || ref.bytes > MAX_SYNC_UPLOAD_BLOB_BYTES) return false
+    if (row?.role !== "mirror" || row.state !== "ok" || ref.bytes > MAX_SYNC_UPLOAD_BLOB_BYTES || !transferable(ports.store, ref)) return false
     try {
       await exclusive(async () => { await connect(); await putBlob(await hubRef(ref), false) })
       return true
@@ -482,6 +486,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     if (command.type !== "user.submit") return command
     const sent = []
     for (const original of (command as unknown as { attachments: Array<{ sha256: string; bytes: number; mime: string }> }).attachments) {
+      if (!transferable(ports.store, original)) throw new SyncRefusal("invalid", "prompt not sent: reattach the original image to verify its SHA")
       const ref = await hubRef(original)
       await putBlob(ref, false)
       sent.push(ref)
@@ -523,7 +528,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     let missing = 0
     for (const ref of refs.copied) {
       for (;;) {
-        try { if (ports.store.readBlob(ref.sha256).length === ref.bytes) break } catch {}
+        if (ports.store.blobStored(ref.sha256, ref.bytes, true)) break
         // Pulls overlap (the round, the pushed tail, an opened chat): one blob is fetched by one of them; the others wait for it and look again.
         const running = downloading.get(ref.sha256)
         if (running) { await running; continue }
@@ -557,6 +562,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     const bytes = Buffer.concat(chunks)
     if (bytes.length !== ref.bytes || createHash("sha256").update(bytes).digest("hex") !== ref.sha256) throw new SyncRefusal("invalid", `blob ${ref.sha256.slice(0, 12)} arrived damaged`)
     ports.store.putBlob(bytes, ref.mime)
+    if (!ports.store.blobStored(ref.sha256, ref.bytes, true)) throw new SyncRefusal("invalid", "downloaded attachment failed local SHA verification")
   }
 
   /**
@@ -974,7 +980,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     const { requestId, from, title, permission, to, text, mode } = body
     if (typeof requestId !== "string" || typeof from !== "string" || typeof title !== "string" || typeof permission !== "string" || typeof to !== "string" || typeof text !== "string") return
     const settle = (ended: Extract<SyncPeerInput, { op: "inbox-reply" }>["ended"], answer: string) => void sendReply({ op: "inbox-reply", requestId: requestId.slice(0, 80), ended, answer: answer.slice(-8000) })
-    ports.inbound({ from, title: title.slice(0, 160), permission, machine: hub, to: to as SessionId, text: text.slice(0, 8000), ...(mode === "queue" || mode === "steer" ? { mode } : {}) }, (reply) => settle(reply.ended, reply.answer || "(no answer text)"))
+    ports.inbound({ from, title: title.slice(0, 160), permission, machine: hub, to: to as SessionId, text, ...(mode === "queue" || mode === "steer" ? { mode } : {}) }, (reply) => settle(reply.ended, reply.answer || "(no answer text)"))
       .then((result) => { if (!result.ok) settle("refused", result.message) })
       .catch((error: unknown) => settle("refused", error instanceof Error ? error.message : String(error)))
   }
@@ -1184,12 +1190,13 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
   async function syncSettings() {
     const remote = (await call({ op: "settings" }) as { values: Record<string, unknown> }).values
     const all = ports.store.settings.get() as Record<string, unknown>
-    const local = Object.fromEntries(Object.entries(all).filter(([key]) => PORTABLE_SETTINGS.has(key)))
+    const local = Object.fromEntries(Object.entries(all).filter(([key]) => SYNCED_SETTINGS.has(key)))
     let seen: Record<string, unknown> = {}
     try { seen = JSON.parse(state.meta.get("settings-seen") ?? "{}") } catch {}
     const push: Record<string, unknown> = {}
     const take: Record<string, unknown> = {}
     for (const key of new Set([...Object.keys(local), ...Object.keys(remote)])) {
+      if (!SYNCED_SETTINGS.has(key)) continue
       const [l, r, s] = [canonical(local[key]), canonical(remote[key]), canonical(seen[key])]
       if (l === r) continue
       if (r === s) push[key] = local[key] ?? null
@@ -1198,7 +1205,7 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
     if (Object.keys(push).length) await call({ op: "settings-put", patch: push })
     if (Object.keys(take).length) await ports.applySettings(take)
     const now = ports.store.settings.get() as Record<string, unknown>
-    state.meta.set("settings-seen", JSON.stringify(Object.fromEntries(Object.entries(now).filter(([key]) => PORTABLE_SETTINGS.has(key)))))
+    state.meta.set("settings-seen", JSON.stringify(Object.fromEntries(Object.entries(now).filter(([key]) => SYNCED_SETTINGS.has(key)))))
   }
 
   /**
@@ -1347,6 +1354,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       // The model of a hub chat is the hub's: the one this device picked is not sent, and the hub refuses a prompt that names one.
       // A folder named as the hub's own (`hub`, or a folder list with no chat) is sent as typed: the hub reads `~` and `..` itself.
       const hubFolder = bare.type === "session.create" && bare.hub === true
+      const refused = (code: string, message: string): { ok: false; code: string; message: string } => ({ ok: false, code, message })
+      if (bare.type === "session.create" && bare.directory === undefined) return refused("invalid_command", "[SYNC]: no working folder")
       let outgoing = bare.type === "session.create" ? { ...bare, hub: undefined, directory: hubFolder ? bare.directory : projects.toRemote(bare.directory), reuseEmpty: undefined } : bare.type === "session.cd" || bare.type === "session.dirs" ? { ...bare, path: bare.type === "session.dirs" && !bare.sessionId ? bare.path : projects.toRemote(bare.path) } : bare.type === "user.submit" && bare.selection?.model ? { ...bare, selection: bare.selection.agent ? { agent: bare.selection.agent } : undefined } : bare
       // A connection the hub's restart ended is found out by this send: it reconnects once before the hub counts as away.
       for (let attempt = 0; ; attempt++) {
@@ -1373,7 +1382,16 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
           await preflight(bare.type)
           // The hub's own spelling of the folder (`~`, a relative path) becomes its real path first, and a folder it does not have is refused before a chat exists.
           if (hubFolder && bare.type === "session.create") {
-            const listed = await (client as unknown as { send(command: unknown): Promise<typeof reply> }).send({ type: "session.dirs", path: bare.directory })
+            if (!client) throw new TransportError("connection closed")
+            const listed = await client.send({ type: "session.dirs", path: bare.directory, expectedDeviceId: bare.expectedDeviceId, resolveOnly: bare.agent && !bare.expectedDeviceId ? true : undefined })
+            // The link can end before this device has noticed: that is the hub being away, not its answer.
+            if (!listed.ok && listed.error.code === "internal" && /connection closed/.test(listed.error.message)) throw new TransportError(listed.error.message)
+            // A run token never opens a chat with a named bot, so the usual advice to make one would not help here.
+            if (!listed.ok && bare.agent && hubLacksFolders(listed.error)) return { ok: false as const, code: listed.error.code, message: `[SYNC]: ${hub} refused ${what}: a chat with a bot needs full access to ${hub} and an up-to-date MendCode there (update ${hub})` }
+            if (!listed.ok && bare.expectedDeviceId) {
+              const name = state.meta.get(`bot-device:${bare.expectedDeviceId}`)
+              return refused(listed.error.code, name && /different device|full device access/.test(listed.error.message) ? `${name} is offline` : listed.error.message)
+            }
             if (!listed.ok) return { ok: false as const, code: listed.error.code, message: folderRefusal(hub, what, listed.error) }
             if (typeof listed.result?.directory === "string") outgoing = { ...outgoing, directory: listed.result.directory } as typeof outgoing
           }
@@ -1392,6 +1410,8 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
           if (!opening) { try { client?.close() } catch {} ; client = undefined }
           // An undo, a fork or a compaction the hub may already have run is not sent again: it would run twice.
           if (sent && HUB_ONCE.has(bare.type)) { void now().catch(() => {}); return { ok: false as const, code: "forbidden", message: `[SYNC]: the link to ${hub} ended before it answered, so ${what} may have run there; look at the chat before doing it again` } }
+          if (sent && bare.type === "session.create" && bare.expectedDeviceId) return refused("forbidden", "[SYNC]: the device disconnected before answering; the chat may have been created there")
+          if (bare.type === "session.create" && bare.expectedDeviceId) return refused("forbidden", `${state.meta.get(`bot-device:${bare.expectedDeviceId}`) ?? hub} is offline`)
           if (!opening && attempt === 0 && bare.type !== "session.create") continue
           // What belongs to an existing chat waits and goes out, in order, when the link is back.
           if (HUB_COMMANDS.has(bare.type) && held.length < MAX_HELD) {
@@ -1802,6 +1822,22 @@ export function createDevice(ports: SyncPorts, state: SyncState, config: SyncCon
       await tailing
       await pushChain
       if (devicePorts) (await devicePorts).stop()
+    },
+    async botDevice() {
+      // Only the form asks. A remote name alone is never enough to direct a chat.
+      try {
+        if (!client && connecting) await connecting
+        if (!client) return { remote: hub, connected: false }
+        const { deviceId } = await call({ op: "hello", botHome: true }, false)
+        if (typeof deviceId === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(deviceId)) {
+          const key = `bot-device:${deviceId}`
+          if (state.meta.get(key) !== hub) state.meta.set(key, hub)
+          return { remote: hub, deviceId, connected: true }
+        }
+      } catch (error) {
+        if (client && !(error instanceof TransportError || error instanceof SyncRefusal)) throw error
+      }
+      return { remote: hub, connected: false }
     },
     status() {
       return {

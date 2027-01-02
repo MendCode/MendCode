@@ -2,9 +2,9 @@ import { existsSync } from "node:fs"
 import path from "node:path"
 import type { Client, CommandInput } from "@mendcode/client"
 import type { AgentsReport, BlobRef, ReasoningEffort, SessionDetail, SessionId, SessionSummary } from "@mendcode/protocol"
-import { REASONING_EFFORTS } from "@mendcode/protocol/wire"
+import { isSessionId, REASONING_EFFORTS } from "@mendcode/protocol/wire"
 import { sessionSelection } from "./session-output"
-import { composeLongText } from "./long-text"
+import { composeLongText, LONG_TEXT_MAX_BYTES, readLongTextFile } from "./long-text"
 import { isDraftOnly } from "./view/session-query"
 import { COMPAT } from "./compat"
 import { STDIN_FIRST_BYTE_MS } from "./run-stdin"
@@ -380,10 +380,12 @@ export async function prepareStartup(client: Pick<Client, "send">, options: Star
   if (remote?.readOnly && (options.fork || !sessionId || options.model || options.agent || options.variant || options.effort || options.fast || options.title !== undefined)) throw new Error("read-only attach requires an existing session without startup changes")
   const selected = await sessionSelection(client, options, sessionId ? { sessionId } : {})
   if (!selected.ok) throw new Error(selected.message)
+  let useHome = false
   if (selected.agent) {
     const result = await request(client, { type: "agents.list", directory })
     const agent = (result as unknown as AgentsReport).agents.find((entry) => entry.name === selected.agent)
     if (!agent || agent.mode === "subagent" || !agent.trusted) throw new Error(`agent ${selected.agent} is not an available primary agent`)
+    useHome = !options.project && !!agent.bot?.home && (options.kind === "tui" || options.kind === "run")
   }
   const title = options.title === "" ? prompt.slice(0, 50) + (prompt.length > 50 ? "..." : "") : options.title
   if (sessionId && options.fork) {
@@ -391,8 +393,16 @@ export async function prepareStartup(client: Pick<Client, "send">, options: Star
     sessionId = forked.sessionId as SessionId
   } else if (!sessionId) {
     // A terminal opening a blank chat takes the project's empty one; `run`, ACP and the app server make the session they asked for.
-    const created = await request(client, { type: "session.create", directory, title: title ?? "", ...(selected.agent ? { agent: selected.agent } : {}), ...(selected.model ? { choice: selected.model } : {}), ...(options.kind === "tui" ? { reuseEmpty: true } : {}) })
-    return { sessionId: created.sessionId as SessionId, directory }
+    const created = await request(client, { type: "session.create", ...(useHome ? {} : { directory }), title: title ?? "", ...(selected.agent ? { agent: selected.agent } : {}), ...(selected.model ? { choice: selected.model } : {}), ...(options.kind === "tui" ? { reuseEmpty: true } : {}) })
+    if (!isSessionId(created.sessionId)) throw new Error("the session was not created")
+    if (useHome) {
+      // `--file` paths were typed where the command ran, not in the bot's folder.
+      options.files = options.files.map((file) => path.resolve(directory, file))
+      const { session } = await request(client, { type: "session.get", sessionId: created.sessionId })
+      if (!session || typeof session !== "object" || !("directory" in session) || typeof session.directory !== "string") throw new Error("the chat has no folder")
+      directory = session.directory
+    }
+    return { sessionId: created.sessionId, directory }
   }
   if (selected.model) await request(client, { type: "session.model.set", sessionId, choice: selected.model })
   if (selected.agent) await request(client, { type: "session.agent.set", sessionId, agent: selected.agent })
@@ -407,7 +417,11 @@ export async function prepareRunSubmission(client: Pick<Client, "send">, options
     const result = await request(client, { type: "attachment.paste", path: path.resolve(directory, file), allowDirectory: true })
     if (result.kind === "image") attachments.push(result.attachment as BlobRef)
     // `run --file` inlines text only; a file the prompt cannot carry (the chat's own attach key makes it a path note) stops the command.
-    else if (result.kind === "file") throw new Error(Number(result.size) > 204_800 ? `${result.name} is not a supported image and is larger than 200 KB (${Number(result.size).toLocaleString("en-US")} bytes; the limit is 204,800)` : `${result.name} is not a supported image and is not valid UTF-8 text`)
+    else if (result.kind === "file") {
+      const content = await readLongTextFile(String(result.path), Number(result.size))
+      if (content === undefined) throw new Error(Number(result.size) > LONG_TEXT_MAX_BYTES ? `${result.name} is not a supported image and is larger than 4 MB (${Number(result.size).toLocaleString("en-US")} bytes; the limit is ${LONG_TEXT_MAX_BYTES.toLocaleString("en-US")})` : `${result.name} is not a supported image and is not valid UTF-8 text`)
+      texts.push({ name: String(result.name), content })
+    }
     else texts.push({ name: String(result.name), content: String(result.content) })
   }
   const composed = await composeLongText({ send: async (put) => { const reply = await client.send(put); return reply.ok ? { ok: true, attachment: (reply.result as { attachment?: BlobRef } | undefined)?.attachment } : { ok: false, message: reply.error.message } }, prompt, files: texts })

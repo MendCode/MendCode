@@ -14,8 +14,8 @@ import { hoistCommand } from "../../view/mentions"
 import type { AppContext } from "./context"
 import type { ItemId, SessionId, TurnId } from "@mendcode/protocol"
 import { DOUBLE_ESC_MS, RETRACT_MAX_STEPS, RETRACT_NARRATION_CHARS } from "./constants"
-import { MAX_DRAFT_CHARS } from "@mendcode/protocol/wire"
-import { moveLongPastes } from "./paste-upload"
+import { createIdFactory, MAX_DRAFT_CHARS } from "@mendcode/protocol/wire"
+import { moveLongText, moveTextFiles } from "./paste-upload"
 import { createOutbox, heldForHub, linkDown, notSent, OUTBOX_HUB_NOTICE, OUTBOX_NOTICE } from "./outbox"
 
 /** Plain text split over several terminal reads still counts as one paste while the reads follow each other this closely. */
@@ -145,14 +145,16 @@ export function createInput(ctx: AppContext, actions: {
     })
   }
 
-  /** Raw stdin chunk: split into keys and handled in order. */
-  async function onInput(data: string, onKey: (key: string) => Promise<void>) {
+  /** Raw stdin chunk: split into keys and handled in order. Without `onKey` it is read and answers nothing. */
+  async function onInput(data: string, onKey?: (key: string) => Promise<void>) {
     let pasted = false
     const raw = input.screen.consumeTerminalInput?.(data) ?? data
     if (raw) actions.noteInput()
     // The person is back at the keyboard: the restart into the new build has been seen.
     if (raw && state.updated) state.updated = false
-    for (const token of pasteBurst(realKeys(tokenize(raw)))) {
+    const tokens = tokenize(raw)
+    if (!onKey) return
+    for (const token of pasteBurst(realKeys(tokens))) {
       // Text came in: the key that undoes is the text's again.
       if (token.type === "paste") void state.chatPlace?.claim("")
       if (token.type === "key") await onKey(token.seq)
@@ -188,7 +190,12 @@ export function createInput(ctx: AppContext, actions: {
         if (token.text === "") continue
         const paths = parseSlash(token.text.trim()) ? undefined : pastedPaths(token.text)
         if (paths) {
-          for (const raw of paths) if (!(await attachPasted(raw))) editor.insert(`${raw}\n`)
+          await ctx.comments.pasting(async (still) => {
+            for (const raw of paths) {
+              if (!(await attachPasted(raw, still))) editor.insert(`${raw}\n`)
+              if (!still()) break
+            }
+          })
           syncMentions()
           requestFrame()
           continue
@@ -255,8 +262,13 @@ export function createInput(ctx: AppContext, actions: {
     const restoreTyped = () => { editor.replaceAll(typed.text); state.pastes = typed.pastes; state.attachments = typed.attachments }
     const submissionSession = state.sessionId
     const submissionDirectory = input.directory
-    // Pastes too long for one message go as text attachments under their labels (the model still reads them whole).
-    const long = state.pastes.length && !editor.text.startsWith("/") ? await moveLongPastes({ send: input.send, text: editor.text, pastes: state.pastes }) : undefined
+    // Text too long for one message goes as text attachments, pastes first, under labels (the model still reads it whole).
+    // Typed text only when it is a message: a shell line, an answer or an edited note has nothing to attach to.
+    const message = !(state.shellMode || state.editingScratch || state.editingGoal || state.editingMemory || state.loopDraft || state.planDraft || state.transcript.pendingRequests.length)
+    // After a slash only a custom command, whose arguments carry attachments, or a line that is no command (a path) can be that long.
+    const slashName = /^\/([a-z0-9][a-z0-9:_-]*)(?=\s|$)/i.exec(editor.text)?.[1]?.toLowerCase()
+    const carries = slashName === undefined || actions.suggestionPool().some((command) => command.custom && command.name.toLowerCase() === slashName)
+    const long = carries && (state.pastes.length || editor.text.length > MAX_DRAFT_CHARS / 2) ? await moveLongText({ send: input.send, text: editor.text, pastes: state.pastes, typed: message, labels: state.attachments.flatMap((item) => item.label ?? []) }) : undefined
     // The upload took a moment: a prompt that changed meanwhile (another session's draft, newer typing) is not this message.
     if (long && (state.sessionId !== submissionSession || input.directory !== submissionDirectory || editor.text !== typed.text)) return requestFrame()
     if (long && "error" in long) {
@@ -264,10 +276,11 @@ export function createInput(ctx: AppContext, actions: {
       return requestFrame()
     }
     if (long) {
+      if (long.text !== editor.text) editor.replaceAll(long.text)
       state.pastes = long.pastes
       state.attachments = [...state.attachments, ...long.attachments]
     }
-    const pasted = state.pastes.length > 0
+    const pasted = state.pastes.length > 0 || long !== undefined
     if (state.pastes.length) {
       editor.replaceAll(actions.expandedPrompt())
       state.pastes = []
@@ -390,7 +403,7 @@ export function createInput(ctx: AppContext, actions: {
     state.attachments = state.attachments.filter((attachment) => !attachedNow.includes(attachment))
     // A message that cannot go: back into the prompt when it is empty, else kept in the history with its attachments (↑ brings it back whole).
     const keepFailed = () => {
-      if (state.sessionId === submissionSession && editor.isEmpty()) { state.attachments = [...live, ...state.attachments]; if (typed.pastes.length) restoreTyped(); else editor.replaceAll(text); return }
+      if (state.sessionId === submissionSession && editor.isEmpty()) { state.attachments = [...live, ...state.attachments]; if (typed.pastes.length || long) restoreTyped(); else editor.replaceAll(text); return }
       if (keepable) void input.send({ type: "prompt.record", sessionId: submissionSession, text, kind: "draft" }).catch(() => undefined)
       actions.rememberComposed({ texts: [text], pastes: livePastes(typed.pastes, typed.text), attachments: live })
     }
@@ -406,18 +419,31 @@ export function createInput(ctx: AppContext, actions: {
       if (state.pendingBot === botChat) state.pendingBot = undefined
     }
     // A file attached as a path is made readable where this chat runs: a chat the hub owns gets it copied there first.
-    const uploaded = await uploadFiles(live, submissionSession)
+    const sending = [...(attached?.attachments ?? []), ...live]
+    const uploaded = await uploadFiles(sending, submissionSession)
     if ("error" in uploaded) {
       fail(uploaded.error)
       keepFailed()
       return requestFrame()
     }
-    const sending = live
+    // A text file whose content does not fit in the message goes as an attachment too: a file never counts as typed text.
+    const body = attached ? attached.message : typeof expanded === "string" ? expanded : text
+    const files = await moveTextFiles({ send: input.send, length: body.length + ide.text.length, attachments: uploaded.attachments })
+    if ("error" in files) {
+      fail(files.error)
+      keepFailed()
+      return requestFrame()
+    }
     // The bot assignment above is awaited: another chat may be open by now, and the message stays bound to the one it was written in.
     const stillHere = state.sessionId === submissionSession
     if (stillHere) state.attachments = state.attachments.filter((attachment) => !attachedNow.includes(attachment))
     const executable = expanded !== undefined && typeof expanded !== "string" ? expanded : undefined
-    const composed = composeSubmission(attached ? attached.message : typeof expanded === "string" ? expanded : executable ? "" : text, uploaded.attachments, executable ? "" : ide.text)
+    const composed = composeSubmission(attached ? attached.message : typeof expanded === "string" ? expanded : executable ? "" : text, files.attachments, executable ? "" : ide.text, attached?.within)
+    // A command's arguments keep the label of a long text, so its attachment names it: the model reads it there.
+    if (executable) {
+      const labels = files.attachments.flatMap((item) => item.kind === "image" || item.kind === "document" ? [item.label] : [])
+      composed.attachments = composed.attachments.map((ref, index) => ref.mime === "text/plain" && labels[index] ? { ...ref, label: labels[index] } : ref)
+    }
     const contextText = composed.text
     composed.text = ide.text + composed.text
     // What the message was made of (its pastes, its images and files) is kept for this run, so it comes back into the prompt as it was composed.
@@ -431,18 +457,20 @@ export function createInput(ctx: AppContext, actions: {
     // Sent to an idle chat another machine runs, it shows in the chat as sent now, as in a chat this machine runs: that machine's copy of
     // the message takes its place when it arrives, and meanwhile nothing calls it queued.
     const hubChat = state.sessions.some((session) => session.sessionId === submissionSession && session.hub !== undefined)
-    const inChat = !executable && stillHere && !optimistic && hubChat ? { transcript: state.transcript, key: clientRequestId } : undefined
-    if (inChat) { inChat.transcript.sending.add({ key: clientRequestId, text: shownText, at: now() }); requestFrame() }
+    const messageId = !executable && stillHere && !optimistic ? createIdFactory()("item") : undefined
+    const inChat = messageId && hubChat ? { transcript: state.transcript, key: messageId } : undefined
+    if (inChat) { inChat.transcript.sending.add({ key: inChat.key, text: shownText, at: now() }); requestFrame() }
     // Sent to an idle chat of this machine, the daemon's own copy comes in milliseconds. When it is busy and does not, the message shows as sent meanwhile.
-    const late = !executable && stillHere && !optimistic && !inChat ? { transcript: state.transcript, key: clientRequestId } : undefined
+    const late = messageId && !hubChat ? { transcript: state.transcript, key: messageId } : undefined
     const lateTimer = late ? setTimeout(() => { late.transcript.sending.add({ key: late.key, text: shownText, at: now() }); requestFrame() }, SENT_SHOWS_AFTER_MS) : undefined
-    const putBack = () => { state.attachments = sending; if (typed.pastes.length) restoreTyped(); else editor.replaceAll(text) }
+    // The comments keep their own files and are still pending: only the prompt's go back to it.
+    const putBack = () => { state.attachments = live; if (typed.pastes.length || long) restoreTyped(); else editor.replaceAll(text) }
     /** What went with the message does not go with the next one. Another chat opened meanwhile has its own comments: those are not touched. */
     const spend = () => { if (attached && state.sessionId === submissionSession) ctx.comments.sent(attached.comments); ide.markSent() }
     let reply: Awaited<ReturnType<typeof input.send>>
     let sentCommand: Parameters<typeof input.send>[0] | undefined
     try {
-      reply = await input.send(sentCommand = executable ? { type: "commands.execute", sessionId: submissionSession, ...executable, attachments: composed.attachments, ...(composed.text ? { contextText: `\n\n${composed.text}` } : {}) } : { type: "user.submit", sessionId: submissionSession, text: composed.text, attachments: composed.attachments, clientRequestId, ...(typeof expanded === "string" || ide.text ? { displayText: typeof expanded === "string" ? text : contextText } : {}), ...(delivery && !executable ? { delivery } : {}) })
+      reply = await input.send(sentCommand = executable ? { type: "commands.execute", sessionId: submissionSession, ...executable, attachments: composed.attachments, ...(composed.text ? { contextText: `\n\n${composed.text}` } : {}) } : { type: "user.submit", sessionId: submissionSession, text: composed.text, attachments: composed.attachments, clientRequestId, ...(messageId ? { messageId } : {}), ...(typeof expanded === "string" || ide.text ? { displayText: typeof expanded === "string" ? text : contextText } : {}), ...(delivery && !executable ? { delivery } : {}) })
     } finally {
       if (optimistic) state.optimisticQueue = state.optimisticQueue?.filter((entry) => entry !== optimistic)
       clearTimeout(lateTimer)

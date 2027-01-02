@@ -1,4 +1,5 @@
 import { ConsoleUrl } from "./console"
+import { HuddleId, HuddlePost, MAX_HUDDLE_MEMBERS } from "./huddle"
 import { ProjectRestInput } from "./project-rest"
 import { SyncControlInput, SyncPeerInput } from "./sync-peer"
 import { ConfigParityInput } from "./config-parity"
@@ -84,6 +85,7 @@ export const SessionFanout = lazySchema(() => z.strictObject({ id: CommandId, cl
 /** Every command carries a client-generated id so retries after reconnect are idempotent. */
 const base = { id: CommandId, clientId: ClientId }
 
+export { BOT_HOME_CAPABILITY } from "./constants"
 export const Hello = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("hello"),
@@ -92,10 +94,12 @@ export const Hello = lazySchema(() => z.strictObject({
   capabilities: z.array(z.string().max(64)).max(64),
 }))
 
+const expectedDeviceId = () => z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).optional()
 export const SessionCreate = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("session.create"),
-  directory: z.string().min(1).max(4096),
+  directory: z.string().min(1).max(4096).optional(),
+  expectedDeviceId: expectedDeviceId(),
   title: z.string().max(200).optional(),
   parentId: SessionId.optional(),
   agent: z.string().min(1).max(100).optional(),
@@ -112,6 +116,9 @@ export const SessionCreate = lazySchema(() => z.strictObject({
    * `choice` when given. `~` and `..` are read on the hub. Refused when sync is off or its token cannot run turns. Not sent to the hub.
    */
   hub: z.literal(true).optional(),
+}).refine((value): value is typeof value & ({ directory: string } | { directory?: undefined; hub?: undefined; parentId?: undefined; expectedDeviceId?: undefined }) => {
+  if (value.expectedDeviceId) return !!value.directory && !!value.agent && !value.hub && !value.parentId
+  return !!value.directory || !value.hub && !value.parentId
 }))
 
 /**
@@ -316,7 +323,7 @@ export const RequestResolve = lazySchema(() => z.strictObject({
     /** `remember` also saves an allow rule (a command prefix for `bash`, the tool for edits) for the project or for the user; the daemon derives the rule from the request. */
     z.strictObject({ kind: z.literal("approve"), scope: z.enum(["once", "session"]), memoryText: z.string().trim().min(1).max(2000).optional(), memoryAlways: z.boolean().optional(), remember: z.strictObject({ level: z.enum(["project", "user"]) }).optional() }),
     z.strictObject({ kind: z.literal("deny"), reason: z.string().max(2000).optional() }),
-    z.strictObject({ kind: z.literal("answer"), text: z.string().max(MAX_INLINE_TEXT), answers: QuestionAnswers.optional() }),
+    z.strictObject({ kind: z.literal("answer"), text: z.string().max(MAX_INLINE_TEXT), answers: QuestionAnswers.optional(), /** Images the answer names by their token (`[Image #1]`): the engine gets the path of a readable copy in the token's place. */ attachments: z.array(z.strictObject({ label: z.string().regex(/^\[Image #\d{1,6}\]$/), ref: BlobRef })).max(16).optional() }),
     PlanReviewReply,
   ]),
 }))
@@ -364,8 +371,14 @@ export const SessionList = lazySchema(() => z.strictObject({
   project: z.string().min(1).max(4096).optional(),
   since: z.number().int().nonnegative().optional(),
   search: z.string().max(200).optional(),
-  /** Text in the title, the folder path or the id (any case); what /sessions asks for past the sessions it loaded. */
+  /** Words that each stand in the title, the folder path or the id (capitals and accents aside); the closest titles come first. What a search asks for past the sessions it loaded. */
   find: z.string().min(1).max(200).optional(),
+  /** With `find`, and not with `ids`, `state` or `active`: the ack is `{ sessions: [], ranked: SessionId[] }`, every match in order (at most 5,000) by what a list shows of a chat, its title and its folder's own name (the hub's for a copy), to ask with `ids` for the ones wanted. One answer, so nothing used meanwhile moves a match to another page. */
+  ranked: z.boolean().optional(),
+  /** Only these, in this order; what the other filters leave out stays out. */
+  ids: z.array(SessionId).min(1).max(500).optional(),
+  /** Only the chats a person wrote in, and the copies of a hub's: what a list shows however many others were used since. */
+  typed: z.boolean().optional(),
   agent: z.string().max(100).optional(),
   model: z.string().max(100).optional(),
   state: z.string().max(100).optional(),
@@ -440,7 +453,8 @@ export const DraftSet = lazySchema(() => z.strictObject({
   type: z.literal("draft.set"),
   sessionId: SessionId,
   text: z.string().max(MAX_DRAFT_CHARS),
-  attachments: z.array(BlobRef).max(16).optional(),
+  /** As many as a message carries (`user.submit`). */
+  attachments: z.array(BlobRef).max(32).optional(),
 }))
 
 /** Ack result: `{ draft?: { text, attachments, updatedAt } }`, absent when the session has none. */
@@ -826,7 +840,7 @@ export const FilesSearch = lazySchema(() => z.strictObject({
   limit: z.number().int().positive().max(200).optional(),
 }))
 
-/** Ack result: `StorageReport`. */
+/** Ack result: `StorageReport`, including optional cold storage counters. Never triggers packing. */
 export const StorageReportQuery = lazySchema(() => z.strictObject({
   ...base,
   type: z.literal("storage.report"),
@@ -1541,6 +1555,16 @@ export const LoopInterpret = lazySchema(() => z.strictObject({ ...base, type: z.
  * chat with no turn yet, so the session's own model writes the brief.
  */
 export const TodayOpen = lazySchema(() => z.strictObject({ ...base, type: z.literal("today.open"), directory: z.string().min(1).max(4096).optional() }))
+/**
+ * Blueprints (docs/blueprints.md): the project's drafts, newest first, and the one open in `sessionId`. `openOnly` leaves the list out.
+ * Ack: `BlueprintList`.
+ */
+export const BlueprintListCommand = lazySchema(() => z.strictObject({ ...base, type: z.literal("blueprint.list"), directory: z.string().min(1).max(4096).optional(), sessionId: SessionId.optional(), openOnly: z.boolean().optional() }))
+/**
+ * What a draft's buttons do in a chat: `start` and `resume` open one (the chat then only reads), `close` puts the chat back as it was
+ * and keeps the document, `plan` and `build` end the draft and send the request. `permission` is what a build runs with.
+ */
+export const BlueprintAct = lazySchema(() => z.strictObject({ ...base, type: z.literal("blueprint.act"), sessionId: SessionId, action: z.enum(["start", "resume", "close", "plan", "build"]), path: z.string().min(1).max(200).optional(), permission: z.enum(["ask", "edits", "smart", "full"]).optional() }))
 
 /** Read-only. Ack: `{ templates: LoopTemplateInfo[] }`. */
 export const LoopTemplates = lazySchema(() => z.strictObject({ ...base, type: z.literal("loop.templates") }))
@@ -1858,7 +1882,7 @@ export const SessionCd = lazySchema(() => z.strictObject({ ...base, type: z.lite
  * Ack: `{ directory, names, truncated }`. Without `sessionId` the folder is the sync hub's (a relative path starts at its default folder):
  * the terminal browses the hub's folders to start a chat there.
  */
-export const SessionDirs = lazySchema(() => z.strictObject({ ...base, type: z.literal("session.dirs"), sessionId: SessionId.optional(), path: z.string().min(1).max(4096) }))
+export const SessionDirs = lazySchema(() => z.strictObject({ ...base, type: z.literal("session.dirs"), sessionId: SessionId.optional(), path: z.string().min(1).max(4096), expectedDeviceId: expectedDeviceId(), resolveOnly: z.literal(true).optional() }))
 
 export const SessionRecallSearch =z.strictObject({ ...base, type: z.literal("session.recall.search"), sessionId: SessionId, input: SessionRecallSearchInput })
 export const SessionRecallRead = lazySchema(() => z.strictObject({ ...base, type: z.literal("session.recall.read"), sessionId: SessionId, input: SessionRecallReadInput }))
@@ -2166,7 +2190,18 @@ export const PrCheckout = lazySchema(() => z.strictObject({ ...base, type: z.lit
  * command a session never sends never costs memory for its schema (docs/performance.md). `Command` is the full
  * discriminated union, built only when something needs all of it (documentation, an unknown `type`'s error message).
  */
+export const HuddleCreate = lazySchema(() => z.strictObject({ ...base, type: z.literal("huddle.create"), sessionId: SessionId, members: z.array(SessionId).max(MAX_HUDDLE_MEMBERS) }))
+export const HuddleAdd = lazySchema(() => z.strictObject({ ...base, type: z.literal("huddle.add"), sessionId: SessionId, room: HuddleId, member: SessionId }))
+export const HuddleList = lazySchema(() => z.strictObject({ ...base, type: z.literal("huddle.list"), sessionId: SessionId }))
+export const HuddleRead = lazySchema(() => z.strictObject({ ...base, type: z.literal("huddle.read"), sessionId: SessionId, room: HuddleId, before: z.number().int().positive().safe().optional(), limit: z.number().int().min(1).max(100).optional() }))
+export const HuddlePostCommand = lazySchema(() => z.strictObject({ ...base, type: z.literal("huddle.post"), sessionId: SessionId, room: HuddleId, post: HuddlePost }))
+
 export const COMMAND_SCHEMAS = {
+  "huddle.create": HuddleCreate,
+  "huddle.add": HuddleAdd,
+  "huddle.list": HuddleList,
+  "huddle.read": HuddleRead,
+  "huddle.post": HuddlePostCommand,
   "tui.query": TuiQuery,
   "tui.change": TuiChange,
   "dream.run": DreamStart,
@@ -2186,6 +2221,8 @@ export const COMMAND_SCHEMAS = {
   "loop.templates": LoopTemplates,
   "loop.interpret": LoopInterpret,
   "today.open": TodayOpen,
+  "blueprint.list": BlueprintListCommand,
+  "blueprint.act": BlueprintAct,
   "workflow.start": WorkflowStart,
   "workflow.list": WorkflowList,
   "workflow.get": WorkflowGet,
@@ -2612,6 +2649,8 @@ export const COMMAND_SCHEMAS = {
 type CommandSchemas = (typeof COMMAND_SCHEMAS)[keyof typeof COMMAND_SCHEMAS]
 export const Command = lazySchema(() => z.discriminatedUnion("type", Object.values(COMMAND_SCHEMAS) as [CommandSchemas, ...CommandSchemas[]]))
 export type Command = z.infer<typeof Command>
+/** After admission, every session creation has a working directory. */
+export type ResolvedCommand = Exclude<Command, { type: "session.create" }> | (z.infer<typeof SessionCreate> & { directory: string })
 export type CommandType = Command["type"]
 
 /** Command types of an older client that the current name replaces: `packages.*` is now `profiles.*`. */

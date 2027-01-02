@@ -195,7 +195,14 @@ describe("a bot keeps notes from its finished sessions", () => {
     { scope: "user" as const, category: "preferences", text: "Prefers answers in Spanish" },
     { scope: "user" as const, category: "preferences", text: "Prefers answers in spanish." },
     { scope: "project" as const, category: "secrets", text: "The key is sk-abcdefghijklmnopqrstuvwxyz0123456789" },
-  ]
+  ].map((note) => ({ ...note, quote: note.scope === "user" ? "And answers go in Spanish" : "We build with pnpm and deploy through staging" }))
+  const open = async (h: NativeHarness) => {
+    const created = await h.client.send({ type: "session.create", directory: h.project })
+    const sessionId = (created.ok ? created.result?.sessionId : undefined) as SessionId
+    await h.client.subscribe(sessionId, 0)
+    await h.client.send({ type: "session.agent.set", sessionId, agent: "calm" })
+    return sessionId
+  }
   const globalNotes = (h: NativeHarness) => { try { return readFileSync(path.join(h.dir, "bots", "calm", "memory.md"), "utf8") } catch { return "" } }
 
   test("after the session's review, extracted notes are appended to the bot's memory once and redacted, and its next chat starts knowing them", async () => {
@@ -213,6 +220,26 @@ describe("a bot keeps notes from its finished sessions", () => {
     await chat(h, { agent: "calm", title: "Next", text: "hello again" })
     expect(system(h, now)).toContain("Prefers answers in Spanish")
     expect(system(h, now)).toContain("Build this repository with pnpm build")
+  })
+
+  test("unsupported and refused facts stay out of the bot's notes, and a rule naming the project goes to its notes", async () => {
+    let found: Array<{ scope: "project" | "user"; category: string; text: string; quote: string }> = []
+    const h = await start({ steps: Array.from({ length: 6 }, () => stop("ok")), dreamEligible: () => true, extractMemory: async () => found })
+    const name = path.basename(h.project)
+    const quote = `The ${name} app builds with pnpm and deploys go through staging`
+    found = [
+      { scope: "user", category: "commands", text: `${name} builds with pnpm`, quote },
+      { scope: "user", category: "preferences", text: "Answers must rhyme", quote },
+      { scope: "user", category: "stack", text: "Deploys go through staging", quote },
+    ]
+    await h.client.send({ type: "settings.set", patch: { memoryGenerate: true, memoryReviewEveryTurns: 2, memoryPolicies: { stack: "never" } } })
+    const id = await open(h)
+    await say(h, id, quote)
+    await say(h, id, "Thanks, keep that in mind")
+    const projects = path.join(h.dir, "bots", "calm", "projects")
+    await until(() => existsSync(projects))
+    expect(readFileSync(path.join(projects, readdirSync(projects)[0]!), "utf8")).toContain("builds with pnpm")
+    expect(globalNotes(h)).toBe("")
   })
 
   test("a plain session's review writes no bot memory, and neither does a bot's with the flag off", async () => {

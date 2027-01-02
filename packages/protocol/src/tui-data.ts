@@ -73,6 +73,7 @@ export const TUI_DEFAULTS: Readonly<Record<string, unknown>> = {
   "toastPosition": "prompt",
   "reasoningLabel": "",
   "activityPlacement": "transcript",
+  "goalPlacement": "above",
   "activityParts": ACTIVITY_PARTS_DEFAULT,
   "activityStyle": "inline",
   "activityTokens": "",
@@ -115,6 +116,7 @@ export const TUI_DEFAULTS: Readonly<Record<string, unknown>> = {
   "codeMapCard": "auto",
   "toolDensity": "calm",
   "diffView": "unified",
+  "diffLength": "auto",
   "diffContext": 3,
   "diffLineRows": 4,
   "toolRail": TOOL_RAIL_DEFAULT,
@@ -244,7 +246,7 @@ export const TUI_DEFAULTS: Readonly<Record<string, unknown>> = {
   "sidebarHiddenProjects": [],
   "sidebarPreviewCount": 3,
   "sidebarProjectCount": 0,
-  "sidebarRecentDays": 7,
+  "sidebarRecentDays": 0,
   "sidebarLayout": "bots-first",
   "sidebarSections": "",
   "images": "auto",
@@ -331,6 +333,12 @@ export const TUI_ENUMS: Readonly<Record<string, readonly string[]>> = {
     "standard",
     "dense"
   ],
+  "diffLength": [
+    "auto",
+    "16",
+    "40",
+    "full"
+  ],
   "diffView": [
     "unified",
     "split",
@@ -415,6 +423,7 @@ export const TUI_ENUMS: Readonly<Record<string, readonly string[]>> = {
   "toastPosition": ["prompt", "corner"],
   "attachmentChips": ["inline", "above", "both"],
   "activityPlacement": ["transcript", "above", "inside", "off"],
+  "goalPlacement": ["above", "footer", "off"],
   "activityStyle": ACTIVITY_STYLES,
   "comments": ["auto", "on", "off"],
   "commentKey": ["comment", "quote"],

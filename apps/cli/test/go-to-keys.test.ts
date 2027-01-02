@@ -22,7 +22,7 @@ async function app(tier?: "minimalist") {
   if (tier) h.app.applySettings({ tier })
   conversation(h.sessionId, (event) => h.app.onEvent(event)).exchange("Hello", "Done.")
   const screen = () => { h.app.render(); return h.text().join("\n") }
-  const settle = async () => { for (let turn = 0; turn < 40 && !screen().includes("Go to"); turn++) await Bun.sleep(3) }
+  const settle = async (shown = "Go to") => { for (let turn = 0; turn < 40 && !screen().includes(shown); turn++) await Bun.sleep(3) }
   return { ...h, screen, settle, other, created }
 }
 
@@ -30,7 +30,7 @@ describe("the key that opens Go to", () => {
   for (const [name, key] of [["ctrl+k", CTRL_K], ["cmd+k", CMD_K]] as const) test(`${name} on an empty prompt opens it, Enter goes to the chat before this one`, async () => {
     const h = await app()
     await h.app.onKey(key)
-    await h.settle()
+    await h.settle("Landing page")
     expect(h.screen()).toContain("Landing page")
     const asked = h.sentOf("session.list").length
     for (const letter of "landing") await h.app.onKey(letter)

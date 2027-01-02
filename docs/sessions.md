@@ -11,6 +11,11 @@ Enable own-thread metadata with `/tier session_meta on` (balanced); legacy setti
 | Command | Does |
 |---|---|
 | `/title regenerate` | uses the configured title model, a bounded redacted transcript and a 30-second deadline; an intervening rename wins |
+
+The model is asked for a title of 2 to 4 words, about 24 characters, in your language, that names the subject without the folder or the task's verb. An answer over six words or 48 characters, or one that is not a title (JSON, a sentence such as "I can't see the image"), is asked for once more and then dropped. With `agent.title.prompt` your own prompt decides, length included.
+
+| Command | Does |
+|---|---|
 | `/pr link [number|github.com URL]` | reads `gh pr view` in the saved working directory; without a reference, uses its branch |
 | `/pr refresh` | checks the saved link on demand, without polling |
 | `/pr unlink` | removes the saved link |
@@ -86,9 +91,9 @@ The daemon records who created each session and who sent each message, from the 
 | `agent` | Another agent or a bridge | The connection is agent-origin (read from the socket's process, [permissions.md](permissions.md)); or a local client that names itself `*-bridge` or sends the `caller:agent` capability (the CLI sends it inside Claude Code or Codex: `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_SANDBOX`, `CODEX_THREAD_ID`, `AI_AGENT`); also a session a model opens with the session tool |
 | `auto` | The daemon's own work | Loops, workflows, the PR reviewer, dream, sub-agent tasks, the extension `sendUserMessage`, a continuation after compaction, notices |
 
-Only `tui` counts as a person: `api.session.userMessages()` for extensions and `userMessages()` for script workflows read the `queue.added` rows with that origin and nothing else. A program that sends over HTTP or with a bot's token has it too, and its rows carry `program: true`: they do not count as a person having written in the chat (its place in the lists, a quick answer) ([extensions.md](extensions.md), [workflows.md](workflows.md#approval-in-plain-words)). Later edits to a queued text are not applied to what they return.
+Only `tui` counts as a person: `api.session.userMessages()` for extensions and `userMessages()` for script workflows read the `queue.added` rows with that origin and nothing else. A program that sends over HTTP or with a bot's token has it too, and its rows carry `program: true`: they do not count as a person having written in the chat (its place in the lists, a quick answer), unless your own app says you typed it ([remote.md](remote.md#messages-you-type-in-your-own-app)) ([extensions.md](extensions.md), [workflows.md](workflows.md#approval-in-plain-words)). Later edits to a queued text are not applied to what they return.
 
-What a client says can only move a local `cli` client to `agent`; nothing makes a script look like a person. An editor over ACP counts as `cli` and so does a message sent from a script with a remote-less local client, so only the terminal UI and the web UI count as a person typing. The all-projects sidebar uses this ([sidebar.md](sidebar.md)).
+What a client says can only move a local `cli` client to `agent`. The one exception is your own app over HTTP, whose word takes `program` off a message, never changes its origin and grants nothing. An editor over ACP counts as `cli` and so does a message sent from a script with a remote-less local client, so only the terminal UI and the web UI count as a person typing. The all-projects sidebar uses this ([sidebar.md](sidebar.md)).
 
 ## An open page stays with its chat
 

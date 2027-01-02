@@ -10,9 +10,9 @@ import { textWidth, truncateEnd } from "./wrap"
 import { parseTodoText, todoMark } from "./dock"
 import { sessionRecallCard } from "./session-recall-card"
 import { computerCard } from "./computer-card"
-import { markFold } from "./line-meta"
+import { markFold, markHeading, markStrip } from "./line-meta"
 import { isReadTool, type ToolCounts } from "./tool-summary"
-import { asciiGlyphs, FOLD_CARD, FOLD_PAGE, INDENT, marksOf, railPrefix, type Marks } from "./tool-frame"
+import { asciiGlyphs, FOLD_CARD, FOLD_FILE, FOLD_PAGE, INDENT, marksOf, railPrefix, type Marks } from "./tool-frame"
 import { branchRows, cardContext, failure, globCard, grepCard, header, learnCard, linesOf, listCard, pagedLines, readCard, searchCard, shapeCard, shellCard, SPINNER_ASCII, taskCard, webCard, type CardContext } from "./tool-kinds"
 import { DEFAULT_TOOL_DESIGN, type ToolDesign } from "./tool-design"
 import { BRIEF_ROWS, noteRow, shapeLines } from "./tool-bodies"
@@ -110,9 +110,11 @@ const LABELS: Readonly<Record<string, string>> = {
   bot_schedule: "Schedule",
 }
 export const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const
-/** Rows of a diff the `full` view shows before the `+N lines` row; `balanced` shows DIFF_ROWS. */
+/** Rows of a diff a card shows before its `N more lines` strip; `summary` shows DIFF_ROWS. */
 export const DIFF_PREVIEW_ROWS = 40
 export const DIFF_ROWS = 16
+/** Rows of a diff an opened card shows: whole for nearly every change; a click on a larger one's strip adds this many more below. */
+export const DIFF_OPEN_ROWS = 500
 /** Lines of shell output the `full` view shows (v1 `latestTerminalOutputPreview(output, 10)`); `balanced` shows SHELL_ROWS, a failure SHELL_FAILED_ROWS. */
 export const SHELL_PREVIEW_LINES = 10
 export const SHELL_ROWS = 6
@@ -150,6 +152,18 @@ const BLOCK_TOOLS = new Set(["shell", "shell_output", "shell_kill", "shell_sessi
 
 /** Calls that change a file (every engine titles them with these names): their diff or content is never folded away outside `minimal`. */
 const FILE_EDIT_TOOLS = new Set(["write", "edit", "apply_patch", "notebook_edit"])
+
+/** What a title keeps of its argument: a detail this long may be the start of a longer path. */
+export const TITLE_DETAIL_MAX = 160
+
+/** Whether the opened card of this finished call is a diff, which grows with each page instead of replacing it. */
+export function growsByPage({ title, text, status, written }: { title: string | undefined; text: string; status: string | undefined; written?: unknown }): boolean {
+  const { name } = parseToolTitle(title)
+  if (status === "running") return false
+  if (name === "edit") return parseDiff(text) !== undefined
+  if (name === "apply_patch") return parsePatch(text) !== undefined || parseDiff(text) !== undefined
+  return name === "write" && status === "ok" && written !== undefined
+}
 
 export function isFileEdit(title: string | undefined) {
   return FILE_EDIT_TOOLS.has(parseToolTitle(title).name)
@@ -386,17 +400,31 @@ function facingRows(rows: readonly DiffRow[]): Array<{ across: number } | { left
   return out
 }
 
+/** The first facing rows holding `budget` lines. Cut after pairing, so showing more never fills a row already drawn. */
+function facingCut(rows: readonly DiffRow[], budget: number) {
+  const pairs = facingRows(rows)
+  let used = 0, end = 0, count = 0
+  for (; count < pairs.length && used < budget; count++) {
+    const pair = pairs[count]!
+    const at = "across" in pair ? [pair.across] : [pair.left, pair.right].filter((index) => index !== undefined)
+    used += new Set(at).size
+    end = Math.max(end, ...at.map((index) => index + 1))
+  }
+  return { pairs: pairs.slice(0, count), used, end }
+}
+
 /**
  * The old file on the left and the new on the right, each with its own line numbers, a removal facing the addition that
  * replaced it with the part that differs in bold. A long line wraps inside its half; the shorter side is padded to match.
  */
-export function renderSplitDiffRows(rows: DiffRow[], width: number, prefix: Span[] = [{ text: INDENT }], lineRows = DIFF_LINE_ROWS, design: DiffDesign = DEFAULT_TOOL_DESIGN): Line[] {
+export function renderSplitDiffRows(rows: DiffRow[], width: number, prefix: Span[] = [{ text: INDENT }], lineRows = DIFF_LINE_ROWS, design: DiffDesign = DEFAULT_TOOL_DESIGN, budget = rows.length): Line[] {
   const lead = prefix.reduce((sum, span) => sum + textWidth(span.text), 0)
   const inner = Math.max(2, width - 1 - lead - SPLIT_GUTTER.length)
   const leftRoom = Math.floor(inner / 2)
   const rightRoom = inner - leftRoom
-  const digits = Math.max(1, ...rows.map((row) => String(Math.max(row.old ?? 0, row.new ?? 0)).length))
-  const changed = changedSpans(rows)
+  const { pairs, end } = facingCut(rows, budget)
+  const digits = Math.max(1, ...rows.slice(0, end).map((row) => String(Math.max(row.old ?? 0, row.new ?? 0)).length))
+  const changed = changedSpans(rows.slice(0, end))
   // Each half keeps its line numbers (they are what the halves are matched by); the design decides the tint.
   const half = (at: number | undefined, side: "old" | "new", room: number): Line[] => {
     if (at === undefined) return [[{ text: " ".repeat(room) }]]
@@ -411,7 +439,7 @@ export function renderSplitDiffRows(rows: DiffRow[], width: number, prefix: Span
     const lines = digits + 3 + textWidth(row.text) <= room ? [[...first, ...text]] : capRows(wrapSpans(text, room, first, rest), lineRows)
     return lines.map((line) => fit(bg ? padTo(line, room, bg) : line, room))
   }
-  return facingRows(rows).flatMap((pair): Line[] => {
+  return pairs.flatMap((pair): Line[] => {
     if ("across" in pair) {
       const row = rows[pair.across]!
       return row.kind === "hunk"
@@ -475,7 +503,7 @@ export type ToolCardInput = {
   agent?: string
   model?: string
   /** A write's content from its call: drawn as added lines under the header, as a new file in a patch is. */
-  written?: Readonly<{ lines: readonly string[]; total: number; cut?: true }>
+  written?: Readonly<{ lines: readonly string[]; total: number; cut?: true; path?: string }>
   /** Draw the card's marks in ASCII (also on when MENDCODE_GLYPHS=ascii). */
   ascii?: boolean
   /** `toolOutput: collapsed`: looking and reaching tools keep to their header row. */
@@ -495,6 +523,8 @@ export type ToolCardInput = {
   diffContext?: number
   /** Screen rows a long diff line may take (the `diffLineRows` setting); undefined is 4. */
   diffLineRows?: number
+  /** Rows of a diff the card shows before it is opened (the `diffLength` setting); undefined is DIFF_PREVIEW_ROWS. */
+  diffRows?: number
   /** An extension's card body for this tool (`renderTool`); undefined keeps the default card. */
   custom?: (view: ToolView) => Line[] | undefined
   /** The wait canvas a running image tool draws (the profile's `imageWait*` keys); undefined is the default canvas. */
@@ -704,11 +734,17 @@ function specCard(c: CardContext): Line[] {
   return [header(c, { label: toolLabel(c.name), target: c.detail }), ...spec.map((row): Line => [{ text: `${INDENT}  ` }, ...row])]
 }
 
-/** A dim row that opens (or pages) its card when clicked; `fold` is one of the FOLD_* marks. */
-function foldRow(prefix: Span[], text: string, fold: number): Line {
-  const row: Line = [...prefix, { text, fg: "muted", dim: true }]
+/** The full-width row that shows more or less of a diff: what a click does at its left, a rule to the edge, and the word for it. */
+function strip({ c, lead, text, action, fold }: { c: CardContext; lead: string; text: string; action: string; fold: number }): Line {
+  const used = c.body.prefix.reduce((sum, span) => sum + textWidth(span.text), 0)
+  const room = Math.max(1, c.input.width - 1 - used)
+  const words = `${lead} ${text}`
+  const rule = room - textWidth(words) - textWidth(action) - 2
+  const row: Line = rule > 0
+    ? [...c.body.prefix, { text: `${words} `, fg: "muted" }, { text: c.marks.rule.repeat(rule), fg: "border" }, { text: ` ${action}`, fg: "muted" }]
+    : [...c.body.prefix, { text: truncateEnd(words, room), fg: "muted" }]
   markFold(row, fold)
-  return row
+  return markStrip(row)
 }
 
 /** Unchanged lines a diff keeps on each side of a change unless the `diffContext` setting says otherwise. */
@@ -748,17 +784,14 @@ export function trimDiffContext(rows: DiffRow[], keep: number): DiffRow[] {
   return out
 }
 
-/** One header per file (`Edit path  +3 −1`) over its rows; at most DIFF_PREVIEW_ROWS rows in all before the hint. */
+/** One header per file (`Edit path  +3 −1`) over its rows; an opened card shows them all (DIFF_OPEN_ROWS at a time). */
 function diffBlocks({ files: whole, c }: { files: PatchFile[]; c: CardContext }): Line[] {
   const { input, level, marks } = c
   const files = whole.map((file) => (file.rows.some((row) => row.kind === "context") ? { ...file, rows: trimDiffContext(file.rows, input.diffContext ?? DIFF_CONTEXT) } : file))
   const out: Line[] = []
   const total = files.reduce((sum, file) => sum + file.rows.length, 0)
-  const pages = Math.max(1, Math.ceil(total / TOOL_PAGE_LINES))
-  const at = Math.min(Math.max(0, input.page ?? 0), pages - 1)
-  // `full` shows one page of the rows of all files together; the other levels the first rows up to their cap.
-  let skip = level === "full" ? at * TOOL_PAGE_LINES : 0
-  let budget = level === "full" ? TOOL_PAGE_LINES : c.brief ? BRIEF_ROWS.diff : level === "preview" ? DIFF_PREVIEW_ROWS : DIFF_ROWS
+  // The rows of all files together: `full` starts at DIFF_OPEN_ROWS and grows by as many with each click, the other levels keep their cap.
+  let budget = level === "full" ? DIFF_OPEN_ROWS * (1 + Math.max(0, input.page ?? 0)) : c.brief ? BRIEF_ROWS.diff : level === "preview" ? input.diffRows ?? DIFF_PREVIEW_ROWS : DIFF_ROWS
   let hidden = 0
   const verbs = { Edited: "Edit", Added: "Add", Deleted: "Delete", Patched: "Patch", Wrote: "Write" } as const
   const { colors } = c.design
@@ -767,23 +800,26 @@ function diffBlocks({ files: whole, c }: { files: PatchFile[]; c: CardContext })
   // A call kept to a row is one header per file with its counts, no rows.
   if (c.line) return files.map((file, index) => header(c, { label: verbs[file.verb], target: file.path, facts: factsOf(file), quiet: index > 0 }, index === 0))
   for (const file of files) {
-    const from = Math.min(skip, file.rows.length)
-    skip -= from
     if (budget <= 0 && file.rows.length > 0) {
-      hidden += file.rows.length - from + (file.unseen ?? 0)
+      hidden += file.rows.length
       continue
     }
-    out.push(header(c, { label: verbs[file.verb], target: file.path, facts: factsOf(file), quiet: out.length > 0 }, !out.length))
-    const shown = Math.min(budget, file.rows.length - from)
-    const draw = input.splitDiff && facesBothSides(file.rows) ? renderSplitDiffRows : renderDiffRows
-    out.push(...draw(file.rows.slice(from, from + shown), input.width, c.body.prefix, input.diffLineRows, c.design))
-    hidden += file.rows.length - from - shown + (file.unseen ?? 0)
+    out.push(markHeading(header(c, { label: verbs[file.verb], target: file.path, facts: factsOf(file), quiet: out.length > 0 }, !out.length)))
+    const split = input.splitDiff && facesBothSides(file.rows)
+    const shown = split ? facingCut(file.rows, budget).used : Math.min(budget, file.rows.length)
+    out.push(...split ? renderSplitDiffRows(file.rows, input.width, c.body.prefix, input.diffLineRows, c.design, budget) : renderDiffRows(file.rows.slice(0, shown), input.width, c.body.prefix, input.diffLineRows, c.design))
+    hidden += file.rows.length - shown
     budget -= shown
   }
-  if (level === "full") {
-    if (pages > 1) out.push(foldRow(c.body.prefix, `lines ${at * TOOL_PAGE_LINES + 1}-${Math.min(total, (at + 1) * TOOL_PAGE_LINES)} of ${total} ${marks.dot} ${at < pages - 1 ? "click or ctrl+x f for the next page" : "click or ctrl+o to close"}`, at < pages - 1 ? FOLD_PAGE : FOLD_CARD))
-  } else if (files.some((file) => file.cut)) out.push(foldRow(c.body.prefix, `${marks.ellipsis} more lines`, FOLD_CARD))
-  else if (hidden > 0) out.push(foldRow(c.body.prefix, `${marks.ellipsis} +${hidden} line${hidden === 1 ? "" : "s"}`, FOLD_CARD))
+  const lines = (count: number) => `${count.toLocaleString("en-US")} more line${count === 1 ? "" : "s"}`
+  // The session keeps only the first lines of a very long write: the rest is in the file, which the strip opens once these all show.
+  // Without the whole path there is nothing reliable to open.
+  const unfinished = files.find((file) => file.cut || file.unseen)
+  const partial = input.written?.path !== undefined || c.detail.length < TITLE_DETAIL_MAX ? unfinished : undefined
+  if (hidden > 0) out.push(strip({ c, lead: marks.more, text: unfinished?.cut ? "Show more lines" : `Show ${lines(hidden + (partial?.unseen ?? 0))}`, action: "click", fold: level === "full" ? FOLD_PAGE : FOLD_CARD }))
+  else if (partial) out.push(strip({ c, lead: marks.more, text: partial.unseen ? `${lines(partial.unseen)} in the file` : "The rest is in the file", action: "open file", fold: FOLD_FILE }))
+  else if (unfinished) out.push(strip({ c, lead: marks.more, text: "The rest was cut", action: level === "full" ? "Show less" : "click", fold: FOLD_CARD }))
+  else if (level === "full" && total > (input.diffRows ?? DIFF_PREVIEW_ROWS)) out.push(strip({ c, lead: marks.less, text: "Show less", action: "click", fold: FOLD_CARD }))
   return out
 }
 
