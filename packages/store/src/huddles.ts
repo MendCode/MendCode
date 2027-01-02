@@ -1,12 +1,17 @@
 import type { Database } from "bun:sqlite"
 import path from "node:path"
-import { createHmac, randomUUID, timingSafeEqual } from "node:crypto"
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto"
 import { SessionId } from "../../protocol/src/ids"
 import { HuddleId, HuddlePost, HuddleResource, MAX_HUDDLE_MEMBERS, MAX_HUDDLE_RESOURCE, MAX_HUDDLE_RESERVATIONS, type HuddleMessage, type HuddleResource as Resource } from "../../protocol/src/huddle"
 
 const failure = (reason: "invalid" | "limit" | "unavailable" | "not_found" | "invalid_receipt" | "reserved" | "correction", message: string) => ({ ok: false as const, reason, message })
 const unavailable = () => failure("unavailable", "Huddle unavailable")
 const invalid = () => failure("invalid", "Invalid input")
+/** A room named by the command that asked for it: the same command sent again, even after a restart, finds its room. */
+function roomFor(command: string) {
+  const hex = createHash("sha256").update(command).digest("hex")
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+}
 const quote = (s: string) => `> ${s.replace(/\r\n?|\n|\u2028|\u2029/g, "\n> ")}`
 export function formatHuddleMessage(m: HuddleMessage) {
   const metadata = `#${m.number} ${m.author} ${m.kind}${m.replyTo ? ` reply #${m.replyTo}` : ""}${m.mentions.length ? ` mentions ${m.mentions.join(", ")}` : ""}`
@@ -74,8 +79,8 @@ export function createHuddleStore(db: Database, sessions?: { hasColumn: () => bo
     if (!parsed.success && parsed.error.issues.some((issue) => issue.code === "too_big")) return failure("limit", `key maximum ${MAX_HUDDLE_RESOURCE} UTF-16 units`)
     return invalid()
   }
-  function conflict(actor: string, room: string, item: Resource) {
-    const rows = db.query<{ resource_kind: "task" | "path"; resource_key: string; holder: string }, [string, string, string]>("SELECT resource_kind,resource_key,holder FROM huddle_reservations WHERE huddle_id=? AND resource_kind=? AND holder<>?").all(room, item.kind, actor)
+  const held = (actor: string, room: string, kind: Resource["kind"]) => db.query<{ resource_kind: "task" | "path"; resource_key: string; holder: string }, [string, string, string]>("SELECT resource_kind,resource_key,holder FROM huddle_reservations WHERE huddle_id=? AND resource_kind=? AND holder<>?").all(room, kind, actor)
+  function conflict(actor: string, room: string, item: Resource, rows = held(actor, room, item.kind)) {
     return rows.find((r) => overlaps(item, { kind: r.resource_kind, key: r.resource_key }))
   }
   const reserved = (row: { resource_kind: "task" | "path"; resource_key: string; holder: string }) => ({ ok: false as const, reason: "reserved" as const, message: "Resource is reserved", holder: row.holder, resource: { kind: row.resource_kind, key: row.resource_key } })
@@ -87,8 +92,10 @@ export function createHuddleStore(db: Database, sessions?: { hasColumn: () => bo
       if (!m) return unavailable()
       const row = db.query<{ number: number }, [string, number, string]>("SELECT number FROM huddle_messages WHERE huddle_id=? AND number>? AND kind='correction' AND author<>? ORDER BY number LIMIT 1").get(room, m.read_through, actor)
       if (row) return { ok: false as const, reason: "correction" as const, number: row.number, message: "Unread correction" }
+      // The targets of one call are all of one kind, and may be many.
+      const rows = items[0] ? held(actor, room, items[0].kind) : []
       for (const item of items) {
-        const other = conflict(actor, room, item)
+        const other = conflict(actor, room, item, rows)
         if (other) return reserved(other)
       }
       return { ok: true as const }
@@ -114,11 +121,12 @@ export function createHuddleStore(db: Database, sessions?: { hasColumn: () => bo
   }
   return {
     ensureSchema,
-    create(creator: string, members: string[]) {
+    create(creator: string, members: string[], commandKey?: string) {
       if (!SessionId.safeParse(creator).success || !Array.isArray(members) || members.some((m) => !SessionId.safeParse(m).success)) return invalid()
       const unique = [...new Set([creator, ...members])]
       if (unique.length > MAX_HUDDLE_MEMBERS) return failure("limit", `members maximum ${MAX_HUDDLE_MEMBERS} members`)
-      ensureSchema(); const room = HuddleId.parse(randomUUID())
+      ensureSchema(); const room = HuddleId.parse(commandKey === undefined ? randomUUID() : roomFor(commandKey))
+      if (commandKey !== undefined && db.query("SELECT 1 FROM huddles WHERE id=?").get(room)) return { ok: true as const, room }
       const addColumn = sessions && !sessions.hasColumn()
       db.transaction(() => {
         if (addColumn) db.run("ALTER TABLE sessions ADD COLUMN huddle_member INTEGER")

@@ -61,3 +61,14 @@ test("a 400 that only echoes service_tier while naming another parameter keeps p
   await expect((async () => { for await (const event of stream) void event })()).rejects.toThrow("400")
   expect(bodies).toHaveLength(1)
 })
+
+test("a 400 whose error is plain text and only the echo names service_tier keeps priority on", async () => {
+  const bodies: string[] = []
+  const provider = createApiProvider({ provider: { id: "openai", type: "openai", baseUrl: "https://proxy.invalid/v1", apiKey: () => "fixture", keyRequired: true, models: [{ id: "gpt-test" }], fastSettings: () => ({ fastGpt: true }) }, fetch: async (_url: unknown, init: RequestInit) => {
+    bodies.push(String(init.body))
+    return Response.json({ error: "Invalid input", request: { service_tier: "priority" } }, { status: 400 })
+  } })
+  const stream = provider.stream({ model: "gpt-test", system: "test", messages: [{ role: "user", content: "hi" }], tools: [], signal: new AbortController().signal, cacheKey: "stable" })
+  await expect((async () => { for await (const event of stream) void event })()).rejects.toThrow("400")
+  expect(bodies).toHaveLength(1)
+})

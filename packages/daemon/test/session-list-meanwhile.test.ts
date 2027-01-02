@@ -50,4 +50,6 @@ test("a list put together in turns does not carry what was deleted, set aside or
   expect(row(499)).toBeUndefined()
   expect(row(498)).toBeUndefined()
   expect(row(497)?.title).toBe("Renamed")
+  // The page was full before the two rows left it: it is not the last one.
+  expect(reply.result?.more).toBe(true)
 })

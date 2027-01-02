@@ -249,6 +249,9 @@ export function createKeys(ctx: AppContext, actions: {
   /** The pointer is over the left list's columns. */
   const overSidebar = (col: number, geometry: ReturnType<typeof sidebarGeometry>) => geometry.sideWidth > 0 && (geometry.onRight ? col >= geometry.width - geometry.sideWidth : col < geometry.sideWidth)
 
+  /** A read that is only left presses over the left list: they choose a chat and can answer nothing. */
+  const listPress = (data: string) => state.page === "chat" && /^(\x1b\[<0;\d+;\d+[Mm])+$/.test(data) && [...data.matchAll(/<0;(\d+);/g)].every((match) => overSidebar(Number(match[1]) - 1, sidebarGeometry()))
+
   /** A plain prompt: not an edit card (scratch, goal, memory, plan), a question or a menu. Only its text counts as a draft. */
   const plainPrompt = () => state.page === "chat" && !state.palette && !state.promptSearch && !state.editingScratch && !state.editingGoal && !state.editingMemory && !state.planDraft && !actions.pendingPanelRequest()
 
@@ -1205,5 +1208,5 @@ export function createKeys(ctx: AppContext, actions: {
     requestFrame()
   }
 
-  return { onKey, runKeyAction }
+  return { onKey, runKeyAction, listPress }
 }

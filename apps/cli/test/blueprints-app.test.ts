@@ -202,6 +202,14 @@ describe("/blueprints", () => {
   })
 })
 
+test("a button cut off a very short panel cannot be clicked", () => {
+  for (const height of [2, 3]) {
+    const panel = blueprintPanel({ view: "draft", blueprint: ready, list: [], selected: 0, scroll: 0, width: 24, height, focused: false, now: NOW, error: "the chat is busy right now: wait for the answer and try again" })
+    const shown = panel.rows.map(plain)
+    for (const hit of panel.hits) if (hit.action.kind === "build" || hit.action.kind === "plan") expect(shown[hit.row]).toContain("Build")
+  }
+})
+
 test("the panel is exactly its size, whatever the text or the height", () => {
   const long: Blueprint = { ...ready, title: "word ".repeat(60), idea: "x".repeat(900), decided: Array.from({ length: 40 }, (_, index) => `choice ${index}\u001b[31m`) }
   for (const view of ["draft", "read", "list"] as const) for (const height of [1, 3, 7, 12, 30]) for (const width of [32, 56, 80]) for (const ascii of [false, true]) {

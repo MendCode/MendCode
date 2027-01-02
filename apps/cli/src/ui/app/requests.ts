@@ -136,8 +136,13 @@ export function createRequests(ctx: AppContext, actions: {
   // place; the editor is the buffer of its "Type your own answer" field, so the prompt itself holds nothing meanwhile.
 
   let batch: QuestionDraft | undefined
+  /** What was attached when the card took the prompt: the prompt's, never an answer's. */
+  let promptFiles: typeof state.attachments = []
   /** What was typed in the prompt when a question arrived: it waits here while the card holds the editor, and comes back after. */
   let parked: string | undefined
+  /** The chat was left with its card up: the prompt's text is set aside again on the way back, and this half answer returns. */
+  let away: string | undefined
+  let awayFiles: typeof state.attachments = []
 
   /** How long the prompt must be still before a question that arrived mid-sentence takes it over. */
   const HOLD_MS = 1800
@@ -180,11 +185,57 @@ export function createRequests(ctx: AppContext, actions: {
   const freeText = (question: QuestionInfo | undefined) => !!question && question.options.length === 0 && question.custom !== false
 
   function questionDraft(request: PanelRequest) {
-    if (batch?.requestId === request.requestId) return batch
+    if (batch?.requestId === request.requestId) {
+      // Text in the prompt outside the field is the chat's own, put back after the card was drawn: it is set aside like the rest.
+      if (!editor.isEmpty() && (away !== undefined || !batch.editing)) {
+        parked = editor.text
+        editor.clear()
+        promptFiles = state.attachments
+        if (away !== undefined) {
+          editor.insert(away)
+          state.attachments = [...state.attachments, ...awayFiles]
+          away = undefined
+        }
+      }
+      return batch
+    }
+    away = undefined
     if (!editor.isEmpty()) parked = editor.text
     editor.clear()
+    promptFiles = state.attachments
     batch = { requestId: request.requestId, tab: 0, choice: 0, answers: [], custom: [], editing: freeText(questionsOf(request)[0]), scroll: 0 }
     return batch
+  }
+
+  /**
+   * A saved draft that arrives while a question's field is open is never the answer: `put` writes it on a clean prompt, which is set
+   * aside for the chat, and the half answer stays. False when something else is already set aside; undefined when no field is open.
+   */
+  function setAside(put: (() => void) | undefined): boolean | undefined {
+    const request = pendingPanelRequest()
+    if (request?.kind !== "question" || batch?.requestId !== request.requestId || !batch.editing || away !== undefined) return undefined
+    if (!put || parked !== undefined) return false
+    const half = editor.text
+    const answering = state.attachments.filter((item) => !promptFiles.includes(item))
+    editor.clear()
+    put()
+    parked = editor.text
+    promptFiles = state.attachments
+    editor.clear()
+    editor.insert(half)
+    state.attachments = [...promptFiles, ...answering]
+    return true
+  }
+
+  /** The text set aside belongs to this chat: back in the prompt, it is saved as its draft and never reaches another's. */
+  function releasePrompt() {
+    if (parked === undefined) return
+    away = batch?.editing ? editor.text : ""
+    // The images the half answer names wait with it: the chat's draft keeps only its own.
+    awayFiles = state.attachments.filter((item) => item.kind === "image" && !!item.label && away!.includes(item.label) && !promptFiles.includes(item))
+    editor.clear()
+    editor.insert(parked)
+    parked = undefined
   }
 
   /** Back from the field to the list: what was typed and not saved is dropped. */
@@ -221,7 +272,7 @@ export function createRequests(ctx: AppContext, actions: {
     leaveField(draft)
     const text = answers.map((answer) => answer.join(", ")).join("\n")
     // The images whose token is still in an answer go with it; the rest of the prompt's attachments stay with the prompt.
-    const images = state.attachments.flatMap((item) => (item.kind === "image" && item.label && text.includes(item.label) ? [{ label: item.label, ref: item.ref }] : []))
+    const images = state.attachments.flatMap((item) => (item.kind === "image" && item.label && text.includes(item.label) && !promptFiles.includes(item) ? [{ label: item.label, ref: item.ref }] : []))
     if (images.length > MAX_ANSWER_IMAGES) {
       say(`${MAX_ANSWER_IMAGES} images is the most in one answer`, "warning")
       return requestFrame()
@@ -528,5 +579,5 @@ export function createRequests(ctx: AppContext, actions: {
     const drawn = ctx.views.draw("approval", model, { width, height: Math.max(8, input.screen.size.height - 4) })
     return { rows: drawn.lines, hits: panelHits(drawn.hits), kind: "approval" }
   }
-  return { answerQuestion, questionKey, questionPaste, submitPlanDraft, toggleApprovalExplain, resolveRequest, pickApproval, pickQuestion, scrollApproval, pendingPanelRequest, requestPanel, questionHeld, noteTyping, releaseQuestionHold }
+  return { answerQuestion, questionKey, questionPaste, submitPlanDraft, toggleApprovalExplain, resolveRequest, pickApproval, pickQuestion, scrollApproval, pendingPanelRequest, requestPanel, questionHeld, noteTyping, releaseQuestionHold, releasePrompt, setAside }
 }

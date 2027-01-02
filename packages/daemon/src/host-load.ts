@@ -169,7 +169,7 @@ export function commandProcesses(watched: readonly WatchedProcess[], rows: reado
   }
   for (const entry of watched) {
     if (!live.has(entry.pid)) continue
-    if (entry.runs === "command") walk(entry.pid, entry.sessionId)
+    if (entry.runs !== "engine") walk(entry.pid, entry.sessionId)
     else for (const child of children.get(entry.pid) ?? []) if (shells.has(child)) walk(child, entry.sessionId)
   }
   return owner
@@ -189,6 +189,8 @@ export function createHostLoad(options: {
   read(): LoadSample
   /** Whether any chat works; the watch ends when none does. */
   working(): boolean
+  /** Whether the user still wants the watch: asked again after the slow reads, before anything is changed or said. */
+  enabled?(): boolean
   /** The live processes chats started. */
   processes(): WatchedProcess[]
   /** The state for the terminals, when it changes. */
@@ -212,7 +214,9 @@ export function createHostLoad(options: {
   const severe: Record<LoadKind, number> = { cpu: 0, memory: 0, heat: 0, disk: 0 }
   let last: { at: number; cpu: Map<number, number> } | undefined
   let shown = "none"
+  let shownLoad = 0
   const told = new Map<string, number>()
+  const off = () => stopped || options.enabled?.() === false
   const strained = () => (Object.keys(held) as LoadKind[]).filter((kind) => held[kind] >= HOST_LOAD.sustained)
 
   /** The levels that have held: only these are left at the lower limit, a first reading confirms nothing. */
@@ -229,11 +233,11 @@ export function createHostLoad(options: {
     const at = now()
     const before = last
     last = { at, cpu: new Map(rows.map((row) => [row.pid, row.cpuMs])) }
-    if (!before || stopped) return undefined
+    if (!before || off()) return undefined
     const used = coresUsed(before.cpu, rows, at - before.at)
     const watched = options.processes()
     const owner = commandProcesses(watched, rows, await commandShells.of(engineShells(watched, rows), new Set(rows.map((row) => row.pid))))
-    if (stopped) return undefined
+    if (off()) return undefined
     const chats = new Map<string, LoadTop & { most: number }>()
     let other: LoadTop | undefined
     for (const row of rows) {
@@ -257,11 +261,13 @@ export function createHostLoad(options: {
     const grave = (kind: LoadKind) => severe[kind] >= HOST_LOAD.sustained
     const kinds = strained().filter((kind) => kind === "heat" || grave(kind))
     const level = worst(kinds.map((kind) => grave(kind) ? "severe" : "elevated"))
-    // The figures move at every sample; the terminals hear only of another state or another culprit.
+    // The figures move at every sample; the terminals hear of another state, another culprit or a load a quarter away from the one shown.
     const key = kinds.length ? `${level}:${kinds.join()}:${top?.sessionId ?? ""}:${top?.name ?? ""}` : "none"
-    if (key === shown) return
+    const figure = load === undefined ? 0 : Math.round(load * cores)
+    if (key === shown && (key === "none" || Math.abs(figure - shownLoad) * 4 <= shownLoad)) return
     shown = key
-    options.publish({ level, kinds, cores, ...(load !== undefined ? { load: Math.round(load * cores) } : {}), ...(top ? { top } : {}) })
+    shownLoad = figure
+    options.publish({ level, kinds, cores, ...(load !== undefined ? { load: figure } : {}), ...(top ? { top } : {}) })
   }
 
   async function check() {
@@ -274,7 +280,7 @@ export function createHostLoad(options: {
     const busy = levels.cpu !== "none" || levels.heat !== "none"
     if (!busy) last = undefined
     const top = busy ? await lookAtProcesses(strained().some((kind) => kind === "cpu" || kind === "heat")) : undefined
-    if (!stopped) publish(sample.loadPerCpu, top)
+    if (!off()) publish(sample.loadPerCpu, top)
   }
 
   function calm() {
