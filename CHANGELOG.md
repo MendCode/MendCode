@@ -73,6 +73,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 - The live event stream of the HTTP server (`GET /global/event`) opens with a full token only. A token made for sync between devices is refused, because the stream carries the text of every chat.
 - A terminal that had handed its daemon over no longer shows `Database has closed` later: the check for new models and the wait for unanswered approvals stop with the daemon.
 - A Claude chat left open for more than an hour keeps MendCode's tools.
+- The finished row of a sub-agent no longer goes missing when older messages load.
 
 ## v0.0.23-beta.1 - 2026-12-22
 
