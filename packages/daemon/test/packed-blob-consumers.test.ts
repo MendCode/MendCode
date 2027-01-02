@@ -58,3 +58,18 @@ test("equal-length re-encodings cannot be served by the original digest", async 
   const source = createBlobStaging({ hasBlob: () => true, originalBlobBytes: () => 1, blobStored: () => false, readBlob: () => Buffer.from("x"), putBlob: () => original })
   expect(await source.read({ ...original, offset: 0 }, () => original)).toBeUndefined()
 })
+
+test("the chunks of one blob read it once, and every chunk still asks for access", async () => {
+  const wire = { ...original, bytes: body.length, sha256: new Bun.CryptoHasher("sha256").update(body).digest("hex") }
+  let reads = 0, present = true
+  const source = createBlobStaging({ hasBlob: () => present, readBlob: () => { reads++; return body }, putBlob: () => wire, originalBlobBytes: () => undefined, blobStored: () => true })
+  const at = (offset: number, allowed = true) => source.read({ ...wire, offset }, () => allowed ? wire : undefined)
+  await at(0)
+  expect(await at(MAX_SYNC_BLOB_CHUNK_BYTES, false)).toBeUndefined()
+  expect(await at(MAX_SYNC_BLOB_CHUNK_BYTES)).toMatchObject({ done: true })
+  expect(reads).toBe(1)
+  await at(0)
+  expect(reads).toBe(2)
+  present = false
+  expect(await at(MAX_SYNC_BLOB_CHUNK_BYTES)).toBeUndefined()
+})

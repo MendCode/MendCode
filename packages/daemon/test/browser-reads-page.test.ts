@@ -47,7 +47,9 @@ class ElementFixture {
   getBoundingClientRect() { return {left:0,top:0,width:20,height:10} }
   scrollIntoView() { return undefined }
   contains(e:ElementFixture) { return this===e }
+  closest(css:string):ElementFixture|undefined { return this.matches(css) ? this : this.parent?.closest(css) }
   matches(css:string):boolean {
+    if (css==='*') return true
     return css.split(',').some(part=>{
       const [base,not] = part.trim().split(':not(')
       if (not && this.matches(not.slice(0,-1))) return false
@@ -58,7 +60,6 @@ class ElementFixture {
       return (!tag || tag.toUpperCase()===this.tagName) && (!key || (value===undefined ? this.hasAttribute(key) : this.attrs[key]===value))
     })
   }
-  closest(css:string):ElementFixture|undefined { return this.matches(css) ? this : this.parent?.closest(css) }
   querySelectorAll(css:string):ElementFixture[] {
     return this.childNodes.flatMap(c=>c instanceof ElementFixture ? [...(c.matches(css)?[c]:[]),...c.querySelectorAll(css)] : [])
   }
@@ -70,7 +71,7 @@ function page(...children:(ElementFixture|string)[]) {
   const document = Object.assign(el('document',{},body),{body,title:'Example',elementFromPoint:()=>body.querySelector('button[aria-labelledby]')})
   const style = (e:ElementFixture)=>({display:e.tagName==='SPAN'?'inline':'block',visibility:'visible',opacity:'1'})
   return new Function('document','location','globalThis','getComputedStyle',
-    'const scrollX=0,scrollY=0;'+pageScript+';return pageControl')(document,{origin,href:origin},{},style).bind(null,origin)
+    'const scrollX=0,scrollY=0,innerWidth=100,innerHeight=100,devicePixelRatio=1;'+pageScript+';return pageControl')(document,{origin,href:origin},{},style).bind(null,origin)
 }
 
 test('an empty or filled composer does not hide the conversation or expose a draft',()=>{
@@ -205,6 +206,41 @@ test('a shadow modal scopes text, labels, slotted controls and previews',()=>{
   expect(text.match(/^ref=/gm)).toHaveLength(1)
   expect(run('read','preview').text).toBe(text)
   expect(run('read','verify').controls).toEqual([text.split('\n').at(-1)])
+})
+
+test('a screenshot is refused for private fields and frames inside shadow roots',()=>{
+  for (const hidden of [el('input',{type:'password'}),el('textarea',{value:'PRIVATE'}),el('iframe'),el('div',{contenteditable:''})]) {
+    const host=el('example-host')
+    host.shadowRoot=el('root',{},el('div',{},hidden))
+    expect(page(el('div',{},host))('screen').error).toContain('Capture blocked')
+  }
+})
+
+test('the picked option of a custom list and its mark stay out of a read',()=>{
+  const run=page(el('div',{role:'listbox'},
+    el('div',{role:'option','aria-selected':'true'},'PRIVATE'),
+    el('div',{role:'option','aria-checked':'true','aria-label':'PRIVATE'},el('button',{},'PRIVATE')),
+    el('div',{role:'option','aria-selected':'false'},'Savings')))
+  const result=run('read','verify')
+  expect(JSON.stringify(result)).not.toContain('PRIVATE')
+  expect(result.text).toContain('option "Savings"')
+  expect(result.text).not.toContain('selected=')
+  // Both picked options are still there to press, each with its own ref.
+  expect(result.text.match(/ref=\S+ option "\(unnamed\)"$/gm)).toHaveLength(2)
+})
+
+test('a coordinate target names the element and its place, and the picture keeps both',()=>{
+  const first=el('button',{'aria-labelledby':'x'},'Keep'), second=el('button',{'aria-labelledby':'x'},'Delete')
+  let left=0
+  first.getBoundingClientRect=()=>({left,top:0,width:20,height:10})
+  const run=page(first,second)
+  const picture=run('screen').layout, target=run('point',5,5).target
+  expect(picture).toContain(target)
+  left=50
+  expect(picture).not.toContain(run('point',5,5).target)
+  left=0
+  first.parent!.childNodes.reverse()
+  expect(run('point',5,5).target).not.toBe(target)
 })
 
 test('sensitive names protect fields, not public help articles',()=>{

@@ -96,6 +96,7 @@ export function sidebarWriter(dir: string, previous = empty) {
   const file = sidebarCopyPath(dir)
   let pending: string | undefined
   let writing = false
+  let latest = previous
   async function save(bytes: string) {
     const temp = `${file}.${crypto.randomUUID()}.tmp`
     let ours = false
@@ -113,8 +114,8 @@ export function sidebarWriter(dir: string, previous = empty) {
       return false
     }
   }
-  return async (bytes: string) => {
-    pending = bytes
+  async function write(bytes: string) {
+    latest = pending = bytes
     if (writing) return
     writing = true
     while (pending !== undefined) {
@@ -124,4 +125,9 @@ export function sidebarWriter(dir: string, previous = empty) {
     }
     writing = false
   }
+  /** A deleted chat leaves the file even while the list is too stale to save whole. */
+  const forget = (sessionId: string) => {
+    if (latest.includes(`"sessionId":${JSON.stringify(sessionId)}`)) void write(sidebarBytes((JSON.parse(latest) as SidebarCopy).rows.filter((row) => !("sessionId" in row) || row.sessionId !== sessionId)))
+  }
+  return Object.assign(write, { forget })
 }

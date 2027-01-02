@@ -4,7 +4,7 @@ import type { Clock } from "@mendcode/kernel"
 import type { Store } from "@mendcode/store"
 import { memoryStems } from "./memory-duplicates"
 import { asks, leavesOpen } from "@mendcode/protocol/unfinished"
-import { fitAnswer, messageBody, peerMessage, peerProject, peerReply, withoutMarkers } from "./peers"
+import { askedBy, fitAnswer, messageBody, peerMessage, peerProject, peerReply, withoutMarkers } from "./peers"
 
 const TERMINAL = new Set(["completed", "rejected", "failed", "expired"])
 const TTL = 30 * 60_000
@@ -50,6 +50,8 @@ export function createAgentCommands(input: {
   control(sessionId: SessionId, action: "pause" | "stop"): Promise<{ paused: boolean; cancelledTurn: boolean; cancelledChildren: number }>
   id(): AgentCommandRecord["commandId"]
   changed(sourceSessionId: SessionId, targetSessionId: SessionId): void
+  /** The target's turn took the message queued as `queueId`. */
+  read?(queueId: QueueId): void
   /** A chat told its opener that it waits for an answer from the user. */
   unfinished?(target: SessionId): void
   mask(sessionId: SessionId, text: string): string
@@ -61,9 +63,11 @@ export function createAgentCommands(input: {
   /** A turn can answer several: the one that started it and those it read while running. */
   const byTurn = new Map<TurnId, Set<AgentCommandRecord["commandId"]>>()
   const started = new Map<QueueId, TurnId>()
-  const turns = new Map<TurnId, { answer: string; state?: "completed" | "failed"; error?: string; ended?: "completed" | "failed" | "cancelled" | "interrupted" }>()
+  const turns = new Map<TurnId, { answer: string; said?: number; state?: "completed" | "failed"; error?: string; ended?: "completed" | "failed" | "cancelled" | "interrupted" }>()
   const items = new Map<string, TurnId>()
   /** Notices a running turn is taking in, by item. */
+  /** For a message read mid-turn: how many answers that turn must reach before one is its own. */
+  const since = new Map<AgentCommandRecord["commandId"], number>()
   const noticed = new Map<string, TurnId>()
   /** The turn that is reading a notice this very moment, by session. */
   const readNow = new Map<SessionId, TurnId>()
@@ -196,6 +200,7 @@ export function createAgentCommands(input: {
     answerTo(record, { answer: fitAnswer(shared), ended: "completed", follows: record.request.text.replace(/\s+/g, " ").slice(0, 80), open: open !== undefined })
   }
   function attach(record: AgentCommandRecord, turnId: TurnId) {
+    if (record.queueId) input.read?.(record.queueId)
     const running = update(record, { state: "running", turnId })
     const turn = turns.get(turnId)
     if (turn?.state) finish(running, turn)
@@ -254,17 +259,24 @@ export function createAgentCommands(input: {
         }
         const turn = record.turnId && input.store.turns.get(record.targetSessionId, record.turnId)
         if (turn && turn.status !== "running") {
-          let cursor = turn.seq
+          let cursor = turn.seq - 1
           let answer = ""
           let ended = false
+          // Only what was said after the message was read counts: from the start when it opened the turn, else from its own item.
+          const words = record.queueId && input.store.queuedText(record.targetSessionId, record.queueId)
+          const userItems = new Map<string, unknown>()
+          let read = false
           const answerItems = new Set<string>()
           while (!ended) {
             const events = input.store.readAfter(record.targetSessionId, cursor, 1000)
             if (!events.length) break
             for (const event of events) {
               cursor = event.seq
+              if (event.type === "turn.started" && event.turnId === record.turnId) read ||= !!record.queueId && startedQueueIds(event).includes(record.queueId)
               if (event.type === "item.started" && event.turnId === record.turnId && event.kind === "agent_message") answerItems.add(event.itemId)
-              if (event.type === "item.completed" && answerItems.has(event.itemId) && event.text?.trim()) answer = event.text
+              if (event.type === "item.started" && event.turnId === record.turnId && event.kind === "user_message") userItems.set(event.itemId, event.meta?.queueId)
+              if (event.type === "item.completed" && userItems.has(event.itemId)) read ||= userItems.get(event.itemId) === record.queueId || !!words && !!event.text?.includes(words)
+              if (read && event.type === "item.completed" && answerItems.has(event.itemId) && event.text?.trim()) answer = event.text
               if ("turnId" in event && event.turnId === record.turnId && ["turn.completed", "turn.failed", "turn.cancelled", "turn.interrupted"].includes(event.type)) {
                 ended = true
                 break
@@ -347,8 +359,8 @@ export function createAgentCommands(input: {
           if (record?.targetSessionId !== event.sessionId || queued.has(queueId) || started.has(queueId)) continue
           byQueue.delete(queueId)
           const turn = turns.get(reading)
-          // What it said before reading the message is not the answer.
-          if (turn) turn.answer = ""
+          // What it said before reading the message was for whoever it was answering then.
+          if (turn) since.set(id, (turn.said ?? 0) + 1)
           attach(record, reading)
         }
         // The actor removes a queue entry just before publishing turn.started in the same mailbox pass.
@@ -381,7 +393,7 @@ export function createAgentCommands(input: {
           if (open.length) continues.set(event.turnId, new Set(open.map((entry) => entry.commandId)))
         }
       } else if (event.type === "item.started" && event.kind === "user_message" && event.meta?.notice === true) {
-        if (byQueue.size) noticed.set(event.itemId, event.turnId)
+        if (byQueue.size || continues.size) noticed.set(event.itemId, event.turnId)
         // A notice is not the user's answer: it does not continue what waits for one.
         const waiting = continues.get(event.turnId)
         if (waiting) for (const entry of following) if (entry.asked) waiting.delete(entry.commandId)
@@ -393,7 +405,12 @@ export function createAgentCommands(input: {
       } else if (event.type === "item.completed" && noticed.has(event.itemId)) {
         // The actor takes what was read out of the queue right after this, in the same mailbox pass.
         const { sessionId } = event
-        readNow.set(sessionId, noticed.get(event.itemId)!)
+        const turnId = noticed.get(event.itemId)!
+        // The turn now answers this sender: what it says is no follow-up for another one.
+        const asker = askedBy(event.text ?? "")
+        const waiting = continues.get(turnId)
+        if (asker && waiting) for (const id of waiting) if (records.get(id)?.sourceSessionId !== asker) waiting.delete(id)
+        readNow.set(sessionId, turnId)
         noticed.delete(event.itemId)
         queueMicrotask(() => readNow.delete(sessionId))
       } else if (event.type === "item.completed" && userItems.has(event.itemId)) {
@@ -403,7 +420,10 @@ export function createAgentCommands(input: {
       } else if (event.type === "item.completed") {
         const turnId = items.get(event.itemId)
         const turn = turnId && turns.get(turnId)
-        if (turn && event.text?.trim()) turn.answer = event.text
+        if (turn && event.text?.trim()) {
+          turn.answer = event.text
+          turn.said = (turn.said ?? 0) + 1
+        }
         items.delete(event.itemId)
       } else if (event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.cancelled" || event.type === "turn.interrupted") {
         const turn = turns.get(event.turnId)
@@ -413,7 +433,8 @@ export function createAgentCommands(input: {
         if (turn.state === "failed") turn.error = `Target turn ${event.type.slice(5)}`
         for (const id of [...byTurn.get(event.turnId) ?? []]) {
           const record = records.get(id)
-          if (record) finish(record, turn)
+          if (record) finish(record, (turn.said ?? 0) >= (since.get(id) ?? 0) ? turn : { ...turn, answer: "" })
+          since.delete(id)
         }
         const waiting = continues.get(event.turnId)
         const said = userTurns.get(event.turnId)

@@ -20,7 +20,7 @@ const HOUR = 3_600_000
 
 type Ending = "completed" | "failed" | "cancelled" | "interrupted"
 /** `remote`: the sender is a session of another machine (session sync); its answer goes there instead of to a local session. */
-type Delivery = { from: SessionId; to: SessionId; turnId?: TurnId; remote?: (reply: { answer: string; ended: Ending; title: string }) => void }
+type Delivery = { from: SessionId; to: SessionId; turnId?: TurnId; since?: number; remote?: (reply: { answer: string; ended: Ending; title: string }) => void }
 /** A message from a session of another machine, as the hub pushed it to this device. */
 export type InboundMessage = { from: string; title: string; permission: string; machine: string; to: SessionId; text: string; mode?: "queue" | "steer" | undefined }
 const RECENT_TURNS = 200
@@ -36,6 +36,9 @@ export function fitAnswer(answer: string, /** Characters before `answer` that ar
   if (/[\uDC00-\uDFFF]/.test(answer[start] ?? "") && /[\uD800-\uDBFF]/.test(answer[start - 1] ?? "")) start++
   return `[The first ${before + start} characters of this answer are left out; the whole answer is in that session.]\n\n${answer.slice(start)}`
 }
+
+/** The session a notice asks an answer for: a message or a summary request, never an answer or a system notice. */
+export const askedBy = (notice: string) => /^(?:\[message from session (\S+) |Read-only summary requested by session (\S+?)\. )/.exec(notice)?.slice(1).find(Boolean)
 
 /** How the notice that carries `to`'s answer starts. */
 export const replyHead = (to: string) => `[reply from session ${to} `
@@ -128,7 +131,7 @@ export function createPeers(input: {
   /** The session that opened this one, from the daemon's own record. */
   openerOf?(sessionId: SessionId): string | undefined
   /** `initial`: the message a session was opened with. */
-  deliver?(from: SessionId, to: SessionId, text: string, mode?: "queue" | "steer", elsewhere?: boolean, initial?: boolean): ReturnType<PeerPort["tell"]>
+  deliver?(from: SessionId, to: SessionId, text: string, mode?: "queue" | "steer", elsewhere?: boolean, initial?: boolean): Promise<Awaited<ReturnType<PeerPort["tell"]>> & { queueId?: string }>
   sessions(directory: string, limit: number): Array<{ sessionId: string; title: string; updatedAt: number }>
   /** The newest root sessions of every project (`sessions scope=all`), with their folders; absent: lists stay within one project. */
   everywhere?(limit: number): Array<{ sessionId: string; title: string; updatedAt: number; directory: string }>
@@ -165,14 +168,19 @@ export function createPeers(input: {
   /** Answers by sender, target and `clientRequestId` (bounded): a retried `tell` returns the first answer and sends nothing. */
   const requests = new Map<string, Awaited<ReturnType<PeerPort["tell"]>>>()
   const byQueue = new Map<QueueId, Delivery>()
-  const byTurn = new Map<TurnId, Delivery>()
+  /** Deliveries by the turn that reads them: one turn can take several between its steps. */
+  const byTurn = new Map<TurnId, Set<Delivery>>()
+  const inTurns = () => [...byTurn.values()].flatMap((deliveries) => [...deliveries])
+  /** As agent-commands: a queued message read mid-turn is a notice item, then the queue without its entry. */
+  const noticed = new Map<string, TurnId>()
+  const readNow = new Map<SessionId, TurnId>()
   const sent = new Map<SessionId, number[]>()
   /** The unread answer each sender was last told about, or read by itself, by sender and target: it is told once, then its message goes through. */
   const told = new Map<string, QueueId>()
   // Recent turns of every session, so a message whose turn started (or even ended) before `notify` returned still
   // gets its answer: which queue entry started each turn, its last answer text and how it ended.
   const startedBy = new Map<QueueId, TurnId>()
-  const turns = new Map<TurnId, { answer: string; ended?: Ending }>()
+  const turns = new Map<TurnId, { answer: string; said?: number; ended?: Ending }>()
   const answerItems = new Map<string, TurnId>()
 
   const trim = <K, V>(map: Map<K, V>) => {
@@ -188,14 +196,14 @@ export function createPeers(input: {
     delivery.turnId = turnId
     const ended = turns.get(turnId)?.ended
     if (ended) finish(delivery, ended)
-    else byTurn.set(turnId, delivery)
+    else byTurn.set(turnId, (byTurn.get(turnId) ?? new Set()).add(delivery))
   }
 
   function waiting(from: SessionId) {
     const devices = input.remote?.waiting(from) ?? 0
     if (input.waiting) return input.waiting(from) + devices
     let count = devices
-    for (const delivery of [...byQueue.values(), ...byTurn.values()]) if (delivery.from === from) count++
+    for (const delivery of [...byQueue.values(), ...inTurns()]) if (delivery.from === from) count++
     return count
   }
   /** Messages of other machines being queued in a session now: they hold their place before the queue answers, so a burst cannot pass the limit. */
@@ -203,14 +211,18 @@ export function createPeers(input: {
   /** Messages of other machines waiting in `to` for their turn to end. */
   function incoming(to: SessionId) {
     let count = arriving.get(to) ?? 0
-    for (const delivery of [...byQueue.values(), ...byTurn.values()]) if (delivery.remote && delivery.to === to) count++
+    for (const delivery of [...byQueue.values(), ...inTurns()]) if (delivery.remote && delivery.to === to) count++
     return count
   }
   const deviceSession = (ref: string) => input.remote?.sessions().find((session) => session.sessionId === ref)
 
   function finish(delivery: Delivery, ended: Ending) {
-    if (delivery.turnId) byTurn.delete(delivery.turnId)
-    const answer = (delivery.turnId && turns.get(delivery.turnId)?.answer) || ""
+    const deliveries = delivery.turnId ? byTurn.get(delivery.turnId) : undefined
+    deliveries?.delete(delivery)
+    if (delivery.turnId && !deliveries?.size) byTurn.delete(delivery.turnId)
+    const turn = delivery.turnId ? turns.get(delivery.turnId) : undefined
+    // One read mid-turn takes only what was said after it: what came before was for whoever the turn was answering.
+    const answer = turn && (turn.said ?? 0) >= (delivery.since ?? 0) ? turn.answer : ""
     const target = input.info(delivery.to)
     if (delivery.remote) {
       delivery.remote({ answer: fitAnswer(answer), ended, title: target?.title ?? "" })
@@ -237,15 +249,45 @@ export function createPeers(input: {
         }
         return
       }
+      if (event.type === "item.started" && event.kind === "user_message" && event.meta?.notice) {
+        noticed.set(event.itemId, event.turnId)
+        trim(noticed)
+        return
+      }
+      if (event.type === "queue.changed") {
+        const turnId = readNow.get(event.sessionId)
+        const turn = turnId && turns.get(turnId)
+        readNow.delete(event.sessionId)
+        if (!turnId || !turn) return
+        const left = new Set(event.queue.map((entry) => entry.queueId))
+        for (const [queueId, delivery] of byQueue) {
+          if (delivery.to !== event.sessionId || left.has(queueId)) continue
+          byQueue.delete(queueId)
+          delivery.since = (turn.said ?? 0) + 1
+          attach(delivery, turnId)
+        }
+        return
+      }
       if (event.type === "item.started" && event.kind === "agent_message") {
         answerItems.set(event.itemId, event.turnId)
         trim(answerItems)
         return
       }
       if (event.type === "item.completed") {
+        const reading = noticed.get(event.itemId)
+        if (reading) {
+          const sessionId = event.sessionId
+          noticed.delete(event.itemId)
+          readNow.set(sessionId, reading)
+          queueMicrotask(() => readNow.delete(sessionId))
+          return
+        }
         const turnId = answerItems.get(event.itemId)
         const turn = turnId && turns.get(turnId)
-        if (turn && typeof event.text === "string" && event.text.trim()) turn.answer = event.text
+        if (turn && typeof event.text === "string" && event.text.trim()) {
+          turn.answer = event.text
+          turn.said = (turn.said ?? 0) + 1
+        }
         return
       }
       const ending = ENDINGS[event.type]
@@ -253,8 +295,7 @@ export function createPeers(input: {
       const turnId = event.turnId as TurnId
       const turn = turns.get(turnId)
       if (turn) turn.ended = ending
-      const delivery = byTurn.get(turnId)
-      if (delivery) finish(delivery, ending)
+      for (const delivery of [...byTurn.get(turnId) ?? []]) finish(delivery, ending)
     },
     /**
      * A message from a session of another machine (the hub, over session sync) for a root session here. It is queued like a local peer
@@ -391,7 +432,7 @@ export function createPeers(input: {
           const requestKey = options?.clientRequestId ? `${from}>${target}:${options.clientRequestId}` : undefined
           const earlier = requestKey ? requests.get(requestKey) : undefined
           if (earlier) return earlier
-          const answer = await sendTell(from, target, text, options?.mode === "steer" ? "steer" : options?.mode === "queue" ? "queue" : undefined, options?.elsewhere === true)
+          const answer = await sendTell(from, target, text, options?.mode === "steer" ? "steer" : options?.mode === "queue" ? "queue" : undefined, options?.elsewhere === true, false, options?.queued)
           if (requestKey && answer.ok) {
             requests.set(requestKey, answer)
             if (requests.size > 500) requests.delete(requests.keys().next().value!)
@@ -445,7 +486,7 @@ export function createPeers(input: {
     return { ok: true, waiting: device.state !== "idle" }
   }
 
-  async function sendTell(from: SessionId, target: string, text: string, mode: "queue" | "steer" | undefined, elsewhere = false, initial = false): ReturnType<PeerPort["tell"]> {
+  async function sendTell(from: SessionId, target: string, text: string, mode: "queue" | "steer" | undefined, elsewhere = false, initial = false, queued?: (queueId: string) => void): ReturnType<PeerPort["tell"]> {
     const to = target as SessionId
     const source = input.info(from)
     const destination = input.info(to)
@@ -468,12 +509,16 @@ export function createPeers(input: {
     const busy = input.state(to) !== "idle"
     if (input.deliver) {
       const delivered = await input.deliver(from, to, text, mode, other, initial)
-      if (delivered.ok) sent.set(from, [...recent, now])
-      return delivered
+      if (!delivered.ok) return delivered
+      sent.set(from, [...recent, now])
+      const { queueId, ...outcome } = delivered
+      if (queueId) queued?.(queueId)
+      return outcome
     }
     const queueId = await input.notify(to, peerMessage({ from, title: source.title, text, project: peerProject(destination.directory, source.directory), opened: input.openerOf?.(to) === from }), mode)
     if (!queueId) return { ok: false, message: "the session could not take the message" }
     sent.set(from, [...recent, now])
+    queued?.(queueId)
     const delivery: Delivery = { from, to }
     const turnId = startedBy.get(queueId)
     if (turnId) attach(delivery, turnId)

@@ -314,7 +314,9 @@ export function createSession(ctx: AppContext, actions: {
     // With a sub-agent's thread open, the prompt on screen is the thread's: the conversation's, set aside, is the draft.
     const leaving = state.agentMainPrompt ?? { text: editor.text, attachments: state.attachments, pastes: state.pastes }
     // The draft holds the pastes' text, as every draft does; coming back, the chips are rebuilt from the terminal's memory of them.
-    if (promptOwned) drafts.changed(state.sessionId, { text: actions.expandedWith(leaving), images: draftRefs(leaving.attachments, leaving.text) })
+    // A comment being typed in that thread keeps its own files: they are the editor's.
+    const files = state.agentMainPrompt && ctx.comments.composing() ? { attachments: state.attachments, text: editor.text } : leaving
+    if (promptOwned) drafts.changed(state.sessionId, { text: actions.expandedWith(leaving), images: draftRefs(files.attachments, files.text) })
     drafts.flush()
     // Save the unfinished comment with its passage before returning the editor to the prompt for history.
     ctx.comments.switching()
@@ -409,8 +411,12 @@ export function createSession(ctx: AppContext, actions: {
     state.page = "chat"
     actions.keptPages.comeBack(next)
     const model = loadEffectiveModel()
+    // The daemon's mode goes on whichever transcript ends up on screen: a kept one takes the placeholder's place below.
+    let held: SessionSummary | undefined
+    const seed = () => { if (held && asked === switches) state.transcript.seedState(held) }
     const mode = detail.then((reply) => {
-      if (reply.ok && reply.result?.session) opening.seedState(reply.result.session as SessionSummary)
+      if (reply.ok && reply.result?.session) held = reply.result.session as SessionSummary
+      seed()
     })
     // A sub-agent of the family in the same folder changes nothing the folder's list shows: it is not read again either.
     void loadTitle({ detail, listed: !moved && (family !== undefined || state.sessions.some((listed) => listed.sessionId === next)) })
@@ -422,6 +428,7 @@ export function createSession(ctx: AppContext, actions: {
       // Kept under another look (the profile changed while it was away) or another mode: laid out again with the current ones.
       if (profileKey() !== back.profile) actions.syncAppearance()
       if (back.transcript.mode !== state.mode) back.transcript.setMode(state.mode)
+      seed()
     }) : "fallback"
     if (resumed === "left") return
     if (resumed === "fallback") {
@@ -433,6 +440,7 @@ export function createSession(ctx: AppContext, actions: {
         actions.syncAppearance()
       }
       await actions.openTranscript()
+      seed()
     }
     // No history to wait for (a host that reads none): the chat is on screen as it is.
     requestFrame()

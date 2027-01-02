@@ -164,14 +164,15 @@ export function createChatgptModelCatalog(options: {
 
   // Shared by all plan providers, including short-lived auxiliary calls. Never persist refusals.
   let refused: Set<string> | undefined
-  function allowsPriority(id: string, saved = read()) {
-    if (refused?.has(id)) return false
-    if (!saved || saved.clientVersion !== PLAN_VERSION || stale(saved)) return true
-    const row = saved.models.find(m => m.slug === id)
-    return row?.priority !== false || saved.identity !== createHash("sha256").update(options.planAccount?.() ?? "").digest("hex")
+  /** The models a fresh plan list of this account says have no priority tier; reads the login once for a whole listing. */
+  function excluded(saved = read()) {
+    if (!saved || saved.clientVersion !== PLAN_VERSION || stale(saved)) return new Set<unknown>()
+    const rows = saved.models.filter(m => m.priority === false)
+    const own = rows.length > 0 && saved.identity === createHash("sha256").update(options.planAccount?.() ?? "").digest("hex")
+    return new Set<unknown>(own ? rows.map(m => m.slug) : [])
   }
   return {
-    allowsPriority: (id: string) => allowsPriority(id),
+    allowsPriority: (id: string) => !refused?.has(id) && !excluded().has(id),
     refusePriority(id: string) {
       if (refused?.has(id)) return false
       ;(refused ??= new Set()).add(id)
@@ -184,7 +185,10 @@ export function createChatgptModelCatalog(options: {
       const models = saved ? parseCodexModels({ models: saved.models }) : []
       // The engine default stays choosable, as with the list Codex kept: a session that names it is never left without its model.
       const list = models.some((model) => model.id === NATIVE_DEFAULTS.model) ? models : [...models, ...FALLBACK]
-      return plan ? list.map(model => allowsPriority(model.id, saved) ? model : { ...model, noPriority: true as const }) : list
+      // A refusal is remembered on both routes; only the plan's own list says which models never had the tier.
+      if (!plan && !refused) return list
+      const none = plan ? excluded(saved) : new Set<unknown>()
+      return list.map(model => refused?.has(model.id) || none.has(model.id) ? { ...model, noPriority: true as const } : model)
     },
     /** For a listing that must be whole: waits (up to 5 s) only when no list was ever saved and a login exists. */
     async settle(): Promise<void> {

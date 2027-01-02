@@ -266,7 +266,7 @@ export type PeerPort = {
   /** Opens a session in `directory` (any project) and sends it the first message as a peer message; it never starts above this session's own permission mode. */
   start?(input: PeerStart): Promise<PeerStartResult>
   /** `mode`: auto and queue never interrupt; steer joins the target's running turn after its next tool result (queued where the engine cannot). `clientRequestId` makes a retry return the first answer. */
-  tell(target: string, text: string, options?: { mode?: "auto" | "queue" | "steer"; clientRequestId?: string; /** Allows a session of another project; set only by tools that ask the user for each such message. */ elsewhere?: boolean }): Promise<{ ok: true; waiting: boolean } | { ok: false; message: string }>
+  tell(target: string, text: string, options?: { mode?: "auto" | "queue" | "steer"; clientRequestId?: string; /** Told the queue entry a message to a session of this daemon became. */ queued?(queueId: string): void; /** Allows a session of another project; set only by tools that ask the user for each such message. */ elsewhere?: boolean }): Promise<{ ok: true; waiting: boolean } | { ok: false; message: string }>
   /** A session's figures as text (this one for `self`): time per turn, day and hour, usage per model, tools, sub-agents, approval waits. Same project only. */
   stats?(target: string): Promise<{ ok: true; output: string } | { ok: false; message: string }>
   /**

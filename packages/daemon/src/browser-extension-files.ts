@@ -155,6 +155,8 @@ async function operate({ tabId, op, selector='', text='', submit=false, offset }
       previous=undefined; await pause(120); continue
     }
     if (action==='read') lastError=undefined
+    // Seen before any frame is driven: a destination is reported, not settled.
+    if (action==='read' && sent && (sent.documentId !== frame.documentId || sent.url !== result.url)) return {effect:'Navigation observed. Read again.'}
     if ((action==='read' || action==='locate') && await frames.see(frame,origin)) { await frames.wait(100); continue }
     if (result.wait && Date.now()<end-150) { lastError=result.error; candidate=null; await frames.wait(150); continue }
     if (result.error) throw new Error(result.error)
@@ -162,7 +164,6 @@ async function operate({ tabId, op, selector='', text='', submit=false, offset }
     if (action !== 'read') {
       sent = { ...result, documentId:frame.documentId, at:Date.now() }
     } else if (sent) {
-      if (sent.documentId !== frame.documentId || sent.url !== result.url) return {effect:'Navigation observed. Read again.'}
       // Hidden pages delay their own timers to about a second: an early change may not be the one that was asked for.
       if (frames.hidden && Date.now()<sent.at+1500) { end=Math.max(end,sent.at+2000); await frames.wait(150); continue }
       if (sent.before !== result.stamp) return {effect:'Page changed. Read to verify the result.',controls:result.controls,untrusted:true}

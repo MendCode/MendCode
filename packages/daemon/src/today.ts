@@ -95,7 +95,7 @@ const plural = (count: number, one: string, many = `${one}s`) => `${count} ${cou
 
 export type TodaySession = { sessionId: string; title: string; directory: string; updatedAt: number; status: string; summary?: string | undefined; agent?: string | undefined }
 /** A pending memory as Today groups it. `project` is where it was proposed (its directory, else its origin session's); absent for a user memory of no known project. */
-export type TodayMemory = { memoryId: string; project?: string | undefined; category: string; kind: "new" | "update" | "archive"; text: string }
+export type TodayMemory = { memoryId: string; project?: string | undefined; category: string; kind: "new" | "update" | "archive"; conflict?: boolean; text: string }
 export type TodayMemoryGroup = { project?: string | undefined; category: string; count: number; changes: number }
 
 const NO_PROJECT = "every project (user memories)"
@@ -312,7 +312,9 @@ export function createToday(deps: TodayDeps) {
         // The rule also decides what already waits there: the pile it was asked to stop is gone now, not from the next proposal on.
         // A memory a more specific rule decides keeps that rule's say, as a proposal made from now on would.
         const accept = input.decision === "accept"
-        const waiting = deps.pending().memories.filter((memory) => todayRuleFor(saved.rules, memory.project, memory.category)?.id === rule.id)
+        const matching = deps.pending().memories.filter((memory) => todayRuleFor(saved.rules, memory.project, memory.category)?.id === rule.id)
+        // Replacing a saved rule with its contradiction is never settled by a rule.
+        const waiting = accept ? matching.filter((memory) => !memory.conflict) : matching
         const result = decideAll(waiting, accept)
         return { ok: true, text: `rule ${rule.id} saved: from now on memories of ${where} are ${accept ? "saved without waiting" : "not kept"} (a proposal that had a secret redacted still waits). ${waiting.length ? `${decided(accept, result)} that waited there.` : "None waited there."}`, meta: { todayRule: rule.id } }
       }

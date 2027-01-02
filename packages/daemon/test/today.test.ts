@@ -119,6 +119,12 @@ describe("today's selectors and rules", () => {
     expect(decided).toEqual([])
   })
 
+  test("an accept rule never settles an older contradiction of a saved rule", () => {
+    const { today, decided } = service({ pending: [memory(1, { project: "/code/acme", category: "commands" }), memory(2, { project: "/code/acme", category: "commands", kind: "update", conflict: true })] })
+    expect(today.run({ action: "rule", decision: "accept", project: "/code/acme" })).toMatchObject({ ok: true })
+    expect(decided.map(([id]) => id)).toEqual([memory(1).memoryId])
+  })
+
   test("opens at the same time share one chat and one kickoff", async () => {
     const { today } = service()
     let created = 0

@@ -412,6 +412,15 @@ test('a navigation or a new document is never acted on again',async()=>{
   }
   expect(await c.worker.inPage({op:'click',tabId:7,selector:'button'},c.job)).toEqual({effect:'Navigation observed. Read again.'})
   expect(c.state.clicks).toBe(1)
+  // The destination is only reported: no frame of it is started or drawn.
+  expect(c.main().filter(e=>e.documents?.[0]==='next')).toEqual([])
+})
+
+test('a hidden batch that only reads draws the frame its own settling asked for',async()=>{
+  const b=browser()
+  b.w.animations.push(animation('running',200,()=>b.w.raf(()=>b.state.mounted=true)))
+  const {report}=await b.worker.batch({origin,tabId:7,timeoutMs:12000,steps:[{op:'read'}]},b.job)
+  expect(report).toContain('textbox "Field"')
 })
 
 test('a browser access failure is not reported as a hidden page, and a failed frame injection does not stop a read',async()=>{

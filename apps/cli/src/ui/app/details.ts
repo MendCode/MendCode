@@ -1,6 +1,6 @@
 import type { ItemId } from "@mendcode/protocol"
 import { FOLD_CARD, FOLD_FILE, FOLD_PAGE } from "../../view/tool-frame"
-import { isFileEdit, parseToolTitle } from "../../view/tool-card"
+import { parseToolTitle } from "../../view/tool-card"
 import type { AppContext } from "./context"
 
 /** A second click on a card's footer this soon after the click that opened it is an accident. */
@@ -56,13 +56,15 @@ export function createDetails(ctx: AppContext, actions: { chatWidth: () => numbe
 
   function toggle(itemId: ItemId, ordinal: number) {
     // What was under the pointer moves: nothing stays lit until the mouse does.
+    // The hand goes with the light: a later move sees nothing lit and would not take it back.
+    if (state.hoverStrip !== undefined && !state.hoverLink) ctx.input.screen.write?.("\x1b]22;default\x1b\\")
     state.hoverStrip = undefined
     if (ordinal === FOLD_FILE) {
       const block = state.transcript.blocks().find((block) => block.itemId === itemId)
-      if (block?.kind === "tool_call") return actions.openFile(parseToolTitle(block.title).detail)
+      if (block?.kind === "tool_call") return actions.openFile(block.args?.written?.path ?? parseToolTitle(block.title).detail)
     }
     // An open diff grows below the strip that was clicked: the view stays, and the new rows start where the strip was.
-    if (ordinal === FOLD_PAGE && state.transcript.blocks().some((block) => block.itemId === itemId && block.kind === "tool_call" && isFileEdit(block.title))) {
+    if (ordinal === FOLD_PAGE && state.transcript.growsByPage(itemId)) {
       const width = actions.chatWidth()
       const before = state.transcript.totalLines(width)
       state.transcript.toggleDetails(itemId, ordinal)

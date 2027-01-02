@@ -153,6 +153,18 @@ const BLOCK_TOOLS = new Set(["shell", "shell_output", "shell_kill", "shell_sessi
 /** Calls that change a file (every engine titles them with these names): their diff or content is never folded away outside `minimal`. */
 const FILE_EDIT_TOOLS = new Set(["write", "edit", "apply_patch", "notebook_edit"])
 
+/** What a title keeps of its argument: a detail this long may be the start of a longer path. */
+export const TITLE_DETAIL_MAX = 160
+
+/** Whether the opened card of this finished call is a diff, which grows with each page instead of replacing it. */
+export function growsByPage({ title, text, status, written }: { title: string | undefined; text: string; status: string | undefined; written?: unknown }): boolean {
+  const { name } = parseToolTitle(title)
+  if (status === "running") return false
+  if (name === "edit") return parseDiff(text) !== undefined
+  if (name === "apply_patch") return parsePatch(text) !== undefined || parseDiff(text) !== undefined
+  return name === "write" && status === "ok" && written !== undefined
+}
+
 export function isFileEdit(title: string | undefined) {
   return FILE_EDIT_TOOLS.has(parseToolTitle(title).name)
 }
@@ -477,7 +489,7 @@ export type ToolCardInput = {
   agent?: string
   model?: string
   /** A write's content from its call: drawn as added lines under the header, as a new file in a patch is. */
-  written?: Readonly<{ lines: readonly string[]; total: number; cut?: true }>
+  written?: Readonly<{ lines: readonly string[]; total: number; cut?: true; path?: string }>
   /** Draw the card's marks in ASCII (also on when MENDCODE_GLYPHS=ascii). */
   ascii?: boolean
   /** `toolOutput: collapsed`: looking and reaching tools keep to their header row. */
@@ -787,7 +799,8 @@ function diffBlocks({ files: whole, c }: { files: PatchFile[]; c: CardContext })
   }
   const lines = (count: number) => `${count.toLocaleString("en-US")} more line${count === 1 ? "" : "s"}`
   // The session keeps only the first lines of a very long write: the rest is in the file, which the strip opens once these all show.
-  const partial = files.find((file) => file.cut || file.unseen)
+  // Without the whole path there is nothing reliable to open.
+  const partial = files.find((file) => (file.cut || file.unseen) && (input.written?.path !== undefined || c.detail.length < TITLE_DETAIL_MAX))
   if (hidden > 0) out.push(strip({ c, lead: marks.more, text: partial?.cut ? "Show more lines" : `Show ${lines(hidden + (partial?.unseen ?? 0))}`, action: "click", fold: level === "full" ? FOLD_PAGE : FOLD_CARD }))
   else if (partial) out.push(strip({ c, lead: marks.more, text: partial.unseen ? `${lines(partial.unseen)} in the file` : "The rest is in the file", action: "open file", fold: FOLD_FILE }))
   else if (level === "full" && total > (input.diffRows ?? DIFF_PREVIEW_ROWS)) out.push(strip({ c, lead: marks.less, text: "Show less", action: "click", fold: FOLD_CARD }))

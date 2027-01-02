@@ -10,8 +10,7 @@ import { homedir, tmpdir } from "node:os"
 import { existsSync } from "node:fs"
 import { mkdtemp, realpath, stat } from "node:fs/promises"
 import path from "node:path"
-import { inspectLockOwner } from "@mendcode/program/daemon-identity"
-import { DEFAULT_DIR, runInherited, ensureDaemon, envDataDir, niceOf, slowedDaemon, stopIfStale, terminateDaemon, waitForSocketGone, warmBinary } from "./launcher"
+import { DEFAULT_DIR, runInherited, ensureDaemon, envDataDir, lockedDaemon, niceOf, slowedDaemon, stopIfStale, terminateDaemon, waitForSocketGone, warmBinary } from "./launcher"
 import { resolveProcessMode, startsSolo } from "./process-modes"
 import { loadRunOutput, type RunOutput } from "./run-output"
 import { readPipedStdin, STDIN_FIRST_BYTE_MS } from "./run-stdin"
@@ -650,8 +649,7 @@ async function connect(after?: number) {
     onWait: (attempt, error) => {
       log("WARN", `daemon slow to answer (attempt ${attempt}): ${error instanceof Error ? error.message : String(error)}`)
       if (attempt === 1) {
-        const owner = remoteAttach ? undefined : inspectLockOwner({ dir: daemonDataDir ?? envDataDir() })
-        startNote.say(slowDaemonNote(owner && owner.state !== "none" ? { pid: owner.pid, nice: niceOf(owner.pid) } : undefined))
+        startNote.say(slowDaemonNote(remoteAttach ? undefined : lockedDaemon(daemonDataDir ?? envDataDir())))
       }
     },
   })

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { createClient, type CommandInput } from "@mendcode/client"
 import { computeBuildId } from "@mendcode/build-id"
-import { daemonInUse, ensureDaemon, selfReplaced, stopIfStale, terminateDaemon, waitForSocketGone } from "../src/launcher"
+import { daemonInUse, ensureDaemon, lockedDaemon, selfReplaced, stopIfStale, terminateDaemon, waitForSocketGone } from "../src/launcher"
 import type { DaemonSkew } from "../src/ui/app/context"
 import { appHarness, cleanTemps } from "./session-ui-harness"
 
@@ -41,6 +41,21 @@ describe("a daemon older than this client", () => {
     const busy = fakeDaemon({ buildId: "dev-same", status: { ...IDLE, activeTurns: 1 } })
     expect(await stopIfStale(busy, "dev-same", { slowed })).toBe("slowed")
     expect(busy.sent).toEqual(["daemon.status"])
+  })
+
+  test("low priority alone never replaces a daemon that has a remote listener from its command line", async () => {
+    const listening = fakeDaemon({ buildId: "dev-same", status: { ...IDLE, listener: { listen: "0.0.0.0:7000" } } })
+    expect(await stopIfStale(listening, "dev-same", { slowed: () => true })).toBe("slowed")
+    expect(listening.sent).toEqual(["daemon.status"])
+  })
+
+  test("a lock held by a dead or unrelated process names no daemon", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "mc-lock-"))
+    for (const pid of [999_999, process.ppid]) {
+      writeFileSync(path.join(dir, "mendd.lock"), String(pid))
+      expect(lockedDaemon(dir)).toBeUndefined()
+    }
+    rmSync(dir, { recursive: true, force: true })
   })
 
   test("an idle older daemon is stopped", async () => {

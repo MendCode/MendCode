@@ -91,6 +91,8 @@ type SpecEntry = { spec: WorkflowTaskSpec; key: string; phase?: string; uncredit
 export const MAX_SCRIPT_TASKS = 250
 /** Agent, check and ask calls of a whole run: what stops a script that loops forever. */
 export const MAX_SCRIPT_CALLS = 10_000
+/** Specs held in memory; the journal gives back any other. */
+const SPEC_CACHE = 512
 export const MAX_RECORD_BYTES = 150 * 1024
 /** Rows retire and are admitted below the budget, leaving room for their growth and a pause reason. */
 const ADMIT_RECORD_BYTES = MAX_RECORD_BYTES - 2 * 1024
@@ -231,8 +233,16 @@ export function createScriptEngine(ctx: Context) {
     const known = specs.get(memo)
     if (known) return known
     const stored = read<SpecEntry>(workflowId, `spec:${taskId}`)
-    if (stored) specs.set(memo, stored)
+    if (stored) keepSpec(memo, stored)
     return stored
+  }
+  function keepSpec(memo: string, entry: SpecEntry) {
+    specs.set(memo, entry)
+    if (specs.size > SPEC_CACHE) specs.delete(specs.keys().next().value!)
+  }
+  function forgetSpecs(workflowId: string) {
+    scriptSpecRegistry.clear(workflowId)
+    for (const key of [...specs.keys()]) if (key.startsWith(`${workflowId}/`)) specs.delete(key)
   }
   scriptSpecRegistry.addLoader((workflowId, taskId) => specEntry(workflowId, taskId)?.spec)
 
@@ -294,7 +304,7 @@ export function createScriptEngine(ctx: Context) {
 
   function writeSpec(workflowId: string, taskId: string, entry: SpecEntry) {
     write(workflowId, `spec:${taskId}`, entry)
-    specs.set(`${workflowId}/${taskId}`, entry)
+    keepSpec(`${workflowId}/${taskId}`, entry)
   }
 
   /** A retired failed call fails as it did the first time. */
@@ -708,10 +718,15 @@ export function createScriptEngine(ctx: Context) {
     }
   }
 
+  /** A finished run asks for none of its specs again by itself. */
+  function release(run: WorkflowRun) {
+    if (run.script && (run.state === "completed" || run.state === "failed" || run.state === "stopped")) forgetSpecs(run.workflowId)
+  }
+
   const SPEC_KEY = (workflowId: string, taskId: string) => specEntry(workflowId, taskId)
 
   /** A finished agent task: validates its answer (schema) and journals it. `error` asks the service for one repair turn. */
-  function recordAgent(run: WorkflowRun, taskId: string, answer: string, diff?: WorktreeSummary): { ok: true } | { ok: false; error: string } {
+  function recordAgent(run: WorkflowRun, taskId: string, answer: string, diff?: WorktreeSummary): { ok: true } | { ok: false; error: string; unstored?: true } {
     const entry = SPEC_KEY(run.workflowId, taskId)
     const task = run.tasks.find((candidate) => candidate.id === taskId)
     if (!entry || entry.spec.kind !== "agent" || !task) return { ok: false, error: "unknown script task" }
@@ -726,15 +741,21 @@ export function createScriptEngine(ctx: Context) {
       }
     }
     const workspace = entry.spec.workspace?.mode === "per-run-worktree" ? task.execution?.directory : undefined
-    write(run.workflowId, `call:${entry.key}`, { kind: "agent", ok: true, value, text, taskId, ...(workspace ? { workspace } : {}), ...(diff ? { diff } : {}), ...(task.label ? { label: task.label } : {}), at: ctx.clock.now() } satisfies CallEntry)
+    try {
+      write(run.workflowId, `call:${entry.key}`, { kind: "agent", ok: true, value, text, taskId, ...(workspace ? { workspace } : {}), ...(diff ? { diff } : {}), ...(task.label ? { label: task.label } : {}), at: ctx.clock.now() } satisfies CallEntry)
+    } catch (error) {
+      return { ok: false, error: notStored(error), unstored: true }
+    }
     return { ok: true }
   }
+
+  const notStored = (error: unknown) => clip(`the result could not be stored in the workflow journal (${error instanceof Error ? error.message : String(error)})`, 400)
 
   /**
    * A finished check call: the journal keeps the short `detail` (the tail); `whole` is the command's output from its start, which
    * the script gets up to CHECK_OUTPUT_LIMIT, held in memory for the running host only.
    */
-  function recordCheck(run: WorkflowRun, taskId: string, ok: boolean, detail: string, whole?: { exitCode: number; text: string; truncated?: boolean }) {
+  function recordCheck(run: WorkflowRun, taskId: string, ok: boolean, detail: string, whole?: { exitCode: number; text: string; truncated?: boolean }): string | undefined {
     const entry = SPEC_KEY(run.workflowId, taskId)
     const memo = `${run.workflowId}/${taskId}`
     stdins.delete(memo)
@@ -744,7 +765,12 @@ export function createScriptEngine(ctx: Context) {
     const full = whole ? wholeCheckDetail(whole.exitCode, whole.text) : undefined
     const long = full !== undefined && full.detail !== short
     if (long && hosts.has(run.workflowId)) outputs.set(memo, full.detail)
-    write(run.workflowId, `call:${entry.key}`, { kind: "check", ok, detail: short, ...(long ? { long: true } : {}), ...(whole?.truncated || full?.truncated ? { truncated: true } : {}), taskId, at: ctx.clock.now() } satisfies CallEntry)
+    try {
+      write(run.workflowId, `call:${entry.key}`, { kind: "check", ok, detail: short, ...(long ? { long: true } : {}), ...(whole?.truncated || full?.truncated ? { truncated: true } : {}), taskId, at: ctx.clock.now() } satisfies CallEntry)
+    } catch (error) {
+      outputs.delete(memo)
+      return notStored(error)
+    }
   }
 
   /** The user's answer to an `ask`: an approval carries the note (checked against the options), a rejection rejects the call. */
@@ -850,6 +876,7 @@ export function createScriptEngine(ctx: Context) {
     ensureHost,
     stopHost,
     onChanged,
+    release,
     deliver,
     recordAgent,
     recordCheck,
@@ -881,8 +908,7 @@ export function createScriptEngine(ctx: Context) {
     /** A run was deleted: its journal and spec views go. */
     forget(workflowId: WorkflowId) {
       stopHost(workflowId, "the run was deleted")
-      scriptSpecRegistry.clear(workflowId)
-      for (const key of [...specs.keys()]) if (key.startsWith(`${workflowId}/`)) specs.delete(key)
+      forgetSpecs(workflowId)
       forgetStdins(workflowId)
       forgetOutputs(workflowId)
       journal?.removeRun(workflowId)

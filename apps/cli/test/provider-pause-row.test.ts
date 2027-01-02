@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
 import { createIdFactory, OPENAI_LIMIT_NEAR, OPENAI_SHORT_PAUSE, TurnRetrying } from "@mendcode/protocol"
+import { createApp } from "../src/ui/app"
+import { glyphs, type Line } from "../src/ui/theme"
 import { createTurnState } from "../src/view/turn-state"
 import { renderWorkingRow } from "../src/view/working-row"
 import { textWidth } from "../src/view/wrap"
@@ -61,4 +63,29 @@ test("progress and every turn ending clear the near warning", () => {
     state.apply({ ...ending, sessionId, turnId, seq: ++seq, at: 1 })
     expect(state.retry).toBeUndefined()
   }
+})
+
+test("once the request has left, the row stops naming a time that has passed", async () => {
+  const ids = createIdFactory()
+  const sessionId = ids("session"), turnId = ids("turn")
+  let clock = 1_800_000_000_000
+  let frame = ""
+  const app = createApp({
+    sessionId, directory: "/work/app", exit() {}, schedule: (fn) => fn(), glyphs: glyphs({}), now: () => clock, random: () => 0,
+    screen: { size: { width: 120, height: 30 }, draw: (rows: Line[]) => void (frame = rows.map((line) => line.map((span) => span.text).join("")).join("\n")) } as unknown as Parameters<typeof createApp>[0]["screen"],
+    send: (async () => ({ ok: true })) as never,
+  })
+  app.applySettings({ onboarded: true } as never)
+  let seq = 0
+  const event = async (value: Record<string, unknown>) => { app.onEvent({ sessionId, seq: ++seq, at: clock, ...value } as never); await Bun.sleep(30) }
+  await event({ type: "turn.started", turnId, model: "gpt-test" })
+  await event({ type: "foreground.state", state: "responding", turnId })
+  await event({ type: "item.started", turnId, itemId: ids("item"), kind: "compaction" })
+  await event({ type: "turn.retrying", turnId, nextAt: clock + 60_000, attempt: 1, message: OPENAI_SHORT_PAUSE })
+  expect(frame).toContain("OpenAI short pause")
+  clock += 61_000
+  app.applySettings({ onboarded: true } as never)
+  await Bun.sleep(30)
+  expect(frame).not.toContain("OpenAI")
+  expect(frame).not.toContain("no response")
 })

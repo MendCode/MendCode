@@ -116,6 +116,8 @@ export function createMemoryExtraction(options: {
   ineligible?(sessionId: string): string | undefined
   /** Replaces the Dream folder filter (tests). */
   eligibleDirectory?(directory: string): boolean
+  /** The same filter saying why a folder is left out, for the diagnostics. */
+  folderSkip?(directory: string): string | undefined
   dataDir?: string
   setTimer?(ms: number, run: () => void): Timer
   timeoutMs?: number
@@ -150,7 +152,10 @@ export function createMemoryExtraction(options: {
     if (info?.parentId) return "child session"
     if (store.tasks.get(sessionId)) return "task session"
     if (info && dreamMachinery(info.title)) return "loop, workflow or review session"
-    if (!(options.eligibleDirectory ? options.eligibleDirectory(directory) : dreamEligibleDirectory(directory, options.dataDir ? { dataDir: options.dataDir } : {}))) return "temporary, missing or linked-worktree folder"
+    if (options.folderSkip) {
+      const why = options.folderSkip(directory)
+      if (why) return why
+    } else if (!(options.eligibleDirectory ? options.eligibleDirectory(directory) : dreamEligibleDirectory(directory, options.dataDir ? { dataDir: options.dataDir } : {}))) return "temporary, missing or linked-worktree folder"
     return options.ineligible?.(sessionId)
   }
   /** Sessions skipped as ineligible, counted per reason in memory only: a throwaway folder must not add a row to the disk. */
