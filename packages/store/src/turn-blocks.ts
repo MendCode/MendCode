@@ -90,12 +90,25 @@ export function encodeTurnBlock(rows: readonly OwnEventRow[]): Uint8Array {
   return out
 }
 
+/** `decodeTurnBlock` for a reader that wants rows holding `text`: a block without it anywhere gives none, and is not split into rows. */
+export function decodeTurnBlockWith(block: Uint8Array, text: string): OwnEventRow[] {
+  const plain = unpackTurnBlock(block)
+  return Buffer.from(plain.buffer, plain.byteOffset, plain.byteLength).includes(text) ? rowsOfBlock(plain) : []
+}
+
 export function decodeTurnBlock(block: Uint8Array): OwnEventRow[] {
+  return rowsOfBlock(unpackTurnBlock(block))
+}
+
+function unpackTurnBlock(block: Uint8Array): Uint8Array {
   if (!isTurnBlock(block)) throw new TypeError("[STORE]: not a turn block")
   const version = block[MAGIC.length]
   if (version !== VERSION_ZSTD && version !== VERSION_DICT) throw new RangeError(`[STORE]: turn block version ${version} is newer than this build`)
   const body = block.subarray(MAGIC.length + 1)
-  const plain = version === VERSION_DICT ? inflateRawSync(body, { dictionary: EVENT_DICTIONARY_V1 }) : Bun.zstdDecompressSync(body)
+  return version === VERSION_DICT ? inflateRawSync(body, { dictionary: EVENT_DICTIONARY_V1 }) : Bun.zstdDecompressSync(body)
+}
+
+function rowsOfBlock(plain: Uint8Array): OwnEventRow[] {
   const at = { offset: 0 }
   const typeCount = readVarint(plain, at)
   const lengths = Array.from({ length: typeCount }, () => readVarint(plain, at))

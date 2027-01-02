@@ -19,7 +19,7 @@ describe("the built-in aliases", () => {
     const found = SLASH_COMMANDS.flatMap((command) => command.aliases.map((alias) => `${command.name}=${alias}`))
     expect(found.sort()).toEqual([...KEPT].sort())
     for (const command of SLASH_COMMANDS) expect([command.name, command.aliases.length <= (command.name === "quit" ? 2 : 1)]).toEqual([command.name, true])
-    expect(SLASH_COMMANDS).toHaveLength(168)
+    expect(SLASH_COMMANDS).toHaveLength(169)
     expect(SLASH_COMMANDS.filter((command) => command.aliases.length)).toHaveLength(22)
     for (const word of ["archive", "settle"]) expect(parseSlash(`/${word}`)?.command.name).toBe("tuck")
   })

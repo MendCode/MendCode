@@ -80,6 +80,13 @@ describe("inline mode", () => {
     expect(t.vt.history().some((row) => row.includes("hi there"))).toBe(true)
   })
 
+  test("a session's goal, which has no row over the prompt here, shows once in the footer", () => {
+    const t = terminal({ inline: true })
+    t.script.emit({ type: "goal.changed", change: "created", goal: { goalId: ids("goal"), sessionId: t.sessionId, objective: "make the tests pass", status: "paused", tokensUsed: 0, timeUsedSeconds: 0, createdAt: 0, updatedAt: 0 }, by: "user" })
+    t.app.render()
+    expect(t.vt.screen().join("\n").split("goal · paused").length - 1).toBe(1)
+  })
+
   test("a long conversation scrolls into the terminal scrollback in order, each block once", () => {
     const t = terminal({ inline: true, height: 20 })
     for (let n = 1; n <= 14; n++) t.script.exchange(`question ${n}`, `answer ${n}\n\nmore of ${n}`)

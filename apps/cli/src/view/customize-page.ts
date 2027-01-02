@@ -81,7 +81,7 @@ export function rowShown(row: CustomizeRow, profile: TuiProfile, facts: Customiz
   if (row === "username") return profile.showUsername
   if (row === "scrollbarGlyphs") return profile.scrollbar !== "off"
   if (row === "jumpText") return profile.jumpHint !== "off"
-  if (part === "Status" && row !== "activityPlacement") return profile.activityPlacement !== "off"
+  if (part === "Status" && row !== "activityPlacement" && row !== "goalPlacement") return profile.activityPlacement !== "off"
   if (row === "activityStates") return profile.activityMascot
   if (row === "imageWaitSpeed") return profile.imageWait !== "static"
   if (part === "Top bar" && row !== "showTopbar") return profile.showTopbar && (row !== "contextStyle" || profile.contextBar !== "off")
@@ -160,7 +160,7 @@ const CHOICES: Partial<Record<CustomizeRow, readonly string[]>> = {
   promptStatus: ["off", "border"],
   attachmentChips: ["inline", "above", "both"],
   timestamps: TIMESTAMP_PLACES,
-  scrollbar: ["auto", "always", "off"], jumpHint: ["right", "center", "left", "off"], toastPosition: ["prompt", "corner"], activityPlacement: ["transcript", "above", "inside", "off"],
+  scrollbar: ["auto", "always", "off"], jumpHint: ["right", "center", "left", "off"], toastPosition: ["prompt", "corner"], activityPlacement: ["transcript", "above", "inside", "off"], goalPlacement: ["above", "footer", "off"],
   turnNotify: ["off", "osc9", "osc777"],
   notifyWhen: ["unfocused", "always"],
   idleReturn: ["off", "30m", "1h", "3h"],

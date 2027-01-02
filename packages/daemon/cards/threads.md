@@ -1,5 +1,5 @@
 ---
-summary: list, message and open sessions in any project; hand off; side chat
+summary: message and open sessions in any project; hand off; side chat
 docs: sessions, btw, peers, thread-mcp
 aliases: peers, thread, tell, handoff, btw, sidechat, mention
 ---
