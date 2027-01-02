@@ -111,11 +111,13 @@ export function createSubagents(ctx: AppContext, actions: { switchSession(id: Se
    * Opens what a strip row carries: a thread of this session, a child session, or something running in the background (an engine's
    * own agent with no thread, a command), which opens `/ps` on it. Anything else says so instead of doing nothing.
    */
+  const transcript = () => state.agentRoot ?? state.transcript
   /** The item of the session's agent call asked `description` (the newest such call), loading older history while none is shown. */
-  async function findThread(description: string): Promise<string | undefined> {
+  const findThread = (description: string) => findCall((thread) => sameAgentName(description, thread.description))
+  /** The newest agent call `is` accepts, loading older history while none is shown. */
+  async function findCall(is: (thread: { itemId: string; description: string }) => boolean): Promise<string | undefined> {
     const sessionId = state.sessionId
-    const transcript = () => state.agentRoot ?? state.transcript
-    const named = () => transcript().agentThreads().filter((thread) => sameAgentName(description, thread.description)).at(-1)?.itemId
+    const named = () => transcript().agentThreads().filter(is).at(-1)?.itemId
     for (let page = 0; !named() && page < AGENT_SEARCH_PAGES && actions.loadEarlier && state.paging?.more; page++) {
       const first = state.paging.firstSeq
       await actions.loadEarlier()
@@ -124,6 +126,12 @@ export function createSubagents(ctx: AppContext, actions: { switchSession(id: Se
     return state.sessionId === sessionId ? named() : undefined
   }
   async function open(id: string) {
+    // The finished row of an engine's agent whose call is above the history shown: its thread has a header and a beginning once that is loaded.
+    if (transcript().agentTranscript(id as never) && !transcript().agentThreads().some((thread) => thread.itemId === id)) {
+      const from = state.sessionId
+      await findCall((thread) => thread.itemId === id)
+      if (state.sessionId !== from) return
+    }
     if (agentView.show(id as never)) return
     if (agentView.open) agentView.close()
     if (id.startsWith("ses_")) return actions.switchSession(id as SessionId)

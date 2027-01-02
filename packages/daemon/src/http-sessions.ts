@@ -1,4 +1,4 @@
-import { ATTACHMENT_PART_BYTES, PROMPT_BODY_MAX_BYTES, createIdFactory, redactSecrets, RestCommand, RestInit, RestModel, RestPartUpdate, RestPrompt, RestReadInput, RestSessionCreate, RestSessionUpdate, RestShell, RestSummarize, RestV2Prompt, RestSessionDto, RestMessageDto, RestAgentViewDto, SessionId, ItemId, RequestId, TEXT_PUT_MAX_BYTES, TurnOptions, type BlobRef, type RestMessage, type RestSession, type RestReadInput as ReadInput } from "@mendcode/protocol"
+import { ATTACHMENT_PART_BYTES, MAX_ATTACHMENT_LABEL, PROMPT_BODY_MAX_BYTES, createIdFactory, redactSecrets, RestCommand, RestInit, RestModel, RestPartUpdate, RestPrompt, RestReadInput, RestSessionCreate, RestSessionUpdate, RestShell, RestSummarize, RestV2Prompt, RestSessionDto, RestMessageDto, RestAgentViewDto, SessionId, ItemId, RequestId, TEXT_PUT_MAX_BYTES, TurnOptions, type BlobRef, type RestMessage, type RestSession, type RestReadInput as ReadInput } from "@mendcode/protocol"
 import { fitPrompt, MAX_ATTACHMENTS, PromptTooLong, tooLong, type PromptPiece } from "./http-prompt"
 import type { HttpPeer } from "./http"
 
@@ -160,20 +160,51 @@ export function createHttpSessions(input: {
       }
       return stored.attachment as BlobRef
     }
+    /** The words of the prompt that stand for a file (`[Image #1]`), as its `source` tells: the file then goes right after them. `start` is where the client says they are. */
+    const labelOf = (source: unknown) => {
+      const { value, start, end } = (source as { text?: { value?: unknown; start?: unknown; end?: unknown } } | null | undefined)?.text ?? {}
+      if (typeof value !== "string" || !value || value.length > MAX_ATTACHMENT_LABEL) return undefined
+      return { label: value, ...(Number.isSafeInteger(start) && end === (start as number) + value.length ? { start: start as number } : {}) }
+    }
+    /**
+     * The files placed in the text the model reads. A range counts over what the person typed (`typed`: a long text comes in several
+     * parts, a line break between them) and holds only when the words stand there. Without one, the label alone says where.
+     */
+    const placeMedia = (media: ReadonlyArray<{ ref: BlobRef; label?: string; start?: number }>, typed: readonly PromptPiece[], { text, places }: Awaited<ReturnType<typeof fitPrompt>>): BlobRef[] => {
+      const taken: Array<{ from: number; to: number }> = []
+      return media.map(({ ref, label, start: from }) => {
+        if (label === undefined) return ref
+        const named = { ...ref, label }
+        if (from === undefined) return named
+        let before = 0
+        const piece = typed.find((each) => from >= before && from + label.length <= before + each.text.length || (before += each.text.length + 1, false))
+        const place = piece && places.get(piece)
+        if (!place || !piece.text.startsWith(label, from - before)) return named
+        const end = from - before + label.length
+        // Its words went with the rest of a long text, which is read before the files: last is right after them, and never at a quote that stayed.
+        if (end > place.kept) return text.includes(label) ? ref : named
+        const span = { from: place.start + end - label.length, to: place.start + end }
+        if (taken.some((other) => other.from < span.to && span.from < other.to)) return named
+        taken.push(span)
+        return { ...named, at: span.to }
+      })
+    }
     /** Prompt parts to what the model reads (`text`), what the transcript shows (`displayText`) and the stored attachments. */
     const compose = async (parts: Array<{ type: string; [key: string]: unknown }>, system?: string) => {
       const pieces: PromptPiece[] = system ? [{ text: `[Instructions for this turn]\n${system}`, model: true, shown: false }] : []
-      const media: BlobRef[] = []
+      const media: Array<{ ref: BlobRef; label?: string; start?: number }> = []
+      const typed: PromptPiece[] = []
       for (const part of parts) {
         if (part.type === "text") {
-          const text = String(part.text)
-          pieces.push({ text, model: !part.ignored, shown: part.ignored === true || !part.synthetic })
+          const piece = { text: String(part.text), model: !part.ignored, shown: part.ignored === true || !part.synthetic }
+          pieces.push(piece)
+          if (piece.model && piece.shown) typed.push(piece)
         } else if (part.type === "file") {
           const name = String(part.filename ?? "attachment"), mime = String(part.mime).toLowerCase(), data = dataUrl(String(part.url), name)
           if (data.text !== undefined || mime.startsWith("text/") || mime === "application/json") {
             const text = data.text ?? Buffer.from(data.base64!, "base64").toString("utf8")
             pieces.push({ text, file: name, model: true, shown: true })
-          } else media.push(await put(name, Buffer.from(data.base64!, "base64")))
+          } else media.push({ ref: await put(name, Buffer.from(data.base64!, "base64")), ...labelOf(part.source) })
         } else if (part.type === "agent") {
           const hint = `Use the ${String(part.name)} agent for this request through the task tool.`
           pieces.push({ text: hint, model: true, shown: false })
@@ -183,7 +214,7 @@ export function createHttpSessions(input: {
         }
       }
       const fitted = await fitPrompt(pieces, put, MAX_ATTACHMENTS - media.length)
-      const attachments = [...fitted.attachments, ...media]
+      const attachments = [...fitted.attachments, ...placeMedia(media, typed, fitted)]
       let { text } = fitted
       if (!text.trim() && !attachments.length) throw new Error("empty prompt")
       if (!text.trim()) text = "See the attached file(s)."

@@ -63,6 +63,30 @@ describe("a chat another one started", () => {
   })
 })
 
+describe("a chat one bot starts for another", () => {
+  const bot = (name: string, ...ids: string[]) => ({ name, description: "", identity: { origin: "mendcode", displayName: name.toUpperCase(), team: "Crew" }, file: `/d/${name}.md`, state: "idle", projects: ids.length ? [{ directory: "/work/app", state: "idle", sessions: ids.map((id) => ({ sessionId: id, title: `Chat ${id}`, status: "idle", updatedAt: NOW })) }] : [] })
+  const report = { bots: [bot("lead", "mother"), bot("hand", "given")], external: [], problems: [] } as unknown as BotListReport
+  const mother = chat("mother", { agent: "lead", state: "generating" })
+  const over = { bots: report, sections: ["bots", "projects"] as MultiInput["sections"], current: "none", open: new Map([["xgroup:team/crew", true], ["bot:lead", true], ["bot:hand", true]]) }
+  const after = (list: readonly string[], title: string, name: string) => list.findIndex((row) => row.includes(title)) > list.findIndex((row) => row.includes(name))
+
+  test("stands once, under the bot that does the work, with what it started in turn", () => {
+    const list = rows([mother, chat("given", { agent: "hand", launchedBy: "mother", state: "generating" }), chat("deeper", { launchedBy: "given" })], over)
+    expect(rowOf(list, "Chat given")).toHaveLength(1)
+    expect(list.findIndex((row) => row.includes("Chat given"))).toBe(list.findIndex((row) => row.includes("HAND")) + 1)
+    expect(list.findIndex((row) => row.includes("Chat deeper"))).toBe(list.findIndex((row) => row.includes("Chat given")) + 1)
+  })
+
+  test("stays in the family when it is the same bot's, no bot's, a sub-agent, or the bots are not shown", () => {
+    for (const child of [{ agent: "lead", launchedBy: "mother" }, { launchedBy: "mother" }, { agent: "hand", parentId: "mother" }]) {
+      const drawn = renderMultiSidebar(input([mother, chat("kid", { ...child, state: "generating" })], over)).rows.map(plain)
+      expect(after(drawn, "Chat kid", "HAND")).toBe(false)
+    }
+    const list = rows([chat("mother"), chat("given", { agent: "hand", launchedBy: "mother" })], { bots: report, sections: ["projects"] })
+    expect(list.findIndex((row) => row.includes("Chat given"))).toBe(list.findIndex((row) => row.includes("Chat mother")) + 1)
+  })
+})
+
 describe("a family", () => {
   test("only untouched launched chats finish quietly while their launcher works or waits", () => {
     const quiet = (state: string, extra = {}) => quietCompletion([chat("owner", { state }), chat("child", { launchedBy: "owner", ...extra })] as never, "child")

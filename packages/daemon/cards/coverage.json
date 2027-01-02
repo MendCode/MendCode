@@ -5,8 +5,9 @@
     "automation": "setting:resumeAfterRestart",
     "backlog": "feature:backlog command:backlog",
     "whats-new": "command:today doc:today tool:today file:today.json file:today-past.json feature:whats_new command:whatsnew file:whats-new-cache.json file:whats-new.json",
-    "plans": "feature:plan_files setting:plan_files_location",
+    "plans": "feature:blueprints command:blueprints doc:blueprints tool:blueprint feature:plan_files setting:plan_files_location",
     "one-tree": "feature:one_tree feature:overlap_notes feature:syntax_check",
+    "host-load": "feature:load_watch",
     "background": "setting:processLimits flag:async_tools flag:async_questions command:bg command:ps tool:question_start tool:question_status tool:shell_monitor tool:shell_session tool:sleep tool:tool_cancel tool:tool_start tool:tool_status tool:tool_wait",
     "bots": "file:cloud-link.json",
     "budgets": "feature:usage_resume setting:claudeContext command:usage command:limit command:stats-project file:spend.json",
@@ -31,7 +32,7 @@
     "loops": "feature:autoresearch command:loops tool:loop",
     "mcp": "feature:mcp command:mcps file:auth.json file:mcp-auth.json file:mcp.json",
     "memory": "feature:memory_ux feature:memory_auto feature:resume_context command:remember command:memory command:dream command:wiki setting:dreamAt setting:dreamMaxTokens setting:evolution setting:memoryMaintenance setting:memoryEnabled setting:memoryUse setting:memoryGenerate setting:memoryRequireApproval setting:memoryMaxPromptTokens setting:memoryMaxEntries setting:memoryProjectMaxEntries setting:memoryPolicies setting:memoryGlobalCompactionMaxEntries setting:memoryPendingDays setting:memoryReviewEveryTurns setting:memoryReviewIdleMinutes setting:memoryReviewDailyCap setting:dreamConsolidationPolicy setting:memoryProjects setting:evolutionWorkflows tool:memory tool:memory_graph tool:remember",
-    "models": "feature:panel_models command:model command:connect command:providers command:variants command:fast command:ai-config setting:models setting:serviceTier setting:disabled_models setting:enabled_providers setting:subagent_variant setting:plan_exit_agent setting:provider setting:modelContext tool:ai_config file:models.json file:providers.json file:models-dev-cache.json file:chatgpt-models.json file:known-models.json",
+    "models": "feature:panel_models command:model command:connect command:providers command:variants command:fast command:ai-config setting:models setting:serviceTier setting:fastGpt setting:disabled_models setting:enabled_providers setting:subagent_variant setting:plan_exit_agent setting:provider setting:modelContext tool:ai_config file:models.json file:providers.json file:models-dev-cache.json file:chatgpt-models.json file:known-models.json",
     "profiles": "feature:profiles feature:profile_tools feature:profile_capabilities feature:official_profiles command:profiles command:marketplace setting:disabledProfiles setting:disabledProfileResources tool:profiles file:activation.json file:mendcode-profile.json file:mendcode-package.json file:package.json",
     "permissions": "flag:continue_loop_on_deny command:permissions command:approve command:approvals command:sandbox command:trust setting:defaultPermission setting:syncRunPermission setting:permissionAllow setting:smartSandboxTrust setting:engineSafetyPrompts setting:permission setting:permissionReviewerRole setting:sandbox setting:additionalDirectories",
     "pet": "feature:pets feature:pet_generator command:pet command:mascot setting:pet file:pet.json",
@@ -44,7 +45,7 @@
     "skills": "command:skills setting:skills tool:skill",
     "subagents": "feature:subagents feature:task_worktree feature:task_fork feature:task_bare feature:cheap_subagents setting:subagentCatalog setting:subagentApprovalTimeout setting:unattendedApprovalTimeout setting:agentMentions feature:orchestration_receipts feature:panel_orbit command:scratch command:tasks command:pause command:unpause command:stop command:relaunch setting:subagentDepth setting:subagentMaxChildren setting:subagentMaxDescendants setting:subagentOwnerWake tool:task tool:task_status file:agent-mentions.json",
     "theme": "command:theme setting:theme setting:projectThemes",
-    "threads": "feature:threads feature:handoff flag:thread_tools command:handoff command:btw command:needs-you tool:needs_you tool:tell tool:threads",
+    "threads": "feature:threads feature:handoff feature:huddle flag:thread_tools command:handoff command:btw command:needs-you tool:needs_you tool:tell tool:threads tool:huddle",
     "sync": "file:sync.json file:sync-hub.json command:ports",
     "gateway": "file:gateway.json file:accounts.json",
     "tiers": "feature:script_workflows feature:aux_tools feature:harness_tools feature:codex_engine command:tier setting:features",
@@ -91,7 +92,7 @@
     },
     {
       "reason": "internal state, caches and indexes the daemon or terminal writes and reads itself; no user edit path",
-      "items": "file:file-frecency.json file:global.json file:http-workspaces.json file:latest-backup.json file:marketplace-index.json file:mcp-pending-budget.json file:model-resolutions.json file:package-authoring.json file:package-sources.json file:plugin-metadata.json file:pr-watch.json file:preview.json file:project-rest.json file:release-index.json file:restore.json file:rooms.json file:runtime-pack.json file:session-permissions.json file:session-rest.json file:session-shares.json file:slash-recents.json file:stash.json file:state.json file:static-shares.json file:upgrade-recovery.json"
+      "items": "file:file-frecency.json file:global.json file:http-workspaces.json file:latest-backup.json file:marketplace-index.json file:mcp-pending-budget.json file:model-resolutions.json file:package-authoring.json file:package-sources.json file:plugin-metadata.json file:pr-watch.json file:preview.json file:project-rest.json file:release-index.json file:restore.json file:rooms.json file:runtime-pack.json file:session-permissions.json file:session-rest.json file:session-shares.json file:sidebar-tab.json file:slash-recents.json file:stash.json file:state.json file:static-shares.json file:upgrade-recovery.json"
     },
     {
       "reason": "maintainer records (security audit, half-done audit, performance budgets, benchmark records, release pipeline, PTY smoke harness), not user-facing",

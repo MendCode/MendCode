@@ -13,7 +13,7 @@ export function expiredPending(entries: MemoryEntry[], input: { now: number; day
   if (days <= 0) return []
   const cutoff = input.now - days * 86_400_000
   return entries
-    .filter((entry) => entry.status === "pending" && entry.source === "agent" && !entry.details?.action && entry.createdAt < cutoff)
+    .filter((entry) => entry.status === "pending" && entry.source === "agent" && !entry.pinned && !entry.details?.action && entry.createdAt < cutoff)
     .map((entry) => ({ memoryId: entry.memoryId, action: entry.kind === "update" || entry.kind === "archive" ? "delete" as const : "archive" as const }))
 }
 
