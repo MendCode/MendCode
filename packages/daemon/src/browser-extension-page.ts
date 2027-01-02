@@ -126,7 +126,10 @@ function pageControl(origin, op, selector, text, submit, candidate, offset=0) {
   if (op === 'screen') {
     const blocked = 'iframe,object,embed,[contenteditable],'+editor
     const all = deep(document)
-    if (all.filter(e=>e.matches('input,textarea,'+blocked)).some(e=>e.getClientRects().length && (sensitive(e) || e.matches(blocked) || !!e.value && !e.matches('[type=checkbox],[type=radio],[type=button],[type=submit]')))) return {error:'Capture blocked: private field or embedded content.'}
+    // What a read keeps private must not go out as pixels: a picked option, or a custom field showing a value.
+    const shows = e => picked(e) || e.matches('[role~=combobox],[role~=spinbutton]') && !e.matches('input,textarea,select') &&
+      !!(clean(e.textContent) || e.getAttribute('aria-valuetext') || e.getAttribute('aria-valuenow'))
+    if (all.some(e=>e.getClientRects().length && (shows(e) || e.matches('input,textarea,select,'+blocked) && (sensitive(e) || e.matches(blocked) || !!e.value && !e.matches('[type=checkbox],[type=radio],[type=button],[type=submit]'))))) return {error:'Capture blocked: private field or embedded content.'}
     return {width:innerWidth,height:innerHeight,x:scrollX,y:scrollY,scale:devicePixelRatio,stamp:stamp(),layout:all.filter(e=>e.getClientRects().length).map(placed)}
   }
   if (op === 'point') {

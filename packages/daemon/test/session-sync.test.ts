@@ -522,7 +522,7 @@ test("memories and preference settings sync both ways; deletes travel; credentia
   const paired = pairDevice(hub.dir, hub.daemon.remotePort!, "laptop", `127.0.0.1:${relay.port}`)
   writeFileSync(path.join(paired.dir, "providers.json"), JSON.stringify({ providers: [{ id: "x", type: "openai", apiKey: SECRETS[0] }] }), { mode: 0o600 })
   const device = await startDevice(paired.dir)
-  expect(await device.client.send({ type: "settings.set", patch: { language: "es", shellCommandPrefix: SECRETS[3], defaultAgent: SECRETS[2] } } as never)).toMatchObject({ ok: true })
+  expect(await device.client.send({ type: "settings.set", patch: { language: "es", coldAfterDays: 30, shellCommandPrefix: SECRETS[3], defaultAgent: SECRETS[2] } } as never)).toMatchObject({ ok: true })
   writeFileSync(path.join(paired.dir, "environment.enc"), SECRETS[4]!, { mode: 0o600 })
   const remembered = await device.client.send({ type: "memory.add", scope: "user", text: "prefers short answers", category: "preferences" } as never)
   expect(remembered.ok).toBe(true)
@@ -533,6 +533,11 @@ test("memories and preference settings sync both ways; deletes travel; credentia
   expect(texts(hub)).toEqual(["deploys from the hub", "prefers short answers"])
   expect(texts(device)).toEqual(["deploys from the hub", "prefers short answers"])
   expect((hub.daemon.store.settings.get() as Record<string, unknown>).language).toBe("es")
+  // An older MendCode refuses a settings patch over a key it does not know: this one stays on its machine, in both directions.
+  expect(hub.daemon.store.settings.get().coldAfterDays).toBeUndefined()
+  hub.daemon.store.settings.set({ coldAfterDays: 7 })
+  await syncNow(device.client)
+  expect(device.daemon.store.settings.get().coldAfterDays).toBe(30)
   expect((hub.daemon.store.settings.get() as Record<string, unknown>).shellCommandPrefix).toBeUndefined()
   expect((hub.daemon.store.settings.get() as Record<string, unknown>).defaultAgent).toBeUndefined()
 
