@@ -550,7 +550,7 @@ export function createResponsesProvider(options: {
         try {
           yield* send(clientToolSearch && discovery && !rejectedSearch.has(searchSession))
         } catch (error) {
-          if (!(error instanceof SearchShapeRejected) || fresh) throw error
+          if (!(error instanceof SearchShapeRejected)) throw error
           replay = undefined
           // Refused before any event: the same call again with the plain function, once. The session is only remembered when that one is
           // answered, so a request refused for another reason (it fails again here, with its own error) does not switch the shape.
