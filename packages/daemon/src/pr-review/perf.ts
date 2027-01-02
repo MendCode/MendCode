@@ -17,7 +17,7 @@ import { onBattery } from "../on-battery"
  * It runs only when the checkout is MendCode (a root package named `mendcode` that holds `scripts/perf-attrib.ts`), the diff
  * touches code that can change what MendCode costs (not docs or tests alone), and the PR's head is in the repository itself (the
  * build and the measured binary run the head's code). `prReview.perfAttrib: false` turns it off.
- * One measurement runs at a time on this computer, and none on battery: one that is running when the charger is unplugged stops.
+ * A daemon runs one measurement at a time, and none on battery: one that is running when the charger is unplugged stops.
  */
 
 export const PERF_TIMEOUT_MS = 20 * 60_000

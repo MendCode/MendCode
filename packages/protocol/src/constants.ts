@@ -249,3 +249,11 @@ export const WORKFLOW_SIZE_GUIDE: Record<WorkflowSize, { agents?: number; phases
   large: { agents: 60, phases: 6, text: "large: at most 60 agents in 6 phases" },
   unrestricted: { text: "unrestricted: as many agents as the work needs, still with declared budget caps" },
 }
+
+/** Older clients require the strict retry event. Match only messages the engine can produce. */
+export const providerWait = {
+  message(provider: string) { return `${provider} is not answering` },
+  provider(message: string) {
+    return ["OpenAI", "Anthropic", "Bedrock", "Gemini", "Provider"].find((name) => providerWait.message(name) === message)
+  },
+}
