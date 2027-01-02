@@ -159,35 +159,41 @@ export function createChatCompletionsProvider(options: {
       const key = await options.apiKey?.()
       if (!key && !request.headers?.authorization && options.requireKey) throw new Error(`[AUTH]: no API key for ${options.id}; set it with providers.set or the provider's environment variable`)
       const secrets = [...(key ? [key] : []), ...Object.values(request.headers ?? {})]
-      const messages = withoutUnsupportedImages([...request.messages], options.takesImages?.(model) ?? true)
-      const effort = request.effort && request.effort !== "minimal" ? request.effort : undefined
-      const built: Record<string, unknown> = {
-        model,
-        messages: toChatMessages(request.system, messages, options.id === "zenmux" ? model : undefined),
-        stream: true,
-        stream_options: { include_usage: true },
-        ...(options.id === "openrouter" && options.baseUrl.replace(/\/+$/, "") === "https://openrouter.ai/api/v1" && key && request.cacheMode === "smart" && request.cacheKey ? { prompt_cache_key: request.cacheKey } : {}),
-        ...(request.tools.length ? { tools: toChatTools(request.tools), tool_choice: "auto" } : {}),
-        ...(request.maxOutputTokens ? { max_tokens: request.maxOutputTokens } : {}),
-        ...(effort ? reasoningParameter(effort, options.reasoningStyle ?? "reasoning_effort", options.reasoningLevels?.(model)) : {}),
+      // In a function of its own: what it builds the body from must not live as long as the answer streams.
+      const prepare = async (): Promise<WireMessage> => {
+        const messages = withoutUnsupportedImages([...request.messages], options.takesImages?.(model) ?? true)
+        const effort = request.effort && request.effort !== "minimal" ? request.effort : undefined
+        const built: Record<string, unknown> = {
+          model,
+          messages: toChatMessages(request.system, messages, options.id === "zenmux" ? model : undefined),
+          stream: true,
+          stream_options: { include_usage: true },
+          ...(options.id === "openrouter" && options.baseUrl.replace(/\/+$/, "") === "https://openrouter.ai/api/v1" && key && request.cacheMode === "smart" && request.cacheKey ? { prompt_cache_key: request.cacheKey } : {}),
+          ...(request.tools.length ? { tools: toChatTools(request.tools), tool_choice: "auto" } : {}),
+          ...(request.maxOutputTokens ? { max_tokens: request.maxOutputTokens } : {}),
+          ...(effort ? reasoningParameter(effort, options.reasoningStyle ?? "reasoning_effort", options.reasoningLevels?.(model)) : {}),
+        }
+        const original = options.id === "deepseek" ? JSON.stringify(built.messages) : undefined
+        const configured = modelParameters(built, request)
+        const transformed = (await request.transformBody?.(configured)) ?? configured
+        const body = options.sonar ? perplexityBody(transformed) : transformed
+        const keyForBody = request.cacheKeyForBody?.(body)
+        if (options.id === "openrouter" && request.cacheKeyForBody) { if (keyForBody) body.prompt_cache_key = keyForBody; else delete body.prompt_cache_key }
+        if (request.cacheMode === "off") delete body.prompt_cache_key
+        const wire = original !== undefined ? deepseekBody(body, model, messages, original) : body
+        if (wire !== body && Array.isArray(wire.messages)) {
+          for (const message of wire.messages) if (typeof message.reasoning_content === "string" && message.reasoning_content) secrets.push(message.reasoning_content)
+        }
+        return wire
       }
-      const original = options.id === "deepseek" ? JSON.stringify(built.messages) : undefined
-      const configured = modelParameters(built, request)
-      const transformed = (await request.transformBody?.(configured)) ?? configured
-      const body = options.sonar ? perplexityBody(transformed) : transformed
-      const keyForBody = request.cacheKeyForBody?.(body)
-      if (options.id === "openrouter" && request.cacheKeyForBody) { if (keyForBody) body.prompt_cache_key = keyForBody; else delete body.prompt_cache_key }
-      if (request.cacheMode === "off") delete body.prompt_cache_key
-      const wire = original !== undefined ? deepseekBody(body, model, messages, original) : body
-      if (wire !== body && Array.isArray(wire.messages)) {
-        for (const message of wire.messages) if (typeof message.reasoning_content === "string" && message.reasoning_content) secrets.push(message.reasoning_content)
-      }
+      let wire: WireMessage | undefined = await prepare()
+      request = { ...request, system: "", messages: [], tools: [] }
       yield* guardedStream({
         providerId: options.id,
         signal: request.signal,
         ...(options.idleTimeoutMs !== undefined ? { idleMs: options.idleTimeoutMs } : {}),
         run: async function* ({ watchdog, progress }) {
-          const response = await postStream({
+          const posting = postStream({
             providerId: options.id,
             url,
             headers: { ...(key ? { authorization: `Bearer ${key}` } : {}), ...options.headers, ...request.headers },
@@ -196,6 +202,9 @@ export function createChatCompletionsProvider(options: {
             watchdog,
             secrets,
           })
+          // The post has its own copy as text by now.
+          wire = undefined
+          const response = await posting
           if (!response) return
           yield* readStream({ response, watchdog, progress, providerId: options.id, secrets, contentParts: options.contentParts, sonar: options.sonar, togetherai: options.togetherai, model })
         },
