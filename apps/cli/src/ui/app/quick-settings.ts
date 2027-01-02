@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { EXPERIMENTAL_FLAGS, FEATURES, OUTPUT_STYLES, TIERS, TIER_BUNDLES, effectiveSettings, featureOn, isFeatureId, isTier, tierRows, type ExperimentalFlag, type OutputStyle } from "@mendcode/protocol/wire"
-import { ADVISOR_DEFAULTS, DEFAULT_WORKFLOW_SIZE, WORKFLOW_SIZES, WORKFLOW_SIZE_GUIDE, type WorkflowSize } from "@mendcode/protocol/wire"
+import { ADVISOR_DEFAULTS, DEFAULT_WORKFLOW_SIZE, fastFor, findModel, WORKFLOW_SIZES, WORKFLOW_SIZE_GUIDE, type WorkflowSize } from "@mendcode/protocol/wire"
 import type { AIConfigInspection, ModelChoice, ModelsReport, Settings } from "@mendcode/protocol"
 import { ADVISOR_USAGE, advisorAccount, advisorStatusText } from "../../view/advisor-status"
 import type { TuiProfile } from "../../view/tui-profile"
@@ -71,6 +71,11 @@ export function createQuickSettings(ctx: AppContext, actions: { changeProfile(pa
       if (!id) return "priority processing for OpenAI and ChatGPT models, billed at a higher rate"
       const { applies, why } = fastReach(id, state.modelReport)
       const name = modelLabel(id, state.modelReport)
+      // A tier set in the model's own parameters wins over this chat's /fast.
+      const choice = state.modelReport?.effective
+      const tier = choice?.model === id ? choice.parameters?.service_tier : undefined
+      const model = findModel(state.modelReport?.models ?? [], id)
+      if (applies && model && !fastFor(state.settingsNow, model, true, tier)) return `${name} asks for the ${String(tier)} tier`
       return applies ? `priority requested for ${name}, uses more quota` : `not applied to ${name} (${why}); it reaches OpenAI and ChatGPT models on the native engine`
     }
     if (word === "status" || word === "") {

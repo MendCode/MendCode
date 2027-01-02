@@ -80,7 +80,7 @@ test("repeated write is a no-op with no saved notice; saved facts can be edited 
 
 test("extractor announces only committed saved facts, not pending or failed proposals", async () => {
   let count = 0
-  const h = await boot({ dreamEligible: () => true, steps: [stop("a"), stop("b"), stop("c"), stop("d")], extractMemory: async () => [{ scope: "user", text: `Use bun ${++count}`, category: "commands", quote: "durable rule" }] })
+  const h = await boot({ dreamEligible: () => true, steps: [stop("a"), stop("b"), stop("c"), stop("d")], extractMemory: async () => [{ scope: "user", text: `Durable rule ${++count}`, category: "commands", quote: "durable rule" }] })
   all.push(h)
   const id = await openSession(h)
   await h.client.send({ type: "settings.set", patch: { memoryGenerate: true, memoryReviewEveryTurns: 2, memoryPolicies: { commands: "auto" } } })
@@ -92,7 +92,7 @@ test("extractor announces only committed saved facts, not pending or failed prop
   await say(h, id, "From now on, another durable rule")
   await say(h, id, "Yet another durable rule")
   await until(() => notices(h).length === 1)
-  expect(notices(h)[0]).toMatchObject({ text: `Memory  saved · user · "Use bun 2"`, meta: { memoryChange: "saved", memoryText: "Use bun 2" } })
+  expect(notices(h)[0]).toMatchObject({ text: `Memory  saved · user · "Durable rule 2"`, meta: { memoryChange: "saved", memoryText: "Durable rule 2" } })
 })
 
 test("disabled memory refuses writes even in full mode", async () => {

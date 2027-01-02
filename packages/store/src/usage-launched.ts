@@ -36,13 +36,15 @@ export function createUsageLaunched(db: Database) {
      * another sub-agent or inside a Workflow call reports no end of its own and is not here.
      */
     async claudeAgents(range: LaunchedRange, pause: () => Promise<void>): Promise<number> {
+      // The candidate query below is part of the first slice.
+      let started = performance.now()
       const sessions = db.query<{ id: string }, Array<string | number>>(`SELECT s.id FROM sessions s WHERE MAX(s.updated_at, s.created_at) >= ?1 AND s.created_at < ?2${visible(range, "s.id")}
         AND (EXISTS (SELECT 1 FROM engine_bindings b WHERE b.session_id = s.id AND b.engine = 'claude') OR s.id IN (SELECT session_id FROM usage_scope_daily WHERE provider = 'claude'))`).all(...values(range))
-      const live = db.query<{ payload: string }, [string, number, number, string]>("SELECT payload FROM events WHERE session_id = ? AND type = 'item.completed' AND at >= ? AND at < ? AND instr(payload, ?) > 0")
+      // By sequence in bounded pages, marked or not, so one large chat never holds the daemon for its whole scan.
+      const live = db.query<{ seq: number; payload: string | null }, [string, string, number, number, number]>("SELECT seq, CASE WHEN instr(payload, ?1) > 0 THEN payload END AS payload FROM events WHERE session_id = ?2 AND seq > ?3 AND type = 'item.completed' AND at >= ?4 AND at < ?5 ORDER BY seq LIMIT 200")
       const keys = db.query<{ first: number }, [string, number, number]>("SELECT first_seq AS first FROM turn_blocks WHERE session_id = ? AND last_at >= ? AND first_at < ?")
       const block = db.query<{ data: Uint8Array }, [string, number]>("SELECT data FROM turn_blocks WHERE session_id = ? AND first_seq = ?")
       let count = 0
-      let started = performance.now()
       const breathe = async () => {
         if (performance.now() - started < SLICE_MS) return
         await pause()
@@ -55,7 +57,13 @@ export function createUsageLaunched(db: Database) {
           if (meta?.agentEnd === true && typeof meta.agentParent === "string") agents.add(meta.agentParent)
         }
         // Live rows first: a turn sealed during a pause is then read twice, never missed, and the set keeps each agent once.
-        for (const row of live.all(id, range.from, range.to, AGENT_END)) note(row.payload)
+        for (let after = 0;;) {
+          const page = live.all(AGENT_END, id, after, range.from, range.to)
+          for (const row of page) if (row.payload !== null) note(row.payload)
+          if (!page.length) break
+          after = page.at(-1)!.seq
+          await breathe()
+        }
         for (const { first } of keys.all(id, range.from, range.to)) {
           const data = block.get(id, first)?.data
           for (const row of data ? decodeTurnBlockWith(data, AGENT_END) : []) {

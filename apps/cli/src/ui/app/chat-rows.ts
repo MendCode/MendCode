@@ -172,6 +172,7 @@ export function createChatRows(ctx: AppContext, actions: {
    */
   function chatRows(width: number, height: number, inlineView?: { tail: Line[] }, bottomPanel?: (room: number) => Line[], shownToast?: Line, sideCard?: (input: { width: number; maxRows: number; lead: string }) => SideCard) {
     state.contextArea = undefined
+    state.inlineFrame = inlineView !== undefined
     const comments = ctx.comments
     comments.beginFrame()
     // A pending approval docks above the prompt. A question takes the prompt's place: its card holds the field the editor types
