@@ -951,6 +951,8 @@ Keep these producer rules:
 3. Set `of` to `last answer`, `earlier answer` or `context`.
 4. Use `cut="N"` on `<quote>` for N characters dropped from an over-long quote; 2000 characters are kept.
 
+To attach an image or a file to one comment, put its token in that comment's words and send the file with the same `label` in `attachments` (`at` is the offset right after the token): `{"sha256": "…", "bytes": 2048, "mime": "image/png", "label": "[Image #1]", "at": 412}`. The model gets the file at that point of the text.
+
 Text may appear before or after the envelope. The whole message stays under 60,000 characters.
 
 ### Read a comments message

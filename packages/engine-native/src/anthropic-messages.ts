@@ -355,6 +355,8 @@ async function* readStream(input: { response: Response; model: string; watchdog:
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   let stop: string | undefined
   let sawToolCall = false
+  let clean = true
+  const pendingHosted = new Set<number>()
   // What a thread needs from the reply (only kept when one is recorded): its id, its text length, its tool call ids, whether a fallback model wrote it.
   const reply = input.onStop ? { id: "", textLength: 0, toolIds: [] as string[], fallback: false } : undefined
   const runaway = (why: string) => new RetryableProviderError(`[PROVIDER]: ${providerId} ${why}, stream abandoned`)
@@ -369,6 +371,7 @@ async function* readStream(input: { response: Response; model: string; watchdog:
     try {
       event = JSON.parse(data) as StreamEvent
     } catch {
+      clean = false
       continue
     }
     switch (event.type) {
@@ -385,13 +388,16 @@ async function* readStream(input: { response: Response; model: string; watchdog:
       }
       case "content_block_start": {
         const block = event.content_block
+        if (block?.type === "tool_use") clean = false
         if (event.index === undefined || !block) break
+        if (block.type === "server_tool_use") pendingHosted.add(event.index)
         blocks.set(event.index, { kind: block.type ?? "", ...(block.id ? { id: block.id } : {}), ...(block.name ? { name: block.name } : {}), json: "", text: "", signature: "", ...(block.data ? { data: block.data } : {}) })
         break
       }
       case "content_block_delta": {
         const block = event.index === undefined ? undefined : blocks.get(event.index)
         const delta = event.delta
+        if (delta?.type === "input_json_delta" && pendingHosted.has(event.index ?? -1) === false) clean = false
         if (!block || !delta) break
         if (delta.type === "text_delta" && delta.text) {
           if (reply) reply.textLength += delta.text.length
@@ -412,6 +418,7 @@ async function* readStream(input: { response: Response; model: string; watchdog:
         break
       }
       case "content_block_stop": {
+        if (typeof event.index === "number") pendingHosted.delete(event.index)
         const block = event.index === undefined ? undefined : blocks.get(event.index)
         if (!block) break
         if (block.kind === "tool_use" && block.id && block.name) {
@@ -453,5 +460,6 @@ async function* readStream(input: { response: Response; model: string; watchdog:
       }
     }
   }
-  if (!signal.aborted) throw new RetryableProviderError(`[PROVIDER]: ${providerId} stream ended without completion`)
+  if (signal.aborted) return
+  throw RetryableProviderError.incomplete(providerId, clean && pendingHosted.size === 0)
 }
