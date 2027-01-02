@@ -117,7 +117,7 @@ export type TurnInput = {
    * Daemon-owned, process-only MCP configuration. Never accepted from a protocol client or persisted. `instructions`: the server's
    * MCP instructions, for an engine whose program keeps them out of its model's prompt (Codex).
    */
-  externalMcp?: { args: string[]; servers?: Array<{ type: "http"; name: string; url: string; headers: Array<{ name: string; value: string }> }>; instructions?: string; cwd: string; scrub(text: string): string; waiting?(): boolean; stream?(): { push(text: string): string; flush(): string } } | undefined
+  externalMcp?: { args: string[]; servers?: Array<{ type: "http"; name: string; url: string; headers: Array<{ name: string; value: string }> }>; instructions?: string; cwd: string; scrub(text: string): string; waiting?(): boolean; /** A process started with `args` holds their token: it stays good until the returned call. */ keep?(): () => void; stream?(): { push(text: string): string; flush(): string } } | undefined
   sessionId: SessionId
   turnId: TurnId
   text: string

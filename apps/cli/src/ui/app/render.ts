@@ -26,7 +26,7 @@ import { renderReasoningPage } from "../lazy-pages"
 import { renderReleasePage } from "../lazy-pages"
 import { renderTsmPage } from "../lazy-pages"
 import { renderInfoCard, renderRewindCard } from "../../view/rewind-card"
-import { goalPromptCard } from "../../view/goal"
+import { goalPromptCard, uncoveredHits } from "../../view/goal"
 import { returnPromptCard } from "../../view/return-card"
 import { fit } from "../../view/deck"
 import { paneChildren } from "./session-children"
@@ -256,6 +256,8 @@ export function createRender(ctx: AppContext, actions: {
       const withQuick = quick ? overlayLines(withPs, quick.rows, { row: quick.top, col: quick.left }, chatCols) : withPs
       const preview = state.palette || modal || asideCard || rewind || goalView || returnView || psView || quick || toast.length || state.transcript.pendingRequests.length ? undefined : imagePreview(chatCols, Math.min(laid.body.end, (state.selectionMap?.promptTop ?? cursor.row) - 1))
       const withPreview = preview ? overlayLines(withQuick, preview.rows, { row: preview.top, col: preview.left }, chatCols) : withQuick
+      // A card drawn over the goal's row takes its clicks with it.
+      for (const over of [asideCard, rewind, goalView, returnView, psView, quick, preview]) if (over && state.goalArea) state.goalArea = { ...state.goalArea, hits: uncoveredHits(state.goalArea.hits, state.goalArea.top, { top: over.top, left: over.left, height: over.rows.length, width: Math.max(...over.rows.map((row) => lineWidthOf(row))) }) }
       const withRight = rightRows ? withPreview.map((row, i) => [...fit(row, chatCols), { text: " " }, ...fit(rightRows[i] ?? [], right.right)]) : withPreview
       const withSidebar = sidebarOn ? attachSidebar(withRight, sidebarRows(height), width - leftWidth, sessionsSide, sidebarCells(width)) : withRight
       // An image under the palette, a card or a toast would cover them: it shows only on a clear prompt.
