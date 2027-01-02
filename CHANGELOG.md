@@ -89,6 +89,9 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 - A Claude chat left open for more than an hour keeps MendCode's tools.
 - Automatic compaction uses the model of the response that just ran, also after you approve a plan.
 - Stopping a chat after a restart also removes the tasks its sub-agents still had queued.
+- The finished row of a sub-agent no longer goes missing when older messages load.
+- The Sessions tab of `/usage` scrolls to its last row in short terminals.
+- A provider that refuses or times out one connection no longer shows your computer as offline.
 
 ## v0.0.23-beta.1 - 2026-12-22
 

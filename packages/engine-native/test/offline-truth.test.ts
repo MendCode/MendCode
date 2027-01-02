@@ -123,12 +123,12 @@ describe("offline evidence", () => {
   })
 
   test("opening codes are evidence, ambiguous timeouts and resets are not", () => {
-    for (const code of ["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ConnectionRefused", "FailedToOpenSocket", "ENETUNREACH", "EHOSTUNREACH", "ENETDOWN", "UND_ERR_CONNECT_TIMEOUT"]) {
+    for (const code of ["ENOTFOUND", "EAI_AGAIN", "ConnectionRefused", "FailedToOpenSocket", "ENETUNREACH", "EHOSTUNREACH", "ENETDOWN"]) {
       expect(isHostUnreachable({ cause: { code } })).toBe(true)
       expect(isHostUnreachable({ code: "FETCH_ERROR", cause: { code } })).toBe(true)
       expect(connectionError("acme", failure(code))).toMatchObject({ hostUnreachable: true })
     }
-    for (const code of ["ETIMEDOUT", "ECONNRESET", "ConnectionClosed", "EPIPE", "UND_ERR_SOCKET"]) expect(isHostUnreachable({ code })).toBe(false)
+    for (const code of ["ETIMEDOUT", "ECONNRESET", "ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT", "ConnectionClosed", "EPIPE", "UND_ERR_SOCKET"]) expect(isHostUnreachable({ code })).toBe(false)
   })
 
   test("silent and closed responses pass through provider, engine, actor and row", async () => {
@@ -157,8 +157,17 @@ describe("offline evidence", () => {
     } finally { jest.useRealTimers() }
   })
 
-  test("DNS, refusal and connect timeout reach the actor as offline", async () => {
-    for (const code of ["ENOTFOUND", "ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT"]) {
+  test("a refusal or a connect timeout at one endpoint is not called offline", async () => {
+    for (const code of ["ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT"]) {
+      const run = integration(responses(async () => { throw failure(code) }))
+      await run.submit(); await settle()
+      expect(run.retries()[0]).not.toHaveProperty("offlineSince")
+      expect(run.row()).toContain("OpenAI not answering")
+    }
+  })
+
+  test("a DNS failure reaches the actor as offline", async () => {
+    for (const code of ["ENOTFOUND"]) {
       const run = integration(responses(async () => { throw failure(code) }))
       await run.submit(); await settle()
       expect(run.retries()).toHaveLength(1)
