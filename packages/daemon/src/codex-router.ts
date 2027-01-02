@@ -15,7 +15,7 @@ export function withCodexEngine(input: {
       try { return await engine.runTurn(turn) }
       finally { engine.stop() }
     },
-    needsCompaction: (id) => !input.usesCodex(id) && input.base.needsCompaction(id),
+    needsCompaction: (id, model) => !input.usesCodex(id, model) && input.base.needsCompaction(id, model),
     compact: (turn) => input.usesCodex(turn.sessionId, turn.selection?.model) ? Promise.resolve({ status: "ok" }) : input.base.compact(turn),
     ...(input.base.contextReport ? { contextReport: async (id: SessionId) => {
       if (input.usesCodex(id)) throw new Error("[CODEX]: Codex manages this session's context")

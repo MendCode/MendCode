@@ -89,6 +89,9 @@ export function usagePageKey(state: UsagePageState, key: string, today: string, 
     return wasteIndex === (state.wasteIndex ?? 0) ? state : { ...state, wasteIndex, scroll: 0 }
   }
   if (state.tab === SESSIONS) {
+    // A short screen scrolls past what stands above the list: up at the first session goes back to it (`scroll` -1), down returns.
+    if (state.scroll < 0) return scroll > 0 ? { ...state, scroll: 0 } : state
+    if (scroll < 0 && state.sessionIndex === 0) return { ...state, scroll: -1 }
     const count = report?.insights?.topSessions.length ?? 0
     const sessionIndex = Math.max(0, Math.min(Math.max(0, count - 1), state.sessionIndex + Math.sign(scroll)))
     return sessionIndex === state.sessionIndex ? state : { ...state, sessionIndex }
@@ -139,7 +142,7 @@ export function renderUsagePage(input: { report: UsageReport; state: UsagePageSt
   const view: UsageView = { report, days, activity, bounds, range: state.range, mode: state.mode, selectedDay: clampDay(state.selectedDay, bounds), sessionIndex: state.sessionIndex, width: inner, height: room, now, ...(input.clock === undefined ? {} : { clock: input.clock }), ...(input.widgets ? { widgets: input.widgets } : {}), ...(weather ? { weather } : {}), weatherLoading: weatherEnabled && state.weatherLoading === true, glyphs: input.glyphs ?? glyphs(),
     ...(input.waste ? { waste: input.waste } : {}), ...(input.wasteLoading !== undefined ? { wasteLoading: input.wasteLoading } : {}), wasteIndex: state.wasteIndex ?? 0 }
   const body = tab.render(view)
-  const scroll = state.tab === SESSIONS ? sessionScroll(body, room) : state.tab === WASTE ? wasteScroll(body, state, room) : state.scroll
+  const scroll = state.tab === SESSIONS ? state.scroll < 0 ? 0 : sessionScroll(body, room) : state.tab === WASTE ? wasteScroll(body, state, room) : state.scroll
   const start = Math.max(0, Math.min(scroll, Math.max(0, body.length - room)))
   const hints = (compactScreen ? "s Scope   p Project   C Widgets   W Weather   PgDn   Esc Back" : `s Scope   p Project   C Widgets   W Weather   ${hintsFor(state.tab).replace("s Scope   p Project   ", "")}`).split("   ")
   const title: Line = [{ text: compactScreen ? `Usage · ${state.scope}` : "Usage Insights", fg: "primary", bold: true }]
