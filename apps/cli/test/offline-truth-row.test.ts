@@ -45,3 +45,18 @@ describe("provider wait row", () => {
     expect(row(60, state.retry)).toContain("Retrying")
   })
 })
+
+describe("provider wait row when narrow", () => {
+  test("keeps the provider and the whole countdown", () => {
+    const state = createTurnState()
+    state.apply(TurnRetrying.parse(event))
+    const narrow = (width: number, margin = 0) => renderWorkingRow({ width, margin, spinner: "*", phase: "Generating...", now: 125000, retry: state.retry!, parts: [] }).map((span) => span.text).join("")
+    expect(narrow(40)).toBe("* OpenAI · 2m 5s  [retrying in 30s]")
+    expect(narrow(44, 4)).toBe("    * OpenAI · 2m 5s  [retrying in 30s]")
+    expect(narrow(30)).toBe("* OpenAI  [retrying in 30s]")
+    for (const width of [28, 34, 40, 50]) for (const margin of [0, 2]) {
+      expect(narrow(width, margin)).toContain("[retrying in 30s]")
+      expect(textWidth(narrow(width, margin))).toBeLessThanOrEqual(width)
+    }
+  })
+})

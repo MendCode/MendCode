@@ -684,6 +684,31 @@ describe("OpenAI Responses adapter", () => {
     expect(error.kind).toBe("transient")
   })
 
+  test("a structured 400 that names tool search falls back to the search as a function", async () => {
+    let n = 0
+    const p = createResponsesProvider({ id: "openai", model: "test", baseUrl: "https://invalid.example", clientToolSearch: true, headers: async () => ({}), fetch: async () =>
+      n++ ? new Response(sse([{ type: "response.completed", response: {} }])) : Response.json({ error: { type: "invalid_request_error", code: "unsupported_value", param: "tools", message: "Unsupported tool type: tool_search" } }, { status: 400 }) })
+    await collect(p.stream({ ...request(), tools: [{ name: "tool_search", description: "find", parameters: {} }] }))
+    expect(n).toBe(2)
+  })
+
+  test("a quota code at the top of an error event stops the turn", async () => {
+    const { p } = provider(() => new Response(sse([{ type: "error", code: "insufficient_quota", message: "Request refused" }])))
+    const error = await collect(p.stream(request())).catch((e) => e)
+    expect(error).not.toBeInstanceOf(RetryableProviderError)
+    expect(error.message).toContain("usage limit reached")
+  })
+
+  test("cancel ends a native compaction whose 429 body never arrives", async () => {
+    const cancel = new AbortController()
+    const p = createResponsesProvider({ id: "openai", model: "test", baseUrl: "https://api.openai.com/v1", pace: { account: () => "a" }, headers: async () => ({ authorization: "Bearer t" }), fetch: async () => {
+      setTimeout(() => cancel.abort(), 20)
+      return new Response(new ReadableStream(), { status: 429 })
+    } })
+    const ended = p.compact!({ system: "s", messages: [{ role: "user", content: "hi" }], tools: [], signal: cancel.signal }).then(() => "resolved", (e) => e.kind)
+    expect(await Promise.race([ended, Bun.sleep(1000).then(() => "hung")])).toBe("cancelled")
+  })
+
   test("a missing login is not retried", async () => {
     const p = createResponsesProvider({ id: "openai", model: "gpt-test", baseUrl: "https://api.example/v1", headers: async () => Promise.reject(new Error("[AUTH]: run codex login")), fetch: async () => new Response("") })
     const error = await collect(p.stream(request())).catch((e) => e)

@@ -1,10 +1,24 @@
+import { realpathSync } from "node:fs"
 import path from "node:path"
+import { repositoryRoot } from "./repo-overlap"
 import { createHuddleTool } from "./huddle-tool"
 import type { ModelMessage } from "@mendcode/engine-native"
 import type { SessionId } from "../../protocol/src/ids"
 import type { HuddleMessage } from "../../protocol/src/huddle"
 import type { openStore } from "../../store/src/store"
 import { createHuddleStore } from "../../store/src/huddles"
+
+/** Reservations name paths from the checkout's root: members may work in different folders of it. */
+function checkout(cwd: string) {
+  let real = cwd
+  try { real = realpathSync(cwd) } catch { /* a folder that is gone keeps its name */ }
+  const prefix = path.relative(repositoryRoot(real), real)
+  /** A path given from `cwd`, as the room names it; undefined outside the checkout. */
+  return (relative: string) => {
+    const named = path.join(prefix, relative)
+    return path.isAbsolute(relative) || named === ".." || named.startsWith(`..${path.sep}`) ? undefined : named
+  }
+}
 
 export function createHuddleHost(store: ReturnType<typeof openStore>, publish: (message: HuddleMessage) => void = () => {}, warn: (message: string) => void = console.warn, enabled = () => true) {
   const rooms = store.openHuddleStore(createHuddleStore)
@@ -24,6 +38,13 @@ export function createHuddleHost(store: ReturnType<typeof openStore>, publish: (
     return result
   }
   function forSession(actor: SessionId) {
+    function located(resource: unknown) {
+      const { kind, key } = (resource ?? {}) as { kind?: unknown; key?: unknown }
+      const directory = kind === "path" && typeof key === "string" && key ? store.sessionDirectory(actor) : undefined
+      const named = directory ? checkout(directory)(key as string) : undefined
+      // What cannot be named from the root goes on as given, and the store refuses what it always has.
+      return named === undefined ? resource : { kind, key: named }
+    }
     return {
       list: () => rooms.list(actor),
       read: (room: string, before?: number, limit?: number) => rooms.read(actor, room, before, limit),
@@ -35,8 +56,8 @@ export function createHuddleHost(store: ReturnType<typeof openStore>, publish: (
         catch { warn("[HUDDLE]: post saved but live event failed; clients can recover with read") }
         return result
       },
-      reserve: (room: string, resource: unknown) => rooms.reserve(actor, room, resource),
-      release: (room: string, resource: unknown) => rooms.release(actor, room, resource),
+      reserve: (room: string, resource: unknown) => rooms.reserve(actor, room, located(resource)),
+      release: (room: string, resource: unknown) => rooms.release(actor, room, located(resource)),
       leave: (room: string) => {
         const result = rooms.leave(actor, room)
         return result
@@ -46,10 +67,10 @@ export function createHuddleHost(store: ReturnType<typeof openStore>, publish: (
         try {
           const list = rooms.list(actor)
           if (!list.ok) return list.message
+          const named = checkout(cwd)
           const local = files.flatMap((file) => {
-            const relative = path.relative(cwd, path.resolve(cwd, file)) || "."
-            if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`)) return []
-            return [relative]
+            const relative = named(path.relative(cwd, path.resolve(cwd, file)) || ".")
+            return relative === undefined ? [] : [relative]
           })
           // Corrections apply to the whole turn, even when no target belongs to this project.
           for (const room of list.rooms) {

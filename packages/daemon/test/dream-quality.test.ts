@@ -300,3 +300,11 @@ test("settlement sees a changed target, not archived or other-profile copies", a
   expect(await run("never run X")).toMatchObject({ proposed: 1 })
   expect(list().find((row) => row.status === "pending")?.targetId).toBe(target.memoryId)
 })
+
+test("a modal before the negation still turns the same rule around", async () => {
+  const { findContradiction } = await import("../src/memory-duplicates")
+  for (const [a, b] of [["You must deploy from main", "You must not deploy from main"], ["Must sign releases", "Must not sign releases"], ["You should always use tabs", "You should never use tabs"], ["You must sign releases", "You mustn't sign releases"]] as const) {
+    expect(findContradiction([entry(a)], b, "project")?.text).toBe(a)
+    expect(findContradiction([entry(b)], a, "project")?.text).toBe(b)
+  }
+})

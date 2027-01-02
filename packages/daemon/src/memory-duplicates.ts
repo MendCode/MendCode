@@ -3,6 +3,8 @@ import type { MemoryEntry } from "@mendcode/protocol"
 /** Case, spacing, punctuation and accents do not make a different memory. */
 export const normalizeMemoryText = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()
 
+const literalValues = (text: string) => JSON.stringify((JSON.parse(literalArguments(text)) as [number, string][]).map(([, value]) => value))
+
 /** Keep literal arguments intact, including spaces inside quotes. Count from the end so a leading negation can vary. */
 export function literalArguments(text: string) {
   const tokens = text.trim().replace(/[.!?…]+$/u, "").match(/"[^"]*"|'[^']*'|`[^`]*`|“[^”]*”|‘[^’]*’|«[^»]*»|\S+/gu) ?? []
@@ -41,6 +43,12 @@ export function memoryStems(text: string): Set<string> {
   const stems = new Set<string>()
   for (const word of normalizeMemoryText(text).split(" ")) if (word.length >= 3 && !FILLER.has(word)) stems.add(word.slice(0, 6))
   return stems
+}
+
+/** Whether the quote is about the fact: at least half of its topic words. A quote that shows nothing waits for the user. */
+export function quoteSupports(memory: { text: string; quote?: string | undefined }) {
+  const [said, quoted] = [memoryStems(memory.text), memoryStems(memory.quote ?? "")]
+  return said.size > 0 && [...said].filter((stem) => quoted.has(stem)).length * 2 >= said.size
 }
 
 const overlap = (a: ReadonlySet<string>, b: ReadonlySet<string>) => { let common = 0; for (const word of a) if (b.has(word)) common++; return common }
@@ -93,7 +101,7 @@ export function saysAllOf(text: string, keeper: string): boolean {
   for (const word of b) if (word === a[at]) at++
   // A word that narrows the keeper makes it another rule, however short it is.
   if (b.some((word) => NARROWS.has(word) && !a.includes(word))) return false
-  return new Set(a).size >= 3 && at === a.length && a.length / b.length >= 0.75 && numbersOf(text) === numbersOf(keeper) && forbidden(text) === forbidden(keeper)
+  return new Set(a).size >= 3 && at === a.length && a.length / b.length >= 0.75 && numbersOf(text) === numbersOf(keeper) && literalValues(text) === literalValues(keeper) && forbidden(text) === forbidden(keeper)
 }
 
 export const CONFLICT_REASON = "Conflicting rule requires explicit approval"
@@ -108,12 +116,14 @@ const AFFIRMATIVE = new Map(Object.entries({
 
 /** Keep the position of the action: neither the name before it nor the arguments after it are interchangeable. */
 function ruleOf(text: string) {
-  const words = normalizeMemoryText(text).replace(/\b(?:do not|does not|don t|doesn t)\b/g, "never").replace(/\bcan t\b/g, "cannot").split(" ")
+  const words = normalizeMemoryText(text).replace(/\b(?:do not|does not|don t|doesn t)\b/g, "never").replace(/\bcan t\b/g, "cannot").replace(/\b(must|should) ?n t\b/g, "$1 not").split(" ")
   const at = words.findIndex((word) => NEGATIONS.has(word) || word === "always" || word === "siempre")
   const negative = at >= 0 && NEGATIONS.has(words[at]!)
   const explicit = at >= 0 && /^(never|not|no|nunca|jamas|always|siempre)$/.test(words[at]!)
   const action = explicit ? at : 0
   const marker = explicit ? words.splice(at, 1)[0] : undefined
+  // "You must not deploy" turns "You must deploy" around: after a modal, where the negation sits does not move the action.
+  const position = marker && /^(must|should|shall|may|will)$/.test(words[action - 1] ?? "") ? 0 : action
   const command = words[action] ?? ""
   const verb = marker === "no" || marker === "nunca" || marker === "jamas" ? AFFIRMATIVE.get(command) ?? command : command
   if (verb !== command) words[action] = verb
@@ -121,7 +131,7 @@ function ruleOf(text: string) {
   if (/^(usa|usar)$/.test(verb) || verb === "uses" && negative) words[action] = "usa"
   if (/^(change|changes|move|moves)$/.test(verb) && /^(?:the )?(?:sea|water) level\b/.test(words.slice(action + 1).join(" "))) words[action] = "change"
   if (/^(cambia|mueve|cambies|muevas)$/.test(verb) && /^(?:el )?nivel (?:del mar|del agua)\b/.test(words.slice(action + 1).join(" "))) words[action] = "cambia"
-  return { words, action, negative, explicit, literals: literalArguments(text.replace(/ flag set(?=[.!?…]*$)/i, " flag")), key: `${action}:${words.join(" ")}`, restricted: words.some((word) => NARROWS.has(word) || word === "when" || word === "cuando") }
+  return { words, action, negative, explicit, literals: literalArguments(text.replace(/ flag set(?=[.!?…]*$)/i, " flag")), key: `${position}:${words.join(" ")}`, restricted: words.some((word) => NARROWS.has(word) || word === "when" || word === "cuando") }
 }
 
 /** Null means more than one saved target: neither replace one arbitrarily nor save another. */

@@ -152,6 +152,23 @@ describe("codex engine (fake app-server)", () => {
     }
   })
 
+  test("a changed /fast setting takes effect on the next turn of an engine that is already running", async () => {
+    const spawns: Array<{ args: string[] }> = []
+    let fast = false
+    const engine = createCodexEngine({ cwd: "/repo", get fast() { return fast }, transportFactory: (spawn) => {
+      spawns.push(spawn)
+      return fakeCodex(standardScript((_params, api) => api.notify("turn/completed", { threadId: "thr1", turn: { id: "turn1", status: "completed" } }))).transport
+    } })
+    const ids = createIdFactory()
+    const run = () => engine.runTurn({ sessionId: ids("session"), turnId: ids("turn"), text: "check", attachments: [], signal: new AbortController().signal, newItemId: () => ids("item"), emit: () => {}, ask: async () => ({ kind: "deny" }), permissionMode: () => "ask", setPermissionMode: () => {} })
+    for (const next of [false, true, true, false]) {
+      fast = next
+      expect(await run()).toEqual({ status: "ok" })
+    }
+    expect(spawns.map((spawn) => spawn.args.includes(`service_tier="fast"`))).toEqual([false, true, false])
+    engine.stop()
+  })
+
   test("a session's run limits reach its app-server, the bridged process of an MCP turn too, for that process's own cwd", async () => {
     const fake = fakeCodex(standardScript((_params, api) => api.notify("turn/completed", { threadId: "thr1", turn: { id: "turn1", status: "completed" } })))
     const spawns: Array<{ args: string[]; cwd: string }> = []
