@@ -61,3 +61,34 @@ test("a card that loses rows for a moment does not bring Focus in; one that stay
   await Bun.sleep(20)
   expect(seen().focus).toBe(true)
 })
+
+test("a card that shrinks for a moment moves none below it, also right after a smaller shrink", async () => {
+  const dataDir = tempDir(), directory = tempDir(), sessionId = ids("session")
+  const shared = globalThis as unknown as { __steadyRows: number }
+  shared.__steadyRows = 8
+  mkdirSync(path.join(dataDir, "extensions"), { recursive: true })
+  writeFileSync(path.join(dataDir, "extensions", "pair.ts"), `export default { name: "pair", tui(api) {
+    api.widget("sidebar", "first", { title: "First", render: () => Array.from({ length: globalThis.__steadyRows }, (_, row) => [{ text: "row " + row }]) })
+    api.widget("sidebar", "second", { title: "Below", render: () => [[{ text: "x" }]] })
+  } }`)
+  const widgets = [{ type: "orbit", options: {} }, { type: "extension:first", title: "First", options: {} }, { type: "extension:second", title: "Below", options: {} }]
+  writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, rightSidebar: true, sidebarWidgets: widgets as never })
+  let at = NOW
+  const h = appHarness({ width: 200, height: 45, directory, dataDir, sessionId, mode: "full", now: () => at, reply: (command) => command.type === "sidebar.get" ? { ok: true, result: { widgets, scope: "user" } } : { ok: true } } as never)
+  h.app.applySettings({ onboarded: true, tier: "full", reducedMotion: true })
+  await h.app.extensionsReady
+  const below = () => { h.app.render(); return h.text().findIndex((row) => row.includes("Below")) }
+  for (let tries = 0; tries < 100 && below() < 0; tries++) await Bun.sleep(20)
+  const full = below()
+  expect(full).toBeGreaterThan(0)
+  shared.__steadyRows = 7
+  expect(below()).toBe(full)
+  at += 59_000
+  shared.__steadyRows = 2
+  expect(below()).toBe(full)
+  at += 2_000
+  expect(below()).toBe(full)
+  at += 61_000
+  // Short for over a minute: the rows are given up (and the galaxy may use them).
+  expect(below()).not.toBe(full)
+})
