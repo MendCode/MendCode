@@ -102,6 +102,12 @@ test('a click that opens another page of the approved site goes on when the batc
   await expect(b.run([{op:'click',selector:'a'},{op:'click',selector:'button'}])).rejects.toThrow('may have acted')
 })
 
+test('only a click may go on to another page: a drag that opens one stops the batch there',async()=>{
+  const b=visual()
+  b.page.released=()=>b.open('https://example.org/next')
+  await expect(b.run([{op:'drag',selector:'button',to:'button'},{op:'wait',selector:'button'}])).rejects.toThrow('may have acted')
+})
+
 test('a hold or drag cut by a cancel or its deadline still releases the button where it was pressed',async()=>{
   for (const [step,cancel] of [[{op:'hold',selector:'button',ms:5000},false],[{op:'drag',selector:'button',to:'button'},true]] as const) {
     const b=visual()

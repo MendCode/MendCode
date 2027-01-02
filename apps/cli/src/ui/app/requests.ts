@@ -136,6 +136,8 @@ export function createRequests(ctx: AppContext, actions: {
   // place; the editor is the buffer of its "Type your own answer" field, so the prompt itself holds nothing meanwhile.
 
   let batch: QuestionDraft | undefined
+  /** The chat whose question `batch` answers. */
+  let batchChat: typeof state.sessionId | undefined
   /** What was attached when the card took the prompt: the prompt's, never an answer's. */
   let promptFiles: typeof state.attachments = []
   /** What was typed in the prompt when a question arrived: it waits here while the card holds the editor, and comes back after. */
@@ -193,16 +195,18 @@ export function createRequests(ctx: AppContext, actions: {
         promptFiles = state.attachments
         if (away !== undefined) {
           editor.insert(away)
-          state.attachments = [...state.attachments, ...awayFiles]
+          state.attachments = [...new Set([...state.attachments, ...awayFiles])]
           away = undefined
         }
       }
       return batch
     }
     away = undefined
+    awayFiles = []
     if (!editor.isEmpty()) parked = editor.text
     editor.clear()
     promptFiles = state.attachments
+    batchChat = state.sessionId
     batch = { requestId: request.requestId, tab: 0, choice: 0, answers: [], custom: [], editing: freeText(questionsOf(request)[0]), scroll: 0 }
     return batch
   }
@@ -229,10 +233,13 @@ export function createRequests(ctx: AppContext, actions: {
 
   /** The text set aside belongs to this chat: back in the prompt, it is saved as its draft and never reaches another's. */
   function releasePrompt() {
+    // The images that saved answers and the half one name wait with them: the chat's draft keeps only its own.
+    // Leaving another chat, its files are not this card's: they may carry the same numbers.
+    const card = batchChat === state.sessionId ? batch : undefined
+    const named = [...(card?.answers ?? []).flat(), ...(card?.custom ?? []), parked !== undefined && card?.editing ? editor.text : ""].join("\n")
+    awayFiles = [...new Set([...awayFiles, ...state.attachments.filter((item) => item.kind === "image" && !!item.label && named.includes(item.label) && !promptFiles.includes(item))])]
     if (parked === undefined) return
     away = batch?.editing ? editor.text : ""
-    // The images the half answer names wait with it: the chat's draft keeps only its own.
-    awayFiles = state.attachments.filter((item) => item.kind === "image" && !!item.label && away!.includes(item.label) && !promptFiles.includes(item))
     editor.clear()
     editor.insert(parked)
     parked = undefined
@@ -272,13 +279,15 @@ export function createRequests(ctx: AppContext, actions: {
     leaveField(draft)
     const text = answers.map((answer) => answer.join(", ")).join("\n")
     // The images whose token is still in an answer go with it; the rest of the prompt's attachments stay with the prompt.
-    const images = state.attachments.flatMap((item) => (item.kind === "image" && item.label && text.includes(item.label) && !promptFiles.includes(item) ? [{ label: item.label, ref: item.ref }] : []))
+    const own = [...new Set([...state.attachments, ...awayFiles])].filter((item) => item.kind === "image" && !!item.label && text.includes(item.label) && !promptFiles.includes(item))
+    const images = own.flatMap((item) => (item.kind === "image" ? [{ label: item.label!, ref: item.ref }] : []))
     if (images.length > MAX_ANSWER_IMAGES) {
       say(`${MAX_ANSWER_IMAGES} images is the most in one answer`, "warning")
       return requestFrame()
     }
     const reply = await input.send({ type: "request.resolve", sessionId: state.sessionId, requestId: request.requestId as RequestId, decision: { kind: "answer", text, ...(request.questions?.length ? { answers } : {}), ...(images.length ? { attachments: images } : {}) } })
-    if (reply.ok && images.length) state.attachments = state.attachments.filter((item) => !images.some((image) => image.label === item.label))
+    // By identity: the prompt may hold an image with the same number.
+    if (reply.ok && images.length) state.attachments = state.attachments.filter((item) => !own.includes(item))
     report(reply)
     requestFrame()
   }

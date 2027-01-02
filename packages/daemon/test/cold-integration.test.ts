@@ -46,7 +46,7 @@ test("thaw checks space, respects the writer lock and leaves readable history af
     expect((await thawStorage(dir)).messages).toBeGreaterThan(0)
     const reopened = openStore({ dir })
     try {
-      expect(reopened.settings.get().coldAfterDays).toBe(0)
+      expect(reopened.settings.get().coldAfterDays).toBeUndefined()
       expect(reopened.engineMessages.load(id, "native")).toEqual(messages)
       expect(await reopened.cold.textBytes()).toBe(0)
     } finally { reopened.close() }
