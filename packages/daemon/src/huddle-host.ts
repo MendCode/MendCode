@@ -25,9 +25,9 @@ export function createHuddleHost(store: ReturnType<typeof openStore>, publish: (
   function member(session: SessionId) {
     return store.huddleMember(session)
   }
-  function create(actor: SessionId, members: SessionId[]) {
+  function create(actor: SessionId, members: SessionId[], command?: { clientId: string; id: string }) {
     if ([actor, ...members].some((id) => !store.hasSession(id))) return { ok: false as const, reason: "not_found" as const, message: "Unknown session" }
-    const result = rooms.create(actor, members)
+    const result = rooms.create(actor, members, command && `${actor}:${command.clientId}:${command.id}`)
     return result
   }
   function add(actor: SessionId, room: string, target: SessionId) {

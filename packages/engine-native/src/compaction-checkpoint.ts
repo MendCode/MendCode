@@ -34,7 +34,7 @@ export async function checkpointContext(provider: ModelProvider, request: Pick<M
   const binding = await provider.nativeBinding?.(request.model)
   const contract = fingerprint({ system: request.system, tools: request.tools, model: request.model ?? provider.model, parameters: request.parameters, effort: request.effort })
   if (binding !== native.binding || contract !== native.fingerprint) return { messages: pairToolCalls(portableHistory(request.messages)) }
-  return { messages: pairToolCalls(request.messages.slice(1)), nativeContext: native.output }
+  return { messages: pairToolCalls(request.messages.slice(1)), nativeContext: native.output, nativeBinding: native.binding }
 }
 
 export class NativeCompactionError extends Error {

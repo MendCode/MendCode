@@ -1,4 +1,5 @@
 import type { ProviderModel } from "@mendcode/protocol"
+import { classifyConnectionError } from "./connection-error"
 import { outboundEndpoint } from "./endpoint-policy"
 import { pairToolCalls, withoutUnsupportedImages } from "./history"
 import { MAX_SILENT_STREAM_BYTES, MAX_TOOL_ARGUMENT_CHARS, sseData } from "./openai-responses"
@@ -138,7 +139,7 @@ export function createCohereProvider(input: { provider: ResolvedProvider; fetch?
           } catch (error) {
             if (watchdog.signal.aborted) return
             const message = scrub(error instanceof Error ? error.message : String(error), [key, ...Object.values(provider.headers ?? {}), ...Object.values(request.headers ?? {})])
-            if (error instanceof RetryableProviderError) throw new RetryableProviderError(message, error.retryAfterMs, error.kind)
+            if (error instanceof RetryableProviderError) throw classifyConnectionError(error, message)
             throw new Error(message)
           }
         },
