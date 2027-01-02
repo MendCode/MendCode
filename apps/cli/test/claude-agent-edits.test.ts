@@ -125,3 +125,12 @@ test("minimal still folds a sub-agent's edits to their rows", async () => {
   const { screen } = await live({ mode: "minimal" })
   expect(screen).not.toContain("status: DONE")
 })
+
+test("a page strip in a sub-agent's thread is judged by the thread's own edit", async () => {
+  const rows = Array.from({ length: 900 }, (_, n) => `+row ${n}`)
+  const long = events("session_long").map((event) => (event.type === "item.completed" && event.itemId === "item_edit" ? { ...event, text: ["@@ -0,0 +1,900 @@", ...rows].join("\n") } : event))
+  const h = harness({ mode: "full" })
+  for (const event of long) h.app.onEvent({ ...event, sessionId: h.sessionId } as SessionEvent)
+  await thread(h)
+  expect(h.app.transcript.growsByPage("item_edit" as never)).toBe(true)
+})

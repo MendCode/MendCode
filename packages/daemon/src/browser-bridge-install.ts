@@ -45,6 +45,7 @@ export function extensionIdFor(publicKeyDer: Buffer) {
 }
 
 export type InstallInput = {
+  visual?: boolean
   dataDir: string
   home: string
   platform?: NodeJS.Platform
@@ -62,7 +63,7 @@ const read = (file: string) => readFileSync(file, "utf8")
  * Writes the extension, the host launcher and one native-host manifest per detected browser, then prints (returns) every
  * path. It writes nothing else and registers nothing outside `home`. An existing install keeps its key and token.
  */
-export function installUserBrowser({ dataDir, home, platform = process.platform, execPath = process.execPath, browsers }: InstallInput): InstallResult {
+export function installUserBrowser({ dataDir, home, platform = process.platform, execPath = process.execPath, browsers, visual }: InstallInput): InstallResult {
   if (platform !== "darwin" && platform !== "linux") return { ok: false, error: `installing the browser bridge is supported on macOS and Linux, not ${platform}` }
   const files = bridgeFiles(dataDir)
   const found = BROWSERS.filter((browser) => {
@@ -91,7 +92,9 @@ export function installUserBrowser({ dataDir, home, platform = process.platform,
   mkdirSync(files.root, { recursive: true, mode: 0o700 })
   chmodSync(files.root, 0o700)
   put(keyFile, publicDer.toString("base64"))
-  put(path.join(files.extensionDir, "manifest.json"), extensionFiles.manifest.replace("__KEY__", publicDer.toString("base64")), 0o644)
+  const manifest = JSON.parse(extensionFiles.manifest.replace("__KEY__", publicDer.toString("base64")))
+  if (visual) manifest.permissions.push('debugger')
+  put(path.join(files.extensionDir, "manifest.json"), JSON.stringify(manifest, null, 2), 0o644)
   put(path.join(files.extensionDir, "background.js"), extensionFiles.background, 0o644)
   put(path.join(files.extensionDir, "popup.html"), extensionFiles.popupHtml, 0o644)
   put(path.join(files.extensionDir, "popup.js"), extensionFiles.popupScript, 0o644)

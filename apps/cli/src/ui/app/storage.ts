@@ -9,12 +9,14 @@ export function createStorage(ctx: AppContext) {
 
   async function loadStorage() {
     const [reply, settings] = await Promise.all([input.send({ type: "storage.report" }), input.send({ type: "settings.get" })])
+    const current = settings.ok ? settings.result?.settings as Settings | undefined : undefined
     if (reply.ok) {
-      state.storageReport = reply.result as StorageReport
+      const report = reply.result as StorageReport
+      state.storageReport = current?.coldAfterDays === undefined ? report : { ...report, cold: { ...report.cold, afterDays: current.coldAfterDays } }
       state.storageError = ""
     } else state.storageError = reply.error.code === "invalid_command" ? "the daemon is older than this terminal; restart it" : reply.error.message
-    state.storageRetention = settings.ok ? (settings.result?.settings as Settings | undefined)?.retentionDays : undefined
-    state.storageWorktreeGc = settings.ok ? effectiveWorktreeGcDays((settings.result?.settings as Settings | undefined)?.worktreeGcDays) : undefined
+    state.storageRetention = current?.retentionDays
+    state.storageWorktreeGc = settings.ok ? effectiveWorktreeGcDays(current?.worktreeGcDays) : undefined
     requestFrame()
   }
 

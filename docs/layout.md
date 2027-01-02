@@ -589,8 +589,8 @@ and the word.
 | `glob` | the same grid, grouped by common directory | 6 rows |
 | `grep` | `Grep "foo"  12 matches in 4 files`, at most 3 files with their match counts and one matching line each (match emphasised, line number), then `… +N more matches` | 6 files, 2 lines each |
 | `shell` | `$ command` (cut in the middle; wrapped under the rail in `full`) and `exit N` only when non-zero; a passing test run or type check is summarised in the header (`241 pass · 0 fail`) and has no body; else the last 6 rows on the rule; a failure its last 12 | the last 10 rows |
-| `edit`, `apply_patch` | `Edit path  +A −D`, one line-number column as Claude Code draws it (a removed line's old number, the others' new one), no `@@` header (a later hunk is a muted `⋯`), what changed inside a line in bold, at most 40 rows, `… +N lines` (a call that changes a file shows as in the full view; only minimal keeps it to its row). `apply_patch` tells the model only the file list (`M path`) and gives the card its diff, one block per file | at most 40 rows |
-| `write` | `Write path  created  4.2 KB  +N` over what the call put in the file, as in the full view (only minimal keeps it to its header). A call without its content shows what the tool appended (formatter output, diagnostics) on the rule, 3 rows | what the call put in the file as added lines with their numbers, at most 40 rows, `… +N lines` (`… more lines` when the stored call kept only the start of a large file); without its content, 6 rows of what the tool appended |
+| `edit`, `apply_patch` | `Edit path  +A −D`, one line-number column as Claude Code draws it (a removed line's old number, the others' new one), no `@@` header (a later hunk is a muted `⋯`), what changed inside a line in bold, the first 40 rows, then the `Show N more lines` strip (only minimal keeps it to its row, which opens with a click). `apply_patch` tells the model only the file list (`M path`) and gives the card its diff, one block per file | the whole diff, up to 500 rows (`diffLength`) |
+| `write` | `Write path  created  4.2 KB  +N` over the first 40 lines the call put in the file and the same strip (only minimal keeps it to its row). A call without its content shows what the tool appended (formatter output, diagnostics) on the rule, 3 rows | what the call put in the file as added lines with their numbers, all the session kept of them; when it kept only the start of a large file the strip says so and opens the file; without its content, 6 rows of what the tool appended |
 | `webfetch`, `web_search` | title, host and size; the query and result count | the first lines of text; the result titles |
 | `task` | one row: agent, model, calls, status, duration; running, its last activity | the result on the rule |
 | graph and codegraph cards | the visual and one muted summary row (`7 dirs · 2,360 files · hubs: ids 559 · …`) | plus a compact table of at most 6 rows (not on the `graph_map` card, which is the ASCII map alone at every level) |
@@ -615,6 +615,10 @@ graph card (`detail` nodes of a render spec with `at: "open"`; `at: "preview"` i
   the second row), or moves it up when the card no longer fits under it; this holds while a turn streams, which no longer moves
   a reader scrolled up. A second click within 0.6 s of the one that opened a card is ignored when it lands on the footer (a
   card at the bottom of the view has its footer where the head was).
+- A diff (an edit, a patch, a write) has no pages. Its strip, a row as wide as the chat that lights up under the pointer, opens all
+  of it; past 500 rows each click adds the next 500 below, where the strip was. While you read an open diff whose head has
+  scrolled off, its file name stays on the row under the top bar, in the pinned prompt's place, and a click there closes it. In `minimal` each
+  change keeps a row of its own between the runs of other calls, and a click on it opens the diff.
 - A row is never cut without saying so. A shell command (or a call whose engine title is the whole command, as the Claude Code
   engine sends) wraps onto continuation rows under the card's rail, aligned with the command, in the `full` view and in an
   opened card (the facts and the duration follow its last word; past eight rows the eighth ends in `…`); in `balanced`
@@ -741,14 +745,18 @@ There is no second input under it, no
   screen reader reads it); digits pick; Enter confirms. Esc or ctrl+c dismiss the question.
 - A single choice sends at once (in a batch it moves to the next tab). A multiple choice ticks with
   space or a digit; with one question Enter sends what is ticked (the highlighted option when
-  nothing is), in a batch Enter toggles. Ticked answers keep the options' order.
+  nothing is), in a batch Enter toggles. Ticked answers keep the options' order. On your own answer, once ticked, Enter goes on:
+  it sends one question and moves a batch to the next tab. Space takes its tick off or puts it back.
 - **Type your own answer**: choosing that row (its digit, Enter, a click, or simply typing in the
   list) turns it into a text field inside the card. The caret is there and the text wraps there;
   Enter saves it (one question: sends it), Esc goes back to the list without it, ↑ from an empty
   field steps back into the list, and in a batch Tab keeps the text and moves to the next tab.
   A question with no options opens with its field ready. Saved text replaces the row's label.
+- **Images** go in your own answer as in the prompt: paste one (Ctrl+V) in the field or on the list, or drop the file. The answer
+  keeps its token (`[Image #1]`), and the agent that asked gets the path of a private copy to open. Delete the token to leave it
+  out. Up to 16 per answer; not in chats that run on another machine, nor while chats are stored encrypted.
 - Tab/Shift+Tab or Left/Right switch the tabs of a batch. The Confirm tab reviews the answers in
-  order, unanswered ones included; Enter there sends `request.resolve` with
+  order, unanswered ones included; going back to an answered single choice highlights its answer. Enter there sends `request.resolve` with
   `decision.answers: string[][]` (labels containing commas stay intact).
 - Whatever the prompt held when the question came stays aside and comes back once it is gone.
 - A question that arrives while the prompt has text and a key was typed in the last 1.8 s is held: the prompt keeps the keys,

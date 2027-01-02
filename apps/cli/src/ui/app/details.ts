@@ -1,5 +1,6 @@
 import type { ItemId } from "@mendcode/protocol"
-import { FOLD_CARD, FOLD_PAGE } from "../../view/tool-frame"
+import { FOLD_CARD, FOLD_FILE, FOLD_PAGE } from "../../view/tool-frame"
+import { parseToolTitle } from "../../view/tool-card"
 import type { AppContext } from "./context"
 
 /** A second click on a card's footer this soon after the click that opened it is an accident. */
@@ -9,7 +10,7 @@ const SETTLE_MS = 600
  * Folds and opens one `<details>` block of an assistant message on its own: a click on its summary row, or the details key
  * (`ctrl+x f`) at the block nearest the middle of the screen. ctrl+o still opens every block (and the tool output) at once.
  */
-export function createDetails(ctx: AppContext, actions: { chatWidth: () => number }) {
+export function createDetails(ctx: AppContext, actions: { chatWidth: () => number; /** Opens the file a card names. */ openFile: (path: string) => void }) {
   const { state, view, say, requestFrame } = ctx
 
   /**
@@ -54,6 +55,23 @@ export function createDetails(ctx: AppContext, actions: { chatWidth: () => numbe
   }
 
   function toggle(itemId: ItemId, ordinal: number) {
+    // What was under the pointer moves: nothing stays lit until the mouse does.
+    // The hand goes with the light: a later move sees nothing lit and would not take it back.
+    if (state.hoverStrip !== undefined && !state.hoverLink) ctx.input.screen.write?.("\x1b]22;default\x1b\\")
+    state.hoverStrip = undefined
+    if (ordinal === FOLD_FILE) {
+      const block = state.transcript.blocks().find((block) => block.itemId === itemId)
+      if (block?.kind === "tool_call") return actions.openFile(block.args?.written?.path ?? parseToolTitle(block.title).detail)
+    }
+    // An open diff grows below the strip that was clicked: the view stays, and the new rows start where the strip was.
+    if (ordinal === FOLD_PAGE && state.transcript.growsByPage(itemId)) {
+      const width = actions.chatWidth()
+      const before = state.transcript.totalLines(width)
+      state.transcript.toggleDetails(itemId, ordinal)
+      const after = state.transcript.totalLines(width)
+      view.jump(state.sessionId, view.get(state.sessionId).offset + after - before, Math.max(0, after - state.lastBodyHeight))
+      return requestFrame()
+    }
     const isCard = (ordinal === FOLD_CARD || ordinal === FOLD_PAGE) && state.transcript.blocks().some((block) => block.itemId === itemId && block.kind === "tool_call")
     const card = isCard ? headerOf(itemId) : undefined
     state.transcript.toggleDetails(itemId, ordinal)

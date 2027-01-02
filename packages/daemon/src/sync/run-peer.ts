@@ -81,7 +81,7 @@ export function syncRunRefusal(input: SyncRunFacts): string | undefined {
   }
   if (command.type === "session.create") {
     if (command.parentId || command.agent || command.title) return "[SYNC]: a chat started from a device has no parent, agent or title of its own"
-    return input.knownFolder(command.directory) ? undefined : "[SYNC]: that folder is not a project of this machine"
+    return command.directory && input.knownFolder(command.directory) ? undefined : "[SYNC]: that folder is not a project of this machine"
   }
   // An approval inside a sub-agent or workflow task is answered like the root chat's own, with the same limits (no saved rules or memories, checked below).
   if (command.type === "request.resolve" && !deviceMayFollow(input, command.sessionId) && !deviceMayFollow(input, input.rootOf(command.sessionId))) return "[SYNC]: no such chat on this machine"

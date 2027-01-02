@@ -398,15 +398,15 @@ describe("tools", () => {
 
   const diff = (rows: number) => ["@@ -1,1 +1,1 @@", ...Array.from({ length: rows }, (_, i) => `+line ${i}`)].join("\n")
 
-  test("an edit shows `Edit path +a −d` and up to 40 diff rows in balanced and full before `… +N lines`; minimal keeps it to its row", () => {
+  test("an edit shows `Edit path +a −d` with 40 diff rows and a strip for the rest in balanced, all of them in full; minimal keeps it to its row", () => {
     const { text } = view(withTool("edit: src/a.ts", diff(60)))
     expect(text[0]).toBe("     ✎ Edit src/a.ts  +60")
     expect(text.filter((l) => /\+ line \d+/.test(l))).toHaveLength(40)
-    expect(text.at(-1)).toBe("       … +20 lines")
-    expect(view(withTool("edit: src/a.ts", diff(60)), { mode: "minimal" }).text.filter((l) => /\+ line \d+/.test(l)).length).toBeLessThan(40)
+    expect(text.at(-1)).toMatch(/^ {7}▾ Show 20 more lines ─+ click$/)
+    expect(view(withTool("edit: src/a.ts", diff(60)), { mode: "minimal" }).text.filter((l) => /\+ line \d+/.test(l))).toHaveLength(0)
     const full = view(withTool("edit: src/a.ts", diff(60)), { mode: "full" }).text
-    expect(full.filter((l) => /\+ line \d+/.test(l))).toHaveLength(40)
-    expect(full.at(-1)).toContain("+20 lines")
+    expect(full.filter((l) => /\+ line \d+/.test(l))).toHaveLength(60)
+    expect(full.at(-1)).toMatch(/▴ Show less ─+ click$/)
     expect(view(withTool("edit: src/a.ts", "@@ -1,1 +1,1 @@\n-old\n+new")).text[0]).toBe("     ✎ Edit src/a.ts  +1 −1")
   })
 

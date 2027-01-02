@@ -59,15 +59,17 @@ export async function scene(size: Size, { profile = {}, exchanges = [["How shoul
 /** A daemon that outlives the terminals: the drafts are kept here while harnesses come and go. */
 export function daemon() {
   const drafts = new Map<string, string>()
+  const files = new Map<string, unknown[]>()
   const reply = (command: CommandInput): CommandReply | undefined => {
     if (command.type === "draft.set") {
       if (command.text) drafts.set(command.sessionId, command.text)
       else drafts.delete(command.sessionId)
+      files.set(command.sessionId, command.attachments ?? [])
       return { ok: true }
     }
     if (command.type === "draft.get") {
       const text = drafts.get(command.sessionId)
-      return { ok: true, result: text ? { draft: { text, attachments: [], updatedAt: 1 } } : {} }
+      return { ok: true, result: text ? { draft: { text, attachments: files.get(command.sessionId) ?? [], updatedAt: 1 } } : {} }
     }
     if (command.type === "draft.list") return { ok: true, result: { drafts: [] } }
     return undefined

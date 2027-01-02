@@ -4,6 +4,8 @@ Use custom agents to give a session its own instructions, model, tools and permi
 
 Run `/agent` to select a trusted primary agent; use `/tasks` to inspect child tasks.
 
+`mendcode bot show NAME` and `mendcode session inspect ID` show the model of the last recorded call and its provider. They say when it differs from the chat's current configured model; a model picked in the chat is its configuration. A new chat has no last-used model yet. Add `--json` to read these details in the result.
+
 ## How the parts relate
 
 Everything that does work runs in a **session**: one conversation with its own transcript, model, permission mode and queue.
@@ -229,7 +231,7 @@ Children inherit the caller's effective permission, lowered by their profile's c
 
 Their tools follow the profile's allow/deny lists and exclude main-only controls: no `advisor`, no `workflow_*` tools, no `loop` or `threads`, on every engine.
 
-A child on Claude Code, Codex or an ACP agent is lent the same reduced set of MendCode's tools, and Claude Code's own sub-agents are refused them.
+A child on Claude Code, Codex or an ACP agent is lent the same reduced set of MendCode's tools, and Claude Code's own sub-agents are refused them, except that they can list, read and search your other chats with the approvals of the chat they work for.
 
 A child gets `task` (or, on another engine, the thread bridge) only while its depth is below `subagentDepth`, so with the default `subagentDepth` of 1 it never starts sub-agents of its own; a workflow's agent only when the limit is above 1.
 
@@ -251,7 +253,7 @@ Restart marks unfinished children interrupted. After an orderly stop, [restart r
 
 A child works in its parent's directory unless the parent asks for isolation (below): there is no automatic worktree per sub-agent (the `worktree` tool is the main session's, and a child session cannot change worktree), and no scratch folder per session (`/scratch` is one private note per project, 8,000 characters, that never reaches a model).
 
-A conversation tree can start at most 256 children over its whole life, finished ones included (`subagent accumulated-spawn limit reached`; continue an existing `task_id` instead).
+A conversation tree can start at most 256 children between two messages you write in its main chat, finished ones included (`subagent accumulated-spawn limit reached`; continue an existing `task_id`, or write in the chat). It stops agents that go on starting others by themselves.
 
 ### Worktree isolation
 
@@ -712,6 +714,7 @@ permission: smart         # a new bot starts at smart: it edits inside the proje
 bot:
   shape: circle           # circle | square | diamond | triangle | hexagon (absent: made from the name)
   color: success          # a theme role: primary | secondary | accent | success | warning | error | info (not hex; absent: made from the name)
+  team: Deriva            # optional: the group it is listed in, up to 40 characters on one line
   avatar: calm.png        # optional .png or .webp (at most 1 MiB, 512 px) in ~/.mendcode/bots/<name>/ or the data dir; shown where the terminal draws images
   origin: mendcode        # mendcode (the default) or the id of the connector that owns the bot
 ---
@@ -767,17 +770,32 @@ message of yours that says "bot" or names one of them carries one line telling t
 |---|---|
 | Identifier | An agent name. It stays fixed when editing. |
 | Display name | Optional, up to 40 characters. Capitals, spaces and accents are fine. |
+| Team | Optional, up to 40 characters. Type one, or press ←→ to pick a team your bots already have. Empty means no team. |
 | Color and Shape | Pick one or leave `auto` to derive it from the name. |
 | Face | Generated or the path of a `.png` or `.webp` that meets the avatar rules above. |
 | Personality | The body of the file. With `$VISUAL` or `$EDITOR` set, use the editor row to edit it there. |
 | Model | Choose from the catalog or use the session's model. When the bot sets no effort, the chat shows the model's default if known. |
 | Permission | `plan`, `ask`, `smart` (default), `edits` or `full`. |
 
+After **Model**, set **Folder** to open new chats there by default. Leave it empty for the current folder. If a paired computer is available, use ←→ on **Device** to choose it. A device needs a folder; `~` means home on that computer. An explicit folder wins, and existing chats stay where they are. If the device is offline or the folder is missing, no chat opens elsewhere.
+
 A live face above the rows follows the name, shape and color: the generated picture (or the bot's own image) where the terminal draws images, else a small pixel-art face of half blocks (plain ASCII with the ASCII glyph setting).
 
 Tab or ↑↓ move between rows, ←→ change a choice, Enter on a button presses it, Esc discards. A problem shows under its row; nothing is written while one is open. The bot's page also has Delete (`d`) and the form has a Delete button; both ask first as `/bot delete` does.
 
-The form saves with `bot.save` (`create` makes the file and refuses a taken name; otherwise it rewrites that bot, keeping every frontmatter key the form has no row for, and refuses a result that would not parse as this bot). `bot.draft` answers what the model would write for a description without writing it. `bot.delete` removes the agent file in your own `agents/` folder (and with `memory` its `bots/<name>/` folder), refuses anything that is not a bot, and answers how many sessions it left alone. Run a bot in a folder with `/agent <name>` in a session of that folder: it is an ordinary session, so several folders at once are several sessions.
+The form saves with `bot.save` (`create` makes the file and refuses a taken name; otherwise it rewrites that bot, keeping every frontmatter key the form has no row for and the `team` when the command does not name one, and refuses a result that would not parse as this bot). `bot.draft` answers what the model would write for a description without writing it. `bot.delete` removes the agent file in your own `agents/` folder (and with `memory` its `bots/<name>/` folder), refuses anything that is not a bot, and answers how many sessions it left alone. Run a bot in a folder with `/agent <name>` in a session of that folder: it is an ordinary session, so several folders at once are several sessions.
+
+### Teams of bots
+
+Bots with the same `team` share one foldable row in the sidebar. Bots without a team stay on their own above the teams.
+
+- Inside a team, a bot named `Deriva · Motor` reads `Motor`. Everywhere else it keeps its whole name.
+- The team's row says how many of its bots work, or `waiting` when one waits for you.
+- A team opens by itself while one of its bots works. Fold or open it with Space, Enter or a click, and it stays as you left it until you close the terminal.
+- Set the team in [the bot form](#the-bot-form) or with `team:` in the file. A value that breaks the limits is ignored, with a note under `problems`, and the bot keeps working.
+- `mendcode bot list` names each bot's team, and `--json` carries it as `team`. Duplicating a bot keeps it.
+
+A MendCode version from before teams refuses a file with `team:`, so update every install that reads the file first.
 
 ### What `bot.list` answers
 
@@ -819,7 +837,7 @@ Going deeper is on purpose, with the `threads` tool, which a bot's turn is offer
 | `read`, `search` | any session of the daemon, in any folder, without the `@thread` consent prompt: an owner-chosen capability of bots only ([permissions](permissions.md#cross-session-history-consent)); a plain session keeps the consent rule |
 | `notes` | the bot's saved notes of every project and everywhere that mention `text` (its newest notes without it), each marked with its folder |
 
-The memory grows by itself. Memory review (docs/memory.md: every N turns, when idle, before compaction; the same daily cap and model call) is the only extractor: after it reviews a session that ran as a bot, the notes it found are also appended to the bot's files, the user scope everywhere and the project scope to that project, at most 6 per scope per review, secrets redacted, a note that restates one already there (ignoring case and punctuation, or contained in it) skipped. The files hold up to 24,000 bytes everywhere and 16,000 per project; when full, the oldest notes go (a note added by hand with `/bot memory` is refused instead). The prompt carries only the newest 2,500 characters of each; the rest is reached with `notes`. Reviews need memory generation on (`memoryGenerate`, on in the balanced and full tiers); with it off the bot still keeps what you add by hand. A project file starts with a `# <folder>` line so a search can say where a note belongs. The notes are also proposed to `/memory` as for any session; the bot's copy does not wait for that review.
+The memory grows by itself. Memory review (docs/memory.md: every N turns, when idle, before compaction; the same daily cap and model call) is the only extractor: after it reviews a session that ran as a bot, the notes it found that their quote supports, and that no `never` policy or Today decline rule refuses, are also appended to the bot's files, the user scope everywhere and the project scope to that project, at most 6 per scope per review, secrets redacted, a note that restates one already there (ignoring case and punctuation, or contained in it) skipped. The files hold up to 24,000 bytes everywhere and 16,000 per project; when full, the oldest notes go (a note added by hand with `/bot memory` is refused instead). The prompt carries only the newest 2,500 characters of each; the rest is reached with `notes`. Reviews need memory generation on (`memoryGenerate`, on in the balanced and full tiers); with it off the bot still keeps what you add by hand. A project file starts with a `# <folder>` line so a search can say where a note belongs. The notes are also proposed to `/memory` as for any session; the bot's copy does not wait for that review.
 
 ### Learning
 

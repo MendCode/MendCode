@@ -14,6 +14,22 @@ const SIPS = "/usr/bin/sips"
 /** A screenshot or photograph is bigger than a pet sheet: 8192 pixels on a side and 40 million in all (160 MB of pixels while it is read). */
 const PICTURE_LIMITS = { maxSide: 8192, maxPixels: 40_000_000 }
 
+/** Static model copy only. Bun runs the codec off-thread and WebP preserves alpha. */
+export async function modelWebp(bytes: Uint8Array) {
+  const image = new Bun.Image(bytes, { maxPixels: PICTURE_LIMITS.maxPixels })
+  const { format } = await image.metadata()
+  if (format !== "jpeg" && format !== "png") return undefined
+  // APNG's animation control precedes the first IDAT. Never replace it by a single frame.
+  if (format === "png") {
+    const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    for (let i = 8; i + 8 <= bytes.length; i += data.getUint32(i) + 12) {
+      if (data.getUint32(i + 4) === 0x6163544c) return undefined
+      if (data.getUint32(i + 4) === 0x49444154) break
+    }
+  }
+  return image.resize(HUB_IMAGE_MAX_SIDE, HUB_IMAGE_MAX_SIDE, { fit: "inside", withoutEnlargement: true }).webp({ quality: 88 }).buffer()
+}
+
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10]
 
 export type HubPicture = { bytes: Uint8Array; mime: "image/png" | "image/jpeg" }

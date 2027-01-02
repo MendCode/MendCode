@@ -9,6 +9,7 @@ import { autoSettled } from "../../view/sidebar-marks"
 import { NO_VISITS } from "../../view/visits"
 import type { Toast } from "../../view/toast"
 import { takeBackKey, takesBack } from "../keymap"
+import { botsShown } from "./bots-gate"
 import type { AppContext } from "./context"
 
 /**
@@ -21,8 +22,8 @@ export type ChatPlace = ReturnType<typeof createChatPlace>
 type From = { stops?: readonly string[]; stay?: boolean }
 type Deps = {
   switchSession(id: SessionId): Promise<void>
-  /** Opens a chat just made where `/new` opens one. */
-  openNew(id: SessionId): Promise<void>
+  /** Opens a chat just made where `/new` opens one; `placed`: it is already in its bot's usual folder and stays there. */
+  openNew(id: SessionId, placed: boolean): Promise<void>
 }
 
 const CARD_WIDTH = 56
@@ -88,6 +89,8 @@ export function createChatPlace(ctx: AppContext, deps: Deps) {
     const beside = tucked && nextInList({ rows, from: tucked.sessionId, gone: moved, find })
     if (beside) return deps.switchSession(beside)
     const seen = state.sidebarSeen
+    // A hidden list may not have loaded the bots yet, and only they know where this chat's bot lives.
+    if (tucked?.agent && botsShown(state)) state.sidebarBots ??= (await import("./sidebar-bots")).createSidebarBots(ctx)
     const hostOf = tucked && await state.sidebarBots?.hosts()
     if (state.sessionId !== from) return
     const owned = tucked && (hostOf?.(tucked) ?? externalModel(tucked)) !== undefined
@@ -103,12 +106,14 @@ export function createChatPlace(ctx: AppContext, deps: Deps) {
       if (reply.ok) next = pick((reply.result?.sessions as SessionSummary[] | undefined) ?? [])
     }
     if (next) return deps.switchSession(next.sessionId)
-    const create = (reuseEmpty: boolean) => input.send({ type: "session.create", directory: tucked?.directory ?? input.directory ?? "", title: "", ...(tucked?.agent ? { agent: tucked.agent } : {}), ...(tucked?.model && externalModel(tucked) ? { choice: tucked.model } : {}), ...(reuseEmpty ? { reuseEmpty: true } : {}) })
+    const agent = tucked?.agent
+    const home = agent && (state.sidebarBots?.homeOf(agent) ?? state.agentReport?.agents.find((entry) => entry.name === agent)?.bot?.home)
+    const create = (reuseEmpty: boolean) => input.send({ type: "session.create", ...(home ? {} : { directory: tucked?.directory ?? input.directory ?? "" }), title: "", ...(agent ? { agent } : {}), ...(tucked?.model && externalModel(tucked) ? { choice: tucked.model } : {}), ...(reuseEmpty ? { reuseEmpty: true } : {}) })
     let reply = await create(true)
     // The blank chat it would reuse may be one that was just put away.
     if (reply.ok && moved.has(String(reply.result?.sessionId))) reply = await create(false)
     if (!reply.ok) return fail(reply.error.message)
-    if (state.sessionId === from) await deps.openNew(reply.result?.sessionId as SessionId)
+    if (state.sessionId === from) await deps.openNew(reply.result?.sessionId as SessionId, !!home)
   }
 
   /** The selection stands on the next of these chats that is still there, so the key can be pressed again. */

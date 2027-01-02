@@ -5,8 +5,9 @@
  *   2. otherwise a deterministic prettifier of the id, which needs no table to keep up with releases;
  *   3. an id of a shape it does not know is returned unchanged.
  * Two models of one catalog that would read the same carry their provider, so they stay distinguishable.
- * Imports nothing: this module is on the startup path and must load no schema.
+ * Imports only the schema-free `wire`: this module is on the startup path and must load no schema.
  */
+import { findModel } from "@mendcode/protocol/wire"
 
 /** What the label needs of a catalog: `ModelsReport` and the onboarding's detected models both fit. */
 type CatalogModel = { id: string; name?: string | undefined;provider?: string | undefined; engine?: string | undefined; resolved?: string | undefined }
@@ -134,7 +135,7 @@ export function servedByProvider(id: string | undefined, catalog: (Catalog & { e
   // native engine's providers, so it is told apart from the same model on MendCode's harness (`opencode`, Zen).
   const agent = id?.startsWith("acp:") ? id.slice(0, id.indexOf("/") === -1 ? undefined : id.indexOf("/")) : undefined
   if (agent) return catalog?.models?.find((candidate) => candidate.id === agent)?.name ?? agent.slice("acp:".length)
-  const model = id ? catalog?.models?.find((candidate) => candidate.id === id) : undefined
+  const model = id ? findModel(catalog?.models ?? [], id) : undefined
   return model?.provider ?? model?.engine ?? (model && catalog?.engine === "native" ? SUBSCRIPTION_PROVIDER : catalog?.engine)
 }
 
@@ -142,7 +143,7 @@ export function servedByProvider(id: string | undefined, catalog: (Catalog & { e
 export const modelWithEffort = (id: string, effort: string | undefined, catalog?: Catalog) => [modelLabel(id, catalog), effort].filter(Boolean).join(" · ")
 
 type BotModel = { model?: string | undefined; effort?: string | undefined; variant?: string | undefined }
-type ReportLike = { session?: unknown; models?: ReadonlyArray<{ id: string; defaultEffort?: string | undefined }> | undefined }
+type ReportLike = { session?: unknown; models?: ReadonlyArray<CatalogModel & { defaultEffort?: string | undefined }> | undefined }
 
 /**
  * The model a bot's chat runs on, as the row under the prompt names it: the bot's own, at the model's default effort when the bot names
@@ -150,6 +151,6 @@ type ReportLike = { session?: unknown; models?: ReadonlyArray<{ id: string; defa
  */
 export function botChoice<Choice extends { model: string }>(bot: BotModel | undefined, report: ReportLike | undefined): Choice | undefined {
   if (!bot?.model || report?.session) return undefined
-  const effort = bot.effort ?? report?.models?.find((model) => model.id === bot.model)?.defaultEffort
+  const effort = bot.effort ?? findModel(report?.models ?? [], bot.model)?.defaultEffort
   return { model: bot.model, ...(effort ? { effort } : {}), ...(bot.variant ? { variant: bot.variant } : {}) } as unknown as Choice
 }

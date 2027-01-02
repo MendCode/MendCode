@@ -64,6 +64,7 @@ export type FooterInput = {
   adaptive?: boolean
   /** Priority processing (`/fast`) reaches the session's model: the `model` segment carries the lightning of its mode (`fast` without icons). */
   fast?: boolean
+  fastPending?: boolean
   /** `/fast` is on but the session's model never gets it (another engine runs it, or its provider has no priority tier): the mark says `n/a`. */
   fastIgnored?: boolean
   /** The last model calls' timings (`ttft`, `tps`) and the session's estimated spend in micro-USD (`spend`). */
@@ -119,8 +120,9 @@ function quotaSpans(input: FooterInput, only?: string): Span[] {
 }
 
 /** The mark of priority processing: the lightning of the footer's icon mode, or the word when there are no icons (`none`, accessible or ASCII chrome). */
-export function fastMark(input: Pick<FooterInput, "icons">): string {
-  return input.icons ? footerIcon({ entry: "fast", mode: input.icons.mode, ...(input.icons.ascii ? { ascii: true } : {}) }) ?? "fast" : "fast"
+export function fastMark(input: Pick<FooterInput, "icons" | "fastPending">): string {
+  const mark = input.icons ? footerIcon({ entry: "fast", mode: input.icons.mode, ...(input.icons.ascii ? { ascii: true } : {}) }) ?? "fast" : "fast"
+  return input.fastPending ? `${mark}?` : mark
 }
 
 /** The spans of one segment; empty when it has nothing to show. */
