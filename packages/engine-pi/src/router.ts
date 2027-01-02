@@ -23,7 +23,7 @@ export function withPiEngine(input: { base: EnginePort; pi: (sessionId: SessionI
     },
     ...(base.runShell ? { runShell: base.runShell.bind(base) } : {}),
     ...(base.warm ? { warm: base.warm.bind(base) } : {}),
-    needsCompaction: (sessionId) => !input.usesPi(sessionId) && base.needsCompaction(sessionId),
+    needsCompaction: (sessionId, model) => !input.usesPi(sessionId, model) && base.needsCompaction(sessionId, model),
     ...(base.contextReport
       ? {
           contextReport: async (sessionId: SessionId) => {
@@ -33,7 +33,7 @@ export function withPiEngine(input: { base: EnginePort; pi: (sessionId: SessionI
         }
       : {}),
     compact: async (compaction) => {
-      if (!input.usesPi(compaction.sessionId)) return base.compact(compaction)
+      if (!input.usesPi(compaction.sessionId, compaction.selection?.model)) return base.compact(compaction)
       const engine = await piEngine(compaction.sessionId).catch((error: unknown) => error as Error)
       if (engine instanceof Error) return { status: "error", code: "pi_unavailable", message: `[PI]: ${engine.message}` }
       return engine.compact(compaction)

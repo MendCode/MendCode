@@ -708,6 +708,7 @@ export function createSidebarBots(ctx: AppContext) {
     iconsNow = options.icons
     lastFrame = { height: options.height, header: options.header }
     lastButton = options.button
+    lastTop = options.top
     lastUnread = options.unread
     const shape = [state.tuiProfile, state.sidebarRecent, botsOn(), options.icons, options.height, options.header, options.ascii]
     if (shape.some((part, at) => part !== heldFor[at])) { heldFor = shape; release() }
@@ -725,8 +726,9 @@ export function createSidebarBots(ctx: AppContext) {
   let lastFrame: { height: number; header: boolean } | undefined
   /** The extension buttons of the last frame: the keyboard's stops include the ones that frame drew. */
   let lastButton: MultiInput["button"]
+  let lastTop: MultiInput["top"]
   let lastUnread: readonly string[] = []
-  const drawnModel = () => model({ unread: lastUnread, height: lastFrame?.height ?? Number.MAX_SAFE_INTEGER, icons: iconsNow, ...(lastFrame ? { header: lastFrame.header } : {}), ...(lastButton ? { button: lastButton } : {}) })
+  const drawnModel = () => model({ unread: lastUnread, height: lastFrame?.height ?? Number.MAX_SAFE_INTEGER, icons: iconsNow, ...(lastFrame ? { header: lastFrame.header } : {}), ...(lastButton ? { button: lastButton } : {}), ...(lastTop ? { top: lastTop } : {}) })
   /** The ids the keyboard stops on, as the last frame drew them. */
   const stops = () => multiStops(drawnModel())
   /** The first row of every section drawn, for Tab and Shift+Tab. */

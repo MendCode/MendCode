@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import type { SessionId } from "@mendcode/protocol"
-import { boot, hang, jumpClock, say, stop, until, type NativeHarness, type Step } from "./native-harness"
+import { boot, callTool, hang, jumpClock, probe, say, stop, until, type NativeHarness, type Step } from "./native-harness"
 import { createToday, emptyTodayPrefs, TODAY_KICKOFF } from "../src/today"
 
 const NOW = new Date(2026, 5, 10, 12).getTime()
@@ -9,9 +9,9 @@ afterEach(async () => {
   for (const h of all.splice(0).reverse()) await h.cleanup()
 })
 
-async function setup(steps: Step[]) {
+async function setup(steps: Step[], extraTools = [probe]) {
   let now = NOW
-  const h = await boot({ clock: { ...jumpClock(NOW), now: () => now }, steps })
+  const h = await boot({ clock: { ...jumpClock(NOW), now: () => now }, steps, extraTools })
   all.push(h)
   async function open() {
     const reply = await h.client.send({ type: "today.open", directory: h.project })
@@ -68,6 +68,33 @@ test("an unsubmitted kickoff expires at 30 seconds, even after a retry", async (
   await cancel((await expire()).kickoff!)
   expect(await open()).toEqual(granted)
   await expire()
+})
+
+test("a brief cancelled without an answer and without an undo is asked again", async () => {
+  const { h, first, open, granted, held } = await setup([hang])
+  const turns = () => h.store.turns.list(first.sessionId)
+  await h.client.send({ type: "user.submit", sessionId: first.sessionId, text: first.kickoff!, attachments: [] })
+  await until(() => h.requests.length > 0)
+  expect((await h.client.send({ type: "turn.cancel", sessionId: first.sessionId, turnId: turns()[0]!.turnId as never })).ok).toBe(true)
+  await until(() => turns()[0]?.status === "cancelled")
+  expect(turns()[0]?.reverted).toBe(false)
+  expect(await open()).toEqual(granted)
+  expect(await open()).toEqual(held)
+})
+
+test("a brief answered late in a long turn is not asked again when that turn is cancelled", async () => {
+  let call = 0
+  const work: Step = () => callTool("probe", {}, `call-${call++}`)
+  const answered: Step = [{ type: "text", delta: "Today's brief" }, ...callTool("probe", {}, "call-last")]
+  const { h, first, open, held } = await setup([...Array<Step>(130).fill(work), answered, hang])
+  const turns = () => h.store.turns.list(first.sessionId)
+  await h.client.send({ type: "user.submit", sessionId: first.sessionId, text: first.kickoff!, attachments: [] })
+  await until(() => h.requests.length > 131)
+  const start = turns()[0]!.seq - 1
+  expect(h.store.readAfter(first.sessionId, start, 500).some((event) => event.type === "item.started" && event.kind === "agent_message")).toBe(false)
+  await h.client.send({ type: "turn.cancel", sessionId: first.sessionId, turnId: turns()[0]!.turnId as never })
+  await until(() => turns()[0]?.status === "cancelled")
+  expect(await open()).toEqual(held)
 })
 
 test("a completed retry blocks another brief even after a later cancellation", async () => {

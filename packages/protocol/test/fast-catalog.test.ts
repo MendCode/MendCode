@@ -8,5 +8,5 @@ test("only GPT and Codex family ids qualify on OpenAI routes", () => {
 })
 
 test("Codex task launch is not a priority receipt", () => {
-  expect(taskMode({ model: "codex:gpt-5", engine: "codex", fast: true })).toContain("rápido pedido, sin confirmar")
+  expect(taskMode({ model: "codex:gpt-5", engine: "codex", fast: true })).toContain("fast requested, unconfirmed")
 })
