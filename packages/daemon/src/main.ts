@@ -463,7 +463,10 @@ function routedProvider(input: { onResponseHeaders?: (headers: Headers) => void;
     // A model another engine runs (Claude Code, an ACP agent) is never sent here: the fallback provider would answer that it does not know it.
     const elsewhere = request.model ? foreignEngine(request.model, modelCatalog) : undefined
     if (elsewhere) throw new Error(`[PROVIDER]: ${request.model} runs on ${elsewhere}, not on a provider of MendCode's own engine`)
-    yield* router.stream(request)
+    const events = router.stream(request)
+    // Kept by this frame, the history would live as long as the answer streams.
+    request = { system: "", messages: [], tools: [], signal: request.signal }
+    yield* events
   } }
 }
 
