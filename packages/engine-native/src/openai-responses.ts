@@ -109,9 +109,10 @@ class EmptyBadRequest extends Error {}
 /** A 400 about the tier itself. The parameter the error names decides; a request merely echoed back says nothing. */
 function refusesTier(raw: string) {
   try {
-    const { error } = JSON.parse(raw) as { error?: { param?: unknown; message?: unknown } }
+    const { error } = JSON.parse(raw) as { error?: string | { param?: unknown; message?: unknown } }
+    if (typeof error === "string") return /\bservice_tier\b/i.test(error)
     if (error?.param) return error.param === "service_tier"
-    if (typeof error?.message === "string") return /\bservice_tier\b/i.test(error.message)
+    if (error) return typeof error.message === "string" && /\bservice_tier\b/i.test(error.message)
   } catch { /* Not JSON: only the text is there. */ }
   return /\bservice_tier\b/i.test(raw)
 }
@@ -406,6 +407,12 @@ export function createResponsesProvider(options: {
   /** Conversations whose request ran out of the header deadline, and how many times: each one doubles the deadline of that conversation's later requests. */
   const slowHeaders = new Map<string, number>()
   const pacer = options.pace?.pacer ?? providerPause
+  /** Public account identity and credential category only: no key/token enters the binding. */
+  const bindingOf = (model: string, headers: Headers) => fingerprint({ provider: options.id, origin: nativeOrigin, model, account: headers.get("chatgpt-account-id") ?? "api", protocol: "responses-v1" })
+  /** A native checkpoint belongs to one account: a login switched since it was read (a pause can be long) never receives it. */
+  function checkAccount(request: Pick<ModelRequest, "nativeContext" | "nativeBinding">, model: string, auth: Record<string, string>) {
+    if (request.nativeContext?.length && request.nativeBinding && bindingOf(model, new Headers(auth)) !== request.nativeBinding) throw new NativeCompactionError("stale", "The account changed while the request waited; nothing was sent. Send it again")
+  }
   /** The login of a request about to leave, read again after every pause: a token expires and an account changes while it waits. */
   async function admit(request: ModelRequest, read: () => Promise<Record<string, string>>, waiting?: (on: boolean) => void) {
     for (;;) {
@@ -434,6 +441,8 @@ export function createResponsesProvider(options: {
       const hostedTools = options.hostedTools ? request.hostedTools?.filter((tool) => options.hostedTools!.includes(tool)) : request.hostedTools
       const discovery = request.tools.some((tool) => tool.name === TOOL_SEARCH_NAME)
       const searchSession = `${request.conversationId ?? ""}\n${model}`
+      // Kept apart from the request, which lets go of its history before the login is read.
+      const checkpoint = { ...(request.nativeContext?.length ? { nativeContext: [{}] } : {}), ...(request.nativeBinding ? { nativeBinding: request.nativeBinding } : {}) }
       const build = (client: boolean) => {
         const messages = withoutUnsupportedImages(request.messages, options.takesImages?.(model) ?? true)
         // Detach frozen schemas before search splits the listed tools from the deferred ones.
@@ -533,6 +542,7 @@ export function createResponsesProvider(options: {
           watchdog = idleWatchdog(request.signal, idleMs, baseMs, firstEventMs)
           signal = watchdog.signal
         }
+        checkAccount(checkpoint, model, auth)
         firstMs = uploadMs(json, baseMs)
         watchdog?.upload(firstMs)
         try {
@@ -591,7 +601,7 @@ export function createResponsesProvider(options: {
         try {
           yield* send(clientToolSearch && discovery && !rejectedSearch.has(searchSession))
         } catch (error) {
-          if (!(error instanceof SearchShapeRejected) || fresh) throw error
+          if (!(error instanceof SearchShapeRejected)) throw error
           replay = undefined
           // Refused before any event: the same call again with the plain function, once. The session is only remembered when that one is
           // answered, so a request refused for another reason (it fails again here, with its own error) does not switch the shape.
@@ -620,8 +630,7 @@ export function createResponsesProvider(options: {
     async nativeBinding(model) {
       if (!supportsNative) return undefined
       const headers = await options.headers()
-      // Public account identity and credential category only: no key/token enters the binding.
-      return fingerprint({ provider: options.id, origin: nativeOrigin, model: model ?? options.model, account: headers["chatgpt-account-id"] ?? "api", protocol: "responses-v1" })
+      return bindingOf(model ?? options.model, new Headers(headers))
     },
     async compact(request) {
       if (!supportsNative) throw new NativeCompactionError("unsupported", "No native adapter for this origin")
@@ -629,6 +638,7 @@ export function createResponsesProvider(options: {
         if (request.signal.aborted) throw new NativeCompactionError("cancelled", "Native compaction transport failed")
         throw error
       })
+      checkAccount(request, request.model ?? options.model, auth)
       let response: Response
       let headers: ReturnType<typeof idleWatchdog> | undefined
       try {

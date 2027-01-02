@@ -397,9 +397,7 @@ function rankedChats(input: MultiInput): MultiInput {
 }
 
 function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
-  const recentView = !!(raw.recent && raw.tabStyle && !raw.icons && !raw.activeOnly && !raw.newChatLabel && raw.newChat !== "row" && (raw.buttons ?? SIDEBAR_BUTTONS_DEFAULT) === SIDEBAR_BUTTONS_DEFAULT
-    // An extension's top row stands where the tabs are: with no All to go back to, Recent filters nothing.
-    && !raw.top?.({ label: "", style: "button", working: 0, waiting: 0, spinner: "", selected: false, showWorking: false, active: 0, activeOnly: false }, { width: (raw.width ?? SIDEBAR_WIDTH) - 1 - PAD_X - 2 }))
+  const recentView = !!(raw.recent && raw.tabStyle && !raw.icons && !raw.activeOnly && !raw.newChatLabel && raw.newChat !== "row" && (raw.buttons ?? SIDEBAR_BUTTONS_DEFAULT) === SIDEBAR_BUTTONS_DEFAULT)
   const whole = rankedChats(canonicalized(recentView ? { ...raw, activeOnly: true } : raw))
   // What is tucked away or waits in Later stands in its group at the end, nowhere else.
   const input: MultiInput = whole.sessions.some(isAway) ? { ...whole, sessions: whole.sessions.filter((session) => !isAway(session)) } : whole
@@ -784,6 +782,8 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       const told = input.working !== false
       return input.top({ label: words, style: input.newChat === "row" ? "row" : "button", working: told ? working : 0, waiting: told ? asking : 0, spinner: input.spinner || g.running, selected: NEW_CHAT_ID === picked, showWorking: told, active: working + asking, activeOnly: input.activeOnly === true }, { width: inner })
     })() : undefined
+    // Its row stands where the tabs are: with no All to go back to, Recent filters nothing.
+    if (custom && recentView) return buildLive({ ...raw, recent: false }, only)
     if (custom) {
       push(custom.line, NEW_CHAT_ID)
       if (custom.work) entries.at(-1)!.work = { col: custom.work.from, width: custom.work.to - custom.work.from }
@@ -1018,7 +1018,7 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       const loose = chatsIn(input.directory)
       if (input.activeOnly && !loose.length) continue
       blankBetween()
-      if (!input.icons) heading("Sessions", loose.length, false, input.loading?.projects === true)
+      if (!input.icons) heading("Sessions", loose.length, input.stale?.projects === true, input.loading?.projects === true)
       if (!loose.length && !input.icons) push([{ text: "No sessions yet", fg: "muted" }])
       sessionRows(plan(loose), "")
     }

@@ -210,13 +210,14 @@ export function createColdStorage(input: Options) {
         return delay
       }
       lastRecovery = ""
-      checkRecovery = files.some(name => /^[\w-]{1,160}\.mzc\.pending$/.test(name))
-      if (checkRecovery) return delay
+      // One pass over the journals: one that cannot be recovered waits for the next sweep and does not stop the packing.
+      checkRecovery = false
       if (!(days > 0) || !await safe() || !idle()) return delay
     }
     try {
       const wait = await runChild(request, allow, input, stop => { cancel = stop })
-      if (wait === RETRY) checkRecovery = true
+      // A finished sweep (the next one is a day away) gives the failed journals one more try when it wakes.
+      if (wait === RETRY || wait >= 24 * HOUR) checkRecovery = true
       return wait || (input.againMs ?? 5000)
     } catch (error) { checkRecovery = true; throw error }
     finally { cancel = undefined }

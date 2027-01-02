@@ -1495,16 +1495,24 @@ export function createTranscript(options: { /** Where the slash command a sent m
     return thread
   }
 
+  /** The call an item says it belongs to: on its start, and on a sub-agent's end, whose start may be on a page not loaded. */
+  function markedParent(event: Extract<SessionEvent, { type: "item.started" | "item.delta" | "item.completed" }>): ItemId | undefined {
+    if (event.type === "item.delta" || (event.type === "item.completed" && event.meta?.agentEnd !== true)) return undefined
+    const parent = typeof event.meta?.agentParent === "string" ? (event.meta.agentParent as ItemId) : undefined
+    // A call never belongs to its own thread.
+    return parent === event.itemId ? undefined : parent
+  }
+
   /** An item of a sub-agent goes to its thread, not to this conversation; true when `event` was one. */
   function routeAgent(event: SessionEvent): boolean {
     if (event.type !== "item.started" && event.type !== "item.delta" && event.type !== "item.completed") return false
-    const parent = event.type === "item.started" && typeof event.meta?.agentParent === "string" ? (event.meta.agentParent as ItemId) : threadOf.get(event.itemId)
+    const parent = markedParent(event) ?? threadOf.get(event.itemId)
     if (!parent) return false
     threadOf.set(event.itemId, parent)
     const thread = threadState(parent)
     // The thread reads the item as one of its own: without the mark, which would send it to a thread of the thread.
     let own: SessionEvent = event
-    if (event.type === "item.started" && event.meta) {
+    if (event.type !== "item.delta" && event.meta && (event.type === "item.started" || markedParent(event))) {
       const { agentParent: _parent, agentModel: _model, ...meta } = event.meta
       own = { ...event, meta }
     }
@@ -2245,7 +2253,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
     const olderOf = new Map<ItemId, ItemEvent[]>()
     for (const event of older) {
       if (event.type !== "item.started" && event.type !== "item.delta" && event.type !== "item.completed") continue
-      const parent = event.type === "item.started" && typeof event.meta?.agentParent === "string" ? (event.meta.agentParent as ItemId) : threadOf.get(event.itemId)
+      const parent = markedParent(event) ?? threadOf.get(event.itemId)
       if (parent) keepFor(olderOf, parent, event)
     }
     for (const [parent, own] of olderOf) {
@@ -2277,7 +2285,7 @@ export function createTranscript(options: { /** Where the slash command a sent m
     const previousSeq = lastSeq
     const previousFirst = firstSeq ?? Infinity
     const subItems = new Set<string>()
-    for (const event of older) if (event.type === "item.started" && typeof event.meta?.agentParent === "string") subItems.add(event.itemId)
+    for (const event of older) if ((event.type === "item.started" || event.type === "item.completed") && markedParent(event)) subItems.add(event.itemId)
     all.length = 0
     blocks.length = 0
     byItem.clear()

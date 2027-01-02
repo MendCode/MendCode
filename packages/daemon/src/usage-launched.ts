@@ -10,8 +10,11 @@ const pause = () => new Promise<void>((resolve) => setImmediate(resolve))
 
 /** The start of a local day, `add` days on (by calendar, so a day with a clock change keeps its length). */
 function dayStart(day: string, add = 0) {
-  const at = new Date(`${day}T00:00:00`)
-  at.setDate(at.getDate() + add)
+  const [year, month, date] = day.split("-").map(Number) as [number, number, number]
+  // The date first, then its midnight: a day whose midnight is skipped starts at 1:00, and that hour must not carry to the next.
+  const at = new Date(0)
+  at.setFullYear(year, month - 1, date + add)
+  at.setHours(0, 0, 0, 0)
   return at.getTime()
 }
 

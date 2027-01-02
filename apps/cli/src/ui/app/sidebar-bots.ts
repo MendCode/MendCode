@@ -669,9 +669,11 @@ export function createSidebarBots(ctx: AppContext) {
     let typed: Set<string> | undefined
     /** What a person wrote lately in any chat of a family counts for the ones above it, as the list draws them. */
     const typedLately = () => (typed ??= typedFamilies({ sessions: [...all().values()], known: all(), typed: (session) => typedWithin(session, now(), recentWindow(state.tuiProfile.sidebarRecentDays)), away: isAway }))
+    // Recent draws the home folder too: what works there has a row to turn.
+    const eligible = state.sidebarRecent ? (directory: string) => probe.eligible(directory) || recentHome(directory) : probe.eligible
     const lists = (session: SessionSummary, depth = 0): boolean => {
       if (isAway(session)) return false
-      if (projectListsSession({ session: { directory: probe.canonical(session.directory), updatedAt: session.updatedAt, lastHumanAt: session.lastHumanAt }, typed: () => typedLately().has(session.sessionId), opened: probe.canonical(openedDirectory()), now: now(), isProject: probe.isProject, eligible: probe.eligible, hidden: hiddenSet() })) return true
+      if (projectListsSession({ session: { directory: probe.canonical(session.directory), updatedAt: session.updatedAt, lastHumanAt: session.lastHumanAt }, typed: () => typedLately().has(session.sessionId), opened: probe.canonical(openedDirectory()), now: now(), isProject: probe.isProject, eligible, hidden: hiddenSet() })) return true
       const above = session.launchedBy ?? session.parentId
       const parent = above && depth < 32 ? all().get(above) : undefined
       return parent !== undefined && lists(parent, depth + 1)
@@ -853,9 +855,10 @@ export function createSidebarBots(ctx: AppContext) {
     if (!write || !live() || stale || loadingOthers || loadingBots || (allProjects() && (!othersGood || othersStale)) || (botsOn() && (!botsGood || botsStale || report?.refreshing))) return
     const { hold: _hold, ...list } = drawnModel()
     // What the user unfolded stays unfolded, so the chats seen there are in the copy.
-    void write(sidebarBytes(copiedRows({ ...list, recent: false, activeOnly: false, open: new Map([...list.open].filter(([, unfolded]) => unfolded)) })))
+    // Recent alone lists the home folder's chats: what it shows is kept beside the whole list.
+    void write(sidebarBytes(copiedRows({ ...list, recent: false, activeOnly: false, open: new Map([...list.open].filter(([, unfolded]) => unfolded)) }, list.recent ? multiStops(list) : [])))
   }
-  function* copiedRows(list: MultiInput): Generator<SidebarCopy["rows"][number]> {
+  function* copiedRows(list: MultiInput, shown: readonly string[]): Generator<SidebarCopy["rows"][number]> {
     const rows = new Map(list.sessions.map((row) => [String(row.sessionId), row]))
     const seen = new Set<string>()
     // Every bot first: a folded team or a long list of chats must not leave one out.
@@ -866,7 +869,7 @@ export function createSidebarBots(ctx: AppContext) {
       seen.add(external)
       yield { name: bot.name, external }
     }
-    for (const id of multiStops(list)) {
+    for (const id of [...multiStops(list), ...shown]) {
       if (seen.has(id)) continue
       seen.add(id)
       if (id.startsWith("ses_")) {
@@ -1297,6 +1300,16 @@ export function createSidebarBots(ctx: AppContext) {
         noteChat(waiting, name)
         return waiting
       }
+      // `reuseEmpty` never reuses a chat that has an agent: a bot's own blank one is found here, or each try leaves another.
+      // A chat on another machine cannot be told used from blank here (no title yet, and what was sent may not be mirrored).
+      if (directory === undefined && !report?.bots.find((bot) => bot.name === name)?.identity.home?.deviceId && !sessions().some((session) => session.sessionId === waiting && session.hub !== undefined)) {
+        const got = await input.send({ type: "session.get", sessionId: waiting })
+        const chat = got.ok ? (got.result?.session as Partial<SessionSummary> | undefined) : undefined
+        if (chat && !chat.title && chat.lastHumanAt === undefined && chat.archivedAt === undefined && !chat.later) {
+          noteChat(waiting, name)
+          return waiting
+        }
+      }
     }
     unsentBotChats.delete(key)
     if (directory === undefined) {
@@ -1419,5 +1432,5 @@ export function createSidebarBots(ctx: AppContext) {
     writeSidebarTab(input.dataDir, recent)
   }
 
-  return { live, saveTab, botNames, hosts, releaseChat, rowSession, follow, report: () => (shown() ? report : undefined), sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, goTo: (deps: SidebarDeps) => goTo(deps), newChatAnywhere: (deps: SidebarDeps) => goTo(deps, "projects"), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, listing, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
+  return { live, saveTab, botNames, hosts, releaseChat, rowSession, follow, report: () => (shown() ? report : undefined), homeOf: (bot: string) => report?.bots.find((entry) => entry.name === bot)?.identity.home, sessions, searchSources, draw, stops, sectionStarts, firstBot, activate, newChat, goTo: (deps: SidebarDeps) => goTo(deps), newChatAnywhere: (deps: SidebarDeps) => goTo(deps, "projects"), pointer, refresh, chatLook, foldState, toggleFold, openPage, hideProject, openNamed, isBot: (id: string) => isBotId(id) || isExternalBotId(id), holdsArrows, moving, listing, onActivity, onRemoved, resync, noteActivity: () => wantBots(false) }
 }

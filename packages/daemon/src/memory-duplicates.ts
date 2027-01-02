@@ -45,10 +45,42 @@ export function memoryStems(text: string): Set<string> {
   return stems
 }
 
-/** Whether the quote is about the fact: at least half of its topic words. A quote that shows nothing waits for the user. */
+/** A text cut at its punctuation: what a negation turns around ends there. */
+const clausesOf = (text: string) => text.split(/[.!?;:…]+(?=\s|$)|[,()¿¡\n—]+|\s[-–]+\s/u).filter((clause) => normalizeMemoryText(clause))
+const negates = (clause: string) => normalizeMemoryText(clause).split(" ").some((word) => NEGATIONS.has(word))
+
+/** Wording that can turn a quote around in more ways than the clauses below can follow. */
+const UNSURE = /\b(?:en vez de|en lugar de|instead of|rather than|dej(?:a|ar|e|en|emos) de|stop|prohibid[oa]|prohibited|forbidden|tampoco|neither|nada de|odio|hate)\b/
+const unsure = (quote: string) => /[?¿]/.test(quote) || quote.split(/[.!;\n]+(?=\s|$)|\n/).some((sentence) => {
+  const words = normalizeMemoryText(sentence)
+  return UNSURE.test(words) || words.split(" ").filter((word) => NEGATIONS.has(word)).length > 1
+})
+
+/**
+ * Whether the quote is about the fact: at least half of its topic words, its numbers, and nothing turned around. Clause by clause:
+ * one that negates needs a clause of the quote that forbids the same, one that asks needs a clause that negates nothing. A quote
+ * that shows nothing, or leaves a doubt, waits for the user.
+ */
 export function quoteSupports(memory: { text: string; quote?: string | undefined }) {
   const [said, quoted] = [memoryStems(memory.text), memoryStems(memory.quote ?? "")]
-  return said.size > 0 && [...said].filter((stem) => quoted.has(stem)).length * 2 >= said.size
+  const shares = (stems: ReadonlySet<string>, other: ReadonlySet<string>) => overlap(stems, other) * 2 >= stems.size
+  if (!said.size || !shares(said, quoted) || unsure(memory.quote ?? "")) return false
+  const numbers = new Set(numbersOf(memory.quote ?? "").split(" "))
+  // Only a quote that names numbers can contradict one: "port 80" against "port 81".
+  if (!numbers.has("") && numbersOf(memory.text).split(" ").some((number) => number && !numbers.has(number))) return false
+  let heard = clausesOf(memory.quote ?? "")
+  // "never, ever, use npm": a negation cut off from what it forbids leaves the whole quote in one. A leading "no" is an answer.
+  if (heard.some((clause, index) => negates(clause) && !forbiddenWords(clause).size && !(index === 0 && normalizeMemoryText(clause) === "no"))) heard = [memory.quote!]
+  const quotes = heard.map((clause) => ({ stems: memoryStems(clause), negative: negates(clause), denied: forbiddenWords(clause) }))
+  const rules = clausesOf(memory.text).map((clause) => ({ stems: memoryStems(clause), negative: negates(clause), denied: forbiddenWords(clause) }))
+  const denied = new Set(rules.flatMap((rule) => [...rule.denied]))
+  if (quotes.some((clause) => [...clause.denied].some((word) => said.has(word) && !denied.has(word)))) return false
+  const negative = rules.some((rule) => rule.negative)
+  return rules.every((rule) => {
+    if (rule.negative) return rule.denied.size > 0 && quotes.some((clause) => shares(rule.stems, clause.stems) && [...rule.denied].every((word) => clause.denied.has(word)))
+    // "In this project, never push": the part of a rule that negates nothing may sit in the clause that does.
+    return !rule.stems.size || quotes.some((clause) => (!clause.negative || negative) && shares(rule.stems, clause.stems) && ![...rule.stems].some((word) => clause.denied.has(word)))
+  })
 }
 
 const overlap = (a: ReadonlySet<string>, b: ReadonlySet<string>) => { let common = 0; for (const word of a) if (b.has(word)) common++; return common }
@@ -62,13 +94,16 @@ const NEGATIONS = new Set(["never", "not", "no", "t", "cannot", "avoid", "withou
 /** Words that make a rule hold in fewer cases. */
 const NARROWS = new Set(["only", "except", "unless", "if", "until", "solo", "solamente", "unicamente", "excepto", "salvo", "si", "hasta"])
 
+/** Verbs that only lead to what is forbidden: "no uses npm", "I don't want X". */
+const LEADING = new Set(["uses", "usen", "want", "quiero", "add"])
+
 /** What a rule forbids: the topic word after each negation. Two texts on one topic that differ here contradict each other. */
 function forbiddenWords(text: string): Set<string> {
   const words = normalizeMemoryText(text).split(" ")
   const out = new Set<string>()
   for (const [index, word] of words.entries()) {
     if (!NEGATIONS.has(word)) continue
-    const next = words.slice(index + 1).find((other) => other.length >= 3 && !FILLER.has(other) && !NEGATIONS.has(other))
+    const next = words.slice(index + 1).find((other) => other.length >= 3 && !FILLER.has(other) && !LEADING.has(other) && !NEGATIONS.has(other))
     if (next) out.add(next.slice(0, 6))
   }
   return out
@@ -84,8 +119,13 @@ export function coveredBy(text: string, keeper: string): boolean {
   if (!a.size || !b.size || overlap(a, b) / Math.min(a.size, b.size) < 0.5) return false
   const kept = new Set(numbersOf(keeper).split(" "))
   if (numbersOf(text).split(" ").some((number) => number && !kept.has(number))) return false
-  const [denied, deniedByKeeper] = [forbiddenWords(text), forbiddenWords(keeper)]
-  return ![...denied].some((word) => b.has(word) && !deniedByKeeper.has(word)) && ![...deniedByKeeper].some((word) => a.has(word) && !denied.has(word))
+  return !turnsAround(text, keeper, a, b)
+}
+
+/** Whether one text forbids what the other asks for. */
+function turnsAround(text: string, other: string, stems: ReadonlySet<string>, otherStems: ReadonlySet<string>) {
+  const [denied, deniedByOther] = [forbiddenWords(text), forbiddenWords(other)]
+  return [...denied].some((word) => otherStems.has(word) && !deniedByOther.has(word)) || [...deniedByOther].some((word) => stems.has(word) && !denied.has(word))
 }
 
 /**
