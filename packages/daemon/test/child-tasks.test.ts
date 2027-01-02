@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
+import { createClient } from "@mendcode/client"
 import { createIdFactory, type SessionId, type TaskRecord, type TurnId } from "@mendcode/protocol"
+import { openStore } from "@mendcode/store"
 import { answer, boot, callTool, hang, openSession, say, stop, until, type NativeHarness } from "./native-harness"
 
 const all: NativeHarness[] = []
@@ -15,6 +17,75 @@ test("accumulated spawn cap survives completed children and still permits task r
   h.store.meta.set(`orchestration.spawns:${parent}`, "256")
   expect((await h.client.send({ type: "task.run", sessionId: parent, input: { description: "New", prompt: "go" } })).ok).toBe(false)
   expect(taskOf(await h.client.send({ type: "task.run", sessionId: parent, input: { description: "Resume", prompt: "go", task_id: child.taskId } })).generation).toBe(2)
+})
+
+test("a person's message starts the spawn and receipt budgets again; a program's does not", async () => {
+  const h = await start({ steps: ["program", "person", "child", "program", "person", "child"].map((text) => stop(text)) })
+  const parent = await openSession(h)
+  const run = (id: string) => h.client.send({ type: "task.run", sessionId: parent, input: { description: id, prompt: "go", clientRequestId: id } })
+  // A person's terminal shows dialogs; the harness's own client is a program.
+  const person = createClient({ socketPath: h.daemon.socketPath, name: "mendcode", capabilities: ["extension-dialogs"] })
+  await person.connect()
+  const keys = [`orchestration.spawns:${parent}`, `orchestration.task-request-count:${parent}`]
+  for (const key of keys) {
+    h.store.meta.set(key, `256 ${h.store.sessionSummary(parent)!.lastHumanAt ?? 0}`)
+    expect((await run(`${key} spent`)).ok).toBe(false)
+    await say(h, parent, "go on")
+    expect((await run(`${key} still spent`)).ok).toBe(false)
+    await say({ ...h, client: person }, parent, "go on")
+    const wrote = h.store.sessionSummary(parent)!.lastHumanAt!
+    taskOf(await run(`${key} again`))
+    for (const each of keys) expect(h.store.meta.get(each)).toBe(`1 ${wrote}`)
+    h.store.meta.set(key, `256 ${wrote}`)
+    expect((await run(`${key} spent again`)).ok).toBe(false)
+    h.store.meta.set(key, "0")
+  }
+  person.close()
+})
+
+test("a count an older build left stands until a person writes after the update, over restarts too", async () => {
+  const mark = "orchestration.budgets-since"
+  const writeIn = async (h: NativeHarness, text: string) => {
+    const person = createClient({ socketPath: h.daemon.socketPath, name: "mendcode", capabilities: ["extension-dialogs"] })
+    await person.connect()
+    await say({ ...h, client: person }, parent, text)
+    person.close()
+  }
+  const close = async (h: NativeHarness) => { await h.daemon.stop(); h.client.close(); await Bun.sleep(2) }
+  const old = await start({ steps: [stop("before")] })
+  const parent = await openSession(old)
+  const run = (h: NativeHarness, id: string) => h.client.send({ type: "task.run", sessionId: parent, input: { description: id, prompt: "go", clientRequestId: id } })
+  const spawns = `orchestration.spawns:${parent}`, receipts = `orchestration.task-request-count:${parent}`
+  // Each limit on its own, by its reason: with both spent, one would hide that the other lets the call through.
+  const refusesBoth = async (h: NativeHarness) => {
+    for (const key of [spawns, receipts]) expect(h.store.meta.get(key)).toBe("256")
+    for (const [key, reason] of [[spawns, "accumulated-spawn limit"], [receipts, "Task receipt limit"]] as const) {
+      const other = key === spawns ? receipts : spawns
+      h.store.meta.set(other, "0")
+      expect(JSON.stringify(await run(h, reason))).toContain(`${reason} reached`)
+      h.store.meta.set(other, "256")
+    }
+  }
+  await writeIn(old, "before the update")
+  await close(old)
+  // What an older build leaves: a count with no time, and no mark.
+  const left = openStore({ dir: old.dir })
+  left.meta.set(spawns, "256"); left.meta.set(receipts, "256"); left.meta.delete(mark)
+  left.close()
+
+  const updated = await start({ dir: old.dir, project: old.project })
+  const marked = updated.store.meta.get(mark)
+  expect(Number(marked)).toBeGreaterThan(updated.store.sessionSummary(parent)!.lastHumanAt!)
+  await refusesBoth(updated)
+  await close(updated)
+
+  const again = await start({ dir: old.dir, project: old.project, steps: [stop("after"), stop("child")] })
+  expect(again.store.meta.get(mark)).toBe(marked)
+  await refusesBoth(again)
+  await writeIn(again, "after the update")
+  taskOf(await run(again, "again"))
+  const wrote = again.store.sessionSummary(parent)!.lastHumanAt!
+  for (const key of [spawns, receipts]) expect(again.store.meta.get(key)).toBe(`1 ${wrote}`)
 })
 
 test("task request retries return the original child and reject changed prompts", async () => {

@@ -1,4 +1,5 @@
 import type { BlobRef, ItemId, ItemKind, QueueId, RequestId, SessionEvent } from "@mendcode/protocol"
+import { placedInShown } from "@mendcode/protocol/wire"
 
 export type RetryState = { attempt: number; nextAt: number; message: string; offlineSince?: number }
 
@@ -169,7 +170,8 @@ export function createTurnState() {
           break
         case "queue.added":
           if (event.shell) shellQueued.add(event.queueId)
-          queuedText.set(event.queueId, { text: event.shell ? `${event.local ? "!" : ""}${event.text}` : event.authorityText ?? event.displayText ?? event.text, attachments: event.attachments, kind: event.shell ? "shell" : event.notice ? "notice" : event.compact ? "compact" : "message" })
+          const shown = event.authorityText ?? event.displayText ?? event.text
+          queuedText.set(event.queueId, { text: event.shell ? `${event.local ? "!" : ""}${event.text}` : shown, attachments: placedInShown(event.attachments, event.text, shown), kind: event.shell ? "shell" : event.notice ? "notice" : event.compact ? "compact" : "message" })
           if (queuedText.size > QUEUED_KEPT) queuedText.delete(queuedText.keys().next().value!)
           break
         case "queue.edited": {
