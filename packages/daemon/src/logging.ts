@@ -8,6 +8,9 @@ export function logLevel(value: string | undefined): LogLevel | undefined {
   return value as LogLevel
 }
 
+/** Where a daemon that was given no log writes: one dated line each, or a stall cannot be placed in the day it happened. */
+export const stderrLog = (level: "info" | "warn" | "error", message: string) => void process.stderr.write(`${new Date().toISOString()} ${level.toUpperCase()} ${message}\n`)
+
 export function daemonLogger(level: () => LogLevel, output: (level: "info" | "warn" | "error", message: string) => void) {
   return (severity: "info" | "warn" | "error", message: string) => {
     if (LEVELS.indexOf(severity.toUpperCase() as LogLevel) >= LEVELS.indexOf(level())) output(severity, redactSecrets(message).text)

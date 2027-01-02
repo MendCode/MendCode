@@ -1,3 +1,4 @@
+import os from "node:os"
 import { spawn, spawnSync } from "node:child_process"
 import { existsSync, readFileSync, rmSync, statSync } from "node:fs"
 import path from "node:path"
@@ -182,6 +183,7 @@ export async function ensureDaemon(options: { dir?: string; timeoutMs?: number; 
   // A Claude Code shell's session variables stay with this command: the daemon and everything its sessions start never see them.
   const dropped = droppedEnvArgs(hostSessionEnvNames(process.env))
   const envs = daemonEnvs({ ...withoutHostSessionEnv(process.env), ...(options.trace === undefined ? {} : { MENDCODE_TRACE: options.trace ? "1" : "0" }) })
+  if (niceOf() > 0) options.onWait?.(`this command runs at low priority (nice ${niceOf()}), and so will the daemon it starts; the next mendcode from a normal shell replaces it when idle`)
   let lockWaits = 0
   for (let index = 0; index < envs.length; index++) {
     const env = envs[index]!
@@ -273,25 +275,42 @@ export function selfReplaced({ launched = launchedStamp, current = () => fileSta
   return now !== undefined && now !== launched
 }
 
+/** How far below the normal priority a process runs (its `nice`), 0 when it cannot be read; without a pid, this one. */
+export function niceOf(pid = 0) {
+  try { return Math.max(0, os.getPriority(pid)) } catch { return 0 }
+}
+
+/** The `nice` of the daemon that holds `dir`, when it runs slower than this process: another one started from here would not. */
+export function slowedDaemon(dir: string) {
+  const owner = inspectLockOwner({ dir })
+  const nice = owner.state === "daemon" ? niceOf(owner.pid) : 0
+  return nice > niceOf() ? { pid: owner.state === "none" ? 0 : owner.pid, nice } : undefined
+}
+
 /**
  * Version skew: a daemon started by an older build keeps running after an update. If it is idle (no turns, jobs
  * or running loops, and no other client attached) it is asked to stop and the caller relaunches; otherwise it is
  * left alone and "busy" is returned. A terminal whose own binary was replaced is the older side and leaves the daemon
  * alone ("busy"). Daemons from before the handshake carried a build id cannot be stopped over
  * the protocol; one that predates `clients` in its status is judged by its work alone.
+ *
+ * A daemon of this same build that runs at a lower priority than this terminal (`slowed`) is replaced the same way when idle, and
+ * reported as "slowed" when it is not.
  */
-export async function stopIfStale(client: Shutdownable, expectedBuildId: string, { stopping, replaced = selfReplaced }: { /** The pid of the daemon that agreed to stop, when its status gave one: the next daemon can start beside it (`ensureDaemon({ after })`). */ stopping?(pid: number | undefined): void; replaced?(): boolean } = {}): Promise<"fresh" | "stopped" | "busy" | "legacy"> {
-  if (client.daemonBuildId === expectedBuildId) return "fresh"
+export async function stopIfStale(client: Shutdownable, expectedBuildId: string, { stopping, replaced = selfReplaced, slowed = () => false }: { /** Whether the daemon runs slower than one started from here would. */ slowed?(): boolean;  /** The pid of the daemon that agreed to stop, when its status gave one: the next daemon can start beside it (`ensureDaemon({ after })`). */ stopping?(pid: number | undefined): void; replaced?(): boolean } = {}): Promise<"fresh" | "stopped" | "busy" | "legacy" | "slowed"> {
+  const same = client.daemonBuildId === expectedBuildId
+  if (same && !slowed()) return "fresh"
   if (!client.daemonBuildId || client.daemonBuildId === "unknown") return "legacy"
-  if (replaced()) return "busy"
+  if (!same && replaced()) return "busy"
   const status = await client.send({ type: "daemon.status" })
-  if (status.ok && daemonInUse(status.result)) return "busy"
+  if (status.ok && daemonInUse(status.result)) return same ? "slowed" : "busy"
   const reply = await client.send({ type: "daemon.shutdown" })
   if (reply.ok) {
     const pid = Number(status.ok ? status.result?.pid : undefined)
     stopping?.(Number.isSafeInteger(pid) && pid > 1 ? pid : undefined)
     return "stopped"
   }
+  if (same) return "slowed"
   return reply.error?.code === "busy" ? "busy" : "legacy"
 }
 

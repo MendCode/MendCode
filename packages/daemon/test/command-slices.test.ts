@@ -65,7 +65,7 @@ test("the dispatcher tries every slice, and each slice answers UNHANDLED for a c
 
 test("no command case is left outside the slices", () => {
   const first = slices[0]!.index!
-  const handle = source.indexOf("  async function handle(connection: Connection, command: Command) {")
+  const handle = source.indexOf("  async function handle(connection: Connection, command: Command, localHome = false) {")
   expect(handle).toBeGreaterThan(-1)
   // Between the start of `handle` and the first slice only the admission checks run; a top-level `case` there would be a switch the slices miss.
   expect(source.slice(handle, first)).not.toMatch(/^      case "/m)

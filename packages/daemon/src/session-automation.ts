@@ -1,3 +1,4 @@
+import { pacer } from "./pacer"
 import { MAX_FRAME_BYTES, type ForegroundState, type SessionDetail, type SessionId, type SessionInspection } from "@mendcode/protocol"
 import type { Store } from "@mendcode/store"
 import { readEventsWindow } from "./events-window"
@@ -28,6 +29,12 @@ export function sanitizeSession<T>(value: T): T {
 
 /** Most sub-agents one list carries with its chats. */
 const MAX_FAMILY_ROWS = 60
+
+/** Whether the session's unfinished goal goes on by itself or waits for the user; undefined without one. */
+export function goalPlace(store: Store, id: SessionId): "working" | "waiting" | undefined {
+  const goal = store.goals.current(id)?.goal
+  return !goal || goal.status === "complete" ? undefined : goal.status === "active" && goal.stalled === undefined ? "working" : "waiting"
+}
 
 type ListQuery = { ids?: readonly SessionId[] | undefined; limit?: number | undefined; directory?: string | undefined; project?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; typed?: boolean | undefined; agent?: string | undefined; model?: string | undefined; state?: string | undefined; active?: boolean | undefined; archived?: boolean | undefined; hideEmpty?: boolean | undefined; place?: "list" | "later" | "tucked" | undefined; offset?: number | undefined; families?: boolean | undefined }
 
@@ -61,9 +68,10 @@ export function createSessionAutomation(input: {
       : last === "completed" ? "completed" : "idle"
     const agent = store.sessionAgent(id)
     const model = store.sessionModel(id)
+    const goal = goalPlace(store, id)
     // The tags and color the user gave the session (its agent-view metadata), for the picker.
     const marks = store.agentCommands.getMetadata(id)
-    return sanitizeSession({ ...summary, ...(store.meta.get(`session.summary:${id}`) ? { summary: store.meta.get(`session.summary:${id}`) } : {}), ...(store.meta.get(`session.title.manual:${id}`) === "true" ? { named: true } : {}), ...(marks?.tags.length ? { tags: marks.tags } : {}), ...(marks?.color ? { color: marks.color } : {}), state, status, permission: store.permissionModeOf(id), ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(store.detached.has(id) ? { detached: true } : {}) })
+    return sanitizeSession({ ...summary, ...(store.meta.get(`session.summary:${id}`) ? { summary: store.meta.get(`session.summary:${id}`) } : {}), ...(store.meta.get(`session.title.manual:${id}`) === "true" ? { named: true } : {}), ...(marks?.tags.length ? { tags: marks.tags } : {}), ...(marks?.color ? { color: marks.color } : {}), ...(goal ? { goal } : {}), state, status, permission: store.permissionModeOf(id), ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(store.detached.has(id) ? { detached: true } : {}) })
   }
 
   /** The questions of a list for the store; a chat in Later is known to `around` alone. */
@@ -77,7 +85,11 @@ export function createSessionAutomation(input: {
     return store.findSessions({ ...placedOf(options), ...(options.place === "later" ? { ids: away } : options.place === "list" ? { except: away } : {}) }, true)
   }
 
-  function list(options: ListQuery, around: { /** The chats in Later, in their order. */ away: readonly SessionId[]; /** The sub-agents worth a row. */ children(): readonly SessionId[] } = { away: [], children: () => [] }) {
+  type Around = { /** The chats in Later, in their order. */ away: readonly SessionId[]; /** The sub-agents worth a row. */ children(): readonly SessionId[] }
+  const NOTHING: Around = { away: [], children: () => [] }
+
+  /** The list, one chat looked at per step: a caller with others waiting stops between steps (`listPaced`). */
+  function* steps(options: ListQuery, around: Around): Generator<void, SessionDetail[]> {
     const sessions: SessionDetail[] = []
     const limit = options.limit ?? 100
     const away = new Set(options.place === "list" ? around.away : [])
@@ -107,7 +119,8 @@ export function createSessionAutomation(input: {
         if (rows === MAX_FAMILY_ROWS) break
         const parent = store.sessionInfo(id)?.parentId
         if (!parent || !listed.has(parent as SessionId)) continue
-        const session = detail(id)!
+        const session = detail(id)
+        if (!session) continue
         const size = Buffer.byteLength(JSON.stringify(session)) + 1
         if (bytes + size > MAX_FRAME_BYTES - 16_000) break
         bytes += size
@@ -117,16 +130,22 @@ export function createSessionAutomation(input: {
       }
       return sessions
     }
+    // A chat used between two steps moves up the order: a later page can carry it again.
+    const looked = new Set<SessionId>()
     for (let offset = from; sessions.length < limit; offset += 500) {
+      yield
       const candidates = page(offset)
       for (const candidate of candidates) {
-        if (away.has(candidate.sessionId)) continue
+        if (away.has(candidate.sessionId) || looked.has(candidate.sessionId)) continue
+        looked.add(candidate.sessionId)
+        yield
         if (skip > 0 && options.state === undefined && options.active === undefined) { skip--; continue }
         // `waiting`: an approval or a question still open. Checked before the full detail, so a scan of every session stays cheap.
         if (options.state === "waiting" && !store.pendingRequestsOf(candidate.sessionId).length) continue
         // What works or has a queue is known without the detail, which reads several tables per session: asked on every bot turn, over every session there is.
         if (options.active === true && !candidate.queued && ["idle", "error"].includes(input.foreground(candidate.sessionId) ?? "idle")) continue
-        const session = detail(candidate.sessionId)!
+        const session = detail(candidate.sessionId)
+        if (!session) continue
         const active = session.queued > 0 || !["idle", "error"].includes(session.state)
         const state = options.state === "busy" ? active : options.state === "waiting" ? session.status.startsWith("waiting_") : options.state === undefined ||options.state === session.state || options.state === session.status
         if (!state || options.active !== undefined && options.active !== active) continue
@@ -141,6 +160,25 @@ export function createSessionAutomation(input: {
       if (order ? offset + 500 >= order.length : candidates.length < 500) break
     }
     return withFamilies()
+  }
+
+  function list(options: ListQuery, around = NOTHING): SessionDetail[] {
+    const run = steps(options, around)
+    for (;;) {
+      const step = run.next()
+      if (step.done) return step.value
+    }
+  }
+
+  /** `list` for a reader on the wire: it lets everyone else through every few milliseconds, so a long list freezes nobody. */
+  async function listPaced(options: ListQuery, around = NOTHING, rest: () => Promise<void> | undefined = pacer()): Promise<SessionDetail[]> {
+    const run = steps(options, around)
+    for (;;) {
+      const step = run.next()
+      if (step.done) return step.value
+      const wait = rest()
+      if (wait) await wait
+    }
   }
 
   function inspect(id: SessionId, limit = 50): SessionInspection | undefined {
@@ -170,13 +208,28 @@ export function createSessionAutomation(input: {
     }
     const safe = sanitizeSession(result)
     const collections = [safe.events, safe.messages.turns, safe.children, safe.subagents, safe.loops, safe.diff, safe.pending.questions, safe.pending.permissions, safe.pending.planReviews]
-    while (Buffer.byteLength(JSON.stringify(safe)) > MAX_FRAME_BYTES - 8_000) {
-      const largest = collections.filter((entries) => entries.length).sort((a, b) => Buffer.byteLength(JSON.stringify(b)) - Buffer.byteLength(JSON.stringify(a)))[0]
-      if (!largest) break
-      largest.shift()
+    // Each entry is measured once: measuring the whole answer again per entry dropped froze the daemon on a long chat.
+    const bytesOf = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "null")
+    let total = bytesOf(safe)
+    if (total > MAX_FRAME_BYTES - 8_000) {
+      if (!safe.truncated) total-- // "true" is a byte shorter than "false".
       safe.truncated = true
+      const parts = collections.map((entries) => {
+        const sizes = (entries as unknown[]).map(bytesOf)
+        return { entries, sizes, gone: 0, bytes: sizes.reduce((sum, size) => sum + size + 1, 1) }
+      })
+      while (total > MAX_FRAME_BYTES - 8_000) {
+        const left = parts.filter((part) => part.gone < part.sizes.length)
+        if (!left.length) break
+        const largest = left.reduce((most, part) => part.bytes > most.bytes ? part : most)
+        const last = largest.gone === largest.sizes.length - 1
+        const size = largest.sizes[largest.gone++]! + (last ? 0 : 1)
+        largest.bytes -= size
+        total -= size
+      }
+      for (const part of parts) if (part.gone) part.entries.splice(0, part.gone)
     }
     return safe
   }
-  return { detail, list, rank, inspect }
+  return { detail, list, listPaced, rank, inspect }
 }

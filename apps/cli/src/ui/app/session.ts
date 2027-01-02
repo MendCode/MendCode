@@ -282,15 +282,17 @@ export function createSession(ctx: AppContext, actions: {
 
   async function switchSession(next: SessionId) {
     if (next === state.sessionId) return
-    // A comment being typed ends with the prompt back as it was, so the draft saved below holds the pending comments and the prompt.
-    ctx.comments.switching()
     // The prompt is the leaving session's draft: saved now (a pending save goes out too), and emptied below so the next one starts with its own.
     const promptOwned = !input.remote?.readOnly && !state.editingScratch && !state.editingGoal && state.editingMemory === undefined && !state.planDraft
     // With a sub-agent's thread open, the prompt on screen is the thread's: the conversation's, set aside, is the draft.
     const leaving = state.agentMainPrompt ?? { text: editor.text, attachments: state.attachments, pastes: state.pastes }
     // The draft holds the pastes' text, as every draft does; coming back, the chips are rebuilt from the terminal's memory of them.
-    if (promptOwned) drafts.changed(state.sessionId, { text: actions.expandedWith(leaving), images: draftRefs(leaving.attachments, leaving.text) })
+    // A comment being typed in that thread keeps its own files: they are the editor's.
+    const files = state.agentMainPrompt && ctx.comments.composing() ? { attachments: state.attachments, text: editor.text } : leaving
+    if (promptOwned) drafts.changed(state.sessionId, { text: actions.expandedWith(leaving), images: draftRefs(files.attachments, files.text) })
     drafts.flush()
+    // Save the unfinished comment with its passage before returning the editor to the prompt for history.
+    ctx.comments.switching()
     // The history is the project's, shared by its sessions: what is in the prompt is kept as a draft entry, and the next ↑ reads the list again.
     void actions.keepDiscarded({ track: false })
     if (!input.remote) state.recall.prompts = undefined
@@ -377,9 +379,9 @@ export function createSession(ctx: AppContext, actions: {
     state.goalPrompt = undefined
     state.returnPrompt = undefined
     if (state.editingGoal) endGoalEdit()
+    // Its draft comes back once the chat has opened (`restoreDraft` below): leaving before that must not save this empty prompt over it.
+    drafts.opening(next)
     if (promptOwned) {
-      // Its draft comes back once the chat has opened (`restoreDraft` below): leaving before that must not save this empty prompt over it.
-      drafts.opening(next)
       editor.clear()
       editor.resetHistory()
       state.attachments = []
@@ -576,13 +578,20 @@ export function createSession(ctx: AppContext, actions: {
     await changeSession({ type: "rename", sessionId: state.sessionId, title: title.trim() })
   }
 
+  function replaceSessions(folder: string | undefined, sessions: SessionSummary[]) {
+    state.sessions = sessions
+    state.sessionsFolder = folder
+    // The sidebar takes its folder's list now: a list of every project may replace it before the next frame.
+    if (folder) state.sidebarBots?.sessions()
+  }
+
   /** "This project" asks for the folder's own sessions with their children (nested under them); all projects, the top ones of each. */
   async function reloadSessions() {
     const folder = state.page === "sessions" && state.sessionList.scope === "project" ? state.sessionList.directory : undefined
     const reply = await input.send({ type: "session.list", limit: SESSION_PAGE, archived: true, hideEmpty: true, ...(folder ? { directory: folder, roots: false } : {}) })
     if (!reply.ok) fail(reply.error.message)
     else {
-      state.sessions = (reply.result?.sessions as SessionSummary[]) ?? []
+      replaceSessions(folder, (reply.result?.sessions as SessionSummary[] | undefined) ?? [])
       allLoaded = isWholeList(state.sessions)
     }
     // Metadata and message matches belong to the list just replaced: a filter still typed asks again.
@@ -613,10 +622,11 @@ export function createSession(ctx: AppContext, actions: {
     // A switch within the same folder to a session the list already holds: the list is current (activity pushes keep it so), so it is
     // not read again on every switch.
     if (!options.listed) {
-      const reply = await input.send({ type: "session.list", limit: 50, archived: true, hideEmpty: true, ...(input.directory ? { directory: input.directory } : {}) })
+      const folder = input.directory
+      const reply = await input.send({ type: "session.list", limit: 50, archived: true, hideEmpty: true, ...(folder ? { directory: folder } : {}) })
       if (sessionId !== state.sessionId) return
       if (reply.ok) {
-        state.sessions = (reply.result?.sessions as SessionSummary[] | undefined) ?? []
+        replaceSessions(folder, (reply.result?.sessions as SessionSummary[] | undefined) ?? [])
         for (const listed of state.sessions) if (!state.agentTitles.get(listed.sessionId)?.trim()) state.agentTitles.set(listed.sessionId, listed.title)
         parentFromList()
       }

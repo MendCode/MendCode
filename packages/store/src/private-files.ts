@@ -4,7 +4,7 @@ import { atomicPrivateWrite, cleanPrivateTemp, isSealedFile, type createSealedFi
 
 /** Only application-owned transcript/output files. Never encrypt a user's checkout or explicit exports. */
 export function createPrivateFiles(dir: string, privacy: { enabled(): boolean; sealed: ReturnType<typeof createSealedFiles>; warn?(message: string): void; beforeConvert?(): void }) {
-  const roots = ["session-transcripts", "tool-output", "goals"].map((name) => path.join(path.resolve(dir), name))
+  const roots = ["session-transcripts", "tool-output", "goals", "model-images"].map((name) => path.join(path.resolve(dir), name))
   const owned = (file: string) => roots.some((root) => path.dirname(path.resolve(file)) === root)
   const context = (file: string) => `file:${path.relative(path.resolve(dir), path.resolve(file))}`
   const unreadable = new Map<string, unknown>()

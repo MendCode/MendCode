@@ -115,6 +115,8 @@ export type DaemonServiceDeps = {
   waitStopped(): Promise<void>
   sleep(ms: number): Promise<void>
   now(): number
+  /** How far below the normal priority a process runs (its `nice`; this one without a pid), 0 when it cannot be read. */
+  nice?(pid?: number): number
   /** The live process holding the data directory's writer lock: a daemon that runs even when it does not answer. */
   lockOwner?(): number | undefined
   /** On while `restart` stops the daemon and starts the next: terminals that lost theirs wait for it instead of starting one (restart-mark.ts). */
@@ -142,6 +144,7 @@ export function daemonStatusText(report: DaemonStatusReport | NotAnswering, serv
   const state = report.running ? "running" : report.unanswered ? `not answering · process ${report.unanswered} holds the data directory` : "stopped"
   const lines = [`Daemon: ${state}`, `Data: ${report.dataDir}`]
   if (report.running) lines.push(`PID: ${report.pid}`, `Engine: ${report.engine}${report.buildId ? ` · ${report.buildId}` : ""}`, `Work: ${report.activeTurns} turns · ${report.backgroundJobs} jobs`, `Loops: ${report.loops.active} active · ${report.loops.running} running · ${report.loops.total} total`, `Dream: ${report.dream.configured ? report.dream.enabled ? report.dream.at : "off" : "unconfigured"}`)
+  if (report.running && report.priority) lines.push(`Priority: low (${report.priority.nice > 0 ? `nice ${report.priority.nice}` : "background"}), so everything is slow · run mendcode daemon restart from a normal shell`)
   if (service) lines.push(`Service: ${service.backend} · ${service.installed ? "installed" : "not installed"} · ${service.loaded ? "loaded" : "stopped"}`, `Definition: ${service.definitionPath}`, ...(service.drift?.length ? [`Drift: ${service.drift.join(", ")}`] : []))
   return lines.join("\n") + "\n"
 }
@@ -318,6 +321,13 @@ export function createDaemonServiceCli(deps: DaemonServiceDeps) {
         // The next daemon serves the same remote listener: a hub started with `daemon run --listen` stays reachable after a restart.
         const was = await readStatus()
         const remote = was.running && was.listener ? listenerArgs(was.listener) : undefined
+        // Refused before anything stops: what a slowed process starts is as slow as itself, and it cannot undo it. A user service starts it apart.
+        const own = deps.nice?.() ?? 0
+        const holder = was.running ? was.pid : was.unanswered
+        const managed = await deps.host.status()
+        if (own > 0 && holder !== undefined && own > (deps.nice?.(holder) ?? 0) && !(managed.loaded && path.resolve(managed.dataDir) === path.resolve(deps.dir))) {
+          throw new Error(`This command runs at low priority (nice ${own}) and the daemon it starts would stay as slow; the running daemon was left alone. Run it from a normal shell, not under nice`)
+        }
         await busy()
         // This command starts the next daemon, with the environment it was given; the terminals that lose theirs wait for it.
         deps.restarting?.(true)

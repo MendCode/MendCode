@@ -1,17 +1,9 @@
 import { redactSecrets, type DreamReport, type MemoryEntry } from "@mendcode/protocol"
 import { sharedMemoryRevision } from "@mendcode/store"
+import { CONFLICT_REASON, literalArguments, normalizeMemoryText, findContradiction } from "./memory-duplicates"
 import { CONSOLIDATOR_BATCH, type ConsolidatorDecision, type SemanticConsolidator } from "./memory-consolidator"
 
-const normalized = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()
-
-function duplicate(left: string, right: string) {
-  if (!left || !right) return false
-  if (left.includes(right) || right.includes(left)) return true
-  const a = new Set(left.split(" ").filter((word) => word.length > 3))
-  const b = new Set(right.split(" ").filter((word) => word.length > 3))
-  const common = [...a].filter((word) => b.has(word)).length
-  return common >= 4 && common >= .8 * Math.min(a.size, b.size) && common >= .65 * Math.max(a.size, b.size)
-}
+const normalized = (text: string) => normalizeMemoryText(text).replace(/\bonly (?=after |before )/, "") + literalArguments(text)
 
 type Decision = NonNullable<DreamReport["consolidation"]>["decisions"][number]
 
@@ -43,7 +35,10 @@ export async function consolidateMemory(input: {
   const report: NonNullable<DreamReport["consolidation"]> & { fallback?: string } = { policy: input.policy, pendingBefore: pending.length, pendingAfter: pending.length, applied: 0, archived: 0, decisions: [], mode: "deterministic" }
   if (input.policy === "disabled") return report
   const known = entries.filter((memory) => memory.status === "saved").map((memory) => ({ scope: memory.scope, text: normalized(memory.text) }))
-  const batch = pending.slice(0, Math.min(50, input.limit))
+  // Conflicts only a person can settle: reported, but they take no place in the batch and no model call.
+  const held = (memory: MemoryEntry) => memory.kind === "update" && memory.reason === CONFLICT_REASON
+  const batch = pending.filter((memory) => !held(memory)).slice(0, Math.min(50, input.limit))
+  const reported = pending.filter(held).slice(0, 50 - batch.length)
   const advice = new Map<string, ConsolidatorDecision>()
   if (input.semantic && batch.length) {
     report.mode = "semantic"
@@ -59,18 +54,25 @@ export async function consolidateMemory(input: {
   const outcomes = new Map<string, Decision["outcome"]>()
   const record = (decision: Decision) => { report.decisions.push(decision); outcomes.set(decision.memoryId, decision.outcome) }
   // A duplicate waits until its canonical proposal has an outcome, so merging never drops the only copy of a rejected fact.
-  const ordered = [...batch].sort((a, b) => Number(isMerge(advice.get(a.memoryId))) - Number(isMerge(advice.get(b.memoryId))))
+  const ordered = [...[...batch].sort((a, b) => Number(isMerge(advice.get(a.memoryId))) - Number(isMerge(advice.get(b.memoryId)))), ...reported]
   for (const memory of ordered) {
     const current = input.entries().find((entry) => entry.memoryId === memory.memoryId)
     if (!current || sharedMemoryRevision(current) !== sharedMemoryRevision(memory)) {
       record({ memoryId: memory.memoryId, outcome: "failed", reason: "Proposal changed during consolidation" })
       continue
     }
+    if (held(memory)) {
+      record({ memoryId: memory.memoryId, outcome: input.policy === "preview" ? "preview" : "kept", reason: CONFLICT_REASON, by: "host" })
+      continue
+    }
     const text = normalized(memory.text)
     const model = advice.get(memory.memoryId)
     const scored = { confidence: Math.min(memory.details?.confidence ?? .7, model?.confidence ?? 1), durability: Math.min(memory.details?.durability ?? .7, model?.durability ?? 1), changeRisk: Math.max(memory.details?.changeRisk ?? .3, model?.changeRisk ?? 0) }
     const target = entries.find((entry) => entry.memoryId === memory.targetId)
-    const unsafe = known.some((entry) => entry.scope === memory.scope && duplicate(entry.text, text)) && memory.kind !== "archive" ? "Already remembered" : memory.details?.action ? "Control proposal requires explicit approval"
+    // A saved rule may have turned the other way since this proposal was queued.
+    const clash = !memory.kind && findContradiction(input.entries().filter((entry) => entry.scope === "user" || entry.directory === memory.directory), memory.text, memory.scope) !== undefined
+    const unsafe = known.some((entry) => entry.scope === memory.scope && entry.text === text) && memory.kind !== "archive" ? "Already remembered" : memory.details?.action ? "Control proposal requires explicit approval"
+      : clash ? CONFLICT_REASON
       : redactSecrets(memory.text).count > 0 || /\[REDACTED/.test(memory.text) ? "Redacted memory requires review"
       : memory.details?.sensitivity === "medium" || memory.details?.sensitivity === "high" ? "Sensitive memory requires review"
       : scored.confidence < .9 ? "Confidence below .9"
@@ -94,6 +96,7 @@ export async function consolidateMemory(input: {
     const extra = { by, ...(verdict?.canonicalId ? { canonicalId: verdict.canonicalId } : {}) }
     if (input.policy === "preview") record({ memoryId: memory.memoryId, outcome: "preview", reason: clip(verdict ? `Would ${verdict.outcome === "kept" ? "keep pending" : "archive"}: ${verdict.reason}` : unsafe ?? "Eligible to apply"), ...extra })
     else if (verdict?.outcome === "kept") record({ memoryId: memory.memoryId, outcome: "kept", reason: clip(verdict.reason), ...extra })
+    else if (!verdict && clash && unsafe === CONFLICT_REASON) record({ memoryId: memory.memoryId, outcome: "kept", reason: CONFLICT_REASON, by: "host" })
     else if (!verdict && input.holdForReview && unsafe && /requires (explicit approval|review)$/.test(unsafe)) record({ memoryId: memory.memoryId, outcome: "kept", reason: clip(unsafe), by: "host" })
     else {
       const archive = Boolean(verdict ?? unsafe)

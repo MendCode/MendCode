@@ -1,3 +1,7 @@
+import type { BlobRef } from "@mendcode/protocol"
+import { redactSecrets } from "@mendcode/protocol/wire"
+import { isFileToken, liveAttachments, type PendingAttachment, type Span } from "./attachments"
+
 /**
  * Comments on passages of the assistant's answer: the pure model behind the chips. A comment is a quoted passage plus the user's
  * words; several of them travel in ONE user message that stays one input in the TUI. This file owns the wire format the model
@@ -29,6 +33,8 @@ export type ReplyComment = {
   itemId?: string
   /** Added by code (an extension), about something that is not an answer (a diff hunk, a file): the wire says `context`, never `earlier answer`. */
   other?: true
+  /** The images and files that go with it: each has its token in `text` (`[Image #1]`), which is what ties it to this comment on the wire. */
+  attachments?: readonly PendingAttachment[]
 }
 
 export const TAG = "mendcode_comments"
@@ -48,22 +54,36 @@ export function fenceFor(text: string): string {
 }
 
 const FORMAT_TAGS = ["comment", "note", "quote", TAG]
-const tagPattern = (names: readonly string[]) => new RegExp(`<(/?)(${names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?![\\w-])`, "gi")
+const tagPattern = (names: readonly string[]) => new RegExp(`<(/?)(\\\\*)(${names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?![\\w-])`, "gi")
 const FORMAT_PATTERN = tagPattern(FORMAT_TAGS)
-const UNESCAPE_PATTERN = /<(\/?)\\(comment|note|quote|mendcode_comments)(?![\w-])/gi
+const UNESCAPE_PATTERN = /<(\/?)\\(\\*)(comment|note|quote|mendcode_comments)(?![\w-])/gi
 
 /** The tag names a template writes, so words typed by the user cannot close any of them either. */
 export const tagsOf = (...templates: readonly string[]): string[] => [...new Set(templates.flatMap((template) => [...template.matchAll(/<\/?([A-Za-z][\w:-]*)/g)].map((match) => match[1]!.toLowerCase())))]
 
 /**
- * The user's own words with every tag of the format defused (`</comment>` becomes `</\comment>`), so nothing typed can close a block
+ * The user's own words with every tag of the format defused (`</comment>` becomes `</\comment>`, and one written so gets one backslash more), so nothing typed can close a block
  * early. `extra` adds the tags of a custom wording; matching ignores case.
  */
 export function escapeTags(text: string, extra: readonly string[] = []): string {
   const names = [...new Set([...FORMAT_TAGS, ...extra.map((name) => name.toLowerCase())])]
-  return text.replace(names.length === FORMAT_TAGS.length ? FORMAT_PATTERN : tagPattern(names), (_all, slash: string, name: string) => `<${slash}\\${name}`)
+  return text.replace(names.length === FORMAT_TAGS.length ? FORMAT_PATTERN : tagPattern(names), (_all, slash: string, already: string, name: string) => `<${slash}\\${already}${name}`)
 }
-const unescapeTags = (text: string) => text.replace(UNESCAPE_PATTERN, "<$1$2")
+const unescapeTags = (text: string) => text.replace(UNESCAPE_PATTERN, "<$1$2$3")
+
+/**
+ * A comments message with every quote blanked out, character for character: where the token of an attachment is looked for, since a
+ * passage may quote the very same words (`[notes.txt]`).
+ */
+export function withoutQuotes(message: string, comments: readonly ReplyComment[]): string {
+  let out = message
+  for (const comment of comments) {
+    const { text } = cutQuote(comment.quote)
+    const fence = fenceFor(text)
+    out = out.replace(`${fence}\n${text}\n${fence}`, (block) => " ".repeat(block.length))
+  }
+  return out
+}
 
 const clean = (text: string) => text.replace(/\r\n?/g, "\n").trim()
 
@@ -74,7 +94,8 @@ export function cutQuote(quote: string): { text: string; cut: number } {
 }
 
 /** The words a comment may hold: a bound, and control characters other than a line break dropped. */
-export const commentText = (text: string) => clean(text).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").slice(0, MAX_COMMENT_CHARS)
+export const commentText = (text: string) => printable(text).slice(0, MAX_COMMENT_CHARS)
+const printable = (text: string) => clean(text).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "")
 
 /** The wording a user may replace. Empty or undefined is the built-in one. */
 export type CommentWording = { envelope?: string | undefined; entry?: string | undefined }
@@ -104,17 +125,41 @@ export function usableWording(wording: CommentWording | undefined): { envelope: 
   return { envelope, entry }
 }
 
-/** One pass over `template`: each `{name}` is replaced by its value, and a value is never read again, so nothing typed can add a placeholder. */
-const fill = (template: string, values: Readonly<Record<string, string>>) => template.replace(/\{(\w+)\}/g, (all, name: string) => values[name] ?? all)
+/** One pass over `template`: each `{name}` is replaced by its value, and a value is never read again, so nothing typed can add a placeholder. `at` is where each value starts. */
+function fill(template: string, values: Readonly<Record<string, string>>): { text: string; at: Record<string, number> } {
+  const at: Record<string, number> = {}
+  let grown = 0
+  const text = template.replace(/\{(\w+)\}/g, (all, name: string, from: number) => {
+    const value = values[name]
+    if (value === undefined) return all
+    at[name] ??= from + grown
+    grown += value.length - all.length
+    return value
+  })
+  return { text, at }
+}
+
+/** Entries joined by line breaks, and where the words of each one stand in the whole, which starts at `from`. */
+function joined(entries: ReadonlyArray<{ text: string; words: Span }>, from = 0): { text: string; words: Span[] } {
+  let at = from
+  const words = entries.map((entry) => {
+    const span = { from: at + entry.words.from, to: at + entry.words.to }
+    at += entry.text.length + 1
+    return span
+  })
+  return { text: entries.map((entry) => entry.text).join("\n"), words }
+}
 
 /** The entry the saved draft uses: the wire's, plus the message the comment is on. */
 const DRAFT_ENTRY = DEFAULT_ENTRY.replace('of="{of}">', 'of="{of}"{item}>')
 
 type Built = { quote: string; cut: number; text: string; of: string; item?: string | undefined }
 
-function entryText(template: string, tags: readonly string[], n: number, comment: Built): string {
+function entryText(template: string, tags: readonly string[], n: number, comment: Built): { text: string; words: Span } {
   const fence = fenceFor(comment.quote)
-  return fill(template, { n: String(n), of: comment.of, quote: `${fence}\n${comment.quote}\n${fence}`, cut: comment.cut ? ` cut="${comment.cut}"` : "", text: escapeTags(comment.text, tags), item: comment.item ? ` item="${comment.item.replace(/[^\w.:-]/g, "")}"` : "" })
+  const words = escapeTags(comment.text, tags)
+  const { text, at } = fill(template, { n: String(n), of: comment.of, quote: `${fence}\n${comment.quote}\n${fence}`, cut: comment.cut ? ` cut="${comment.cut}"` : "", text: words, item: comment.item ? ` item="${comment.item.replace(/[^\w.:-]/g, "")}"` : "" })
+  return { text, words: { from: at.text!, to: at.text! + words.length } }
 }
 
 export const CONTEXT_OF = "context"
@@ -132,45 +177,142 @@ function prepared(comment: ReplyComment, lastItemId: string | undefined): Built 
  * is shown "your answer" would otherwise look for the passage in the wrong place. `wording` replaces the built-in envelope or entry
  * template (an unusable one is ignored). Empty when there is nothing to send.
  */
-export function buildCommentMessage({ comments, general = "", lastItemId, wording }: { comments: readonly ReplyComment[]; general?: string; lastItemId?: string | undefined; wording?: CommentWording | undefined }): string {
+export const buildCommentMessage = (input: MessageParts): string => layoutCommentMessage(input).message
+
+type MessageParts = { comments: readonly ReplyComment[]; general?: string; lastItemId?: string | undefined; wording?: CommentWording | undefined }
+
+/** The same message, and where the words of each comment and the general text stand in it: the token of a file is looked for only among the words it goes with. */
+export function layoutCommentMessage({ comments, general = "", lastItemId, wording }: MessageParts): { message: string; words: Span[]; note?: Span | undefined } {
   const note = clean(general)
-  if (comments.length === 0) return note
+  if (comments.length === 0) return { message: note, words: [], note: { from: 0, to: note.length } }
   const { envelope, entry } = usableWording(wording)
   const tags = tagsOf(envelope, entry)
-  const body = comments.map((comment, index) => entryText(entry, tags, index + 1, prepared(comment, lastItemId))).join("\n")
+  const entries = comments.map((comment, index) => entryText(entry, tags, index + 1, prepared(comment, lastItemId)))
   const escaped = escapeTags(note, tags)
   // A placeholder line with nothing to say leaves no empty line behind.
   const shown = envelope.split("\n").filter((line) => note || !/^\{(note|note_text)\}$/.test(line.trim())).join("\n")
-  return fill(shown, { count: String(comments.length), comments: body, note: note ? `<note>\n${escaped}\n</note>` : "", note_text: escaped })
+  const { text, at } = fill(shown, { count: String(comments.length), comments: joined(entries).text, note: note ? `<note>\n${escaped}\n</note>` : "", note_text: escaped })
+  const noteAt = at.note !== undefined ? at.note + "<note>\n".length : at.note_text
+  return { message: text, words: joined(entries, at.comments).words, note: noteAt === undefined ? undefined : { from: noteAt, to: noteAt + escaped.length } }
 }
 
 /**
  * The comments and the draft as the saved draft keeps them: the wire format with `draft="1"` on the envelope, each comment's message
- * (`item`) and, when they were set aside with ctrl+c, `parked="1"`. Fixed wording, whatever the settings say. The note is cut first when
- * the whole would not fit the draft's limit, so the closing tags always survive.
+ * (`item`) and, when they were set aside with ctrl+c, `parked="1"`. Fixed wording, whatever the settings say. The comment being typed is
+ * kept whole, however long (a paste may be in it). Only when the whole would not fit the draft's limit are the note and then that comment
+ * cut, never the closing tags; a quarter of the limit stays the note's.
  */
-export function buildCommentDraft({ comments, draft, parked, lastItemId, typing, limit }: { comments: readonly ReplyComment[]; draft: string; parked: boolean; lastItemId?: string | undefined; typing?: TypingComment | undefined; limit: number }): string {
-  const words = typing ? commentText(typing.text) : ""
-  if (comments.length === 0 && !words) return draft
+export const buildCommentDraft = (input: DraftParts): string => layoutCommentDraft(input).text
+
+type DraftParts = { comments: readonly ReplyComment[]; draft: string; parked: boolean; lastItemId?: string | undefined; typing?: TypingComment | undefined; limit: number }
+
+/** The same text, where the words of each comment (the one being typed is the last) and the draft stand in it, and whether anything was cut. */
+export function layoutCommentDraft({ comments, draft, parked, lastItemId, typing, limit }: DraftParts): { text: string; words: Span[]; note: Span; cut: boolean } {
+  // As it was typed and pasted, the spaces at its ends too: a paste in it must come back character for character.
+  let words = typing?.text.trim() ? typing.text.replace(/\r\n?/g, "\n") : ""
+  if (comments.length === 0 && !words) return { text: draft, words: [], note: { from: 0, to: draft.length }, cut: false }
   const blocks = comments.map((comment, index) => entryText(DRAFT_ENTRY, FORMAT_TAGS, index + 1, prepared(comment, lastItemId)))
   // A comment still being typed is one more entry; its `of` says so, and an older terminal restores it as an ordinary comment.
-  if (typing && words) blocks.push(entryText(DRAFT_ENTRY, FORMAT_TAGS, comments.length + 1, { ...prepared({ id: 0, quote: typing.quote, text: words, ...(typing.itemId !== undefined ? { itemId: typing.itemId } : {}) }, lastItemId), of: typing.edit !== undefined ? `${TYPING_OF}:${typing.edit}` : TYPING_OF }))
-  const open = `<${TAG} count="${blocks.length}" draft="1"${parked ? ' parked="1"' : ""}>`
+  const typed = typing && words ? { ...prepared({ id: 0, quote: typing.quote, text: "", ...(typing.itemId !== undefined ? { itemId: typing.itemId } : {}) }, lastItemId), of: typing.edit !== undefined ? `${TYPING_OF}:${typing.edit}` : TYPING_OF } : undefined
+  const kept = blocks.length
+  const type = () => { if (typed) blocks[kept] = entryText(DRAFT_ENTRY, FORMAT_TAGS, kept + 1, { ...typed, text: words }) }
+  type()
+  const open = `<${TAG} count="${blocks.length}" draft="1"${parked ? ' parked="1"' : ""}${typed ? pastesAttribute(typing!, words) : ""}>`
   const close = `</${TAG}>`
-  const fixed = [open, ...blocks, close].join("\n").length + "\n<note>\n\n</note>".length
-  const assemble = (room: number) => [open, ...blocks, ...(draft.trim() ? ["<note>", escapeTags(draft.slice(0, room)), "</note>"] : []), close].join("\n")
+  const wrapped = () => [open, ...blocks.map((block) => block.text), close].join("\n").length + "\n<note>\n\n</note>".length
+  let fixed = wrapped()
+  const most = limit - Math.min(draft.length, limit >> 2)
+  let cut = typed !== undefined && fixed > most
+  for (let pass = 0; pass < 4 && typed && fixed > most; pass++) {
+    words = words.slice(0, Math.max(0, words.length - (fixed - most)))
+    type()
+    fixed = wrapped()
+  }
+  const body = joined(blocks, open.length + 1)
+  // Added once the typed words are settled, so it never cuts them; left out where it would push the closing tag past the limit.
+  const files = filesLine([...comments, ...(typed ? [{ text: words, attachments: typing!.attachments }] : [])])
+  const end = files && fixed + files.length < most ? [files, close] : [close]
+  if (end.length > 1) fixed += files.length + 1
+  const assemble = (room: number) => [open, body.text, ...(draft.trim() ? ["<note>", escapeTags(draft.slice(0, room)), "</note>"] : []), ...end].join("\n")
   let room = Math.max(0, limit - fixed)
   let out = assemble(room)
+  cut ||= room < draft.length
   // Escaping adds a backslash per defused tag: cut a little more until the whole fits.
   for (let pass = 0; pass < 3 && out.length > limit; pass++) {
     room = Math.max(0, room - (out.length - limit))
     out = assemble(room)
   }
-  return out
+  return { text: out, words: body.words, note: { from: Math.min(out.length, open.length + body.text.length + "\n\n<note>\n".length), to: out.length }, cut }
 }
 
+/**
+ * Which stretches of the comment being typed were pasted, as an attribute of the draft's envelope (any version reads past it): a hash of
+ * the words, then `from-to` of each paste.
+ */
+const pastesAttribute = ({ text, pastes }: TypingComment, words: string): string =>
+  pastes?.length && words === text ? ` pastes="${hashOf(words)}:${pastes.map(({ from, to }) => `${from}-${to}`).join(",")}"` : ""
+const hashOf = (words: string) => Bun.hash(words).toString(36)
+
+/** The pastes of that attribute; none when the words are not the ones it was written for (cut to fit, or a secret masked in them) or one stretch is wrong: what was typed is never taken for a paste. */
+function pastesIn(draft: string, words: string): Span[] {
+  const found = /^<mendcode_comments [^<>\n]* pastes="(\w+):(\d+-\d+(?:,\d+-\d+)*)"/.exec(draft)
+  if (found?.[1] !== hashOf(words)) return []
+  const spans = found[2]!.split(",").map((pair) => { const [from, to] = pair.split("-").map(Number); return { from: from!, to: to! } })
+  return spans.every(({ from, to }, index) => from >= (spans[index - 1]?.to ?? 0) && from < to && to <= words.length) ? spans : []
+}
+
+/** The most of a draft that the line about its files may take. */
+export const MAX_DRAFT_FILE_DATA = 16_384
+
+/**
+ * A file that goes by its path has no stored copy for the draft's attachments: what it is rides in the envelope, with its entry's index,
+ * on a last line of its own so a preview of the draft's start does not spend itself on it. It is plain JSON: the daemon masks the secrets
+ * it knows as they are or as JSON holds them, not in any other encoding. A file with a secret seen here is left out, and one that spells
+ * the envelope's own tag. The whole line is the JSON, so a path may hold angle brackets.
+ */
+function filesLine(entries: ReadonlyArray<{ text: string; attachments?: readonly PendingAttachment[] | undefined }>): string {
+  const clear = (value: string) => redactSecrets(value).text === value && !value.includes(TAG)
+  const files = entries.flatMap(({ text, attachments = [] }, index) => liveAttachments(attachments, text).flatMap((item) => item.kind === "file" && clear(item.name) && clear(item.path) && clear(item.type) ? [[index, item.name, item.path, item.size, item.type, item.label]] : []))
+  const line = files.length ? `<files>${JSON.stringify(files)}</files>` : ""
+  return line.length <= MAX_DRAFT_FILE_DATA ? line : ""
+}
+
+const MASKED = /‹(?:secret:\d+|env:[^›]*)›|\[redacted:[^\]]*\]/
+/** A field of a stored file that can be used: no control character, which would add lines to what is sent, and nothing masked. */
+const usable = (value: unknown): value is string => typeof value === "string" && !/[\x00-\x1f\x7f]/.test(value) && !MASKED.test(value)
+
+const namedBy = (file: string, name: string) => file.split(/^(?:[A-Za-z]:|\\\\)/.test(file) ? /[\\/]/ : "/").pop() === name
+
+/**
+ * The files of that line, by entry. One that is not there or cannot be read is left out: its token stays, and the restore says it did not
+ * come back. The envelope may be pasted text, so only a token the program writes for that very file counts,
+ * and only with a path that ends in that name: the token does not show the path.
+ */
+function filesIn(draft: string): PendingAttachment[][] {
+  const found = /\n<files>(.+)<\/files>\n<\/mendcode_comments>\s*$/.exec(draft)
+  const entries: PendingAttachment[][] = []
+  if (!found) return entries
+  try {
+    for (const [index, name, path, size, type, label] of JSON.parse(found[1]!)) {
+      if (Number.isInteger(index) && index >= 0 && usable(name) && usable(path) && usable(type) && Number.isInteger(size) && size >= 0 && usable(label) && isFileToken(label, name, size) && namedBy(path, name)) (entries[index] ??= []).push({ kind: "file", name, path, size, type, label })
+    }
+  } catch {}
+  return entries
+}
+
+/**
+ * Which comment of a stored message or draft each of its files goes with: its index, or -1 for one that stands outside every comment.
+ * Undefined when the file does not say where it stands (an older draft): its token is then looked for.
+ */
+export function commentPlaces(message: string, refs: readonly BlobRef[]): Array<number | undefined> {
+  const words: Span[] = []
+  return refs.length && parseCommentMessage(message, words) ? placesIn(message, words, refs) : []
+}
+const placesIn = (message: string, words: readonly Span[], refs: ReadonlyArray<Pick<BlobRef, "at" | "label">>): Array<number | undefined> =>
+  refs.map(({ at, label }) => at === undefined || !label || !message.startsWith(label, at - label.length) ? undefined : words.findIndex((span) => at > span.from && at <= span.to))
+
 /** A comment typed and not added yet: its passage, its words so far and, when it edits comment number `edit`, which. */
-export type TypingComment = { quote: string; text: string; itemId?: string | undefined; edit?: number | undefined }
+export type TypingComment = { quote: string; text: string; /** What of `text` was pasted under a label. */ pastes?: Span[] | undefined; attachments?: readonly PendingAttachment[] | undefined; itemId?: string | undefined; edit?: number | undefined }
 const TYPING_OF = "typing"
 
 export type ParsedComment = { n: number; of: string; quote: string; cut: number; text: string; item?: string }
@@ -180,13 +322,14 @@ export type ParsedComments = { comments: ParsedComment[]; note: string; /** Text
 export type SentLook = { layout: "stack" | "rail" | "inline"; collapse: number }
 
 /** The envelope's parts in the form a view model carries them (readonly), or nothing when `text` is not one. */
-export const commentsOf = (text: string, look?: SentLook): { comments?: ParsedComments & Partial<SentLook> } => {
-  const comments = parseCommentMessage(text)
-  return comments ? { comments: look ? { ...comments, ...look } : comments } : {}
+export const commentsOf = (text: string, look?: SentLook, files: ReadonlyArray<Pick<BlobRef, "at" | "label">> = []): { comments?: ParsedComments & Partial<SentLook> & { places?: Array<number | undefined> } } => {
+  const words: Span[] = []
+  const comments = parseCommentMessage(text, files.length ? words : undefined)
+  return comments ? { comments: { ...comments, ...look, ...(files.length ? { places: placesIn(text, words, files) } : {}) } } : {}
 }
 
-/** The inverse of `buildCommentMessage`; undefined for any text that is not one (the transcript then draws it as an ordinary message). */
-export function parseCommentMessage(message: string): ParsedComments | undefined {
+/** The inverse of `buildCommentMessage`; undefined for any text that is not one (the transcript then draws it as an ordinary message). `words` takes where each comment's own words stand. */
+export function parseCommentMessage(message: string, words?: Span[]): ParsedComments | undefined {
   const all = message.replace(/\r\n?/g, "\n").split("\n")
   const start = all.findIndex((line) => /^<mendcode_comments(?: [^<>\n]*)?>$/.test(line))
   if (start < 0) return undefined
@@ -213,6 +356,10 @@ export function parseCommentMessage(message: string): ParsedComments | undefined
       while (end < lines.length && lines[end] !== "</comment>") end++
       if (end >= lines.length) return undefined
       comments.push({ n: Number(head[1]), of: head[2]!, quote: lines.slice(at + 3, close).join("\n"), cut: Number(open[1] ?? 0), text: unescapeTags(lines.slice(close + 2, end).join("\n")), ...(head[3] ? { item: head[3] } : {}) })
+      if (words) {
+        const from = all.slice(0, start + close + 2).reduce((sum, each) => sum + each.length + 1, 0)
+        words.push({ from, to: from + lines.slice(close + 2, end).join("\n").length })
+      }
       at = end + 1
     } else if (line === "<note>") {
       const end = lines.indexOf("</note>", at)
@@ -230,15 +377,21 @@ export function parseCommentMessage(message: string): ParsedComments | undefined
 
 const replyComment = (comment: ParsedComment, index: number, itemId: string | undefined): ReplyComment => ({ id: index + 1, quote: comment.quote, text: comment.text, ...(itemId ? { itemId } : {}), ...(comment.of === CONTEXT_OF ? { other: true as const } : {}) })
 
-/** A saved draft's comments, when its text is the draft envelope; undefined for ordinary text (the text is then the whole draft). */
-export function parseCommentDraft(text: string): { comments: ReplyComment[]; draft: string; parked: boolean; typing?: TypingComment } | undefined {
+export type CommentDraft = { comments: ReplyComment[]; draft: string; parked: boolean; typing?: TypingComment }
+
+/** A saved draft's comments, when all its text is the draft envelope; undefined for ordinary text, one pasted among other words included (the text is then the whole draft). */
+export function parseCommentDraft(text: string): CommentDraft | undefined {
   const parsed = parseCommentMessage(text)
-  if (!parsed?.draft || !parsed.comments.length) return undefined
+  if (!parsed?.draft || parsed.head || parsed.tail || !parsed.comments.length) return undefined
   const isTyping = (comment: ParsedComment) => comment.of === TYPING_OF || comment.of.startsWith(`${TYPING_OF}:`)
   const typed = parsed.comments.find(isTyping)
   const edit = typed && typed.of.length > TYPING_OF.length ? Number(typed.of.slice(TYPING_OF.length + 1)) : undefined
-  const typing = typed ? { quote: typed.quote, text: typed.text, ...(typed.item ? { itemId: typed.item } : {}), ...(edit !== undefined && Number.isInteger(edit) ? { edit } : {}) } : undefined
-  const comments = parsed.comments.filter((comment) => !isTyping(comment)).map((comment, index) => replyComment(comment, index, comment.item))
+  const pastes = typed ? pastesIn(text, typed.text) : []
+  const files = filesIn(text)
+  // A file no token of its comment names would be sent without being seen.
+  const held = (comment: ParsedComment) => { const own = files[parsed.comments.indexOf(comment)]?.filter((file) => comment.text.includes(file.label!)); return own?.length ? { attachments: own } : {} }
+  const typing = typed ? { quote: typed.quote, text: typed.text, ...held(typed), ...(pastes.length ? { pastes } : {}), ...(typed.item ? { itemId: typed.item } : {}), ...(edit !== undefined && Number.isInteger(edit) ? { edit } : {}) } : undefined
+  const comments = parsed.comments.filter((comment) => !isTyping(comment)).map((comment, index) => ({ ...replyComment(comment, index, comment.item), ...held(comment) }))
   return { comments, draft: parsed.note, parked: parsed.parked === true, ...(typing ? { typing } : {}) }
 }
 

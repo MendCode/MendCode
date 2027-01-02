@@ -28,9 +28,9 @@ const fileLabel = (name: string) => {
  * text limit counts an attached file.
  * One so short that its attachment takes more room than it leaves goes last.
  * Text only the chat shows is never moved, since the model would read its attachment: it fits whole or the prompt is refused before
- * anything is stored. `slots`: the attachments the message has left.
+ * anything is stored. `slots`: the attachments the message has left. `places`: where each piece starts in `text` and how much of it stayed there.
  */
-export async function fitPrompt(pieces: readonly PromptPiece[], put: (name: string, bytes: Uint8Array) => Promise<BlobRef>, slots = MAX_ATTACHMENTS): Promise<{ text: string; display: string; attachments: BlobRef[] }> {
+export async function fitPrompt(pieces: readonly PromptPiece[], put: (name: string, bytes: Uint8Array) => Promise<BlobRef>, slots = MAX_ATTACHMENTS): Promise<{ text: string; display: string; attachments: BlobRef[]; places: Map<PromptPiece, { start: number; kept: number }> }> {
   const moved = new Map<PromptPiece, { inText: string; label: string; rest: string }>()
   const inText = (piece: PromptPiece) => moved.get(piece)?.inText ?? (piece.file === undefined ? piece.text : `File ${piece.file}:\n${piece.text}`)
   const inChat = (piece: PromptPiece) => piece.file === undefined ? inText(piece) : fileLabel(piece.file)
@@ -72,18 +72,20 @@ export async function fitPrompt(pieces: readonly PromptPiece[], put: (name: stri
     ? "The message is too long: ignored text cannot be shortened, so send less of it"
     : "The message is too long: it has too many parts to shorten, so send fewer or join them")
   const attachments: BlobRef[] = []
+  const places = new Map<PromptPiece, { start: number; kept: number }>()
   /** Where the text of the pieces before ends. */
   let start = 0
   for (const piece of pieces) {
     if (!piece.model) continue
     const at = start + inText(piece).length
-    start = at + 1
     const long = moved.get(piece)
+    places.set(piece, { start, kept: inText(piece).length - (long?.label.length ?? 0) })
+    start = at + 1
     if (!long) continue
     const name = piece.file === undefined ? `message-${attachments.length + 1}.txt` : piece.file.endsWith(".txt") ? piece.file : `${piece.file.slice(0, 250)}.txt`
     attachments.push({ ...await put(name, new TextEncoder().encode(long.rest)), name, label: long.label, /* Its own label, not the same words somewhere in the message. */ at })
   }
-  return { text: text(), display: display(), attachments }
+  return { text: text(), display: display(), attachments, places }
 }
 
 /** Which field of a request is too long, and its limit; undefined for any other problem. */
