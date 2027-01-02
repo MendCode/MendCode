@@ -858,6 +858,8 @@ export function createNativeEngine(options: {
   function canReadHuddle(input: TurnInput, agent?: AgentProfile, limits = options.runLimits?.(input.sessionId)) {
     const matches = (pattern: string) => permissionMatch("huddle", pattern)
     if (agent && agentAllows(agent, "huddle") === false) return false
+    // A rule that takes the tool away takes the automatic delivery too.
+    if (toolDisabled("huddle", rulesFor({ agent }))) return false
     if (limits?.tools?.some(matches) === false || limits?.activeTools?.some(matches) === false) return false
     return Boolean(input.turnOptions?.excludeTools?.some(matches) || limits?.excludeTools?.some(matches)) === false
   }
@@ -887,7 +889,7 @@ export function createNativeEngine(options: {
     return { ...(today ? { today } : {}), ...(blueprint ? { blueprint } : {}) }
   }
   const memoryConsentTurns = new Set<string>()
-  const rulesFor = (toolset: Toolset, sessionId?: SessionId) => policyRules(policy(), toolset.agent?.permissionRules, sessionId ? options.sessionRules?.(sessionId) : undefined, sessionId ? projectRulesOf(policy(), options.cwdFor(sessionId)) : undefined)
+  const rulesFor = (toolset: { agent?: AgentProfile | undefined }, sessionId?: SessionId) => policyRules(policy(), toolset.agent?.permissionRules, sessionId ? options.sessionRules?.(sessionId) : undefined, sessionId ? projectRulesOf(policy(), options.cwdFor(sessionId)) : undefined)
   function withPolicy(base: Toolset): Toolset {
     const rules = rulesFor(base)
     const primaryOnly = policy().experimental?.primary_tools ?? []
