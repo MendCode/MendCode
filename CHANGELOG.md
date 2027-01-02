@@ -29,7 +29,7 @@ Long messages are sent instead of refused, chat titles are short, and messages b
 ### Changed
 
 - When a background sub-agent of a Claude chat ends, the chat shows one row at that moment among the tool calls, as it already did for MendCode's own: how it ended, its title, the model, a line of its answer and how long it ran. A click opens it, and older chats show it too.
-- The performance runs of the pull request reviewer use only the processor time your other work leaves free, run one at a time, and never run on battery.
+- The performance runs of the pull request reviewer use only the processor time your other work leaves free, run one at a time per daemon, and never run on battery.
 - The limit of 256 sub-agents a chat can start begins again each time you write in it, so long chats can keep starting them. It still stops agents that go on starting others by themselves ([sub-agents](docs/agents.md#sub-agents)).
 - **Recent**, in the session list, also shows the chats you wrote in during the last 24 hours, so it is no longer empty after a restart. Chats you only visit stay there for a day instead of an hour ([sidebar](docs/sidebar.md)).
 - Text typed or pasted in the prompt can be up to 4 MB, up from 64 KB. What does not fit in the message goes as a text attachment that the model reads whole; the chat shows its beginning and a label.
