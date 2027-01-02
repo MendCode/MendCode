@@ -103,7 +103,7 @@ test("a report in either position does not hide a rule or an uncertain clause", 
 })
 
 test("negative synonyms preserve names, conditions, actions and argument order", () => {
-  for (const [a, b] of [["no cambia el nivel del mar", "no mueve el nivel del mar"], ["does not change sea level", "never moves sea level"], ["do not run X", "never run X"], ["Don't run X", "NEVER run X"], ["Can’t run X", "Cannot run X"], ["No ejecutes X", "NUNCA ejecutes X"]] as const) {
+  for (const [a, b] of [["no cambia el nivel del mar", "no mueve el nivel del mar"], ["does not change sea level", "never moves sea level"], ["do not run X", "never run X"], ["Don't run X", "NEVER run X"], ["Can’t run X", "Cannot run X"], ["No ejecutes X", "NUNCA ejecutes X"], ["The user's branch is stable", "THE USER'S branch IS STABLE"]] as const) {
     expect(findNearDuplicate([entry(a)], b, "project")?.text).toBe(a)
     expect(findNearDuplicate([entry(b)], a, "project")?.text).toBe(b)
   }
@@ -299,4 +299,12 @@ test("settlement sees a changed target, not archived or other-profile copies", a
   h.store.memories.add({ ...entry("run X"), scope: "user", profile: "acme" })
   expect(await run("never run X")).toMatchObject({ proposed: 1 })
   expect(list().find((row) => row.status === "pending")?.targetId).toBe(target.memoryId)
+})
+
+test("a modal before the negation still turns the same rule around", async () => {
+  const { findContradiction } = await import("../src/memory-duplicates")
+  for (const [a, b] of [["You must deploy from main", "You must not deploy from main"], ["Must sign releases", "Must not sign releases"], ["You should always use tabs", "You should never use tabs"], ["You must sign releases", "You mustn't sign releases"]] as const) {
+    expect(findContradiction([entry(a)], b, "project")?.text).toBe(a)
+    expect(findContradiction([entry(b)], a, "project")?.text).toBe(b)
+  }
 })

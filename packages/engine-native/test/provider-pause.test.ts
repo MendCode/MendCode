@@ -197,3 +197,31 @@ test("retry headers in ms, seconds and HTTP dates; invalid falls back", () => {
   expect(retryAfter(new Response(null, { headers: { "retry-after": new Date(Date.now() + 60000).toUTCString() } }))).toBeGreaterThan(58000)
   expect(retryAfter(new Response(null, { headers: { "retry-after": "invalid" } }))).toBeUndefined()
 })
+
+test("a request held by its body hook while another one is limited waits at the send boundary", async () => {
+  const t = fakeClock(), pace = { pacer: createProviderPause(t.clock) }
+  let release!: () => void, calls = 0
+  const held = new Promise<void>((resolve) => { release = resolve })
+  const provider = createResponsesProvider({ ...base, pace, fetch: async () => ++calls === 1 ? limited() : complete() })
+  const slow = collect(provider.stream({ ...request, transformBody: async (body) => { await held; return body } }))
+  await tick()
+  await expect(collect(provider.stream(request))).rejects.toMatchObject({ providerPause: true })
+  release(); await tick(); expect(calls).toBe(1)
+  t.advance(20_251); await slow
+  expect(calls).toBe(2)
+})
+
+test.each(["stream", "compact"])("a queued %s reads the login when it leaves the pause", async (route) => {
+  const t = fakeClock(), pacer = createProviderPause(t.clock)
+  let login = "first", calls = 0
+  const sent: (string | null)[] = []
+  const provider = createResponsesProvider({ ...base, nativeCompaction: true, pace: { pacer }, headers: async () => ({ "chatgpt-account-id": "a", authorization: `Bearer ${login}` }), fetch: async (url, init) => {
+    sent.push(new Headers(init.headers).get("authorization"))
+    if (++calls === 1) return limited()
+    return url.endsWith("/compact") ? Response.json({ output: [{ type: "compaction", encrypted_content: "checkpoint" }] }) : complete()
+  } })
+  await expect(collect(provider.stream(request))).rejects.toMatchObject({ providerPause: true })
+  const queued = route === "compact" ? provider.compact!(request) : collect(provider.stream(request))
+  await tick(); login = "second"; t.advance(20_251); await queued
+  expect(sent).toEqual(["Bearer first", "Bearer second"])
+})

@@ -19,7 +19,7 @@ export function statsText(report: UsageReport, options: { kind: "stats" | "usage
   const row = (label: string, value: string): Line => spread([{ text: label, fg: "primary" }], [{ text: value, fg: "text" }], width - 4)
   const groups = [
     [{ title: "Overview", body: [row("Scope", `${report.scope?.kind ?? "global"}${report.scope?.directory ? ` · ${report.scope.directory}` : ""}`),
-      ...(report.sessions === undefined ? [] : [row("Sessions with usage", String(report.sessions)), [{ text: "  chats, sub-agents and deleted ones together", fg: "muted" } as const]]), row("Calls", compact(total.calls)), row("Days", String(days))] }],
+      ...(report.sessions === undefined ? [] : [row("Sessions with usage", String(report.sessions)), [{ text: report.scope?.kind === "project" || report.scope?.kind === "directory" ? "  chats and sub-agents together" : "  chats, sub-agents and deleted ones together", fg: "muted" } as const]]), row("Calls", compact(total.calls)), row("Days", String(days))] }],
     [{ title: "Cost & Tokens", body: [row("Total cost", cost(total.cost, total.unknown)), row("Avg cost/day", days ? cost(total.cost / days, total.unknown) : "$0.00"),
       ...(report.sessions ? [row("Avg tokens/session", compact(tokens / report.sessions))] : []),
       row("Tokens", compact(tokens)), row("Input", compact(total.input)), row("Output", compact(total.output)), row("  of it reasoning", compact(total.reasoning)),

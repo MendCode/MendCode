@@ -46,6 +46,19 @@ describe("fast service tier (/fast)", () => {
       expect(calls).toBe(errors.length)
     }
   })
+  test("plan: a refused explicit tier is retried without it and does not turn fast off", async () => {
+    const tiers: unknown[] = [], warnings: string[] = []
+    const provider = createResponsesProvider({ ...CHATGPT_PLAN_ROUTE, id: "chatgpt", model: "gpt-a", headers: async () => ({}), tierRejected: model => warnings.push(model),
+      fetch: async (_, init) => {
+        const tier = JSON.parse(String(init.body)).service_tier; tiers.push(tier)
+        return tier === "flex" ? Response.json({ error: { param: "service_tier" } }, { status: 400 }) : done()
+      } })
+    await drain(provider.stream(request({ service_tier: "flex" })))
+    await drain(provider.stream({ ...request(), fast: true }))
+    expect(tiers).toEqual(["flex", undefined, "priority"])
+    expect(warnings).toEqual([])
+  })
+
   test("global GPT wins over a variant and local off; a receipt is not a promise", async () => {
     let fastGpt = true
     const tiers: unknown[] = []

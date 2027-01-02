@@ -49,7 +49,9 @@ async function run(options: ClaudeColdOptions, restore: boolean, measure = false
     const { constants: flags } = await import("node:fs")
     const { randomUUID, createHash } = await import("node:crypto")
     const root = path.resolve(options.projectsDir ?? path.join(process.env.CLAUDE_CONFIG_DIR?.trim() || path.join((await import("node:os")).homedir(), ".claude"), "projects"))
-    const cold = path.resolve(options.coldDir)
+    // The data directory is MendCode's own and may be a link (the old ~/.mendcode-v2). What is inside it is still checked.
+    const data = path.dirname(path.resolve(options.coldDir))
+    const cold = path.join(await fs.realpath(data).catch(() => data), path.basename(options.coldDir))
     const target = path.join(cold, `${id}.mzc`)
     const pending = `${target}.pending`
     const signal = options.signal

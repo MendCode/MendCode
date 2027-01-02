@@ -201,7 +201,8 @@ export function createProjectRest(input: {
       if (event.seq > existing.length) continue
       const prior = existing[event.seq - 1]!
       const sent = JSON.stringify(event)
-      if (JSON.stringify(prior) !== sent) fail("busy", "Session history conflicts with the stored one")
+      // sync-history leaves out images it cannot transfer: that form of the stored event is the same event.
+      if (JSON.stringify(prior) !== sent && JSON.stringify(staging.events([prior])[0]) !== sent) fail("busy", "Session history conflicts with the stored one")
     }
     const events = incoming.filter((event) => event.seq > existing.length)
     for (const event of events) for (const ref of event.type === "item.completed" ? [...(event.blob ? [event.blob] : []), ...(event.attachments ?? [])] : event.type === "queue.added" ? event.attachments : []) requireBlob(ref)

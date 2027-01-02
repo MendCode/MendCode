@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { accessSync, constants, mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { createClient } from "@mendcode/client"
@@ -128,22 +128,23 @@ test("project expiry validates before updating settings and preserves zero", asy
   expect(store.settings.get().memoryProjects?.["/srv/app"]).toMatchObject({ memoryPendingDays: 0, memoryUse: false })
 })
 
-test("automatic saves skip temporary and missing origins, but manual saving still works", async () => {
+test("a memory asked for in a temporary or missing folder is kept, and manual saving still works", async () => {
   const { changes, client, dir, propose, store } = await boot()
-  store.settings.set({ memoryPolicies: { commands: "auto" } })
-  for (const directory of [dir, "/srv/missing"]) for (const scope of ["project", "user"] as const) {
-    expect(propose({ directory, scope, text: `Use bun in ${directory} for ${scope}`, category: "commands" })).toEqual({ outcome: "dropped" })
-  }
-  expect(store.memories.list({})).toEqual([])
+  const asked = propose({ directory: "/srv/missing", scope: "project", text: "Use bun there", category: "commands" })
+  expect(asked.outcome).toBe("pending")
   expect((await client.send({ type: "memory.add", directory: dir, scope: "project", text: "Run tests manually", category: "commands" })).ok).toBe(true)
   const saved = store.memories.list({ directory: dir })
   expect(saved).toMatchObject([{ source: "user", status: "saved" }])
-  expect(changes).toEqual([`added:${saved[0]!.memoryId}`])
+  expect(changes).toEqual([`added:${asked.memoryId}`, `added:${saved[0]!.memoryId}`])
 })
 
-test("tool-created checkout parents exclude a full clone", () => {
-  // The checkout itself may be under a temporary root, which Dream excludes first.
-  const root = process.platform === "darwin" ? "/Users/Shared" : "/dev/shm"
+// The checkout itself may be under a temporary root, which Dream excludes first; the fixture needs a writable place outside them.
+const root = process.platform === "darwin" ? "/Users/Shared" : "/dev/shm"
+function writable() {
+  try { accessSync(root, constants.W_OK); return !tmpdir().startsWith(root) } catch { return false }
+}
+
+test.skipIf(!writable())("tool-created checkout parents exclude a full clone", () => {
   const home = mkdtempSync(path.join(root, "expiry-"))
   cleanup.push(() => rmSync(home, { recursive: true, force: true }))
   const clone = path.join(home, "worktrees", "acme")
@@ -159,7 +160,7 @@ test("a queued extraction cannot redirect a proposal to an eligible project afte
     extractMemory: async () => {
       calls++
       eligible = false
-      return [{ scope: "user", text: "In acme always use the deployment script", category: "commands" }]
+      return [{ scope: "user", text: "In acme always use the deployment script", category: "commands", quote: "handles releases" }]
     },
   })
   store.settings.set({ memoryGenerate: true, memoryReviewEveryTurns: 2 })
@@ -167,8 +168,9 @@ test("a queued extraction cannot redirect a proposal to an eligible project afte
   const sessionId = await turn()
   await turn("/srv/app", sessionId)
   await until(() => calls === 1 && store.extraction.list().length === 0)
-  expect(propose({ scope: "session", sessionId, text: "Release locally", category: "commands" })).toEqual({ outcome: "dropped" })
   expect(store.memories.list({}).map((entry) => entry.text)).toEqual(["Use bun for tests"])
+  // What someone asks to remember is kept there too: only automatic proposals skip the folder.
+  expect(propose({ scope: "session", sessionId, text: "Release locally", category: "commands" }).outcome).toBe("pending")
   expect(propose({ scope: "user", text: "Prefer concise reports", category: "commands" }).outcome).toBe("pending")
 })
 

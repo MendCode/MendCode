@@ -8,7 +8,7 @@ MendCode watches the machine and keeps it usable. Nothing waits in a queue, and 
 | When | What happens |
 |---|---|
 | Processor short, or the computer hot | The chats' heavy commands get a lower priority (`nice` 10): the system and your other programs go first, and the commands still use every core that is free |
-| Processor, memory, disk or temperature at the limit | Each chat's agent gets one line on its next tool result, at most every 15 minutes: keep working, run heavy commands one at a time |
+| Processor, memory, disk or temperature at the limit | Each chat's agent gets one line on its next tool result (a Claude Code agent: on its next shell or file edit), at most every 15 minutes: keep working, run heavy commands one at a time |
 | One of them severe, or the processor slowed down by heat | One line above the prompt of every local terminal: what is short and what uses the most. It goes away when the machine recovers |
 
 The line above the prompt looks like this:
