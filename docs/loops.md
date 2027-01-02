@@ -156,6 +156,12 @@ A loop never has more than its creator: the permission it starts with is capped 
 
 The `loop` tool takes `reads` (absolute paths outside the project the runs will need). The creation approval lists them, so one approval covers the loop; they are saved with it (`Loop.reads`).
 
+### Tool limits from another device
+
+When a remote client with restricted tools creates or edits a loop, its runs inherit those limits. `/loops` shows `limited: created from` or `limited: edited from` and the client name. Editing the loop locally clears that restriction.
+
+If the client only fires the loop or requests a run, its limits apply to that run alone. The schedule keeps its existing permissions.
+
 ### Answer a waiting run
 
 A run that asks waits as **needs input**. The footer says `↻ 1 loop · needs input`, and `/loops` shows what it asked for (`waiting on you`).

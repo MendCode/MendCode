@@ -1,0 +1,13 @@
+{
+  "id": "pages",
+  "title": "Pages that closed on a switch",
+  "headline": "A page waits for you with its chat",
+  "text": "Go to another chat and come back: the page you had open returns with its tab, row and filter.",
+  "example": ["/changes", "  src/email.ts  +4 -1", "› src/login.ts  +12 -3", "✓ other chat and back  same page, same row"],
+  "command": "/changes",
+  "audience": "people who switch between chats",
+  "change": "An open page stays with its chat",
+  "rank": 1,
+  "for": "chats",
+  "fixed": true
+}

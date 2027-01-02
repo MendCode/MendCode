@@ -2,6 +2,7 @@ import type { ItemId, SessionId } from "@mendcode/protocol"
 import type { Transcript } from "../../view/transcript"
 import type { TurnState } from "../../view/turn-state"
 import type { createCompactionFacts } from "../../view/compaction-facts"
+import type { AppContext } from "./context"
 
 /** How many chats left most recently keep what they showed: going back to one reads only the events that came after. A parent and three sub-agents all fit. */
 export const KEPT_SESSIONS = 4
@@ -29,8 +30,8 @@ export type KeptSession = {
   profile: string
   /** It shows secret markers: their tails, dropped by the switch, are asked for again on return. */
   secrets: boolean
-  /** Its sub-agents as last listed: the Agents strip comes back with the chat while the list is asked again. */
-  liveTasks?: import("@mendcode/protocol").TaskRecord[] | undefined
+  /** The session it is a sub-agent of, which never changes: the Agents strip's list is asked of it at once. */
+  parentId?: AppContext["state"]["sessionParentId"]
 }
 
 /** Whether a transcript is small enough to keep: the default window and a few pages back are; a long read-back is not. */

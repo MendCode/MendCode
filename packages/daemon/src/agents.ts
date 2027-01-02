@@ -1,6 +1,7 @@
-import type { AgentPort, AgentProfile } from "@mendcode/engine-native"
+import { capPermission, type AgentPort, type AgentProfile } from "@mendcode/engine-native"
 import { parseAgentFile, readLayerAgents, type ExtensionLayer, type FoundAgent } from "@mendcode/packages"
 import type { AgentInfo, AgentsReport, PermissionMode, SessionId, Settings } from "@mendcode/protocol"
+import { BLUEPRINT_PROMPT } from "./blueprint-tool"
 import { TODAY_AGENT_PROMPT } from "./today-tool"
 
 /** The agents the engine owns: `build` is today's behaviour, `plan` is plan mode (selecting it sets the permission mode). */
@@ -55,6 +56,8 @@ export function createAgentRegistry(options: {
   directoryOf(sessionId: SessionId): string | undefined
   /** The primary agent stored for the session (`session.agent.set`). */
   selected(sessionId: SessionId): string | undefined
+  /** The agent the session is kept on, also while plan mode stands in front of it (`selected` is then `plan`). */
+  kept?(sessionId: SessionId): string | undefined
   isChild?(sessionId: SessionId): boolean
   planExitAgent?(): string | undefined
   settings?(): Settings
@@ -75,6 +78,8 @@ export function createAgentRegistry(options: {
   botsOn?(): boolean
   /** Whether the session is a Today chat (docs/today.md): on the default agent its turns get Today's instructions and tool. */
   today?(sessionId: SessionId): boolean
+  /** The Blueprint draft open in the session (docs/blueprints.md); asked only while it is in plan mode. */
+  blueprint?(sessionId: SessionId): { path?: string; resumed?: true } | undefined
 }) {
   const found = (directory: string) => {
     const result = readLayerAgents(options.layers(directory), { projectTrusted: options.isTrusted(directory), modelExists: options.modelExists })
@@ -123,6 +128,9 @@ export function createAgentRegistry(options: {
       const name = override ?? options.selected(sessionId) ?? "build"
       // A Today chat keeps the default agent's tools, model and permissions and adds what Today is for; an agent the user picks in it wins.
       if (!override && name === "build" && options.today?.(sessionId)) return { name: "today", description: "Today: the brief of the day and what the user asked it to do", mode: "primary", prompt: detail?.prompt === false ? "" : TODAY_AGENT_PROMPT, todayTurn: true }
+      // A chat with a Blueprint draft is in plan mode to stay read-only: it gets the draft's instructions and tool instead of planning's.
+      const draft = name === "plan" ? options.blueprint?.(sessionId) : undefined
+      if (draft) return { name: "blueprint", description: "Blueprint: thinks an idea through and keeps its document; builds nothing", mode: "primary", prompt: detail?.prompt === false ? "" : [BLUEPRINT_PROMPT, draft.resumed && draft.path ? `This draft was started earlier: read ${draft.path}/idea.md before your first reply and go on from it.` : ""].filter(Boolean).join("\n"), permission: "plan", blueprintTurn: true }
       const agent = usable(directory).find((candidate) => candidate.name === name && (override || options.isChild?.(sessionId) || candidate.mode !== "subagent"))
       if (agent) {
         const profile = toProfile(agent)
@@ -146,9 +154,15 @@ export function createAgentRegistry(options: {
       return override || options.isChild?.(sessionId) ? BUILTIN_SUBAGENTS.find((agent) => agent.name === name && !disabled(directory, name)) : undefined
     },
     planExit(sessionId, requested) {
-      const name = requested?.trim() || options.planExitAgent?.()?.trim() || "build"
       const directory = options.directoryOf(sessionId)
+      const keptName = options.kept?.(sessionId)
+      const kept = directory && keptName && keptName !== "plan" ? usable(directory).find((agent) => agent.name === keptName) : undefined
+      const bot = kept?.bot && kept.source === "user" && !kept.hidden && kept.mode !== "subagent" ? kept.name : undefined
+      const name = requested?.trim() || options.planExitAgent?.()?.trim() || bot || "build"
       const agent = directory ? usable(directory).find((agent) => agent.name === name && name !== "plan" && agent.mode !== "subagent" && !agent.hidden) : undefined
+      // A tighter permission cap still takes precedence over an explicit destination.
+      const reach = agent?.permission ?? "full"
+      if (kept && capPermission(reach, kept.permission) !== reach) return { name: kept.name, profile: toProfile(kept), capped: true }
       if (agent) return { name, profile: toProfile(agent) }
       if (directory && name !== "plan" && !selectable(directory, name) && BUILTIN_AGENTS.some((agent) => agent.name === name)) return { name }
       const fallback = directory ? defaultName(directory) : "build"

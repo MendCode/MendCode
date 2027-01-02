@@ -4,7 +4,7 @@ import path from "node:path"
 import { createFauxEngine } from "@mendcode/engine-faux"
 import { createIdFactory, isReadOnlyCommand, MAX_FRAME_BYTES } from "@mendcode/protocol"
 import { startDaemon } from "../src/daemon"
-import { httpConfig, httpOpenApi } from "../src/http"
+import { AUTHOR_HEADER, httpConfig, httpOpenApi, LOCAL_KEY_HEADER } from "../src/http"
 import { remoteListenerConfig, remoteTokens } from "../src/remote"
 import { createWorkspaces } from "../src/workspaces"
 import { HTTP_WEB } from "../src/http-web"
@@ -92,6 +92,7 @@ test("CORS exact origins and preflight, JSON bounds/unknown schemas are rejected
   expect(preflight!.status).toBe(204)
   expect(preflight!.headers.get("access-control-allow-origin")).toBe("https://client.example")
   expect(preflight!.headers.get("access-control-allow-credentials")).toBeNull()
+  for (const header of [LOCAL_KEY_HEADER, AUTHOR_HEADER]) expect(preflight!.headers.get("access-control-allow-headers")!.toLowerCase()).toContain(header)
   expect((await h.command({ type: "secret.invalid", payload: "private-secret" }))!.status).toBe(400)
   const large = await h.command({ type: "session.create", directory: h.project, title: "x".repeat(MAX_FRAME_BYTES + 1) })
   expect(large!.status).toBe(400)
@@ -129,6 +130,14 @@ test("local workspace provisioner persists and routes canonical directories; no 
   const workspace = registered.workspace
   expect(workspace.type).toBe("local")
   expect(createWorkspaces(h.dir, h.project).list()).toContainEqual(workspace)
+  // Two projects may share a name; the same directory twice, or one that is not there, says which it was.
+  const namesake = realpathSync(tempDir())
+  const add = async (directory: string) => (await h.request("/experimental/workspace", { value: { name: "review", directory, adapter: "local" } }))!
+  const second = await (await add(namesake)).json()
+  expect(second.workspace).toMatchObject({ name: "review", directory: namesake })
+  expect(second.workspace.id).not.toBe(workspace.id)
+  expect(await (await add(project)).text()).toContain("the directory is already registered")
+  expect(await (await add(path.join(namesake, "missing"))).text()).toContain("does not exist")
   expect(statSync(path.join(h.dir, "http-workspaces.json")).mode & 0o777).toBe(0o600)
   const headers = { "X-Mendcode-Workspace": workspace.id }
   const selected = await h.command({ type: "session.create", directory: project }, { headers })

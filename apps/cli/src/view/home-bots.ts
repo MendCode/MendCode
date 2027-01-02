@@ -53,7 +53,7 @@ export function homeBotEntries(report: BotListReport | undefined, ascii: boolean
   for (const bot of report?.bots ?? []) {
     if (bot.state === "idle") continue
     const chat = activeChat(bot.projects.flatMap((project) => project.sessions))
-    out.push({ id: homeBotId("mendcode", bot.name), name: bot.name, state: bot.state, glyph: glyph(bot.name, bot.identity, bot.state), ...(chat ? { chat } : {}) })
+    out.push({ id: homeBotId("mendcode", bot.name), name: bot.identity.displayName ?? bot.name, state: bot.state, glyph: glyph(bot.name, bot.identity, bot.state), ...(chat ? { chat } : {}) })
   }
   for (const bot of report?.external ?? []) {
     if (bot.state === "idle") continue

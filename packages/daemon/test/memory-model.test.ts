@@ -9,9 +9,10 @@ import { isReadOnlyCommand } from "@mendcode/protocol"
 import { remoteTurnOptions } from "../src/remote-policy"
 import { createMemoryTool, createMemoryGraphTool, createRememberTool } from "@mendcode/engine-native"
 import { createIdFactory } from "@mendcode/protocol"
-import type { MemoryEntry, MemoryId, MemoryModelInput } from "@mendcode/protocol"
+import type { MemoryEntry, MemoryId, MemoryModelInput, SessionId } from "@mendcode/protocol"
 import { startDaemon } from "../src"
 import type { DaemonOptions, MemoryAccess } from "../src/daemon"
+import { createMemoryModel, lastsBeyond } from "../src/memory-model"
 import { inspectRefusal } from "../src/memory-preview"
 import { parseMemoryAssistantResponse } from "../src/memory-assistant"
 import { resolveModel } from "../src/models"
@@ -81,6 +82,30 @@ test("B63 model CRUD preserves metadata across restart, searches/context/categor
   expect(((await reopened.model(project, { action: "list" })).memories as MemoryEntry[])[0]).toMatchObject({ memoryId: added.memoryId, text: "Deploy with pnpm 11", details: { tags: ["updated"], evidence: "user correction" } })
   await reopened.model(project, { action: "delete", id: added.memoryId })
   expect((await reopened.model(project, { action: "list" })).memories).toEqual([])
+})
+
+test("a rule for every chat needs the user's latest message, or the one before when the latest only says go on", () => {
+  expect(lastsBeyond(["always answer in Spanish"])).toBe(true)
+  expect(lastsBeyond(["always answer in Spanish", "ok, go on"])).toBe(true)
+  expect(lastsBeyond(["always answer in Spanish", "now use the other model for this one, to save quota"])).toBe(false)
+  expect(lastsBeyond([])).toBe(false)
+})
+
+test("a pinned memory of a chat is not moved where twenty are pinned already", async () => {
+  const h = await boot()
+  const project = temporary()
+  const made = await h.client.send({ type: "session.create", directory: project, title: "t" })
+  const sessionId = (made.ok ? made.result?.sessionId : undefined) as SessionId
+  const seed = (text: string, over: object = {}) => {
+    const memoryId = createIdFactory()("memory")
+    h.daemon.store.memories.add({ memoryId, scope: "project", directory: project, text, category: "conventions", status: "saved", source: "agent", pinned: true, ...over })
+    return memoryId
+  }
+  for (let i = 0; i < 20; i++) seed(`Pinned rule number ${i}`)
+  const memoryId = seed("Only in this chat", { scope: "session", sessionId })
+  const model = createMemoryModel({ store: h.daemon.store, profile: () => "", id: () => createIdFactory()("memory"), categories: () => [], changed: () => {}, propose: () => ({ outcome: "dropped" }) })
+  expect(() => model.request(project, { action: "add", scope: "project", text: "Only in this chat" }, { originSessionId: sessionId })).toThrow("already has 20 pinned")
+  expect(h.daemon.store.memories.get(memoryId)?.scope).toBe("session")
 })
 
 test("B63 native tools run through the scoped daemon port; graph writes/default related and policy proposals", async () => {

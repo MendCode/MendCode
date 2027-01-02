@@ -182,7 +182,7 @@ export function createTranscriptActions(ctx: AppContext, actions: {
       return
     }
     await actions.loadPage()
-    const s: ExportOptionsState = { filename: defaultExportName(actions.sessionTitle(), "markdown"), format: "markdown", ...displayOptions(), destination: input.remote ? "clipboard" : "file", openEditor: !input.remote && !!(env.VISUAL?.trim() || env.EDITOR?.trim()), selected: 0, error: "", busy: false }
+    const s: ExportOptionsState = { filename: defaultExportName(actions.sessionTitle(), "markdown"), editor: filename, format: "markdown", ...displayOptions(), destination: input.remote ? "clipboard" : "file", openEditor: !input.remote && !!(env.VISUAL?.trim() || env.EDITOR?.trim()), selected: 0, error: "", busy: false }
     state.exportOptions = s
     filename.replaceAll(s.filename)
     state.page = "export"

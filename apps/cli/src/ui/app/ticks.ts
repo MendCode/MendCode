@@ -40,7 +40,8 @@ export function createTicks(ctx: AppContext, actions: {
     // The sessions sidebar shows another session of this project running or waiting for approval: its row's symbol moves on this same tick.
     // The all-projects and bots list keeps the other folders' sessions and the bots' chats itself, so it says whether one of its rows moves,
     // and which folders it draws at all: a busy session in a folder it never lists has no row to turn.
-    const listed = state.page === "chat" && (state.sidebarBots?.moving() || (state.sessions ?? []).some((s) => !restingWorkflow(s) && (BUSY.has(s.state) || s.state === "waiting_approval" || (s.agents ?? 0) > 0) && (s.directory === (ctx.input.directory ?? "") || (sidebarListsAll(state.tuiProfile.sidebarProjects, state.settingsNow.experimental?.bots === true) && (state.sidebarBots?.lists(s) ?? true))))) && sidebarShown(ctx.input.screen.size.width)
+    const lists = state.page === "chat" ? state.sidebarBots?.listing() : undefined
+    const listed = state.page === "chat" && (state.sidebarBots?.moving(lists) || (state.sessions ?? []).some((s) => !restingWorkflow(s) && (BUSY.has(s.state) || s.state === "waiting_approval" || (s.agents ?? 0) > 0) && (s.directory === (ctx.input.directory ?? "") || (sidebarListsAll(state.tuiProfile.sidebarProjects, state.settingsNow.experimental?.bots === true) && (lists?.(s) ?? true))))) && sidebarShown(ctx.input.screen.size.width)
     // A compaction game that has the keys and is moving keeps the frames coming, also once its compaction has ended
     // (it stays until closed); none while it waits for a first move, is paused or over, or once it is closed or left.
     const live = state.compactionLive

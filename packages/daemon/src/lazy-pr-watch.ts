@@ -17,6 +17,7 @@ export async function lazyPrWatch(options: PrWatchOptions): Promise<PrWatchServi
   return {
     tick: async () => { await service?.tick() },
     list: (sessionId) => service?.list(sessionId) ?? [],
+    latest: (sessionId) => service?.latest(sessionId),
     describe: describeWatches,
     check: async (...args) => (await load()).check(...args),
     control: async (...args) => (await load()).control(...args),

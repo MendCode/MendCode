@@ -44,7 +44,7 @@ const render = (state: MemoryPageState, width = 100, height = 30, memories = MEM
 
 describe("memory page keys", () => {
   test("starts on the pending tab with nothing selected filter or confirmation", () => {
-    expect(start()).toEqual({ tab: "pending", selected: 0, filter: "", filtering: false, scroll: 0, confirmDelete: false, workspace: { view: "project" }, sharing: { scope: "project", scroll: 0 }, extraction: { selected: 0 }, dream: { selected: 0 }, graph: { mode: "ego" }, policies: { row: 0 }, evolution: { selected: 0 } })
+    expect(start()).toEqual({ tab: "pending", selected: 0, filter: "", filtering: false, scroll: 0, confirmDelete: false, workspace: { view: "project" }, sharing: { scope: "project", scroll: 0 }, extraction: { selected: 0 }, dream: { selected: 0 }, graph: { mode: "all" }, policies: { row: 0 }, evolution: { selected: 0 } })
   })
 
   test("tab cycles forward and shift-tab backward through pending, saved, archived, dream, graph, policies and evolution", () => {
@@ -314,26 +314,30 @@ describe("memory page chrome", () => {
 })
 
 describe("memory page rows", () => {
-  test("rows show text first then scope, category, agent marker and relative time", () => {
-    const rows = plain(render(start())).map(unwrapPanel)
-    const first = rows.findIndex((line) => line === "❯ Use pnpm, never npm, in this repository")
+  test("saved rows show text first then scope, category, agent marker and relative time", () => {
+    const memories = [entry("s1", { source: "agent", text: "Use pnpm, never npm", category: "tooling" }), entry("s2", { scope: "user", text: "Prefers terse answers", category: "style", updatedAt: NOW - 3 * HOUR })]
+    const lines = render({ ...start(), tab: "saved" }, 100, 30, memories)
+    const rows = plain(lines).map(unwrapPanel)
+    const first = rows.indexOf("❯ Use pnpm, never npm")
     expect(first).toBeGreaterThan(0)
-    expect(rows[first + 1]).toMatch(/^ {2}new · project · tooling · agent +1h$/)
-    expect(rows[first + 2]).toBe("  Prefers terse answers without filler")
-    expect(rows[first + 3]).toMatch(/^ {2}new · user · style · agent +3h$/)
+    expect(rows[first + 1]).toMatch(/^ {2}project · tooling · agent +2h$/)
+    expect(rows[first + 2]).toBe("  Prefers terse answers")
+    expect(rows[first + 3]).toMatch(/^ {2}user · style +3h$/)
+    expect(lines[first]!.find((span) => span.text.startsWith("Use pnpm"))).toMatchObject({ fg: "primary", bold: true })
+    expect(lines[first + 1]!.find((span) => span.text === "project")).toMatchObject({ fg: "heading" })
+    expect(lines[first + 3]!.find((span) => span.text === "user")).toMatchObject({ fg: "link" })
   })
 
-  test("scope badges use heading for project and link for user, and the selected row is bold primary", () => {
-    const lines = render(start())
-    const body = lines
-    const selectedRow = body.find((line) => plain([line])[0]!.includes("❯ Use pnpm"))!
-    expect(selectedRow.find((span) => span.text === "❯ ")).toMatchObject({ fg: "warning", bold: true })
-    expect(selectedRow.find((span) => span.text.startsWith("Use pnpm"))).toMatchObject({ fg: "primary", bold: true })
-    const badgeRow = body.find((line) => plain([line])[0]!.includes("project · tooling"))!
-    expect(badgeRow.find((span) => span.text === "new")).toMatchObject({ fg: "success", bold: true })
-    expect(badgeRow.find((span) => span.text === "project")).toMatchObject({ fg: "heading" })
-    const userRow = body.find((line) => plain([line])[0]!.includes("· user ·"))!
-    expect(userRow.find((span) => span.text === "user")).toMatchObject({ fg: "link" })
+  test("Pending opens one proposal as a question; the others stay on one line", () => {
+    const rows = plain(render(start())).map(unwrapPanel)
+    const first = rows.findIndex((line) => /^❯ new · Remember this\? +1h$/.test(line))
+    expect(first).toBeGreaterThan(0)
+    expect(rows.slice(first + 1, first + 5)).toEqual(["  Use pnpm, never npm, in this repository", "  project · for this project · tooling", "  from an agent · 10h ago", ""])
+    expect(rows[first + 5]).toMatch(/^ {2}new {5}Prefers terse answers without filler +user · 3h$/)
+    const next = plain(render(press(start(), "j").state)).map(unwrapPanel)
+    expect(next.some((line) => /^ {2}new {5}Use pnpm, never npm, in this repository +project · 1h$/.test(line))).toBe(true)
+    expect(next).toContain("  Prefers terse answers without filler")
+    expect(next).toContain("  user · for every project of your area · style")
   })
 
   test("saved rows omit the agent marker for user entries and show the directory of other projects", () => {
@@ -407,7 +411,8 @@ describe("memory page rows", () => {
     // Seven tabs no longer fit by name in 60 cells: the numbers stay (they are the keys), and the names return from 64.
     expect(lineText(tabsRow(lines))).toMatch(/1\s+2\s+3\s+4\s+5\s+6\s+7/)
     expect(lineText(tabsRow(render(start(), 90, 20)))).toContain("1 Pend")
-    expect(bodyOf(lines).some((row) => row.startsWith("❯ Use pnpm"))).toBe(true)
+    expect(bodyOf(lines).some((row) => row.startsWith("❯ new · Remember this?"))).toBe(true)
+    expect(bodyOf(lines)).toContain("  Use pnpm, never npm, in this repository")
     expect(plain(lines).join("\n")).not.toContain("┌")
   })
 })
@@ -415,10 +420,23 @@ describe("memory page rows", () => {
 describe("memory page wide layout (width >= 120): list + full detail panel", () => {
   const at = (width: number, height = 35, state: MemoryPageState = start(), memories = MEMORIES) => renderMemoryPage({ memories, state, width, height, now: NOW, directory: "/work/app" })
 
-  test("a Detail panel appears beside the list and shows the selected entry's full text", () => {
-    const text = plain(at(140)).join("\n")
+  test("the open proposal sits beside the list with its place in the queue, uncut", () => {
+    const long = entry("p0", { status: "pending", source: "agent", text: "word ".repeat(60) + "end", updatedAt: NOW, details: { evidence: "we said so", originEngine: "dream" } } as Partial<MemoryEntry>)
+    const rows = plain(at(140, 35, start(), [long, ...MEMORIES]))
+    const text = rows.join("\n")
+    expect(text).toContain("Proposal 1 of 3")
+    expect(text).toContain("new · Remember this?")
+    expect(text).toContain("word end")
+    expect(text).toContain("evidence “we said so”")
+    expect(text).toContain("from Dream · 10h ago")
+    expect(rows.filter((row) => row.includes("Remember this?"))).toHaveLength(1)
+  })
+
+  test("a saved memory's Detail says where it came from and when it is used", () => {
+    const text = plain(at(140, 35, { ...start(), tab: "saved" }, [entry("s1", { pinned: true, details: { originEngine: "claude" } } as Partial<MemoryEntry>)])).join("\n")
     expect(text).toContain("Detail")
-    expect(text).toContain("Use pnpm, never npm, in this repository")
+    expect(text).toContain("from a Claude Code chat · 10h ago")
+    expect(text).toContain("used in every prompt (pinned)")
   })
 
   test("no detail panel below the wide threshold", () => {
@@ -443,12 +461,12 @@ describe("memory page revisions", () => {
 
   test("an update shows the old text as - and the new text as +, with the reason and an update badge", () => {
     const rows = plain(at(100)).map(unwrapPanel)
-    const first = rows.findIndex((line) => line.includes("- Package manager is npm"))
+    const first = rows.findIndex((line) => /^❯ update · Change this memory\? +1h$/.test(line))
     expect(first).toBeGreaterThan(0)
-    expect(rows[first]).toStartWith("❯ - Package manager is npm")
-    expect(rows[first + 1]).toStartWith("  + Package manager is pnpm 11")
-    expect(rows[first + 2]).toContain("why user switched to pnpm")
-    expect(rows[first + 3]).toMatch(/^ {2}update · project · commands · agent +1h$/)
+    expect(rows[first + 1]).toStartWith("  - Package manager is npm")
+    expect(rows[first + 2]).toStartWith("  + Package manager is pnpm 11")
+    expect(rows[first + 3]).toContain("why user switched to pnpm")
+    expect(rows[first + 4]).toBe("  project · for this project · commands")
   })
   test("the diff colors follow error for removed and success for added text", () => {
     const rows = at(100)
@@ -462,19 +480,19 @@ describe("memory page revisions", () => {
   })
   test("an archive shows only the memory that would be retired, with its reason and badge", () => {
     const rows = plain(at(100, 30, { ...start(), selected: 1 })).map(unwrapPanel)
-    expect(rows.some((line) => line.startsWith("❯ - Deploys go through Heroku"))).toBe(true)
+    expect(rows.some((line) => line.startsWith("❯ archive · Stop using this memory?"))).toBe(true)
+    expect(rows.some((line) => line.startsWith("  - Deploys go through Heroku"))).toBe(true)
     expect(rows.some((line) => line.trim().startsWith("+") && line.includes("Heroku"))).toBe(false)
     expect(rows.some((line) => line.includes("why Heroku was retired"))).toBe(true)
-    expect(rows.some((line) => /^ {2}archive · project/.test(line))).toBe(true)
   })
   test("new proposals show a new badge and only the text", () => {
     const rows = plain(at(100, 30, { ...start(), selected: 2 })).map(unwrapPanel)
-    expect(rows.some((line) => line.startsWith("❯ Releases are cut with bun run release"))).toBe(true)
-    expect(rows.some((line) => /^ {2}new · project/.test(line))).toBe(true)
+    const first = rows.findIndex((line) => line.startsWith("❯ new · Remember this?"))
+    expect(rows[first + 1]).toBe("  Releases are cut with bun run release")
   })
   test("badge colors: new success, update warning, archive error", () => {
     const rows = at(100)
-    const badge = (text: string) => rows.flat().find((span) => span.text === text)
+    const badge = (text: string) => rows.flat().find((span) => span.text.trimEnd() === text && span.bold)
     expect(badge("new")).toMatchObject({ fg: "success", bold: true })
     expect(badge("update")).toMatchObject({ fg: "warning", bold: true })
     expect(badge("archive")).toMatchObject({ fg: "error", bold: true })
@@ -513,9 +531,9 @@ describe("memory page revisions", () => {
       const rows = plain(at(80, 20, { ...start(), selected, scroll: 0 }, [saved, ...many])).map(unwrapPanel)
       const markerRow = rows.findIndex((line) => line.startsWith("❯ "))
       expect(rows.filter((line) => line.startsWith("❯ ")).length).toBe(1)
-      // The marker sits on the entry's first rendered line, which for an update is the "-" (old) side.
-      expect(rows[markerRow]).toContain("Package manager is npm")
-      expect(rows[markerRow + 1]).toContain(`Revised text number ${selected}`)
+      // The marker sits on the question; what changes follows it.
+      expect(rows[markerRow + 1]).toContain("Package manager is npm")
+      expect(rows[markerRow + 2]).toContain(`Revised text number ${selected}`)
     }
   })
   test("keys: a accepts and x rejects a revision; e edits an update but not an archive", () => {

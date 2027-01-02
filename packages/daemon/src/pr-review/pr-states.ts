@@ -59,6 +59,7 @@ export function parsePrStates(out: string): Map<number, PrPullRequestState> | un
 }
 
 export type PrStates = {
+  checkedAt?(repo: string): number | undefined
   /** Reads the repository unless its last read is fresh (`refresh` reads it anyway); one read per repository at a time. */
   fetch(repo: string, directory: string, refresh: boolean): Promise<void>
   /** The last read states of a repository, whatever their age; nothing is fetched. */
@@ -68,11 +69,15 @@ export type PrStates = {
 export function createPrStates({ run, now = Date.now, ttlMs = PR_STATES_TTL_MS }: { run: GhRun; now?: () => number; ttlMs?: number }): PrStates {
   const cache = new Map<string, Entry>()
   const reading = new Map<string, Promise<void>>()
+  let limitedUntil = 0
 
   async function read(repo: string, directory: string) {
     const result = await run({ argv: ["pr", "list", "--repo", repo, "--state", "all", "--limit", String(PR_STATES_LIMIT), "--json", FIELDS], cwd: directory }).catch(() => undefined)
     const prs = result?.code === 0 ? parsePrStates(result.out) : undefined
-    if (!prs) return
+    if (!prs) {
+      if (result && /rate limit|HTTP 429|quota exceeded/i.test(result.err)) limitedUntil = now() + 5 * 60_000
+      return
+    }
     cache.delete(repo)
     cache.set(repo, { at: now(), prs })
     while (cache.size > MAX_REPOS) cache.delete(cache.keys().next().value!)
@@ -80,9 +85,10 @@ export function createPrStates({ run, now = Date.now, ttlMs = PR_STATES_TTL_MS }
 
   return {
     fetch(repo, directory, refresh) {
-      if (!REPO.test(repo)) return Promise.resolve()
+      if (!REPO.test(repo) || limitedUntil > now()) return Promise.resolve()
       const inFlight = reading.get(repo)
       if (inFlight) return inFlight
+      if (reading.size >= MAX_REPOS) return Promise.resolve()
       const entry = cache.get(repo)
       if (!refresh && entry && now() - entry.at < ttlMs) return Promise.resolve()
       const started = read(repo, directory).finally(() => reading.delete(repo))
@@ -90,5 +96,6 @@ export function createPrStates({ run, now = Date.now, ttlMs = PR_STATES_TTL_MS }
       return started
     },
     cached: (repo) => cache.get(repo)?.prs,
+    checkedAt: (repo) => cache.get(repo)?.at,
   }
 }

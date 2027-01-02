@@ -132,3 +132,47 @@ test("restart retains the queue held and mode, then explicit send resumes it onc
   expect(again.requests[0]!.messages.at(-1)).toMatchObject({ role: "user", content: "Restored" })
   expect(again.store.queueOf(sessionId)).toEqual([])
 })
+
+// The desktop app names the chat's model and agent in every message it sends.
+for (const [name, first] of [["a turn that names them too", true], ["a turn typed in the terminal", false]] as const) test(`after-tools: messages that name the model and agent that run join ${name}; another model waits`, async () => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const h = await boot({ steps: [async () => { await gate; return callTool("probe", {}) }, stop("Done"), stop("Other done")] })
+  running.push(h)
+  const sessionId = await openSession(h)
+  const same = { model: { model: "gpt-6-luna", effort: "high" as const }, agent: "build" }
+  await h.client.send({ type: "session.model.set", sessionId, choice: same.model })
+  await h.client.queueMode("after-tools")
+  const send = (text: string, selection?: typeof same) => h.client.send({ type: "user.submit", sessionId, text, attachments: [], ...(selection ? { selection } : {}) })
+  await send("First", first ? same : undefined)
+  await until(() => h.requests.length === 1)
+  await send("Second", same)
+  await send("Third", same)
+  await send("Other", { ...same, model: { model: "gpt-6-sol", effort: "high" } })
+  release()
+  await until(() => completed(h) === 2)
+  const asked = h.requests.map((request) => request.messages.filter((message) => message.role === "user").map((message) => message.content))
+  expect(asked).toEqual([["First"], ["First", "Second", "Third"], ["First", "Second", "Third", "Other"]])
+  expect(h.requests.map((request) => request.model)).toEqual(["gpt-6-luna", "gpt-6-luna", "gpt-6-sol"])
+  expect(h.events.filter((event) => event.type === "turn.started")).toHaveLength(2)
+  expect(h.store.queueOf(sessionId)).toEqual([])
+})
+
+test("after-tools: once the chat's model changes under a running turn, a message that names the old one waits for its own turn", async () => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const h = await boot({ steps: [async () => { await gate; return callTool("probe", {}) }, stop("Done"), stop("Second done")] })
+  running.push(h)
+  const sessionId = await openSession(h)
+  await h.client.send({ type: "session.model.set", sessionId, choice: { model: "gpt-6-luna" } })
+  await h.client.queueMode("after-tools")
+  await h.client.send({ type: "user.submit", sessionId, text: "First", attachments: [] })
+  await until(() => h.requests.length === 1)
+  await h.client.send({ type: "session.model.set", sessionId, choice: { model: "gpt-6-sol" } })
+  await h.client.send({ type: "user.submit", sessionId, text: "Second", attachments: [], selection: { model: { model: "gpt-6-luna" } } })
+  release()
+  await until(() => completed(h) === 2)
+  expect(h.requests).toHaveLength(3)
+  expect(h.requests[1]!.messages.some((message) => message.role === "user" && message.content === "Second")).toBe(false)
+  expect(h.requests[2]!.model).toBe("gpt-6-luna")
+})

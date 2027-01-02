@@ -1,11 +1,11 @@
 import { PLAN_APPLY_DEFAULT, createPlanTurnNotes, type BlobRef, type ItemId, type PermissionMode, type ReasoningEffort, type SessionId, type TurnId } from "@mendcode/protocol"
-import { claudeAheadPolicy, layoutAttachments, type AheadConfig } from "@mendcode/protocol/wire"
+import { CLAUDE_COMPACT_RESERVE, claudeAheadPolicy, layoutAttachments, type AheadConfig } from "@mendcode/protocol/wire"
 import { createHash, randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { mkdir, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { environmentKey, processMcpTurn, realClock, sparesAgents, type Clock, type EngineEnvironment, type EngineEvent, type EnginePort, type EngineResolution, type TimerHandle, type TurnInput, type TurnOutcome } from "@mendcode/kernel"
+import { environmentKey, processMcpTurn, realClock, SIDE_ANSWER_UNCACHED_TOKENS, sparesAgents, type Clock, type EngineEnvironment, type EngineEvent, type EnginePort, type EngineResolution, type TimerHandle, type TurnInput, type TurnOutcome } from "@mendcode/kernel"
 import {
   claudeArgs,
   claudePermissionMode,
@@ -35,7 +35,7 @@ import { spawnClaude, type ClaudeTransport } from "./transport"
 import { createEnvironmentRefresh, environmentDelta } from "./environment-refresh"
 import { createClaudePlan, type ClaudePlan } from "./plan"
 import { claudePlanFile } from "./plan-file"
-import { aheadProcess, aheadPromptFile, ensureAheadPlugin } from "./compaction-ahead"
+import { aheadProcess, aheadPromptFile, aheadReadyFile, ensureAheadPlugin } from "./compaction-ahead"
 
 /** A session's `claude` process is stopped after this long without a turn; the next turn resumes it. */
 export const DEFAULT_PROCESS_IDLE_MS = 10 * 60_000
@@ -57,6 +57,8 @@ const MAX_AGENT_TASKS = 256
 const MAX_LAUNCHES = 32
 const LAUNCH_TOOLS = new Set(["Bash", "Monitor", "Agent", "Task"])
 const CONTROL_TIMEOUT_MS = 30_000
+/** `/context` waits this long for the running process, then reports what MendCode knows itself. */
+const LIVE_CONTEXT_TIMEOUT_MS = 3_000
 /**
  * Automatic resumes of one turn after a provider failure (5xx, overloaded); the backoff reaches 30 s, so this waits about ten
  * minutes. A lost connection is waited out for as long as it lasts (`networkRetries`), as the native engine does.
@@ -125,6 +127,8 @@ type ActiveTurn = {
   steered: Set<string>
   /** Of those, the ones taken while tools ran: told when Claude Code takes each in, so it shows as queued until then. */
   reads: Map<string, (started: boolean) => void>
+  /** What each of those says in the user's own words ("" for a notice of MendCode's), until its `UserPromptSubmit` hook asks. */
+  steeredWords: Array<{ uuid: string; text: string; words: string }>
   /** A `taken` loop is running, so a second tool result does not start another. */
   steering?: boolean
   /** Asked again while that loop ran (a message queued meanwhile): it reads the queue once more before it stops. */
@@ -147,22 +151,25 @@ type ActiveTurn = {
   finish(outcome: TurnOutcome): void
 }
 
-/** Ended turns per process whose background agents are still followed. */
+/** Ended turns per process kept after their background agents ended, for a message that starts one again. */
 const MAX_AGENT_TURNS = 8
 /** Why a sub-agent ended when the process that ran it is gone: shown on its thread and in the Agents strip. */
 export const ENGINE_EXITED = "engine exited"
 /** How long after the process exited its records may still drain before it is taken as ended (a child holding its output open). */
 const EXIT_GRACE_MS = 5_000
+/** A conversation this close to where its process compacts would compact on the next message: the message alone may fill the rest. */
+const CROWDED_TOKENS = 5_000
 
 /**
- * The newest `MAX_AGENT_TURNS` mappers, oldest leaving first; a mapper whose agents still run stays while any mapper whose agents ended
- * can leave instead, so a long-running agent keeps its thread however many short ones come after it.
+ * The newest `MAX_AGENT_TURNS` mappers, oldest leaving first, except that one whose agents still run never leaves: dropped, its agents'
+ * work and their end were heard by nobody, and the session counted them as working until the next daemon start. Running agents bound it.
  */
 export function retainAgentTurns<T extends { hasBackgroundAgents(): boolean }>(mappers: T[]): T[] {
   const kept = [...mappers]
   while (kept.length > MAX_AGENT_TURNS) {
     const ended = kept.findIndex((mapper) => !mapper.hasBackgroundAgents())
-    kept.splice(ended < 0 ? 0 : ended, 1)
+    if (ended < 0) break
+    kept.splice(ended, 1)
   }
   return kept
 }
@@ -224,11 +231,32 @@ const SUBAGENT_TOOLS_HOOK = "mendcode-subagent-tools"
 /** MendCode's tools only the main agent uses: the advisor, workflows, sub-agents of its own (threads, loops) and the user-facing ones. */
 const MAIN_AGENT_TOOLS = "mcp__mendcode__(advisor|workflow_.*|threads|loop|sidebar|remember|worktree|packages|pr_watch|session_meta)|mcp__mendcode_threads__.*"
 
-/** A `PreToolUse` answer: a call one of Claude Code's sub-agents makes (it carries `agent_id`) is refused, the main agent's goes on. */
+/** What a sub-agent may still do with `threads`: look, under the same approvals as the chat it works for. */
+const THREAD_READS = new Set<unknown>(["list", "stats", "read", "search"])
+
+/** A `PreToolUse` answer: a call one of Claude Code's sub-agents makes (it carries `agent_id`) is refused, the main agent's goes on. Reading other chats is not refused. */
 export function subagentToolAnswer(input: unknown) {
-  const hook = (input ?? {}) as { agent_id?: unknown; tool_name?: unknown }
+  const hook = (input ?? {}) as { agent_id?: unknown; tool_name?: unknown; tool_input?: { action?: unknown } }
   if (typeof hook.agent_id !== "string" || !hook.agent_id) return {}
-  return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `${String(hook.tool_name)} is for the main agent only; a sub-agent does its task with its other tools and reports back.` } }
+  const threads = hook.tool_name === "mcp__mendcode__threads"
+  if (threads && THREAD_READS.has(hook.tool_input?.action)) return {}
+  return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `${String(hook.tool_name)} is for the main agent only${threads ? `, except action=${[...THREAD_READS].join(", ")}` : ""}; a sub-agent does its task with its other tools and reports back.` } }
+}
+
+/** The id of the `PreToolUse` hook of a chat that only thinks (`strictReadOnly`): it sees every call, also the ones an allow rule lets through unasked. */
+const STRICT_READ_HOOK = "mendcode-strict-read"
+
+/**
+ * The calls that hook hears in every other process, which a chat may start thinking in while background work keeps it alive: all but the
+ * reading ones, MendCode's own and those the overlap hook already sees, so an ordinary turn pays for it only on a rare call.
+ */
+const strictFallback = (ownTools: string | undefined, overlap: boolean) => `^(?!(?:${["Read", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrite", "AskUserQuestion", "ToolSearch", ...(overlap ? ONE_TREE_TOOLS.split("|") : [])].join("|")})$${ownTools ? `|${ownTools}` : ""}).*$`
+
+/** Why a call is refused while a chat only thinks an idea through; nothing for reading, asking the user and MendCode's own tools, which check themselves. */
+export function strictReadRefusal(input: unknown, ownTools?: string): string | undefined {
+  const name = String((input as { tool_name?: unknown } | undefined)?.tool_name ?? "")
+  if (name === "AskUserQuestion" || name === "ToolSearch" || (ownTools && name.startsWith(ownTools)) || claudeToolPermission(name) === "read") return undefined
+  return "Nothing is built while the idea is being thought through: only read tools run. Go on from what you can read."
 }
 
 /** What a `PostToolUse` call wrote and printed, from Claude Code's hook input. */
@@ -253,6 +281,8 @@ type Connection = {
   turn?: ActiveTurn
   /** The turn changed Claude Code's MCP servers: the process ends with the turn (or once its background tasks end), and the next one starts with them. */
   reload?: boolean
+  /** The process asks MendCode before every tool call (`strictReadOnly`), so no allow rule of the user's own settings lets one through. */
+  strict?: boolean
   idle?: TimerHandle
   closed: boolean
   /** Background tasks Claude Code reports running (`background_tasks_changed`): while any runs, the process is kept. */
@@ -285,8 +315,10 @@ type Connection = {
   envNames: string[]
   /** Its file of credential updates (`environment-refresh.ts`), sourced before each Bash command. */
   envDelta?: string
-  /** The compaction window this process was started with (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`): what it really compacts at, whatever the settings say now. */
+  /** The visible point, not the extra room Claude Code can use inside a turn. */
   compactAt: number | undefined
+  /** The compaction window MendCode's policy started the process with, extra room included. */
+  compactWindow?: number
   /** Ended turns whose background agents still run: their records go on to that turn's mapper, and from it to the daemon. */
   agentTurns: Array<ReturnType<typeof createTurnMapper>>
   /**
@@ -354,8 +386,11 @@ export function createClaudeEngine(options: {
    * when it runs them, so here they are allowed without a second question and get no second card.
    */
   ownTools?: string
-  /** An applied plan: the session moves to the plan's destination agent (the reviewer's choice, else the configured one), as the native engine does. */
-  planApplied?(sessionId: SessionId, destination: string | undefined): void
+  /**
+   * An applied plan: the session moves to the plan's destination agent (the reviewer's choice, else the configured one), as
+   * the native engine does. `false`: its agent is read-only, so nothing moved and the plan cannot be implemented here.
+   */
+  planApplied?(sessionId: SessionId, destination: string | undefined): boolean | void
   /** Text added after Claude Code's own system prompt for a project directory: what MendCode draws that Claude Code's terminal does not. */
   appendSystem?(cwd: string, sessionId: SessionId): string | undefined
   /**
@@ -398,6 +433,8 @@ export function createClaudeEngine(options: {
   modelFor(sessionId: SessionId, override?: import("@mendcode/protocol").ModelChoice): ClaudeModelChoice
   /** Persistent session → Claude Code session id, so a restart resumes the conversation. */
   bindings?: { get(sessionId: SessionId): string | undefined; set(sessionId: SessionId, claudeSessionId: string): void }
+  /** Restore a dormant transcript before starting Claude Code with its id. Reject to stop the turn. */
+  beforeResume?(externalId: string): Promise<void>
   onQuota?(snapshot: QuotaDraft): void
   /** Read at each request: `false` lets a call Claude Code flags in `full` access through unattended (the `engineSafetyPrompts` setting). Unset asks. */
   safetyPrompts?(): boolean | undefined
@@ -406,6 +443,10 @@ export function createClaudeEngine(options: {
   storeImage?(bytes: Uint8Array, mime: string, sessionId: SessionId): BlobRef | undefined
   /** Variables added to the environment of each Claude Code process, read when one is started for a session on `model` (`claudeCacheEnv`, the sub-agent model). */
   env?(sessionId: SessionId, model: ClaudeModelChoice): Record<string, string> | undefined
+  /** Where a process compacts; `context` (what the conversation holds when it starts) past the point asks for a window with room for it. */
+  compactPolicy?(sessionId: SessionId, model: ClaudeModelChoice, reportedWindow?: number, context?: number): { window: number; point: number; auto: boolean } | undefined
+  /** The context the session's last recorded call left, for a session this engine has not run yet; undefined when unknown or compacted since. */
+  lastContext?(sessionId: SessionId): number | undefined
   /** The session's `/env` credentials: in the process environment, and their names in the appended system prompt. */
   environment?(sessionId: SessionId): EngineEnvironment | undefined
   /**
@@ -456,6 +497,7 @@ export function createClaudeEngine(options: {
   const stall = options.stall === false ? undefined : options.stall ?? { checkMs: STALL_CHECK_MS, socketlessMs: STALL_SOCKETLESS_MS, limitMs: STALL_LIMIT_MS }
   const sockets = options.sockets ?? (async (pid: number) => (await import("./sockets")).hasInternetSockets(pid))
   const connections = new Map<SessionId, Connection>()
+  let stopGeneration = 0
   // Only with credentials to pass on; a bridged turn's engine shares its parent's (one folder, one owner).
   const envRefresh = options.environment ? options.environmentRefresh ?? createEnvironmentRefresh({ dir: options.environmentDir, inherited: process.env.CLAUDE_ENV_FILE }) : undefined
   /** After an `/env` save: each running process gets the session's current credentials in its delta, or loses the delta when they match what it started with. */
@@ -477,12 +519,15 @@ export function createClaudeEngine(options: {
   const kept = new Map<SessionId, ReturnType<typeof createClaudeEngine>>()
   const inTurn = new Set<ReturnType<typeof createClaudeEngine>>()
   /** The bridge each bridged process starts with: the latest turn's, so a restart never points at a released lease. */
-  const bridges = new WeakMap<ReturnType<typeof createClaudeEngine>, { current: NonNullable<TurnInput["externalMcp"]> }>()
+  const bridges = new WeakMap<ReturnType<typeof createClaudeEngine>, { current: NonNullable<TurnInput["externalMcp"]>; /** Lets go of the token the running process was started with. */ drop?: () => void }>()
+  /** Once for each start, however many ways the end of the process is noticed. */
+  const letGo = (bridge: { drop?: () => void } | undefined) => { const drop = bridge?.drop; if (bridge) delete bridge.drop; drop?.() }
   const settle = (sessionId: SessionId, isolated: ReturnType<typeof createClaudeEngine>) => {
     if (inTurn.has(isolated)) return
     if (isolated.busy()) { kept.set(sessionId, isolated); return }
     if (kept.get(sessionId) === isolated) kept.delete(sessionId)
     isolated.stop("its bridged turn ended")
+    letGo(bridges.get(isolated))
     isolatedEngines.delete(isolated)
   }
   /** Undos waiting for the session's next process: the turn whose message its conversation is cut before. */
@@ -498,9 +543,24 @@ export function createClaudeEngine(options: {
     return (await engine.rewind?.({ sessionId, turnId }).catch(() => false)) === true
   }
   /** The permission mode of each session's last turn, for a `/compact` that has to start the process again. */
-  const modes = new Map<SessionId, PermissionMode>()
+  type Session = { mode: PermissionMode; model: ClaudeModelChoice; window?: number; /** What the conversation holds, as last measured. */ context?: number; due?: TurnId; requested?: TurnId; blocked?: boolean }
+  const modes = new Map<SessionId, Session>()
+  function policyFor(id: SessionId, model: ClaudeModelChoice, context?: number) {
+    if (!options.compactPolicy || process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW || options.environment?.(id)?.values.CLAUDE_CODE_AUTO_COMPACT_WINDOW) return undefined
+    const session = modes.get(id)
+    return options.compactPolicy(id, model, session?.model.model === model.model ? session?.window : undefined, context)
+  }
+  /** What the conversation holds before a turn. Unknown once `/compact` failed: Claude Code then manages the context, with no extra room. */
+  function contextOf(id: SessionId): number | undefined {
+    const session = modes.get(id)
+    return session?.blocked ? undefined : session?.context ?? options.lastContext?.(id)
+  }
+  function unavailable(id: SessionId) {
+    const live = connections.get(id)
+    return !!(live?.turn || live?.background || live?.unsolicited || live?.draining || live?.agentTurns.some((mapper) => mapper.hasBackgroundAgents()) || kept.get(id)?.busy() || preparing.has(id) || pendingRewinds.has(id))
+  }
   /** A `/compact` sent to Claude Code, by its turn: what Claude Code reported of it (`compact_boundary`, then the summary it continues from). */
-  const compactions = new Map<TurnId, { preTokens?: number; postTokens?: number; summary?: string; done?: true }>()
+  const compactions = new Map<TurnId, { preTokens?: number; postTokens?: number; summary?: string; done?: true; automatic?: boolean }>()
   let nextRequest = 1
   /** Whether processes are asked for the text of the model's thinking (`--thinking-display`); off once a `claude` that does not know the flag exited at start. */
   let thinkingDisplay = true
@@ -512,17 +572,26 @@ export function createClaudeEngine(options: {
     connection.transport.write(line)
   }
 
-  function control(connection: Connection, request: Record<string, unknown>): Promise<any> {
+  function control(connection: Connection, request: Record<string, unknown>, signal?: AbortSignal): Promise<any> {
     const requestId = `mend-${nextRequest++}`
     return new Promise((resolve, reject) => {
-      const timer = clock.setTimer(CONTROL_TIMEOUT_MS, () => {
+      const settled = () => { timer.cancel(); signal?.removeEventListener("abort", withdraw) }
+      const giveUp = () => {
+        settled()
         connection.pending.delete(requestId)
         reject(new Error(`[CLAUDE]: no answer to ${String(request.subtype)}`))
-      })
+      }
+      // The answer is no longer wanted: Claude Code stops working on it.
+      const withdraw = () => {
+        if (!connection.closed) write(connection, JSON.stringify({ type: "control_cancel_request", request_id: requestId }))
+        giveUp()
+      }
+      const timer = clock.setTimer(CONTROL_TIMEOUT_MS, giveUp)
       connection.pending.set(requestId, {
-        resolve: (value) => (timer.cancel(), resolve(value)),
-        reject: (error) => (timer.cancel(), reject(error)),
+        resolve: (value) => (settled(), resolve(value)),
+        reject: (error) => (settled(), reject(error)),
       })
+      signal?.addEventListener("abort", withdraw, { once: true })
       write(connection, controlRequest(requestId, request))
     })
   }
@@ -608,8 +677,8 @@ export function createClaudeEngine(options: {
         if (reply.action === "accept" || reply.action === "close") return deny("The user did not approve the plan.")
         if (reply.action === "edit") return deny(`The user edited the plan; revise it from this Markdown and submit it again:\n\n${"markdown" in reply && reply.markdown ? reply.markdown : markdown}`)
         if (reply.action === "reject") return deny(reply.reason ? `The user wants changes to the plan: ${reply.reason}` : "The user did not approve the plan.")
+        if (options.planApplied?.(turn.input.sessionId, "destination" in reply ? reply.destination : undefined) === false) return deny("Plan approved, but this agent is read-only: it cannot implement. Give the user the approved plan as your answer.")
         turn.input.setPermissionMode("permission" in reply && reply.permission ? reply.permission : PLAN_APPLY_DEFAULT)
-        options.planApplied?.(turn.input.sessionId, "destination" in reply ? reply.destination : undefined)
         connection.permission = "default"
         return allow()
       }
@@ -651,6 +720,12 @@ export function createClaudeEngine(options: {
     if (message.request?.callback_id === SUBAGENT_TOOLS_HOOK) {
       if (!connection.closed) write(connection, controlResponse(String(message.request_id), subagentToolAnswer(message.request?.input)))
       return
+    }
+    // The shell and edit hook answers for it too: a process kept for its background agents leaves those calls to it.
+    if (message.request?.callback_id === STRICT_READ_HOOK || (message.request?.callback_id === OVERLAP_HOOK && connection.turn?.input.strictReadOnly === true)) {
+      const input = connection.turn?.input
+      const refuse = input?.strictReadOnly === true && input.permissionMode() === "plan" ? strictReadRefusal(message.request?.input, options.ownTools) : undefined
+      if (!connection.closed && (refuse || message.request?.callback_id === STRICT_READ_HOOK)) return write(connection, controlResponse(String(message.request_id), refuse ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: refuse } } : {}))
     }
     if (message.request?.callback_id === OVERLAP_HOOK) {
       let refuse: string | undefined
@@ -707,8 +782,13 @@ export function createClaudeEngine(options: {
       // A MendCode notice about the session's own work (`authority.synthetic`) is English whatever the user writes: it keeps the user's language.
       const prompt = submittedPrompt(message.request?.input)
       const input = connection.turn?.input
-      const notice = input?.authority?.synthetic === true && input.text.length > 0 && prompt.includes(input.text.slice(0, 200))
-      const line = await Promise.resolve(options.replyLanguage?.(connection.sessionId, notice ? "" : prompt)).catch(() => undefined)
+      // The turn's own message is judged by the user's words alone: an agent's instructions travel in front of it, in English.
+      const own = input !== undefined && input.text.length > 0 && prompt.includes(input.text.slice(0, 200))
+      // One written while the turn runs is not the turn's own: a notice among them is no more the user's words than one that starts a turn.
+      const steered = connection.turn?.steeredWords ?? []
+      const at = steered.findIndex((each) => prompt.includes(each.text))
+      const words = at >= 0 ? steered.splice(at, 1)[0]!.words : !own ? prompt : input.authority?.synthetic === true ? "" : input.authority?.pasted ?? input.authority?.text ?? prompt
+      const line = await Promise.resolve(options.replyLanguage?.(connection.sessionId, words)).catch(() => undefined)
       if (line) await keepLanguage(connection.sessionId, line)
       if (!connection.closed) write(connection, controlResponse(String(message.request_id), line ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: line } } : {}))
       return
@@ -756,6 +836,8 @@ export function createClaudeEngine(options: {
           return
         }
       }
+      // Done or dropped: no hook asks about it any more, and its words must not answer for another message.
+      if (steered && message.state !== "queued" && message.state !== "started") steered.steeredWords = steered.steeredWords.filter((each) => each.uuid !== message.command_uuid)
       if (steered && typeof message.command_uuid === "string" && steered.steered.has(message.command_uuid) && message.state !== "queued") {
         steered.steered.delete(message.command_uuid)
         const read = steered.reads.get(message.command_uuid)
@@ -785,6 +867,8 @@ export function createClaudeEngine(options: {
     }
     noteLaunch(connection, message)
     if (message.type === "system" && message.subtype === "background_tasks_changed" && Array.isArray(message.tasks)) {
+      // A process being ended can list its tasks once more before it exits: its end was already reported, and nothing would clear that list.
+      if (connection.closed) return
       const tasks = (message.tasks as Array<Record<string, unknown>>).filter((task) => task && typeof task.task_id === "string")
         .map((task) => {
           const command = String(task.command ?? connection.launches?.get(String(task.task_id)) ?? connection.launches?.get(String(task.tool_use_id ?? "")) ?? "").slice(0, 300)
@@ -953,6 +1037,8 @@ export function createClaudeEngine(options: {
         const uuid = randomUUID()
         turn.steered.add(uuid)
         if (queued.read) turn.reads.set(uuid, queued.read)
+        // No `authority`: a notice about the session's own background work.
+        if (options.replyLanguage && queued.text) turn.steeredWords.push({ uuid, text: queued.text.slice(0, 200), words: !queued.authority || queued.authority.synthetic ? "" : queued.authority.pasted ?? queued.authority.text })
         write(connection, userMessage(body, uuid))
       }
     } catch {
@@ -1105,28 +1191,45 @@ export function createClaudeEngine(options: {
   async function aheadFor(sessionId: SessionId, model: ClaudeModelChoice): Promise<{ args: string[]; env: Record<string, string> } | undefined> {
     const ahead = options.ahead
     if (!ahead) return undefined
-    const policy = claudeAheadPolicy(ahead.config(), compactWindow({ ...options.env?.(sessionId, model), ...options.environment?.(sessionId)?.values }))
+    const compact = policyFor(sessionId, model)
+    const policy = claudeAheadPolicy(ahead.config(), compact ? compact.auto ? compact.point + CLAUDE_COMPACT_RESERVE : compact.window : compactWindow({ ...options.env?.(sessionId, model), ...options.environment?.(sessionId)?.values }))
     if (!policy) return undefined
     try {
-      const [plugin, promptFile] = await Promise.all([ensureAheadPlugin(ahead.dir), aheadPromptFile(ahead.dir, ahead.prompt(options.cwdFor(sessionId)))])
-      return aheadProcess({ plugin, promptFile, policy, languageFile: options.replyLanguage ? languageFile(sessionId) : undefined })
+      const [plugin, promptFile, readyFile] = await Promise.all([ensureAheadPlugin(ahead.dir), aheadPromptFile(ahead.dir, ahead.prompt(options.cwdFor(sessionId))), aheadReadyFile(ahead.dir, sessionId)])
+      return aheadProcess({ plugin, promptFile, readyFile, policy, languageFile: options.replyLanguage ? languageFile(sessionId) : undefined })
     } catch {
       return undefined
     }
   }
 
-  function open(sessionId: SessionId, model: ClaudeModelChoice, permission: PermissionMode, withThinkingDisplay: boolean, ahead?: { args: string[]; env: Record<string, string> }): Connection {
+  async function open(sessionId: SessionId, model: ClaudeModelChoice, permission: PermissionMode, withThinkingDisplay: boolean, ahead: { args: string[]; env: Record<string, string> } | undefined, context: number | undefined, strict: boolean, signal: AbortSignal, generation: number): Promise<Connection> {
     const cwd = options.cwdFor(sessionId)
     const environment = options.environment?.(sessionId)
     // Fast mode and a session's run limits may each bring `--settings`: one merged value, so neither depends on how a repeated option is read.
     const args = mergeSettingsArgs([...claudeArgs({ ...model, permission, resume: options.bindings?.get(sessionId), thinkingDisplay: withThinkingDisplay, appendSystem: [options.appendSystem?.(cwd, sessionId), MCP_RELOAD_NOTE, options.replyLanguage ? REPLY_LANGUAGE_NOTE : undefined, environment?.note].filter(Boolean).join("\n\n") }), ...compactLanguageArgs(sessionId), ...(ahead?.args ?? []), ...(options.sessionArgs?.(sessionId) ?? []), ...(options.processArgs ?? [])])
+    // Inspect the final arguments: a fork can supply its parent through process arguments instead of a binding.
+    if (options.beforeResume) {
+      for (const [index, arg] of args.entries()) {
+        if (arg !== "--resume" && !arg.startsWith("--resume=")) continue
+        const id = arg === "--resume" ? args[index + 1] : arg.slice("--resume=".length)
+        if (!id || id.startsWith("-")) throw new Error("[COLD]: missing Claude session id; resume cancelled")
+        try { await options.beforeResume(id) }
+        catch (error) {
+          throw new Error(`[COLD]: could not restore Claude session ${id}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+        const running = connections.get(sessionId)
+        if (running && !running.closed) return running
+      }
+    }
+    if (generation !== stopGeneration || signal.aborted) throw new Error("[COLD]: Claude launch cancelled")
     const refresh = envRefresh?.start()
-    const extra = { ...options.env?.(sessionId, model), ...environment?.values, ...ahead?.env, ...refresh?.env }
+    const compact = policyFor(sessionId, model, context)
+    const extra = { ...options.env?.(sessionId, model), ...(compact ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(compact.window) } : {}), ...environment?.values, ...ahead?.env, ...refresh?.env }
     const env = Object.keys(extra).length ? { env: extra } : {}
     const transport = options.transportFactory?.({ args, cwd, ...env }) ?? spawnClaude({ bin: options.bin ?? "claude", args, cwd, ...env })
     // A new conversation's running total starts at zero; a resumed one's starts from what the session spent before, unknown until its first result.
     const spendMark: ClaudeSpendMark = options.bindings?.get(sessionId) ? {} : { spend: {} }
-    const connection: Connection = { sessionId, transport, model, permission: claudePermissionMode(permission), pending: new Map(), ready: Promise.resolve(), closed: false, background: 0, tasks: new Set(), agentTurns: [], agentTasks: new Set(), envKey: environmentKey(environment), envNames: Object.keys(environment?.values ?? {}), ...(refresh ? { envDelta: refresh.delta } : {}), compactAt: compactWindow(extra), plan: createClaudePlan(), spendMark, records: 0 }
+    const connection: Connection = { sessionId, transport, model, permission: claudePermissionMode(permission), pending: new Map(), ready: Promise.resolve(), closed: false, background: 0, tasks: new Set(), agentTurns: [], agentTasks: new Set(), envKey: environmentKey(environment), envNames: Object.keys(environment?.values ?? {}), ...(refresh ? { envDelta: refresh.delta } : {}), compactAt: compact?.point ?? compactWindow(extra), ...(compact ? { compactWindow: compact.window } : {}), plan: createClaudePlan(), spendMark, records: 0, ...(strict ? { strict } : {}) }
     connections.set(sessionId, connection)
     if (options.onProcess && transport.pid) {
       const ended = options.onProcess(sessionId, transport.pid)
@@ -1165,7 +1268,7 @@ export function createClaudeEngine(options: {
       connection.turn?.finish({ status: "error", code: "claude_exited", message: `[CLAUDE]: claude exited during the turn${tail ? `: ${tail.slice(-1_000)}` : ""}` })
       close(connection, `process exited${tail ? `: ${tail.slice(-200)}` : ""}`)
     }
-    const hooks = { ...(options.subagentContext ? { SubagentStart: [{ hookCallbackIds: [SUBAGENT_HOOK] }] } : {}), PreToolUse: [{ matcher: MAIN_AGENT_TOOLS, hookCallbackIds: [SUBAGENT_TOOLS_HOOK] }, ...(options.overlap ? [{ matcher: ONE_TREE_TOOLS, hookCallbackIds: [OVERLAP_HOOK] }] : [])], ...(options.oneTree || options.overlap || options.searchHint ? { PostToolUse: [...(options.oneTree || options.overlap ? [{ matcher: ONE_TREE_TOOLS, hookCallbackIds: [ONE_TREE_HOOK] }] : []), ...(options.searchHint ? [{ matcher: GRAPH_SEARCH_TOOLS, hookCallbackIds: [GRAPH_SEARCH_HOOK] }] : [])] } : {}), ...(options.replyLanguage ? { UserPromptSubmit: [{ hookCallbackIds: [REPLY_LANGUAGE_HOOK] }] } : {}) }
+    const hooks = { ...(options.subagentContext ? { SubagentStart: [{ hookCallbackIds: [SUBAGENT_HOOK] }] } : {}), PreToolUse: [{ matcher: MAIN_AGENT_TOOLS, hookCallbackIds: [SUBAGENT_TOOLS_HOOK] }, { matcher: strict ? ".*" : strictFallback(options.ownTools, options.overlap !== undefined), hookCallbackIds: [STRICT_READ_HOOK] }, ...(options.overlap ? [{ matcher: ONE_TREE_TOOLS, hookCallbackIds: [OVERLAP_HOOK] }] : [])], ...(options.oneTree || options.overlap || options.searchHint ? { PostToolUse: [...(options.oneTree || options.overlap ? [{ matcher: ONE_TREE_TOOLS, hookCallbackIds: [ONE_TREE_HOOK] }] : []), ...(options.searchHint ? [{ matcher: GRAPH_SEARCH_TOOLS, hookCallbackIds: [GRAPH_SEARCH_HOOK] }] : [])] } : {}), ...(options.replyLanguage ? { UserPromptSubmit: [{ hookCallbackIds: [REPLY_LANGUAGE_HOOK] }] } : {}) }
     connection.ready = control(connection, { subtype: "initialize", hooks }).then(() => undefined)
     return connection
   }
@@ -1180,21 +1283,34 @@ export function createClaudeEngine(options: {
   }
 
   async function connectionFor(input: TurnInput): Promise<Connection> {
-    const model = options.modelFor(input.sessionId, input.selection?.model)
+    const generation = stopGeneration
+    const packing = compactions.get(input.turnId)
+    // An automatic compaction stays on the model of the turn it follows; a manual one takes the session's model now.
+    const model = (!packing || packing.automatic ? modes.get(input.sessionId)?.model : undefined) ?? options.modelFor(input.sessionId, input.selection?.model)
     // An internal read-only run (a PR review, a report-only loop) is in plan mode only to stay read-only: Claude Code runs it in its
     // default mode, so its own plan-mode reminders never reach the run, and every tool that would change something is refused here.
     const mode = input.readOnlyRun === true && input.permissionMode() === "plan" ? "ask" : input.permissionMode()
     let connection = connections.get(input.sessionId)
     // Background agents live in the process: while any runs, a new model is switched live (`set_model`) and what only a start sets
-    // (effort, fast, advisor) waits until they end (`reload`), so a model change never ends them. A bridged turn's kept process is not
-    // reused this way: its bridge went with the turn that started it, so it starts again with the joining turn's bridge.
-    const bridged = options.processArgs !== undefined
-    if (connection && !bridged && !connection.closed && connection.background > 0 && !sameModel(connection.model, model)) await keepForBackground(connection, model)
+    // (effort, fast, advisor) waits until they end (`reload`), so a model change never ends them. A bridged turn's kept process too:
+    // a turn on the same model joins it with the bridge it has, and so does this one.
+    if (connection && !connection.closed && connection.background > 0 && !sameModel(connection.model, model)) await keepForBackground(connection, model)
     // Effort is fixed when Claude Code starts, so a new model or effort restarts the process and resumes the session.
     // New `/env` credentials restart it too, unless a background agent would be lost: they wait for the next start.
     // An MCP change that waited for background tasks is made before a turn once none runs.
-    if (connection && ((bridged && !sameModel(connection.model, model)) || (connection.background === 0 && (!sameModel(connection.model, model) || (connection.reload && connection.unsolicited === undefined) || connection.envKey !== environmentKey(options.environment?.(input.sessionId)) || connection.compactAt !== compactWindow({ ...options.env?.(input.sessionId, model) }))))) {
-      close(connection, !sameModel(connection.model, model) ? `model, effort or fast changed (${connection.model.model ?? "default"}/${connection.model.effort ?? "default"}${connection.model.fast ? "/fast" : ""} → ${model.model ?? "default"}/${model.effort ?? "default"}${model.fast ? "/fast" : ""})` : connection.reload ? "MCP servers changed" : connection.compactAt !== compactWindow({ ...options.env?.(input.sessionId, model) }) ? "compaction point changed" : "credentials changed")
+    const pointChanged = connection && !connection.unsolicited && connection.background === 0 && connection.compactAt !== (policyFor(input.sessionId, model)?.point ?? compactWindow({ ...options.env?.(input.sessionId, model) }))
+    // A `/compact` needs no room. A live process about to compact on this message starts again when a wider window is safe, so it answers first.
+    const context = packing ? undefined : contextOf(input.sessionId)
+    const crowded = connection?.compactWindow !== undefined && context !== undefined && !connection.unsolicited && connection.background === 0
+      && context >= connection.compactWindow - CLAUDE_COMPACT_RESERVE - CROWDED_TOKENS && (policyFor(input.sessionId, model, context)?.window ?? 0) > connection.compactWindow
+    // Once `/compact` failed Claude Code manages the context: a process still running with the wider window starts again with its own.
+    const widened = !packing && modes.get(input.sessionId)?.blocked === true && connection?.compactWindow !== undefined && !connection.unsolicited && connection.background === 0
+      && connection.compactWindow > (policyFor(input.sessionId, model)?.window ?? Infinity)
+    // A chat that starts or stops thinking an idea through (its checks and its tools are set when Claude Code starts).
+    const strict = packing ? connection?.strict === true : input.strictReadOnly === true
+    const strictChanged = connection !== undefined && !connection.unsolicited && (connection.strict === true) !== strict
+    if (connection && connection.background === 0 && (!sameModel(connection.model, model) || (connection.reload && connection.unsolicited === undefined) || connection.envKey !== environmentKey(options.environment?.(input.sessionId)) || pointChanged || crowded || widened || strictChanged)) {
+      close(connection, !sameModel(connection.model, model) ? `model, effort or fast changed (${connection.model.model ?? "default"}/${connection.model.effort ?? "default"}${connection.model.fast ? "/fast" : ""} → ${model.model ?? "default"}/${model.effort ?? "default"}${model.fast ? "/fast" : ""})` : connection.reload ? "MCP servers changed" : pointChanged ? "compaction point changed" : crowded ? "room to answer before compacting" : widened ? "compacts at its own point again" : strictChanged ? "a Blueprint draft opened or ended" : "credentials changed")
       connection = undefined
     }
     let ahead: { args: string[]; env: Record<string, string> } | undefined
@@ -1203,7 +1319,7 @@ export function createClaudeEngine(options: {
       // Another turn of the session may have started one while the module was written.
       connection = connections.get(input.sessionId)
     }
-    connection ??= open(input.sessionId, model, mode, thinkingDisplay, ahead)
+    connection ??= await open(input.sessionId, model, mode, thinkingDisplay, ahead, context, strict, input.signal, generation)
     connection.idle?.cancel()
     try {
       await connection.ready
@@ -1212,7 +1328,7 @@ export function createClaudeEngine(options: {
       // A `claude` that does not know `--thinking-display` exits at start: it is started once more without the flag, and stays without it.
       if (!thinkingDisplay || thinkingDisplayAccepted || !/process exited/.test(error instanceof Error ? error.message : "")) throw error
       close(connection, "restarted without --thinking-display")
-      connection = open(input.sessionId, model, mode, false, ahead)
+      connection = await open(input.sessionId, model, mode, false, ahead, context, strict, input.signal, generation)
       await connection.ready
       thinkingDisplay = false
     }
@@ -1276,7 +1392,6 @@ export function createClaudeEngine(options: {
 
   const port: EnginePort & { stop(reason?: string): void; busy(): boolean } = {
     async runTurn(input) {
-      modes.set(input.sessionId, input.permissionMode())
       // A process of this session without the bridge that still runs background agents keeps the turn, so they are not ended for it.
       const plain = connections.get(input.sessionId)
       const plainBusy = plain !== undefined && !plain.closed && (plain.background > 0 || plain.unsolicited !== undefined)
@@ -1284,7 +1399,7 @@ export function createClaudeEngine(options: {
         if (plain) close(plain, "a turn with its own MCP servers")
         // Background agents of an earlier bridged turn still run in its process: this turn joins them there, so they live on. That
         // process was started with the earlier turn's token: the bridge takes it for this session's live turn (daemon thread-mcp.ts).
-        // When that process has to start again (new model, effort or credentials), it starts with this turn's bridge: the earlier
+        // When that process has to start again (it stopped making progress), it starts with this turn's bridge: the earlier
         // turn's config file went with its turn, and Claude Code refuses to start on it.
         const running = kept.get(input.sessionId)
         const joined = running && bridges.get(running)
@@ -1297,12 +1412,22 @@ export function createClaudeEngine(options: {
           finally { turn.flushProcessMcp(); inTurn.delete(running); settle(input.sessionId, running) }
         }
         if (running) settle(input.sessionId, running)
-        const bridge = { current: input.externalMcp }
+        const bridge: { current: NonNullable<TurnInput["externalMcp"]>; drop?: () => void } = { current: input.externalMcp }
+        // Read once at each start of the process, which holds that token until it starts again or ends.
+        const startArgs = () => {
+          const args = bridge.current.args
+          letGo(bridge)
+          const drop = bridge.current.keep?.()
+          if (drop) bridge.drop = drop
+          return args
+        }
         const { trace: _trace, ...processOptions } = options
         const sessionId = input.sessionId
         // Its background agents ending is when a process kept for them stops.
         // `retries: 0, networkRetries: 0`: this engine's wrapper owns the network retries of a bridged turn, so the budget is spent once, not once per layer.
-        const isolated: ReturnType<typeof createClaudeEngine> = createClaudeEngine({ ...processOptions, ...(envRefresh ? { environmentRefresh: envRefresh } : {}), retries: 0, networkRetries: 0, get processArgs() { return bridge.current.args }, waitingForMcp: () => bridge.current.waiting?.() === true || options.waitingForMcp?.() === true, cwdFor: () => bridge.current.cwd,
+        const isolated: ReturnType<typeof createClaudeEngine> = createClaudeEngine({ ...processOptions, compactPolicy: (id, model, _reported, context) => policyFor(id, model, context), lastContext: contextOf, ...(envRefresh ? { environmentRefresh: envRefresh } : {}), retries: 0, networkRetries: 0, get processArgs() { return startArgs() },
+          // However the process ends, its hold on the token ends with it, whether or not anything settles this engine.
+          onClose: (id, reason, background) => { letGo(bridge); options.onClose?.(id, reason, background) }, waitingForMcp: () => bridge.current.waiting?.() === true || options.waitingForMcp?.() === true, cwdFor: () => bridge.current.cwd,
           onBackground: (id, tasks, stop) => { options.onBackground?.(id, tasks, stop); if (!tasks.length) queueMicrotask(() => settle(sessionId, isolated)) } })
         isolatedEngines.add(isolated)
         bridges.set(isolated, bridge)
@@ -1331,6 +1456,7 @@ export function createClaudeEngine(options: {
       } catch (error) {
         installed()
         const message = error instanceof Error ? error.message : String(error)
+        if (message.startsWith("[COLD]:")) return { status: "error", code: "claude_restore", message }
         // Only a `claude` that could not be started is missing; one that started and exited said why, and its words are kept.
         const unstarted = !message.startsWith("[CLAUDE]") && /ENOENT|Executable not found|not found in \$PATH/i.test(message)
         // A start that fails because the chat's folder is not on this machine is not a missing `claude`.
@@ -1345,7 +1471,7 @@ export function createClaudeEngine(options: {
       const planNote = input.text.startsWith("/") ? undefined : planNotes.next(input.sessionId, input.permissionMode() === "plan", input.readOnlyRun === true)
       if (planNote) body.push({ type: "text", text: planNote })
       // A cancel while the process started or the attachments were read: its abort event is gone, so nothing may be sent now.
-      if (input.signal.aborted) {
+      if (input.signal.aborted || (compactions.has(input.turnId) && (connection.unsolicited || connection.background > 0))) {
         installed()
         keepIdle(connection)
         return { status: "ok" }
@@ -1361,6 +1487,7 @@ export function createClaudeEngine(options: {
           waitingUser: false,
           interrupted: false,
           steered: new Set(),
+          steeredWords: [],
           reads: new Map(),
           toolsOpen: new Set(),
           touch() {
@@ -1486,6 +1613,8 @@ export function createClaudeEngine(options: {
       return later ?? "next"
     },
     async rewind({ sessionId, turnId }) {
+      const session = modes.get(sessionId)
+      if (session) { delete session.due; delete session.requested; delete session.context }
       const connection = connections.get(sessionId)
       if (!connection || connection.closed) {
         // A bridged turn's process kept for its background agents holds the conversation: the cut is made there.
@@ -1498,25 +1627,67 @@ export function createClaudeEngine(options: {
       const response = await control(connection, { subtype: "rewind_conversation", target_message_uuid: messageUuid(turnId), interrupt_if_running: true }).catch(() => undefined)
       return rewindApplied(response)
     },
-    // Claude Code compacts its own context when it fills up (`claude_compact` sets where).
-    needsCompaction: () => false,
+    forget(id) { modes.delete(id) },
+    /** Claude Code's own side question: its model reads a copy of the conversation from the prompt cache, runs no tool and keeps nothing. */
+    async sideAnswer(input) {
+      for (const isolated of isolatedEngines) {
+        const answer = await isolated.sideAnswer?.(input)
+        if (answer) return answer
+      }
+      const connection = connections.get(input.sessionId)
+      if (!connection || connection.closed || !connection.turn || connection.turn.interrupted) return undefined
+      if (input.cache === "cold" && (contextOf(input.sessionId) ?? Infinity) > SIDE_ANSWER_UNCACHED_TOKENS) return undefined
+      // The request takes text only.
+      const unseen = input.attachments.length ? `\n\n(The message comes with ${input.attachments.length === 1 ? "an image" : `${input.attachments.length} images`} you cannot see here: say that you look at it when you read the message, and guess nothing about it.)` : ""
+      const reply = await control(connection, { subtype: "side_question", question: `${input.question}${unseen}`, history: [] }, input.signal).catch(() => undefined)
+      // `synthetic`: Claude Code's own words for "no answer", not the model's. The call is counted in the turn's usage.
+      return typeof reply?.response === "string" && reply.synthetic !== true ? { text: reply.response } : undefined
+    },
+    async liveContext(sessionId) {
+      for (const isolated of isolatedEngines) {
+        const live = await isolated.liveContext?.(sessionId)
+        if (live) return live
+      }
+      const connection = connections.get(sessionId)
+      if (!connection || connection.closed) return undefined
+      const reply = await control(connection, { subtype: "get_context_usage", detail: "summary" }, AbortSignal.timeout(LIVE_CONTEXT_TIMEOUT_MS)).catch(() => undefined)
+      return reply ? (await import("./context-usage")).liveContextOf(reply) : undefined
+    },
+    needsCompaction(id) {
+      const session = modes.get(id)
+      if (!session?.due) return false
+      const turn = session.due
+      delete session.due
+      if (unavailable(id) || !policyFor(id, session.model)?.auto) return false
+      session.requested = turn
+      return true
+    },
     /**
      * `/compact` is Claude Code's own: the command goes to its process as a message, as typed in its terminal, and it reports the
      * compaction (`compact_boundary`) and the summary it continues from. Driven through stream-json it has no idle compaction of its
      * own (that is its terminal's), so the daemon's idle compaction sends the same `/compact` just before the cache expires.
      */
     async compact(input) {
+      const session = modes.get(input.sessionId)
+      const automatic = session?.requested === input.turnId && !input.idle
+      if (session) { delete session.due; delete session.requested }
       if (!connections.get(input.sessionId) && !options.bindings?.get(input.sessionId)) return { status: "ok", note: "Nothing to compact: Claude Code has no conversation for this session yet." }
       // After an undo the next request no longer repeats the cached one, so an idle compaction would not save the cache: the undo waits for the next message.
       if (input.idle && pendingRewinds.has(input.sessionId)) return { status: "ok", note: "Not compacted while idle: an undo waits for the next message." }
-      const record: { preTokens?: number; postTokens?: number; summary?: string; done?: true } = {}
+      if ((automatic || input.idle) && unavailable(input.sessionId)) return { status: "ok", note: "Claude Code is busy or has an undo pending." }
+      const record: { preTokens?: number; postTokens?: number; summary?: string; done?: true; automatic?: boolean } = { automatic }
       compactions.set(input.turnId, record)
-      const mode = modes.get(input.sessionId) ?? "ask"
+      const mode = session?.mode ?? "ask"
       // The summary is what the next turns read most: it is written in the user's language, so they do not drift into English.
       const language = await Promise.resolve(options.replyLanguage?.(input.sessionId, "")).catch(() => undefined)
+      if ((automatic || input.idle) && (input.signal.aborted || unavailable(input.sessionId) || (automatic && !policyFor(input.sessionId, session.model)?.auto))) {
+        compactions.delete(input.turnId)
+        return { status: "ok" }
+      }
       const text = `/compact ${[input.instructions?.trim(), language ? `Write the summary in the user's language. ${language}` : undefined].filter(Boolean).join("\n\n")}`.trimEnd()
       // `runOnce`, not `port.runTurn`: a network retry resumes the conversation with a message of its own, and a compaction must stay a compaction.
       const outcome = await runOnce({
+        ...(automatic ? { [RESEND_UUID]: messageUuid(`${input.turnId}:compact`) } : {}),
         sessionId: input.sessionId,
         turnId: input.turnId,
         text,
@@ -1530,7 +1701,19 @@ export function createClaudeEngine(options: {
         ask: async () => ({ kind: "deny", reason: "A compaction runs no tools" }),
         permissionMode: () => mode,
         setPermissionMode: () => {},
+      }).catch((error: unknown): TurnOutcome => {
+        if (!automatic) throw error
+        return { status: "error", code: "claude_compact", message: "Claude Code could not compact this turn." }
       }).finally(() => compactions.delete(input.turnId))
+      if (session && record.done) {
+        delete session.blocked
+        session.context = record.postTokens ?? 0
+      }
+      if (outcome.status === "error" && outcome.code === "claude_restore") return outcome
+      if (automatic && !input.signal.aborted && (outcome.status === "error" || !record.done)) {
+        if (session) session.blocked = true
+        return { status: "ok", note: "Claude Code could not compact. It will manage this context until it shrinks." }
+      }
       if (outcome.status !== "ok" || input.signal.aborted) return outcome
       if (!record.done) return { status: "ok", note: "Claude Code did not compact: it reported no compaction for /compact." }
       const tokens = record.preTokens !== undefined && record.postTokens !== undefined ? `Claude Code compacted its context: ~${record.preTokens} → ~${record.postTokens} tokens.` : "Claude Code compacted its context."
@@ -1545,6 +1728,7 @@ export function createClaudeEngine(options: {
     },
     /** Ends every process; `reason` is what `onClose` reports (a bridged turn's own process ends with its turn). */
     stop(reason = "engine stopped") {
+      stopGeneration++
       // Every process ends even when a callback throws for one (a daemon stopping has closed its database): one left running goes on
       // writing beside the process the next daemon starts for the same session.
       const each = (end: () => void) => { try { end() } catch { /* the next one still ends */ } }
@@ -1566,6 +1750,38 @@ export function createClaudeEngine(options: {
   const stuckRestarts = networkRetries === 0 ? 0 : STUCK_RESTARTS
   const plain = (message: string) => message.replace(/^\[CLAUDE\]:\s*/, "").slice(0, 300)
   port.runTurn = async (input) => {
+    const id = input.sessionId
+    const model = options.modelFor(id, input.selection?.model)
+    const previous = modes.get(id)
+    // Another model has its own window and point; the conversation it takes over is as long as it was.
+    const session: Session = previous && previous.model.model === model.model ? previous : { model, mode: input.permissionMode(), ...(previous?.context !== undefined ? { context: previous.context } : {}) }
+    session.mode = input.permissionMode()
+    session.model = model
+    delete session.due
+    delete session.requested
+    modes.set(id, session)
+    // Observe the outer turn: a bridged process can be gone before the actor checks.
+    if (options.compactPolicy && !("processArgs" in options)) {
+      const { emit, signal, turnId } = input
+      input = { ...input, emit(event) {
+        if (event.type === "item.started" && event.kind === "compaction") {
+          delete session.due
+          delete session.blocked
+        }
+        if (event.type === "usage" && event.context !== undefined && !event.partial) session.context = event.context
+        if (event.type === "usage" && event.context !== undefined && !event.partial && !signal.aborted) {
+          if (event.contextWindow) session.window = event.contextWindow
+          const policy = policyFor(id, model)
+          delete session.due
+          if (policy?.auto && event.compactAt === policy.point) {
+            if (event.context < policy.point) delete session.blocked
+            // Measured after any compaction of the turn itself: one that filled up again since is compacted now, not on the next message.
+            else if (!session.blocked) session.due = turnId
+          }
+        }
+        emit(event)
+      } }
+    }
     let current = input
     // Each kind of failure spends its own budget and backs off from its own count: an outage already waited out leaves the provider-failure retries whole.
     const spent = { network: 0, transient: 0, stuck: 0 }
@@ -1576,6 +1792,7 @@ export function createClaudeEngine(options: {
     const resend = (text: string): TurnInput => ({ ...input, text, attachments: text === input.text ? input.attachments : [], ...(text === input.text ? {} : { authority: { sourceId: input.turnId, text, synthetic: true } }), [RESEND_UUID]: messageUuid(`${input.turnId}:resend:${resumes}`) } as ResentInput)
     for (;;) {
       const outcome = await runOnce(current)
+      if (input.signal.aborted || outcome.status === "error") delete session.due
       if (outcome.status !== "error" || (outcome.code !== "claude_turn_failed" && outcome.code !== STALLED && outcome.code !== DROPPED)) return outcome
       // The process that reported the failure may hold a half-ended exchange: the next message starts a fresh one that resumes the session.
       const failed = connections.get(input.sessionId)

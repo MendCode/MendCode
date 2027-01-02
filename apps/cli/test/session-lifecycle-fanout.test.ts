@@ -27,6 +27,7 @@ function harness(width = 100, height = 30, remote = false) {
   const branches = ["fake-a", "fake-b"].map((model, index) => ({ sessionId: sessions[index + 1]!.sessionId, directory, model, branch: `fanout-${model}`, state: "idle", summary: `${model} complete` }))
   const h = appHarness({ width, height, sessionId, directory, dataDir: tempDir(), ...(remote ? { remote: { host: "localhost", readOnly: false } } : {}), reply: (command) => {
     if (command.type === "session.list") return { ok: true, result: { sessions } }
+    if (command.type === "session.place") return { ok: true, result: { moved: command.items.map((item) => ({ sessionId: item.sessionId, place: "list" as const })), working: 0 } }
     if (command.type === "session.fanout") return { ok: true, result: { branches } }
     if (command.type === "session.history") return { ok: true, result: { sessionId, turns: [{ turnId: ids("turn"), at: NOW, status: "completed", reverted: false, items: [{ itemId: ids("item"), kind: "user_message", text: "request", status: "ok" }, { itemId: ids("item"), kind: "agent_message", text: "answer\nsecond line", status: "ok" }] }] } }
     return { ok: true }
@@ -39,7 +40,12 @@ test("lifecycle slash commands send explicit actions and Undo restores the settl
   for (const command of ["/title regenerate", "/pin off", "/pr link 7", "/settle rules inactive 7", "/settle reviewed", "/settle undo"]) await h.type(`${command}\r`)
   expect(h.sentOf("session.meta").map((command) => "input" in command ? command.input : undefined)).toEqual([
     { action: "regenerate_title" }, { action: "pin", pinned: false }, { action: "link_pr", pr: "7" },
-    { action: "rules", inactiveDays: 7, disabled: false }, { action: "settle", reason: "reviewed" }, { action: "restore" },
+    { action: "rules", inactiveDays: 7, disabled: false },
+  ])
+  // Undo sends back the places the service answered with, which is not `restore`: that one also turns the automatic rules off.
+  expect(h.sentOf("session.place").map((command) => "items" in command ? command : undefined)).toEqual([
+    { type: "session.place", items: [{ sessionId: h.sessionId, place: "tucked" }], family: true, reason: "reviewed" },
+    { type: "session.place", items: [{ sessionId: h.sessionId, place: "list" }] },
   ])
   expect(h.sentOf("user.submit")).toHaveLength(0)
 })
@@ -63,7 +69,7 @@ test("fan-out comparison and session sections render at compact and wide sizes",
     const frame = h.text().join("\n")
     expect(frame).toContain("Pinned")
     expect(frame).toContain("Active")
-    expect(frame).toContain("Settled")
+    expect(frame).toContain("Tucked away")
     expect(frame).toContain("#7")
     expect(h.frames.at(-1)!.length).toBeLessThanOrEqual(height)
   }
@@ -93,5 +99,5 @@ test("prompt quoting, malformed fan-out and archived pins have bounded determini
   expect(parseFanout('"say \\"hello\\"" a b')).toEqual({ prompt: 'say "hello"', models: ["a", "b"] })
   for (const bad of ['"test" a', 'test a b', '"" a b', '"broken a b']) expect(parseFanout(bad)).toBeUndefined()
   const h = harness()
-  expect(groupSessions(h.sessions, "", h.sessionId, true).map((group) => group.section)).toEqual(["Pinned", "Active", "Settled"])
+  expect(groupSessions(h.sessions, "", h.sessionId, true).map((group) => group.section)).toEqual(["Pinned", "Active", "Tucked away"])
 })

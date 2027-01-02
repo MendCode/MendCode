@@ -242,7 +242,7 @@ export function createBackgroundTasks(options: {
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...launch.environment, PAGER: "cat", GIT_PAGER: "cat", TERM: "dumb" },
     })
-    const tracked = agentProcesses.agent(child.pid, sessionId)
+    const tracked = agentProcesses.agent(child.pid, sessionId, "command")
     child.once("exit", () => tracked.exited())
     child.once("error", () => tracked.exited())
     const killGroup = (signal: NodeJS.Signals) => killProcessTree({ pid: child.pid, signal, fallback: (name) => { try { child.kill(name) } catch { /* already gone */ } } })

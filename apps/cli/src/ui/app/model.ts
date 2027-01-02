@@ -2,7 +2,7 @@ import { footerShowsModel } from "../../view/tui-profile"
 import { noteRecent, setModelDefault, toggleFavorite, withModelDefault, writeModelPrefs, type ModelPrefs } from "../../view/model-prefs"
 import type { AgentsReport, RecipesReport } from "@mendcode/protocol"
 import type { ModelChoice, ModelRoles, ModelsReport, ReasoningReport, Settings } from "@mendcode/protocol"
-import { modelLabel, modelWithEffort } from "../../view/model-label"
+import { botChoice, modelLabel, modelWithEffort } from "../../view/model-label"
 import type { ModelPageAction, ModelPageRow } from "../../view/model-page"
 import { createModelPageState } from "../lazy-pages"
 import { createModelPickerState, createModelQuickState, modelOptions, quickChoice, stepQuickValue, variantOptions } from "../lazy-pages"
@@ -15,13 +15,15 @@ export function createModel(ctx: AppContext, actions: { loadPage(name: Parameter
   /** The model and effort the next answer uses, for the row under the prompt; asked once at start and again when the session or its model changes. */
   async function loadEffectiveModel() {
     const sessionId = state.sessionId
-    const reply = await input.send({ type: "models.list", ...(state.sessionId ? { sessionId: state.sessionId } : {}) })
-    if (state.sessionId !== sessionId) return
-    if (reply.ok && reply.result) {
+    // Asked together: a chat being opened waits for both, one round trip instead of two.
+    // The model is shown as soon as it is known: an agent list that stalls does not keep it off the screen.
+    const model = input.send({ type: "models.list", ...(state.sessionId ? { sessionId: state.sessionId } : {}) }).then((reply) => {
+      if (state.sessionId !== sessionId || !reply.ok || !reply.result) return
       state.modelReport = reply.result as ModelsReport
       state.effectiveModel = state.modelReport.effective
-    }
-    const agents = await input.send({ type: "agents.list", sessionId })
+      requestFrame()
+    })
+    const [, agents] = await Promise.all([model, input.send({ type: "agents.list", sessionId })])
     if (state.sessionId !== sessionId) return
     if (agents.ok && agents.result) {
       const report = agents.result as AgentsReport
@@ -30,7 +32,7 @@ export function createModel(ctx: AppContext, actions: { loadPage(name: Parameter
       // A bot's chat runs on the bot's model (a blank one from its first message on), so the row under the prompt names that one:
       // also when the models answer above was asked before the first message gave the session its bot.
       const bot = pending ? report.agents.find((agent) => agent.name === pending.name) : report.agents.find((agent) => agent.name === report.current && agent.bot)
-      if (bot?.model) state.effectiveModel = { model: bot.model, ...(bot.effort ? { effort: bot.effort } : {}), ...(bot.variant ? { variant: bot.variant } : {}) }
+      state.effectiveModel = botChoice<ModelChoice>(bot, state.modelReport) ?? state.effectiveModel
     }
     requestFrame()
   }

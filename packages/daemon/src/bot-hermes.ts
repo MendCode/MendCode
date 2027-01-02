@@ -1,6 +1,7 @@
 import { redactSecrets, type BotActivityReport, type ExternalBotInfo } from "@mendcode/protocol"
 import type { AcpAgentConfig } from "../../engine-acp/src/agents"
 import { offerConnectorAgents, type ConnectorBot } from "./bot-connector-agents"
+import { cloudGet, cloudLink, cloudWork, hermesRoot, inTurns, type CloudLink, type CloudWork } from "./bot-hermes-cloud"
 import type { BotConnector } from "./bot-service"
 
 /**
@@ -15,6 +16,10 @@ import type { BotConnector } from "./bot-service"
  * stores, logs or sends it anywhere but that loopback address. With no such server (the app works against a server elsewhere), a running
  * Hermes gateway or `MENDCODE_HERMES_HOME` alone gives the home folder, and the profiles and their sessions are read from it read-only
  * (`bot-hermes-disk.ts`). A refresh that fails keeps the last bots, marked stale. Loaded by the first `bot.list` with the flag on.
+ *
+ * When that Hermes is linked to the user's cloud account (`bot-hermes-cloud.ts`), the bots, what each one does and their chats come from
+ * there, and a chat with one runs there and only there; the profiles of this machine that the account does not have follow as local bots.
+ * Nothing asks the cloud on a timer of its own: a list asked for `fresh` does, and one merely drawn does once the last answer is old.
  */
 
 export type HermesDeps = {
@@ -49,11 +54,29 @@ const PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,57}$/
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/
 type HermesSession = { id?: string; profile?: string; profile_name?: string; is_active?: boolean; title?: string | null; preview?: string | null; source?: string | null; started_at?: number | null; last_active?: number | null; last_activity_at?: number | null }
 type HermesMessage = { role?: string; content?: unknown; tool_name?: string | null; timestamp?: number | null }
+/** One readable line of a title: redacted first, cut afterwards. */
+const lineOf = (text: string) => redactSecrets(text).text.replace(/\s+/g, " ").trim().slice(0, 200)
 /** Hermes keeps times in seconds with a fraction. */
 const millis = (seconds: number | null | undefined) => typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 1000) : undefined
-const SERVE = /^(.*?) -m hermes_cli\.main serve\b/
+/** The options the program takes before its command (`--profile default serve`). */
+const PROFILE_OPTION = "(?: (?:--profile|-p)[ =]\\S+)?"
+const SERVE = new RegExp(`^(.*?) -m hermes_cli\\.main${PROFILE_OPTION} serve\\b`)
 /** Hermes' gateway (its chat platforms and schedules): it runs where the profiles live even when no `serve` does. */
-const GATEWAY = /^(.*?) -m hermes_cli\.main gateway\b/
+const GATEWAY = new RegExp(`^(.*?) -m hermes_cli\\.main${PROFILE_OPTION} gateway\\b`)
+/** A list that is only drawn asks the cloud again when the last answer is this old, or this long after one that failed. */
+const CLOUD_TTL_MS = 5 * 60_000
+const CLOUD_RETRY_MS = 60_000
+/** A `fresh` list takes an answer this new as it is. */
+const CLOUD_FRESH_MS = 3_000
+/** Every bot's own chats are read once, then only those of the bots that work (or just stopped); all of them again after this long. */
+const CLOUD_SWEEP_MS = 60 * 60_000
+/** The chats read for one cloud bot, and how many bots are asked at a time. */
+const CLOUD_CHATS = 10
+const CLOUD_WIDTH = 4
+/** The first list waits this long for the cloud, then answers without it (`pending`). */
+const CLOUD_PATIENCE_MS = 1_500
+/** What a chat with a cloud bot waits for the cloud (seconds); Hermes' own default is short for a server under load. */
+const CLOUD_CHAT_TIMEOUT_S = "30"
 
 async function defaultRun(argv: string[]): Promise<string> {
   try {
@@ -105,7 +128,23 @@ async function detectRunning(run: (argv: string[]) => Promise<string>, processes
   return undefined
 }
 
-export function hermesConnector({ env = process.env, fetch: request = globalThis.fetch, run = defaultRun, now = Date.now }: HermesDeps & { dir?: string } = {}): BotConnector {
+/** The profile an agent the user set up by hand chats with: `hermes -p <profile> acp`, run here or at the end of an `ssh` or `docker exec`. */
+export function profileOfAgent({ command, args = [] }: Pick<AcpAgentConfig, "command" | "args">): string | undefined {
+  const words = [command, ...args].flatMap((part) => part.trim().split(/\s+/))
+  const at = words.findIndex((word) => word === "hermes" || word.endsWith("/hermes"))
+  const rest = at < 0 ? [] : words.slice(at + 1)
+  const flag = rest.findIndex((word) => word === "-p" || word === "--profile")
+  const profile = flag < 0 ? undefined : rest[flag + 1]
+  return profile && PROFILE_NAME.test(profile) && rest.includes("acp", flag + 2) ? profile : undefined
+}
+
+/** It runs its Hermes at the end of an `ssh`, or inside a container. */
+const elsewhere = ({ command, args = [] }: Pick<AcpAgentConfig, "command" | "args">) => {
+  const words = [command, ...args].flatMap((part) => part.trim().split(/\s+/))
+  return words.slice(0, words.findIndex((word) => word === "hermes" || word.endsWith("/hermes"))).some((word) => /(?:^|\/)(?:ssh|docker|podman|kubectl)$/.test(word))
+}
+
+export function hermesConnector({ env = process.env, fetch: request = globalThis.fetch, run = defaultRun, now = Date.now, agents }: HermesDeps & { dir?: string; agents?(): Readonly<Record<string, AcpAgentConfig>> } = {}): BotConnector {
   let source: { at: number; value: Source | undefined } | undefined
   let listed: { at: number; bots: ExternalBotInfo[] } | undefined
 
@@ -157,75 +196,203 @@ export function hermesConnector({ env = process.env, fetch: request = globalThis
     return { profiles, sessions: await activeRequest }
   }
 
-  /** One discovery at a time: the process scan and the two requests to Hermes cost about half a second together. */
+  type Seen = { activity: NonNullable<ExternalBotInfo["activity"]>; recent: NonNullable<ExternalBotInfo["recent"]> }
+  /** Sessions as rows, the running ones apart, newest first. */
+  function rowsOf(sessions: readonly HermesSession[]): Seen {
+    const seen: Seen = { activity: [], recent: [] }
+    for (const session of sessions) {
+      if (typeof session.id !== "string" || !SESSION_ID.test(session.id)) continue
+      // A session with no title of its own reads as what it was asked first, never as a blank row.
+      // What it was asked can hold a credential: the row is redacted first, as the messages of the chat are, and cut afterwards.
+      const title = lineOf(session.title || session.preview || "")
+      const startedAt = millis(session.started_at)
+      const activeAt = millis(session.last_active ?? session.last_activity_at)
+      ;(session.is_active === true ? seen.activity : seen.recent).push({ id: session.id, ...(title ? { title } : {}), ...(typeof session.source === "string" && session.source ? { source: session.source.slice(0, 64) } : {}), ...(startedAt !== undefined ? { startedAt } : {}), ...(activeAt !== undefined ? { activeAt } : {}) })
+    }
+    seen.activity.sort(newest)
+    seen.recent.sort(newest)
+    return seen
+  }
+
+  type Program = { command: string; args: string[]; home?: string; app?: string }
+  type Listed = { bots: ExternalBotInfo[]; agents: Record<string, AcpAgentConfig>; described: Record<string, ConnectorBot> }
+  const none = (): Listed => ({ bots: [], agents: {}, described: {} })
+
+  /** One bot and the agent that chats with it. `where` is told only when the account and this machine both have a say. */
+  function addBot(into: Listed, profile: Profile, program: Program, state: { working: boolean; seen?: Seen | undefined; doing?: ExternalBotInfo["doing"] }, where?: "cloud" | "local") {
+    const agent = `hermes-${profile.name}`
+    const root = profile.name === ROOT_PROFILE
+    into.agents[agent] = {
+      command: program.command,
+      args: [...program.args, ...(root ? [] : ["-p", profile.name]), "acp"],
+      ...(program.home || where === "cloud" ? { env: {
+        ...(program.home ? { HERMES_HOME: program.home } : {}),
+        // A cloud bot never falls back to the old copy of it on this disk: that one has no office and nobody there would see the chat.
+        ...(where === "cloud" ? { HERMES_ACP_CLOUD_TIMEOUT: CLOUD_CHAT_TIMEOUT_S, ...(root ? {} : { HERMES_ACP_CLOUD_PROFILE: profile.name }) } : {}),
+      } } : {}),
+    }
+    const name = (profile.display_name || profile.name).slice(0, 100)
+    const model = profile.model ? { model: profile.model.slice(0, 100) } : {}
+    into.described[agent] = { name, origin: "hermes", ...model }
+    const { activity = [], recent = [] } = state.seen ?? {}
+    into.bots.push({
+      origin: "hermes",
+      id: profile.name,
+      name,
+      ...(profile.description ? { description: profile.description.slice(0, 300) } : {}),
+      identity: { origin: "hermes" },
+      state: state.working ? "working" : "idle",
+      ...model,
+      chat: `acp:${agent}`,
+      ...(program.app ? { app: program.app } : {}),
+      ...(where ? { place: where } : {}),
+      ...(state.doing ? { doing: state.doing } : {}),
+      ...(activity.length ? { activity: activity.slice(0, ACTIVITY_MAX) } : {}),
+      ...(recent.length ? { recent: recent.slice(0, RECENT_MAX) } : {}),
+    })
+  }
+  const named = (profiles: readonly Profile[] | undefined) => (profiles ?? []).filter((profile) => PROFILE_NAME.test(profile.name ?? ""))
+
+  /** The last answer of the cloud account: kept whole, so a list drawn between two answers costs no request. */
+  let cloud: { link: string; at: number; failed?: string; profiles: Profile[]; work: Map<string, CloudWork>; chats: Map<string, HermesSession[]>; office: boolean; sweptAt: number } | undefined
+  /** The account a link is for: another one can live on the same server, with a token of its own. */
+  const accountOf = (link: CloudLink) => `${link.url}\n${link.token}`
+  const cloudDue = () => !cloud || now() - cloud.at >= (cloud.failed ? CLOUD_RETRY_MS : CLOUD_TTL_MS)
+  let sweeping: Promise<void> | undefined
+  let sweepingOf: string | undefined
+  /** An answer of the cloud is on its way. */
+  let waitingForCloud = false
+
+  async function readChats(link: CloudLink, names: readonly string[], chats: Map<string, HermesSession[]>) {
+    // A bot whose chats could not be read keeps the ones known: its state does not depend on them.
+    await inTurns(names, CLOUD_WIDTH, async (name) => {
+      const answer = await cloudGet<{ sessions?: HermesSession[] }>(request, link, `/api/sessions?profile=${encodeURIComponent(name)}&order=recent&min_messages=1&limit=${CLOUD_CHATS}`).catch(() => undefined)
+      if (Array.isArray(answer?.sessions)) chats.set(name, answer.sessions)
+    })
+  }
+
+  /** Asks the account for its bots, who works, and the chats of those that work or just stopped; the other bots' chats follow in the background. */
+  async function readCloud(link: CloudLink, only?: string) {
+    const account = accountOf(link)
+    const last = cloud?.link === account ? cloud : undefined
+    const [answer, work] = await Promise.all([cloudGet<{ profiles?: Profile[] }>(request, link, "/api/profiles?lazy_skills=1"), cloudWork(request, link)])
+    const profiles = named(answer.profiles)
+    const chats = last?.chats ?? new Map<string, HermesSession[]>()
+    const names = profiles.map((profile) => profile.name)
+    const sweepDue = !last || now() - last.sweptAt >= CLOUD_SWEEP_MS
+    const first = names.filter((name) => !work || work.has(name) || last?.work.has(name) || name === ROOT_PROFILE || name === only)
+    await readChats(link, first, chats)
+    cloud = { link: account, at: now(), profiles, work: work ?? new Map(), chats, office: work !== undefined, sweptAt: sweepDue ? now() : last.sweptAt }
+    const rest = sweepDue ? names.filter((name) => !first.includes(name)) : []
+    if (!rest.length || sweeping && sweepingOf === account) return
+    sweepingOf = account
+    const sweep: Promise<void> = readChats(link, rest, chats).then(() => { if (cloud?.link === account) compose() }).finally(() => { if (sweeping === sweep) sweeping = undefined })
+    sweeping = sweep
+  }
+
+  let local: Listed = none()
+  let program: Program | undefined
+  let linked = false
+
+  /** The list as it stands: the account's bots, then this machine's that the account does not have. */
+  function compose(): ExternalBotInfo[] {
+    const all = none()
+    if (linked && cloud && program) {
+      for (const profile of cloud.profiles) {
+        const sessions = cloud.chats.get(profile.name) ?? []
+        const work = cloud.work.get(profile.name)
+        // A delegation can wait in the board without a worker. It can also mask a live chat.
+        const delegated = work?.reason === "delegated"
+        const working = !cloud.office || delegated ? sessions.some((session) => session.is_active === true) : work !== undefined
+        // The office says who works; a chat that moved a moment ago is not a running one when its bot is at rest.
+        const seen = rowsOf(working ? sessions : sessions.map((session) => ({ ...session, is_active: false })))
+        const current = delegated ? undefined : work
+        const title = current?.title ? lineOf(current.title) : undefined
+        addBot(all, profile, program, { working, seen, ...(working && (title || current?.since) ? { doing: { ...(title ? { title } : {}), ...(current?.since ? { since: current.since } : {}) } } : {}) }, "cloud")
+      }
+      if (cloud.failed) all.bots = all.bots.map(offline)
+    }
+    const known = new Set(all.bots.map((bot) => bot.id))
+    // Linked, with no answer yet from the account: whether a profile here is a bot of the account is not known, so none claims to be idle.
+    const unsure = linked && !cloud
+    for (const bot of local.bots) {
+      if (known.has(bot.id)) continue
+      all.bots.push(unsure ? offline(bot) : linked ? { ...bot, place: "local" } : bot)
+      const agent = `hermes-${bot.id}`
+      all.agents[agent] = local.agents[agent]!
+      all.described[agent] = local.described[agent]!
+    }
+    offerConnectorAgents("hermes-", all.agents, all.described)
+    listed = { at: now(), bots: all.bots }
+    return all.bots
+  }
+
+  /** A bot whose app does not answer: what it does now is not known, so it says neither working nor what on. */
+  const offline = ({ activity: _activity, doing: _doing, ...bot }: ExternalBotInfo): ExternalBotInfo => ({ ...bot, state: "idle", stale: true })
+
+  /** One discovery at a time: the process scan and the two requests to Hermes cost about half a second together, the cloud seconds. */
   let running: Promise<ExternalBotInfo[]> | undefined
+  /** What the one running asks for: a plain one may leave the cloud alone, and one for a bot reads only that bot's chats besides. */
+  let asked: { fresh: boolean; bot?: string | undefined } = { fresh: false }
   /** Why the last background discovery failed, told once to the next `list()` so the problem still reaches the report. */
   let failure: unknown
 
-  async function discover(): Promise<ExternalBotInfo[]> {
+  async function discover(fresh: boolean, only?: string): Promise<ExternalBotInfo[]> {
       const from = await resolve()
-      if (!from) {
+      // An address the user set is the Hermes they want; only a Hermes found on this machine, or its folder, follows the machine's link.
+      const root = env.MENDCODE_HERMES_URL?.trim() ? undefined : hermesRoot(from?.home ?? `${env.HOME ?? ""}/.hermes`)
+      const link = root ? await cloudLink(root) : undefined
+      linked = link !== undefined
+      if (!from && !link) {
+        cloud = undefined
         // Hermes was found before and is gone now (its app quit, or moved elsewhere): its bots stay, marked stale, so their chats still open.
         if (listed?.bots.length) return keepStale()
-        offerConnectorAgents("hermes-", {})
-        listed = { at: now(), bots: [] }
-        return []
+        local = none()
+        return compose()
       }
-      const { profiles, sessions } = await readHermes(from)
-      // Hermes' own rule for "active now" is on its sessions: a profile with one works, and its newest ones say on what.
-      const activity = new Map<string, NonNullable<ExternalBotInfo["activity"]>>()
-      const finished = new Map<string, NonNullable<ExternalBotInfo["recent"]>>()
-      for (const session of sessions) {
-        const profile = session.profile ?? session.profile_name ?? ""
-        const running = session.is_active === true
-        const listed = (running ? activity : finished).get(profile) ?? []
-        ;(running ? activity : finished).set(profile, listed)
-        if (typeof session.id !== "string" || !SESSION_ID.test(session.id)) continue
-        // A session with no title of its own reads as what it was asked first, never as a blank row.
-        // What it was asked can hold a credential: the row is redacted first, as the messages of the chat are, and cut afterwards.
-        const title = redactSecrets(session.title || session.preview || "").text.replace(/\s+/g, " ").trim().slice(0, 200)
-        const startedAt = millis(session.started_at)
-        const activeAt = millis(session.last_active ?? session.last_activity_at)
-        listed.push({ id: session.id, ...(title ? { title } : {}), ...(typeof session.source === "string" && session.source ? { source: session.source.slice(0, 64) } : {}), ...(startedAt !== undefined ? { startedAt } : {}), ...(activeAt !== undefined ? { activeAt } : {}) })
+      program = { command: from?.command ?? (env.MENDCODE_HERMES_COMMAND?.trim() || "hermes"), args: from?.args ?? [], ...(from?.home || root ? { home: from?.home ?? root! } : {}), ...(from?.app ? { app: from.app } : {}) }
+      const reads: Promise<unknown>[] = []
+      if (from) reads.push(readHermes(from).then(({ profiles, sessions }) => {
+        const found = none()
+        // Hermes' own rule for "active now" is on its sessions: a profile with one works, and its newest ones say on what.
+        for (const profile of named(profiles)) {
+          const own = sessions.filter((session) => (session.profile ?? session.profile_name ?? "") === profile.name)
+          addBot(found, profile, program!, { working: own.some((session) => session.is_active === true), seen: rowsOf(own) })
+        }
+        local = found
+      }).catch((error: unknown) => { if (!link) throw error }))
+      const due = link && (fresh || cloud?.link !== accountOf(link) || cloudDue())
+      let failed: unknown
+      if (due) {
+        waitingForCloud = true
+        reads.push(readCloud(link, only).catch((error: unknown) => {
+          failed = error
+          // What another account said is not this one's: nothing of it stays.
+          if (cloud) cloud = cloud.link !== accountOf(link) ? undefined : { ...cloud, at: now(), failed: error instanceof Error ? error.message : String(error) }
+        }).finally(() => { waitingForCloud = false }))
       }
-      const active = new Set<string>(activity.keys())
-      const agents: Record<string, AcpAgentConfig> = {}
-      const described: Record<string, ConnectorBot> = {}
-      const bots = profiles.filter((profile) => PROFILE_NAME.test(profile.name ?? "")).map((profile): ExternalBotInfo => {
-        const agent = `hermes-${profile.name}`
-        agents[agent] = {
-          command: from.command,
-          args: [...from.args, ...(profile.name === "default" ? [] : ["-p", profile.name]), "acp"],
-          ...(from.home ? { env: { HERMES_HOME: from.home } } : {}),
-        }
-        described[agent] = { name: (profile.display_name || profile.name).slice(0, 100), origin: "hermes", ...(profile.model ? { model: profile.model.slice(0, 100) } : {}) }
-        return {
-          origin: "hermes",
-          id: profile.name,
-          name: (profile.display_name || profile.name).slice(0, 100),
-          ...(profile.description ? { description: profile.description.slice(0, 300) } : {}),
-          identity: { origin: "hermes" },
-          state: active.has(profile.name) ? "working" : "idle",
-          ...(profile.model ? { model: profile.model.slice(0, 100) } : {}),
-          chat: `acp:${agent}`,
-          ...(from.app ? { app: from.app } : {}),
-          ...(activity.get(profile.name)?.length ? { activity: activity.get(profile.name)!.sort(newest).slice(0, ACTIVITY_MAX) } : {}),
-          ...(finished.get(profile.name)?.length ? { recent: finished.get(profile.name)!.sort(newest).slice(0, RECENT_MAX) } : {}),
-        }
-      })
-      offerConnectorAgents("hermes-", agents, described)
-      listed = { at: now(), bots }
+      await Promise.all(reads)
+      cloudProblem = failed === undefined ? (linked ? cloud?.failed : undefined) : failed instanceof Error ? failed.message : String(failed)
+      const bots = compose()
+      if (!bots.length && failed !== undefined) { listed = undefined; throw failed }
       return bots
   }
+  /** Why the cloud account's bots show as offline, for the report's `problems`. */
+  let cloudProblem: string | undefined
 
-  const refresh = () => (running ??= discover().finally(() => { running = undefined }))
+  const refresh = (fresh = false, only?: string) => {
+    if (running) return running
+    asked = { fresh, bot: only }
+    return running = discover(fresh, only).finally(() => { running = undefined })
+  }
+  const background = () => { refresh().catch((error) => { if (listed?.bots.length) keepStale(); else { listed = undefined; failure = error } }) }
 
   /**
    * The last bots Hermes gave, kept when a refresh fails or Hermes is no longer found: marked stale, idle and without the running sessions
    * (those can no longer be known), and their chat agents stay offered so a chat with them still opens. The next refresh replaces them.
    */
   function keepStale(): ExternalBotInfo[] {
-    const bots = (listed?.bots ?? []).map(({ activity: _activity, ...bot }): ExternalBotInfo => ({ ...bot, state: "idle", stale: true }))
+    const bots = (listed?.bots ?? []).map(offline)
     listed = { at: now(), bots }
     return bots
   }
@@ -239,11 +406,14 @@ export function hermesConnector({ env = process.env, fetch: request = globalThis
     async session({ bot, session, limit = MESSAGES_DEFAULT }) {
       if (!PROFILE_NAME.test(bot) || !SESSION_ID.test(session)) throw new Error("[HERMES]: that is not a Hermes session")
       const from = await resolve()
-      if (!from) throw new Error("[HERMES]: Hermes is not running; start its app, or set MENDCODE_HERMES_URL")
       const asked = Math.max(1, Math.min(MESSAGES_MAX, Math.floor(limit)))
-      const report: { messages?: HermesMessage[] } = from.disk && from.home
-        ? { messages: (await import("./bot-hermes-disk")).diskMessages(from.home, bot, session, asked) }
-        : await get<{ messages?: HermesMessage[] }>(from, `/api/sessions/${encodeURIComponent(session)}/messages?profile=${encodeURIComponent(bot)}&limit=${asked}&order=latest`)
+      const path = `/api/sessions/${encodeURIComponent(session)}/messages?profile=${encodeURIComponent(bot)}&limit=${asked}&order=latest`
+      // A cloud bot's chats are in the account, whatever an old copy on this disk holds.
+      const link = linked && cloud?.profiles.some((profile) => profile.name === bot) && program?.home ? await cloudLink(program.home) : undefined
+      if (!from && !link) throw new Error("[HERMES]: Hermes is not running; start its app, or set MENDCODE_HERMES_URL")
+      const report: { messages?: HermesMessage[] } = link ? await cloudGet(request, link, path) : from!.disk && from!.home
+        ? { messages: (await import("./bot-hermes-disk")).diskMessages(from!.home, bot, session, asked) }
+        : await get<{ messages?: HermesMessage[] }>(from!, path)
       const messages: BotActivityReport["messages"] = []
       for (const message of report.messages ?? []) {
         const role = message.role === "user" || message.role === "assistant" || message.role === "tool" ? message.role : undefined
@@ -255,22 +425,58 @@ export function hermesConnector({ env = process.env, fetch: request = globalThis
       }
       return { messages, more: (report.messages ?? []).length >= asked }
     },
+    /** The cloud's answer, or the rest of its bots' chats, is still on its way: a `fresh` list waits for it. */
+    pending: () => waitingForCloud || sweeping !== undefined || (running !== undefined && linked && cloudDue()),
+    problem: () => cloudProblem,
     /**
      * Never makes the caller wait for Hermes once it has answered before: the last answer is returned at once and, when it is older
-     * than `LIST_TTL_MS`, one discovery runs in the background for the next list. Only the first list (nothing known yet) waits.
+     * than `LIST_TTL_MS`, one discovery runs in the background for the next list (which asks the cloud only when its answer is old).
+     * Only the first list (nothing known yet) waits, and not long for the cloud. `fresh` waits for what is true now.
      */
-    async list() {
-      if (listed) {
-        // A refresh that fails keeps what was known (stale); with nothing known, the next list reports why.
-        if (now() - listed.at >= LIST_TTL_MS && !running) refresh().catch((error) => { if (listed?.bots.length) keepStale(); else { listed = undefined; failure = error } })
-        return listed.bots
+    list: async (input = {}) => withOwnAgents(await list(input)),
+  }
+
+  /** Each bot with the agents the user set up to reach it, so a chat made through one is the bot's chat and not a plain one. */
+  function withOwnAgents(bots: ExternalBotInfo[]): ExternalBotInfo[] {
+    const also = new Map<string, Array<{ model: string; reaches(bot: ExternalBotInfo): boolean }>>()
+    for (const [name, agent] of Object.entries(agents?.() ?? {})) {
+      const profile = profileOfAgent(agent)
+      if (!profile) continue
+      const home = agent.env?.HERMES_HOME
+      // The same name is not the same bot: one run on another machine is not this computer's, nor is one of another Hermes folder.
+      const reaches = elsewhere(agent)
+        ? (bot: ExternalBotInfo) => bot.place === "cloud" || Boolean(env.MENDCODE_HERMES_URL?.trim())
+        : () => !home || !program?.home || hermesRoot(home) === hermesRoot(program.home)
+      also.set(profile, [...(also.get(profile) ?? []), { model: `acp:${name}`, reaches }])
+    }
+    return also.size ? bots.map((bot) => {
+      const models = (also.get(bot.id) ?? []).filter((agent) => agent.model !== bot.chat && agent.reaches(bot)).map((agent) => agent.model).slice(0, 20)
+      return models.length ? { ...bot, also: models } : bot
+    }) : bots
+  }
+
+  async function list({ fresh = false, bot }: { fresh?: boolean | undefined; bot?: string | undefined } = {}): Promise<ExternalBotInfo[]> {
+    if (fresh) {
+      // One already on its way that asks for the same is the fresh one; any other is waited for and then asked again. Right after it, the
+      // chats still being read complete it.
+      while (running) {
+        if (asked.fresh && (!bot || asked.bot === bot)) return running
+        await running.catch(() => undefined)
       }
-      if (failure !== undefined) {
-        const error = failure
-        failure = undefined
-        throw error
-      }
-      return refresh()
-    },
+      if (cloud && !cloud.failed && linked && !bot && now() - cloud.at < (sweeping ? CLOUD_RETRY_MS : CLOUD_FRESH_MS)) { await sweeping; return listed?.bots ?? compose() }
+      return refresh(true, bot).catch((error) => { if (listed?.bots.length) return keepStale(); throw error })
+    }
+    if (listed) {
+      // A refresh that fails keeps what was known (stale); with nothing known, the next list reports why.
+      if (now() - listed.at >= LIST_TTL_MS && !running) background()
+      return listed.bots
+    }
+    if (failure !== undefined) {
+      const error = failure
+      failure = undefined
+      throw error
+    }
+    const first = refresh()
+    return Promise.race([first, Bun.sleep(CLOUD_PATIENCE_MS).then(() => waitingForCloud ? [] : first)])
   }
 }

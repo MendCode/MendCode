@@ -4,6 +4,15 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { CLAUDE_ADVISOR_ACCOUNT, claudeAdvisorArgs, claudeAdvisorEnvironment, runClaudeAdvisor } from "../src/advisor-claude"
 
+test("visual quick replies send image blocks only through stdin and read the streamed result", async () => {
+  const fake = fakeClaude(`echo '{"type":"system"}'\necho '${RESULT}'`)
+  const answer = await runClaudeAdvisor(request(fake.bin, { images: [{ mime: "image/png", base64: "aW1hZ2U=" }] }))
+  expect(answer.text).toContain("proceed")
+  expect(fake.read("args")).toContain("--input-format\nstream-json")
+  expect(fake.read("args")).not.toContain("aW1hZ2U=")
+  expect(JSON.parse(fake.read("stdin")).message.content[1]).toEqual({ type: "image", source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" } })
+})
+
 const dirs: string[] = []
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 

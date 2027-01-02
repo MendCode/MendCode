@@ -44,7 +44,8 @@ describe("memory graph", () => {
     const a = await add("tests run with bun test")
     const b = await add("CI uses bun test --bail")
     const c = await add("use pnpm for installs", "user")
-    expect((await graph()).health).toMatchObject({ nodes: 3, links: 0, state: "disconnected" })
+    // Two about the same topic are tied as they are saved; the third is about something else.
+    expect((await graph()).health).toMatchObject({ nodes: 3, links: 1, isolated: 1, state: "partial" })
     expect(await client.send({ type: "memory.link", from: b, to: a, kind: "related" })).toMatchObject({ ok: true })
     expect(await client.send({ type: "memory.link", from: a, to: b, kind: "related" })).toMatchObject({ ok: true })
     expect(await client.send({ type: "memory.link", from: c, to: a, kind: "supports" })).toMatchObject({ ok: true, result: { link: { from: c, to: a, kind: "supports" } } })

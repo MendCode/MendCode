@@ -81,10 +81,10 @@ async function planEdit({ abs, shown, edits }: { abs: string; shown: string; edi
 }
 
 const Args = z.object({
-  path: z.string().describe("Absolute or project-relative path"),
-  oldString: z.string().min(1).optional().describe("Exact text to replace"),
-  newString: z.string().optional().describe("Replacement text"),
-  replaceAll: z.boolean().optional().describe("Replace every occurrence"),
+  path: z.string(),
+  oldString: z.string().min(1).optional(),
+  newString: z.string().optional(),
+  replaceAll: z.boolean().optional(),
   // More pairs, applied in order after the top-level one. An entry has the same keys as the call, described once on the top-level ones,
   // and `replaceAll` covers every entry: every key and description is paid on each request.
   edits: z.array(z.object({ oldString: z.string().min(1), newString: z.string() })).min(1).max(MAX_EDITS).optional(),
@@ -102,7 +102,7 @@ function replacementsOf(args: z.infer<typeof Args>): Replacement[] | string {
 export default defineTool({
   name: "edit",
   description:
-    "Replace exact text in a file; fails unless oldString matches once (or replaceAll). CRLF and trailing spaces may differ if one place still matches.",
+    "Replace exact text in a file: oldString must match once (or replaceAll). `edits` makes several replacements.",
   permission: "write",
   args: Args,
   async execute(args, context) {

@@ -26,6 +26,14 @@ export function truncateWords(text: string, width: number): string {
   return `${cut.slice(0, space).replace(/[\s·,:;–-]+$/, "")}…`
 }
 
+/** A bot's name cut only between its parts (a space, `-`, `_` or `.`): `release notes…`, never `release no…`, unless its first part alone does not fit. */
+export function wholeParts(name: string, width: number): string {
+  if (textWidth(name) <= width) return name
+  let kept = ""
+  for (const match of name.matchAll(/[\s._-]+/g)) if (match.index > 0 && textWidth(name.slice(0, match.index)) < width) kept = name.slice(0, match.index)
+  return kept ? `${kept}…` : truncateEnd(name, width)
+}
+
 /**
  * A project name kept at both ends: `telemetry…standard`, so two names that share a prefix stay apart. The tail is the last part
  * after a `-`, `_` or `.` when it fits in half the room; a name without one is cut at the end.

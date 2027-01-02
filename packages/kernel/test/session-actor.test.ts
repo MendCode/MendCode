@@ -76,6 +76,32 @@ describe("SessionActor", () => {
     expect(actor.snapshot().permissionMode).toBe("ask")
   })
 
+  test("plan mode set by the turn ends with it, on any end; plan mode the user chose meanwhile stays", async () => {
+    const { h, manual, actor, sessionId, clientId, submit } = setup()
+    const choose = (mode: "plan" | "edits") => actor.handle({ id: h.ids("command"), clientId, type: "session.permission.set", sessionId, mode })
+    await choose("edits")
+    const review = async () => {
+      await submit("write the spec")
+      await flush()
+      manual.last().input.setPermissionMode("plan")
+      await flush()
+      expect(actor.snapshot().permissionMode).toBe("plan")
+    }
+    await review()
+    manual.last().finish()
+    await flush()
+    expect(actor.snapshot().permissionMode).toBe("edits")
+    await review()
+    manual.last().finish({ status: "error", code: "provider_error", message: "down" })
+    await flush()
+    expect(actor.snapshot().permissionMode).toBe("edits")
+    await review()
+    await choose("plan")
+    manual.last().finish()
+    await flush()
+    expect(actor.snapshot().permissionMode).toBe("plan")
+  })
+
   test("R7 a caller-chosen message id survives the queue, and compaction options reach the engine", async () => {
     const { h, manual, actor, sessionId, clientId } = setup()
     const messageId = h.ids("item")

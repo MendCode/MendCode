@@ -51,7 +51,7 @@ function transcriptLines(transcript: SessionTranscript): ForeignLine[] {
  * directory are listed, and a chat is only read through an id that list gave for that directory, so nothing of another
  * project is reachable. Nothing is written anywhere, and nothing is kept beyond the last chats read.
  */
-export function createForeignThreads(input: { homes: Required<ForeignHomes>; v1Db?: string; now?: () => number }) {
+export function createForeignThreads(input: { homes: Required<ForeignHomes>; v1Db?: string; now?: () => number; restoreClaude?: import("./session-import-source").BeforeResume; logs?: import("@mendcode/store").Store["cold"]["claudeLogs"] }) {
   const now = input.now ?? Date.now
   const cache = new Map<string, ForeignLine[]>()
 
@@ -67,7 +67,7 @@ export function createForeignThreads(input: { homes: Required<ForeignHomes>; v1D
   }
 
   function files(directory: string, source: "codex" | "claude") {
-    return latestCandidates({ directory, from: source === "codex" ? "codex" : "claude-code", homes: input.homes }).map((entry) => ({ ...entry, key: fileKey(entry.file) }))
+    return latestCandidates({ directory, from: source === "codex" ? "codex" : "claude-code", homes: input.homes, logs: input.logs }).map((entry) => ({ ...entry, key: fileKey(entry.file) }))
   }
 
   function list(directory: string): ForeignThread[] {
@@ -121,7 +121,7 @@ export function createForeignThreads(input: { homes: Required<ForeignHomes>; v1D
     const cacheKey = `${entry.file}\0${entry.version}`
     const cached = cache.get(cacheKey)
     if (cached) return cached
-    const { text, mtime } = await readRegular(entry.file)
+    const { text, mtime } = await readRegular(entry.file, undefined, entry.kind === "claude-code" ? input.restoreClaude : undefined)
     const translated = translate({ text, from: entry.kind, mtime, now: now() })
     const result = "transcript" in translated ? transcriptLines(translated.transcript) : []
     cache.set(cacheKey, result)

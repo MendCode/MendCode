@@ -2,7 +2,7 @@ import type { ChangedFile, ChangesReport, GitCommitPlan } from "@mendcode/protoc
 import { glyphs as defaultGlyphs, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
 import { STATUS, clampLine, countSpans, listOffset, pathLabel, sanitize } from "./changes-page"
 import { fit, panelGrid, spread } from "./deck"
-import { type Editor, type EditorRow, graphemes, rowIndexAt } from "./editor"
+import { type Editor, type EditorRow, editorTop, fieldRow, graphemes, markField, rowIndexAt } from "./editor"
 import type { EditAction } from "./editor-actions"
 import { fitHints } from "./git-page"
 import { tabsRow, type PageTab } from "./page"
@@ -151,13 +151,15 @@ export function messageRows(editor: Editor, width: number, rows: number, focused
   if (editor.text === "") return [[...(focused ? [{ text: "█", fg: "primary" } as Span] : []), { text: placeholder, fg: "muted" }]]
   const visual: readonly EditorRow[] = editor.visualLines()
   const at = rowIndexAt(visual, editor.cursorOffset)
-  const first = focused && at >= rows ? at - rows + 1 : 0
+  const first = focused ? editorTop(editor, visual, rows) : 0
   return visual.slice(first, first + rows).map((row, index): Line => {
     const text = sanitize(row.text)
-    if (!focused || first + index !== at) return [{ text, fg: "text" }]
+    if (!focused) return [{ text, fg: "text" }]
+    // Selected text is drawn without the block, which would push the cells after it one to the right.
+    if (editor.selection || first + index !== at) return fieldRow(editor, { ...row, text }, { row: index, rows })
     const chars = graphemes(row.text)
     const column = Math.max(0, Math.min(chars.length, editor.cursorOffset - row.start))
-    return clampLine([{ text: sanitize(chars.slice(0, column).join("")), fg: "text" }, { text: "█", fg: "primary" }, { text: sanitize(chars.slice(column).join("")), fg: "text" }], width)
+    return markField(clampLine([{ text: sanitize(chars.slice(0, column).join("")), fg: "text" }, { text: "█", fg: "primary" }, { text: sanitize(chars.slice(column).join("")), fg: "text" }], width), { editor, row: index, rows, width: room, block: true })
   })
 }
 

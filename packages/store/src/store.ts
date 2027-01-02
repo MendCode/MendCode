@@ -1,6 +1,7 @@
 import { createProjectSyncRecords } from "./project-sync"
 import { SessionOwnedElsewhere } from "./session-owned"
 import type { createSyncState } from "./sync-state"
+import { ITEM_ROWS } from "./item-rows"
 import { createLimitCheckpoints } from "./limit-checkpoints"
 import { createContinuityRecords } from "./continuity"
 import { createMemoryProfiles } from "./memory-profiles"
@@ -11,13 +12,14 @@ import { createDeltaFold } from "./delta-fold"
 import { Database } from "bun:sqlite"
 import { createSettingsHistory } from "./settings-history"
 import { openPrivateDatabase } from "./private-database"
+import { openReaderDatabase } from "./reader-database"
 import { createPrivateFiles } from "./private-files"
 import { createEnvironment } from "./environment"
 import { createHash, randomUUID } from "node:crypto"
 import { createAgentCommandRecords } from "./agent-commands"
 import { createSessionBackgroundRecords } from "./session-background"
 import { createUsageWidgets } from "./usage-widgets"
-import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs"
 import path from "node:path"
 import {
   DEFAULT_AREA,
@@ -41,6 +43,7 @@ import {
   Settings,
   CompactionPatch,
   WorkflowRun,
+  workflowSessionIds,
   type BlobRef,
   type ItemId,
   type MemoryEntry,
@@ -54,6 +57,7 @@ import {
   type SessionOrigin,
   type TurnId,
 } from "@mendcode/protocol"
+import { bareText, folderWords, foldText, matchScore, scatteredScore } from "@mendcode/protocol/wire"
 import type { GlobalEventDraft, SessionEventDraft } from "@mendcode/kernel"
 import { createBlobFiles } from "./blobs"
 import { createCodec, parseEvent, unpackEvent, eventFromRow, eventFromColumns, eventPayload, compactEnvelope, compactProfile, INHERITED_PAYLOAD, type EventRow, type OwnEventRow } from "./compress"
@@ -61,7 +65,7 @@ import { createEngineHistory } from "./engine-history"
 import { createEventEnvelopes } from "./event-envelopes"
 import { createTransientEvents } from "./transient-events"
 import { createSealedTurns } from "./sealed-turns"
-import { createEventObjects } from "./event-objects"
+import { createEventObjects, SHARED_MESSAGE_INDEXES } from "./event-objects"
 import { createStorageUpkeep, type CompactResult, type StorageExtras } from "./storage-upkeep"
 import { createParityRecords } from "./parity-records"
 import { createRestartResume } from "./restart-resume"
@@ -329,17 +333,14 @@ const STRAY_GRACE_MS = 3_600_000
 /** The daemon's own sweep of pasted-and-never-sent images waits longer than a manual clean: a draft may sit for days. */
 const STRAY_SWEEP_GRACE_MS = 7 * DAY_MS
 const TOP_SESSIONS = 10
+/** The rows of the `events_requests` index: a question to the user and every event that can settle one. The queries repeat it word for word, or SQLite reads the whole chat instead. */
+const settlesRequests = (type: string) => `${type} IN ('server.request', 'server.request.resolved', 'turn.completed', 'turn.failed', 'turn.cancelled', 'turn.interrupted')`
 /** Loops in these states are done; every other loop keeps its root session. */
 const FINISHED_LOOP_STATES = new Set(["stopped", "completed"])
 /** Workflow runs in these states are done: they are kept only up to MAX_FINISHED_WORKFLOWS and their sessions are not protected. */
 const FINISHED_WORKFLOW_STATES = ["completed", "failed", "stopped"] as const
 const FINISHED_WORKFLOW_SQL = FINISHED_WORKFLOW_STATES.map((state) => `'${state}'`).join(", ")
 const MAX_FINISHED_WORKFLOWS = 50
-
-/** The root, task and auditor sessions a workflow run owns. */
-function workflowSessionIds(run: WorkflowRun): string[] {
-  return [run.rootSessionId, ...run.tasks.flatMap((task) => (task.sessionId ? [task.sessionId] : [])), ...run.verifications.flatMap((verification) => (verification.audit ? [verification.audit.sessionId] : []))]
-}
 
 function localDay(at: number) {
   const date = new Date(at)
@@ -374,7 +375,59 @@ const ACTIVITY_EVENT_TYPES: ReadonlySet<string> = new Set(["session.created", "q
 
 const TERMINAL_TURN_EVENTS =new Set(["turn.completed", "turn.cancelled", "turn.interrupted", "turn.failed"])
 
-type SessionRow = { id: SessionId; title: string; directory: string; created_at: number; updated_at: number; last_seq: number; parent_id: string | null; archived_at: number | null; origin: SessionOrigin | null; last_human_at: number | null }
+/** Which sessions a list holds. */
+type SessionQuery = { /** All but these. */ except?: readonly SessionId[] | undefined; /** Only these (at most 500). */ ids?: readonly SessionId[] | undefined; limit?: number | undefined; offset?: number | undefined; directory?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; typed?: boolean | undefined; agent?: string | undefined; model?: string | undefined; archived?: boolean | undefined; /** Only the archived ones, the one put away last first. */ onlyArchived?: boolean | undefined; hideEmpty?: boolean | undefined }
+type FindRow = { id: string; title: string; directory: string; /** The folder on the hub of a copy, the one a list names it by. */ hub: string }
+/**
+ * The ids of the rows that hold every word in the title, the folder or the id, whatever the capitals and accents (SQLite's `lower`
+ * knows neither). The words together, with the spaces they were typed with, come first: a title that is them, one that starts with them, one that holds them, the folder's own
+ * name, which a list shows, the rest of its path and the id. Then the words apart, in the same places. Rows of one kind keep their order.
+ */
+function findRows(rows: readonly FindRow[], phrase: string, words: readonly string[]): string[] {
+  const kinds: string[][] = [[], [], [], [], [], [], [], []]
+  for (const row of rows) {
+    const title = foldText(row.title)
+    const at = title.indexOf(phrase)
+    if (at >= 0) { kinds[title === phrase ? 0 : at === 0 ? 1 : 2]!.push(row.id); continue }
+    const folder = foldText(row.hub || row.directory)
+    const name = /[^\\/]*(?=[\\/]*$)/.exec(folder)![0]
+    if (name.includes(phrase)) { kinds[3]!.push(row.id); continue }
+    const rest = `${folder}\n${row.hub ? `${foldText(row.directory)}\n` : ""}${row.id.toLowerCase()}`
+    if (rest.includes(phrase)) { kinds[4]!.push(row.id); continue }
+    if (phrase === words[0]) continue
+    const apart = words.filter((word) => !title.includes(word))
+    if (!apart.length) kinds[5]!.push(row.id)
+    else if (apart.every((word) => name.includes(word))) kinds[6]!.push(row.id)
+    else if (apart.every((word) => rest.includes(word))) kinds[7]!.push(row.id)
+  }
+  return kinds.flat()
+}
+/** The ids of the rows a list finds by what it shows, the title and the folder's own name, in the order the terminal draws them (`matchScore`); when none holds the words, the ones whose title has their letters in order. A chat with no title is not listed. */
+function shownRows(rows: readonly FindRow[], query: string, words: readonly string[]): string[] {
+  const more = words.length > 1 ? words : []
+  const found: Array<{ id: string; score: number }> = []
+  const loose: typeof found = []
+  for (const row of rows) {
+    const title = row.title.trim()
+    if (!title) continue
+    const folder = folderWords(row.hub || row.directory)
+    const lower = foldText(title)
+    const score = matchScore(lower, bareText(title), foldText(folder), bareText(folder), query, more)
+    if (score) found.push({ id: row.id, score })
+    else if (!found.length) {
+      const letters = scatteredScore(lower, bareText(title), query)
+      if (letters) loose.push({ id: row.id, score: letters })
+    }
+  }
+  return (found.length ? found : loose).sort((a, b) => b.score - a.score).map((row) => row.id)
+}
+type SessionRow = { id: SessionId; title: string; directory: string; created_at: number; updated_at: number; last_seq: number; parent_id: string | null; archived_at: number | null; origin: SessionOrigin | null; last_human_at: number | null; launched_by: string | null }
+
+/**
+ * Who started a session, read in the same statement as its row: the parent of a sub-agent, the session whose shell ran `run --bg`, or
+ * the one that opened it with the `threads` tool. A fork is not one (see `session_forks`).
+ */
+const LAUNCHED_BY = "COALESCE(parent_id, (SELECT l.launcher FROM session_launchers l WHERE l.id = sessions.id), (SELECT m.value FROM meta m WHERE m.key = 'session.started-by:' || sessions.id)) AS launched_by"
 
 /** The summary fields for who created a session and when a person last typed in it; none for a row that predates them. */
 const originFields = (row: Pick<SessionRow, "origin" | "last_human_at">) => ({
@@ -426,9 +479,15 @@ function migrate(db: Database) {
   if (!columns("evolution_suggestions").has("policy_revision")) db.run("ALTER TABLE evolution_suggestions ADD COLUMN policy_revision TEXT")
   if (!columns("evolution_suggestions").has("receipt")) db.run("ALTER TABLE evolution_suggestions ADD COLUMN receipt TEXT")
   db.run("CREATE INDEX IF NOT EXISTS sessions_updated ON sessions(updated_at DESC)")
+  for (const index of SHARED_MESSAGE_INDEXES) db.run(index)
   // A start reads the turns and dream runs the previous daemon left open: a handful each, found without reading every row.
   db.run("CREATE INDEX IF NOT EXISTS sessions_active_turn ON sessions(id) WHERE active_turn IS NOT NULL")
   db.run("CREATE INDEX IF NOT EXISTS dream_runs_running ON dream_runs(id) WHERE status = 'running'")
+  // A chat's sub-agents: every tree, count and cleanup asks for them, and each read the whole table of sessions.
+  db.run("CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_id, id) WHERE parent_id IS NOT NULL")
+  // What a chat still asks the user is read for every row of every list: found among its requests and what settles them, not by
+  // reading the chat's events (one chat of 140,000 took 1.6 s from a cold disk, with every terminal waiting).
+  db.run(`CREATE INDEX IF NOT EXISTS events_requests ON events(session_id, seq, type) WHERE ${settlesRequests("type")}`)
   // The empty-chat check (empty-sessions.ts) starts from the untitled root chats: a few ids, so the start's cleanup and a listing that hides them never read every session.
   db.run("CREATE INDEX IF NOT EXISTS sessions_blank ON sessions(id) WHERE parent_id IS NULL AND title = ''")
   if (!columns("queue_items").has("authority_text")) db.run("ALTER TABLE queue_items ADD COLUMN authority_text TEXT")
@@ -439,6 +498,7 @@ function migrate(db: Database) {
   if (!columns("goals").has("plan")) db.run("ALTER TABLE goals ADD COLUMN plan TEXT")
   clearRecipeCompactionRole(db)
   restoreSessionAges(db)
+  return sessions.has("huddle_member")
 }
 
 /**
@@ -492,8 +552,33 @@ function clearRecipeCompactionRole(db: Database) {
 }
 
 function blobRefsOf(event: SessionEvent): BlobRef[] {
+  if (event.type === "message.revised") return [...(event.snapshot.blob ? [event.snapshot.blob] : []), ...(event.snapshot.attachments ?? [])]
   if (event.type !== "item.completed") return []
   return [...(event.blob ? [event.blob] : []), ...(event.attachments ?? [])]
+}
+
+const MODEL_IMAGE_CACHE_BYTES = 512 * 1024 * 1024
+// Reserve decoder memory before reading the original, never for cache hits or uploads.
+let availableDecoders = 2
+const decoderWaiters: Array<() => void> = []
+async function decodeImage<T>(run: () => Promise<T>) {
+  if (availableDecoders) availableDecoders--
+  else await new Promise<void>(resolve => decoderWaiters.push(resolve))
+  try { return await run() } finally {
+    const next = decoderWaiters.shift()
+    if (next) next(); else availableDecoders++
+  }
+}
+
+function completeWebp(bytes: Buffer) {
+  if (bytes.length < 20 || bytes.toString("ascii", 0, 4) !== "RIFF" || bytes.readUInt32LE(4) + 8 !== bytes.length || bytes.toString("ascii", 8, 12) !== "WEBP") return false
+  let image = false, at = 12
+  while (at + 8 <= bytes.length) {
+    const size = bytes.readUInt32LE(at + 4), kind = bytes.toString("ascii", at, at + 4)
+    if ((kind === "VP8 " && size >= 10) || (kind === "VP8L" && size >= 5)) image = true
+    at += 8 + size + (size % 2)
+  }
+  return image && at === bytes.length
 }
 
 /**
@@ -501,21 +586,109 @@ function blobRefsOf(event: SessionEvent): BlobRef[] {
  * assigns `seq`, validates, persists and updates projections in one transaction, so pages read
  * precomputed rows instead of scanning history (A8).
  */
-export function openStore(options: { dir: string; warn?: (message: string) => void; now?: () => number; dayOf?: (at: number) => string; /** Streamed deltas share commits (private-database.ts, `group`): the daemon, the only writer of its data directory while it runs. */ groupCommits?: boolean; /** false writes the uncompressed legacy forms (how the "before" size is measured); reading handles both. */ compress?: boolean; /** Page size of a database created now (an existing file keeps its own); 4096 was the size before 16384. */ pageSize?: number; /** The opening header check of blobs and private files waits for `privacy.checkFiles()` (the daemon runs it once it listens); an interrupted conversion still resumes at open. */ deferFileCheck?: boolean }) {
-  mkdirSync(options.dir, { recursive: true })
+export function openStore(options: { dir: string; /** Only to read, beside the process that writes: no lock, and nothing it does while opening is written (reader-database.ts). */ reader?: boolean; unpackImage?: (bytes: Uint8Array) => Promise<Uint8Array>; warn?: (message: string) => void; now?: () => number; dayOf?: (at: number) => string; /** Streamed deltas share commits (private-database.ts, `group`): the daemon, the only writer of its data directory while it runs. */ groupCommits?: boolean; /** false writes the uncompressed legacy forms (how the "before" size is measured); reading handles both. */ compress?: boolean; /** Page size of a database created now (an existing file keeps its own); 4096 was the size before 16384. */ pageSize?: number; /** The opening header check of blobs and private files waits for `privacy.checkFiles()` (the daemon runs it once it listens); an interrupted conversion still resumes at open. */ deferFileCheck?: boolean }) {
+  if (!options.reader) mkdirSync(options.dir, { recursive: true })
   const now = options.now ?? Date.now
   const dayOf = options.dayOf ?? localDay
-  const lock = acquireWriterLock(path.join(options.dir, "mendd.lock"))
+  const lock = options.reader ? { release() {} } : acquireWriterLock(path.join(options.dir, "mendd.lock"))
   let privateDb: ReturnType<typeof openPrivateDatabase> | undefined
   try {
   const dbPath = path.join(options.dir, "mendd.db")
-  privateDb = openPrivateDatabase(options.dir, dbPath)
+  privateDb = options.reader ? openReaderDatabase(options.dir, dbPath) : openPrivateDatabase(options.dir, dbPath)
   const privacyDatabase = privateDb
   const privacyFiles = { beforeConvert: () => beginConversion(privacyDatabase.enabled()), enabled: privacyDatabase.enabled, sealed: privacyDatabase.sealed, warn: (message: string) => options.warn?.(message) }
-  const blobs = createBlobFiles(path.join(options.dir, "blobs"), privacyFiles)
+  const blobs = createBlobFiles(path.join(options.dir, "blobs"), { ...privacyFiles, materialized: (sha, bytes) => {
+    if (typeof bytes === "number") restoredImage(sha, bytes)
+    forgetCold("image", sha)
+  } })
   const privateFiles = createPrivateFiles(options.dir, privacyFiles)
+  const imageDir = path.join(options.dir, "model-images")
+  let imageBytes: number | undefined
+  function trimModelImages(limit = MODEL_IMAGE_CACHE_BYTES) {
+    if (!existsSync(imageDir) || !lstatSync(imageDir).isDirectory()) return
+    const files: { file: string; size: number; used: number }[] = []
+    let total = 0
+    for (const hash of readdirSync(imageDir)) {
+      if (!/^[a-f0-9]{64}$/.test(hash)) continue
+      const file = path.join(imageDir, hash), stat = lstatSync(file)
+      if (!stat.isFile() || stat.nlink !== 1) continue
+      if (!blobs.has(hash)) { rmSync(file, { force: true }); continue }
+      files.push({ file, size: stat.size, used: stat.mtimeMs })
+      total += stat.size
+    }
+    if (total > limit) for (const entry of files.sort((a, b) => a.used - b.used)) {
+      rmSync(entry.file, { force: true })
+      total -= entry.size
+      if (total <= limit) break
+    }
+    imageBytes = total
+  }
+  type Picture = { bytes: Uint8Array; mime: string }
+  // Share only in-flight work for identical originals. No decoded or encoded image stays resident.
+  const converting = new Map<string, Promise<Picture>>()
+  async function modelImage(ref: BlobRef, convert: (bytes: Uint8Array) => Promise<Uint8Array | undefined>): Promise<Picture> {
+    const hash = ref.sha256
+    if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error("Invalid image reference")
+    const original = async () => ({ bytes: await blobs.readAsync(hash, options.unpackImage), mime: ref.mime })
+    if (ref.mime !== "image/png" && ref.mime !== "image/jpeg") return original()
+    const active = converting.get(hash)
+    if (active) return active
+    const file = path.join(imageDir, hash)
+    const work = async () => {
+      if (existsSync(file)) {
+        try {
+          const bytes = privateFiles.read(file)
+          if (bytes && ((bytes.length === 1 && bytes[0] === 0) || completeWebp(bytes))) {
+            const time = new Date()
+            try { utimesSync(file, time, time) } catch { /* read-only cache */ }
+            return bytes.length === 1 ? original() : { bytes, mime: "image/webp" }
+          }
+        } catch { /* A damaged copy can be regenerated from the original. */ }
+      }
+      return decodeImage(async () => {
+        const source = await original()
+        let bytes: Uint8Array | undefined
+        try { bytes = await convert(source.bytes) } catch { return source }
+        if (!bytes?.length) return source
+        const smaller = bytes.length < source.bytes.length
+        try {
+          if (blobs.has(hash)) {
+            mkdirSync(imageDir, { recursive: true, mode: 0o700 })
+            if (!lstatSync(imageDir).isDirectory()) return source
+            privateFiles.write(file, smaller ? bytes : Uint8Array.of(0))
+            if (imageBytes === undefined || (imageBytes += statSync(file).size) > MODEL_IMAGE_CACHE_BYTES) trimModelImages(MODEL_IMAGE_CACHE_BYTES * 0.9)
+          }
+        } catch { /* A read-only cache must not block a request. */ }
+        return smaller ? { bytes, mime: "image/webp" } : source
+      })
+    }
+    const pending = work().finally(() => converting.delete(hash))
+    converting.set(hash, pending)
+    return pending
+  }
+  function removeBlob(hash: string) {
+    const freed = blobs.remove(hash)
+    if (/^[a-f0-9]{64}$/.test(hash)) rmSync(path.join(imageDir, hash), { force: true })
+    return freed
+  }
   const environment = createEnvironment(options.dir, now)
   const db = privateDb.db
+  function packingEnabled() {
+    const days = validSettings(db.query<{ payload: string }, []>("SELECT payload FROM settings WHERE id=1").get()?.payload).coldAfterDays
+    return typeof days === "number" && days > 0
+  }
+  // Older attachment readers stop at blobs.bytes. Keep the original SHA and event references.
+  function restoredImage(sha: string, bytes: number) {
+    db.query("UPDATE blobs SET bytes=? WHERE sha256=? AND bytes<>?").run(bytes, sha, bytes)
+  }
+  /** The counted savings described replaced history. The packing cursor and thaw markers stay. */
+  function forgetColdSizes(sessionId: string) {
+    db.query("DELETE FROM meta WHERE key=?").run(`cold.part:text:${sessionId}`)
+  }
+  function forgetCold(kind: "text" | "image" | "claude", id: string) {
+    db.query("DELETE FROM meta WHERE key=?").run(`cold.part:${kind}:${id}`)
+    if (kind === "text") db.query("DELETE FROM meta WHERE key IN (?,?)").run(`cold.text.v1:${id}`, `cold.group:${id}`)
+  }
   // Only a database that has no tables yet takes a new page size. A table whose rows are keyed by text (events) keeps a
   // payload over about a quarter of a page in overflow pages, so 4 KB pages turned every 1.2 KB event into 8 KB on disk
   // (measured: 16 KB pages hold the same synthetic sessions in two thirds of the space, at the same write speed).
@@ -523,11 +696,21 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   for (const pragma of PRAGMAS) db.run(pragma)
   db.run(DDL)
   const settingsHistory = createSettingsHistory(db, now)
-  migrate(db)
+  let hasHuddleColumn = migrate(db)
+  // NULL never joined, 0 left the last room, 1 still belongs to a room.
+  const huddleMembers = new Map<string, 0 | 1 | null>()
+  /** Which room a session's next delivery starts at, so busy rooms never keep another one waiting for good. */
+  const huddleTurn = new Map<SessionId, number>()
+  function dropHuddleMemberships(id: string) {
+    if (hasHuddleColumn) {
+      db.query("DELETE FROM huddle_reservations WHERE holder = ? AND huddle_id IN (SELECT huddle_id FROM huddle_members WHERE session_id = ?)").run(id, id)
+      db.query("DELETE FROM huddle_members WHERE session_id = ?").run(id)
+    }
+  }
   const transcript = createTranscriptPrefix(db)
   const eventObjects = createEventObjects(db)
   const sealedTurns = createSealedTurns(db)
-  const messages = createMessageRevisions(db, eventObjects.load, (sessionId, itemId) => sealedTurns.item(sessionId, itemId))
+  const messages = createMessageRevisions(db, eventObjects.load, transcript.parentsOf, (sessionId, itemId) => sealedTurns.item(sessionId, itemId))
   const deltaFold = createDeltaFold(db, eventObjects.load, (sessionId, seq) => sealedTurns.rowAt(sessionId, seq))
   const transientEvents = createTransientEvents(db)
   const eventEnvelopes = createEventEnvelopes(db)
@@ -659,6 +842,9 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   const usageAuxiliary = createUsageAuxiliary({ db, dayOf })
   const codec = createCodec({ enabled: options.compress ?? true, objects: eventObjects })
   const engineHistory = createEngineHistory(db)
+  function appendNativeRows(sessionId: SessionId, from: number, messages: unknown[]) {
+    for (let i = 0; i < messages.length; i++) engineHistory.insert(sessionId, "native", from + i, codec.packText(JSON.stringify(messages[i])))
+  }
   const turns = createTurns({ db, codec, history: engineHistory, load: eventObjects.load, writeTurn: transcript.writeTurn })
   const upkeep = createStorageUpkeep({ db, codec, turns, now, objects: eventObjects })
   // The per-turn projection is built once from the log written before it existed; afterwards every append keeps it current.
@@ -673,7 +859,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   const parity = createParityRecords(db)
   const restartResume = createRestartResume(db)
   const sessionBackground = createSessionBackgroundRecords(db, now, sealedTurns)
-  const recall = createSessionRecallRecords(db, eventObjects.load, (sessionId, filter) => sealedTurns.thaw(sessionId, filter ? { filter } : {}))
+  const recall = createSessionRecallRecords(db, eventObjects.load, transcript.parentsOf, (sessionId, filter) => sealedTurns.thaw(sessionId, filter ? { filter } : {}))
   const sessionStats = createSessionStatsRecords(db, (sessionId, filter) => sealedTurns.thawOwn(sessionId, { filter }), (sessionId) => sealedTurns.summary(sessionId))
   const sessionSearch = createSessionSearch(db, eventObjects.load, sealedTurns)
   const automationLedger = createAutomationLedger(db)
@@ -703,6 +889,45 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     }
   }
   const emptySessions = createEmptySessions({ db, agents: defaultAgents })
+  function sessionFilter(options: SessionQuery) {
+    const where: string[] = []
+    const values: Array<string | number> = []
+    if (options.hideEmpty) {
+      const empty = emptySessions.condition("sessions", { many: true })
+      where.push(`NOT (${empty.sql})`)
+      values.push(...empty.params)
+    }
+    if (options.ids) { where.push("id IN (SELECT value FROM json_each(?))"); values.push(JSON.stringify(options.ids)) }
+    if (options.except?.length) { where.push("id NOT IN (SELECT value FROM json_each(?))"); values.push(JSON.stringify(options.except)) }
+    if (options.onlyArchived) where.push("archived_at IS NOT NULL")
+    else if (!options.archived) where.push("archived_at IS NULL")
+    if (options.roots !== false) where.push("parent_id IS NULL")
+    if (options.directory) { where.push("directory = ?"); values.push(options.directory) }
+    if (options.since !== undefined) { where.push("MAX(updated_at, created_at) >= ?"); values.push(options.since) }
+    if (options.search !== undefined) { where.push("instr(lower(title), lower(?)) > 0"); values.push(options.search) }
+    // The copy of a hub's chat made before copies kept who wrote has no date: it counts as a person's.
+    if (options.typed) {
+      // Only a machine that ever synced has the table of copies.
+      const copies = db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_sessions'").get()
+      where.push(copies ? "(last_human_at IS NOT NULL OR id IN (SELECT session_id FROM sync_sessions WHERE role = 'mirror'))" : "last_human_at IS NOT NULL")
+    }
+    if (options.agent !== undefined) { where.push("COALESCE(agent, CASE WHEN permission_mode = 'plan' THEN 'plan' ELSE 'build' END) = ?"); values.push(options.agent) }
+    if (options.model !== undefined) { where.push("substr(model, 1, length(?)) = ?"); values.push(options.model, options.model) }
+    const filter = where.length ? ` WHERE ${where.join(" AND ")}` : ""
+    const order = `ORDER BY ${options.onlyArchived ? "archived_at" : "updated_at"} DESC, id DESC`
+    return { filter, values, order }
+  }
+  const findWords = (options: SessionQuery) => foldText(options.find ?? "").split(/\s+/).filter(Boolean)
+  function ranked(options: SessionQuery, shownOnly = false): string[] {
+    const words = findWords(options)
+    if (!words.length) return []
+    const { filter, values, order } = sessionFilter(options)
+    // Only a machine that syncs has the table of copies, and only since they keep their folder the column.
+    const copies = db.query("SELECT 1 FROM pragma_table_info('sync_sessions') WHERE name = 'hub_dir'").get()
+    const hub = copies ? "COALESCE((SELECT hub_dir FROM sync_sessions WHERE session_id = sessions.id AND role = 'mirror'), '')" : "''"
+    const rows = db.query<FindRow, Array<string | number>>(`SELECT id, title, directory, ${hub} AS hub FROM sessions${filter} ${order}`).all(...values)
+    return shownOnly ? shownRows(rows, foldText(options.find!).trim(), words) : findRows(rows, foldText(options.find!), words)
+  }
   const sessionTree = createSessionTree({ db, now })
   const handoff = createSessionHandoff({ db, now })
   const goals = createGoals({ db, now })
@@ -808,11 +1033,14 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     if (event.type === "queue.added") {
       q.queueInsert.run(event.sessionId, event.queueId, event.text, JSON.stringify(event.attachments), event.compact ? "compact" : event.notice ? "notice" : event.shell ? "shell" : "message", event.authorityText ?? null)
       // A queued /compact or system notice is not a prompt: it neither counts as usage nor titles the session.
-      if (!event.compact && !event.notice && ingest) q.autoTitle.run(titleFrom(event.text), event.sessionId)
+      if (!event.compact && !event.notice && ingest) {
+        q.autoTitle.run(titleFrom(event.text), event.sessionId)
+        if (event.origin === "tui" && !event.program) q.markHuman.run(event.at, event.sessionId)
+      }
       else if (!event.compact && !event.notice) {
         q.bumpPrompt.run(dayOf(event.at), wordCount(event.text))
         q.autoTitle.run(titleFrom(event.text), event.sessionId)
-        if (event.origin === "tui") q.markHuman.run(event.at, event.sessionId)
+        if (event.origin === "tui" && !event.program) q.markHuman.run(event.at, event.sessionId)
         recordQueued(event)
       }
     }
@@ -878,27 +1106,29 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
 
   const num1 = (sql: string) => Number(Object.values(db.query<Record<string, number>, []>(sql).get() ?? { n: 0 })[0] ?? 0)
 
+  const unsent = `${draftBlobsSql} UNION SELECT json_extract(value, '$.sha256') FROM queue_items, json_each(queue_items.attachments)`
   /** Files in the blob store that no `blobs` row owns (abandoned uploads, partial writes), old enough to be safe. */
-  function strayFiles(graceMs = STRAY_GRACE_MS) {
-    // An image attached to an unsent draft or to a message still waiting in the queue has no `blobs` row yet; it is kept like an owned one.
-    const known = new Set(db.query<{ sha256: string }, []>(`SELECT sha256 FROM blobs UNION SELECT * FROM (${draftBlobsSql})
-      UNION SELECT json_extract(value, '$.sha256') FROM queue_items, json_each(queue_items.attachments)`).all().map((row) => row.sha256))
+  function strayFiles(graceMs = STRAY_GRACE_MS, files = blobs.scan()) {
     const cutoff = Date.now() - graceMs
-    return blobs.scan().filter((file) => !known.has(file.name) && file.mtimeMs <= cutoff)
+    const owned = db.query<{ n: number }, [string]>("SELECT 1 AS n FROM blobs WHERE sha256 = ?")
+    const loose = files.filter((file) => file.mtimeMs <= cutoff && !owned.get(file.name))
+    if (!loose.length) return []
+    // An image attached to an unsent draft or to a message still waiting in the queue has no `blobs` row yet; it is kept like an owned one.
+    const known = new Set(db.query<{ sha256: string }, []>(`WITH unsent(sha256) AS (${unsent}) SELECT sha256 FROM unsent`).all().map((row) => row.sha256))
+    return loose.filter((file) => !known.has(file.name))
   }
 
   function removeOrphanBlobs(graceMs?: number) {
-    const orphans = db.query<{ sha256: string; bytes: number }, []>(`SELECT sha256, bytes FROM blobs WHERE sha256 NOT IN (SELECT sha256 FROM blob_refs) AND sha256 NOT IN (${draftBlobsSql})`).all()
+    const orphans = db.query<{ sha256: string; bytes: number }, []>(`SELECT sha256, bytes FROM blobs WHERE sha256 NOT IN (SELECT sha256 FROM blob_refs) AND sha256 NOT IN (${unsent})`).all()
     let freedBytes = 0
     for (const blob of orphans) {
       db.query("DELETE FROM blobs WHERE sha256 = ?").run(blob.sha256)
-      blobs.remove(blob.sha256)
-      freedBytes += blob.bytes
+      freedBytes += removeBlob(blob.sha256)
     }
     // Strays are decided after the rows above are gone, so a just-orphaned blob is not counted twice.
     const strays = strayFiles(graceMs)
     for (const file of strays) {
-      blobs.remove(file.name)
+      removeBlob(file.name)
       freedBytes += file.bytes
     }
     return { removed: orphans.length + strays.length, freedBytes }
@@ -972,11 +1202,45 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
   privateDb.start()
   // The header check reads every blob's first bytes: thousands of files in a long-used data directory, seconds on a busy disk.
   // Deferred, reads already accept either form (blobs.ts `read`); an interrupted conversion has its list and resumes here.
-  let fileCheck: "due" | "running" | "done" = options.deferFileCheck && !conversion ? "due" : "done"
+  let fileCheck: "due" | "running" | "done" = options.reader || options.deferFileCheck && !conversion ? "due" : "done"
   let fileChecking: Promise<void> | undefined
   let closed = false
   if (fileCheck === "done") convertFiles(true)
   return {
+    openHuddleStore(factory: typeof import("./huddles").createHuddleStore) {
+      return factory(db, { hasColumn: () => hasHuddleColumn, addedColumn: () => { hasHuddleColumn = true }, changed: (id, member) => { huddleMembers.set(id, member ? 1 : 0) } })
+    },
+    huddleMember(sessionId: SessionId) { return huddleMembers.get(sessionId) === 1 },
+    huddleToolSeen(sessionId: SessionId) { return huddleMembers.get(sessionId) != null },
+    commitHuddleTail(sessionId: SessionId, expectedLength: number, view: Pick<ReturnType<typeof import("./huddles").createHuddleStore>, "ensureSchema" | "list" | "pending" | "confirm">, format: (pages: { room: string; text: string }[]) => unknown[]) {
+      view.ensureSchema()
+      return db.transaction(() => {
+        if (engineHistory.count(sessionId, "native") !== expectedLength) throw new Error("Huddle history length changed")
+        const rooms = view.list(sessionId)
+        if (!rooms.ok) throw new Error(rooms.message)
+        // One page's size for all the rooms together: what does not fit stays unconfirmed for the next call.
+        let left = 32768
+        const first = (huddleTurn.get(sessionId) ?? 0) % (rooms.rooms.length || 1)
+        huddleTurn.set(sessionId, first + 1)
+        const pages = [...rooms.rooms.slice(first), ...rooms.rooms.slice(0, first)].flatMap((room) => {
+          if (left <= 0) return []
+          let page = view.pending(sessionId, room, left)
+          if (!page.ok) throw new Error(page.message)
+          if (page.requiredBytes) {
+            if (left < 32768) return []
+            page = view.pending(sessionId, room, page.requiredBytes)
+          }
+          if (!page.ok || page.requiredBytes) throw new Error(page.ok ? "Huddle page too large" : page.message)
+          left -= Buffer.byteLength(page.text, "utf8")
+          return [{ room, ...page }]
+        })
+        const visible = pages.filter((page) => page.text).map(({ room, text }) => ({ room, text }))
+        const tail = visible.length ? format(visible) : []
+        appendNativeRows(sessionId, expectedLength, tail)
+        for (const page of pages) { const result = view.confirm(sessionId, page.room, page.receipt); if (!result.ok) throw new Error(result.message) }
+        return tail
+      }).immediate()
+    },
     sessionSink: {
       append: (draft: SessionEventDraft) => {
         // A streamed delta shares its commit with the rest of this turn of the event loop (private-database.ts, `group`).
@@ -1015,6 +1279,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       return db.transaction(() => {
         if (history) {
           engineHistory.cut(draft.sessionId, "native", 0)
+          forgetColdSizes(draft.sessionId)
           history.messages.forEach((message, i) => engineHistory.insert(draft.sessionId, "native", i, codec.packText(JSON.stringify(message))))
           for (const turn of turns.list(draft.sessionId)) {
             const mark = turn.history?.native
@@ -1306,9 +1571,9 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       delete(key: string) {
         db.query("DELETE FROM meta WHERE key = ?").run(key)
       },
-      /** Keys starting with `prefix`, at most `limit` of them (the key is the primary key, so this is an index range). */
-      list(prefix: string, limit = 1_000): Array<{ key: string; value: string }> {
-        return db.query<{ key: string; value: string }, [string, string, number]>("SELECT key, value FROM meta WHERE key >= ? AND key < ? ORDER BY key LIMIT ?").all(prefix, `${prefix}￿`, limit)
+      /** Keys starting with `prefix`, at most `limit` of them (the key is the primary key, so this is an index range). `after`: the last key of the page before. */
+      list(prefix: string, limit = 1_000, after?: string): Array<{ key: string; value: string }> {
+        return db.query<{ key: string; value: string }, [string, string, number]>(`SELECT key, value FROM meta WHERE key ${after === undefined ? ">=" : ">"} ? AND key < ? ORDER BY key LIMIT ?`).all(after ?? prefix, `${prefix}￿`, limit)
       },
     },
     memoryProfiles,
@@ -1667,6 +1932,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
           }
           events += rows.length
         }
+        transcript.prefixed(to)
         q.setSeq.run(offset, now(), to, 1)
         // Revisions can be appended long after their turn. Carry the latest snapshot of each copied item.
         const revisions = db.query<{ payload: string }, [string, string]>("SELECT r.payload FROM message_revisions r WHERE r.session_id = ?1 AND EXISTS (SELECT 1 FROM events_read e WHERE e.session_id = ?2 AND e.type = 'item.started' AND json_extract(e.payload, '$.itemId') = r.item_id)").all(from, to)
@@ -1737,6 +2003,16 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     sessionDirectory(sessionId: SessionId) {
       return db.query<{ directory: string }, [string]>("SELECT directory FROM sessions WHERE id = ?").get(sessionId)?.directory
     },
+    sessionDirectoryHuddle(sessionId: SessionId) {
+      const row = db.query<{ directory: string; huddleMember: number | null }, [string]>(`SELECT directory, ${hasHuddleColumn ? "huddle_member" : "NULL"} AS huddleMember FROM sessions WHERE id = ?`).get(sessionId)
+      if (row) {
+        const marker = row.huddleMember
+        huddleMembers.set(sessionId, marker === 1 || marker === 0 ? marker : null)
+        // The directory lookup reports current membership, not past tool exposure.
+        if (marker === 0) row.huddleMember = null
+      }
+      return row ?? undefined
+    },
     sessionChildren(sessionId: SessionId): SessionId[] {
       return db.query<{ id: SessionId }, [string]>("SELECT id FROM sessions WHERE parent_id = ? ORDER BY updated_at DESC").all(sessionId).map((row) => row.id)
     },
@@ -1755,7 +2031,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     },
     itemStart(sessionId: SessionId, itemId: string): Extract<SessionEvent, { type: "item.started" }> | undefined {
       const row = sealedTurns.withId(sessionId, "itemId", itemId, ["item.started"])[0]
-        ?? db.query<OwnEventRow, [string, string]>("SELECT seq, type, at, payload FROM events_read WHERE session_id = ? AND type = 'item.started' AND json_extract(payload, '$.itemId')= ? ORDER BY seq LIMIT 1").get(sessionId, itemId)
+        ?? db.query<OwnEventRow, [string, string, string]>(`SELECT seq, type, at, payload FROM (${ITEM_ROWS}) WHERE type = 'item.started' ORDER BY seq LIMIT 1`).get(sessionId, itemId, transcript.parentsOf(sessionId))
       return row ? eventFromColumns<Extract<SessionEvent, { type: "item.started" }>>(sessionId, row.seq, row.at, row.type, row.payload) : undefined
     },
     /** The assistant message items that started in event numbers `fromSeq` up to (not including) `toSeq`, oldest first. */
@@ -1776,9 +2052,10 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
      * daemon recorded with origin `tui` (docs/sessions.md). Text an agent, a script, an extension, a workflow or the daemon
      * queued has another origin or none and never appears; a notice, a compaction and a `!command` are not messages.
      * `since` is a time (only later messages) or a message id (only the ones after it; an unknown id filters nothing).
-     * Later edits to a queued text are not applied: the text is what was submitted.
+     * Later edits to a queued text are not applied: the text is what was submitted. `origin` `cli` reads the prompts of a
+     * headless run instead.
      */
-    userMessages(sessionId: SessionId, options: { since?: number | string | undefined; limit?: number | undefined } = {}): Array<{ id: string; text: string; at: number }> {
+    userMessages(sessionId: SessionId, options: { since?: number | string | undefined; limit?: number | undefined; origin?: "tui" | "cli"; /** Only what a turn took, in the words it took: not what still waits, nor what was taken back. */ read?: boolean } = {}): Array<{ id: string; text: string; at: number }> {
       const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)))
       const sinceAt = typeof options.since === "number" ? options.since : undefined
       const rows = db.query<OwnEventRow, [string, number]>("SELECT seq, type, at, payload FROM events WHERE session_id = ? AND type = 'queue.added' AND at > ? ORDER BY seq").all(sessionId, sinceAt ?? -1)
@@ -1786,43 +2063,107 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         ? sealedTurns.all(sessionId).filter((row) => row.type === "queue.added" && (sinceAt === undefined || row.at > sinceAt))
         : []
       const decode = ownEvent(sessionId)
+      const read = options.read ? this.readMessages(sessionId, sinceAt) : undefined
       const typed = older.concat(rows).flatMap((row) => {
         const event = decode(row)
-        if (event.type !== "queue.added" || event.origin !== "tui" || event.notice || event.compact || event.shell) return []
-        return [{ id: event.messageId ?? event.queueId, text: event.displayText ?? event.authorityText ?? event.text, at: event.at }]
+        if (event.type !== "queue.added" || event.origin !== (options.origin ?? "tui") || event.notice || event.compact || event.shell) return []
+        const edited = read?.edited.get(event.queueId)
+        // A turn began with it, or a running one showed it as read. The same words sent twice are two messages.
+        if (read && !read.taken.has(event.queueId) && !(event.messageId && read.taken.has(event.messageId))) return []
+        return [{ id: event.messageId ?? event.queueId, text: edited ?? event.displayText ?? event.authorityText ?? event.text, at: event.at }]
       })
       const after = typeof options.since === "string" ? typed.findIndex((entry) => entry.id === options.since) : -1
       return (after >= 0 ? typed.slice(after + 1) : typed).slice(-limit)
+    },
+    /** The whole text a message had when it entered the queue, read or not. */
+    queuedText(sessionId: SessionId, queueId: QueueId): string | undefined {
+      const row = db.query<OwnEventRow, [string, string]>("SELECT seq, type, at, payload FROM events WHERE session_id = ? AND type = 'queue.added' AND json_extract(payload, '$.queueId') = ? ORDER BY seq DESC LIMIT 1").get(sessionId, queueId)
+        ?? sealedTurns.withId(sessionId, "queueId", queueId, ["queue.added"]).at(-1)
+      const event = row && ownEvent(sessionId)(row)
+      return event?.type === "queue.added" ? event.text : undefined
+    },
+    /** What the turns of a session took: the queue and item ids of the messages, and the last wording of the edited ones. */
+    readMessages(sessionId: SessionId, sinceAt = -1) {
+      const rows = db.query<OwnEventRow, [string, number]>("SELECT seq, type, at, payload FROM events WHERE session_id = ? AND at > ? AND (type IN ('turn.started', 'queue.edited') OR (type = 'item.started' AND json_extract(payload, '$.kind') = 'user_message')) ORDER BY seq").all(sessionId, sinceAt)
+      const older = sealedTurns.sealedThrough(sessionId) > 0 ? sealedTurns.all(sessionId).filter((row) => row.at > sinceAt && (row.type === "turn.started" || row.type === "queue.edited" || row.type === "item.started")) : []
+      const decode = ownEvent(sessionId)
+      const [taken, edited] = [new Set<string>(), new Map<string, string>()]
+      for (const row of older.concat(rows)) {
+        const event = decode(row)
+        if (event.type === "turn.started") for (const id of [event.queueId, ...(event.joinedQueueIds ?? [])]) taken.add(id)
+        else if (event.type === "queue.edited") edited.set(event.queueId, event.text)
+        else if (event.type === "item.started" && event.kind === "user_message") taken.add(event.itemId).add(String(event.meta?.queueId ?? event.itemId))
+      }
+      return { taken, edited }
     },
     lastTurnStatus(sessionId: SessionId) {
       return db.query<{ status: string }, [string]>("SELECT status FROM turns_read WHERE session_id = ? AND reverted = 0 ORDER BY seq DESC LIMIT 1").get(sessionId)?.status
     },
     pendingRequestsOf(sessionId: SessionId): Array<Extract<SessionEvent, { type: "server.request" }>> {
-      return db.query<OwnEventRow, [string]>(`SELECT e.seq, e.type, e.at, e.payload FROM events e WHERE e.session_id = ?1 AND e.type = 'server.request'
-        AND NOT EXISTS (SELECT 1 FROM events r WHERE r.session_id = e.session_id AND r.seq > e.seq AND ((r.type IN ('turn.completed', 'turn.failed', 'turn.cancelled', 'turn.interrupted') AND COALESCE(json_extract(e.payload, '$.async'), 0) = 0) OR (r.type = 'server.request.resolved' AND json_extract(r.payload, '$.requestId') = json_extract(e.payload, '$.requestId')))) ORDER BY e.seq DESC LIMIT 100`).all(sessionId).map(ownEvent(sessionId)) as Array<Extract<SessionEvent, { type: "server.request" }>>
+      // The index alone says which rows matter; only the requests still in doubt, and the answers after them, are read.
+      const rows = db.query<{ seq: number; type: string }, [string]>(`SELECT seq, type FROM events INDEXED BY events_requests WHERE session_id = ? AND ${settlesRequests("type")} ORDER BY seq DESC`).all(sessionId)
+      const asked = rows.filter((row) => row.type === "server.request")
+      if (!asked.length) return []
+      const read = (seqs: number[]) => db.query<OwnEventRow, [string, string]>("SELECT seq, type, at, payload FROM events WHERE session_id = ? AND seq IN (SELECT value FROM json_each(?)) ORDER BY seq DESC").all(sessionId, JSON.stringify(seqs)).map(ownEvent(sessionId))
+      const turnEnd = rows.find((row) => row.type.startsWith("turn."))?.seq ?? 0
+      // A turn that ended took its questions with it, except the ones asked without waiting for the answer.
+      const open = (read(asked.map((row) => row.seq)) as Array<Extract<SessionEvent, { type: "server.request" }>>).filter((event) => event.seq > turnEnd || event.async)
+      if (!open.length) return []
+      const answered = new Map<string, number>()
+      for (const event of read(rows.filter((row) => row.type === "server.request.resolved" && row.seq > open.at(-1)!.seq).map((row) => row.seq))) {
+        if (event.type === "server.request.resolved" && !answered.has(event.requestId)) answered.set(event.requestId, event.seq)
+      }
+      return open.filter((event) => (answered.get(event.requestId) ?? 0) < event.seq).slice(0, 100)
     },
     sessionSummary(sessionId: SessionId) {
-      const row = db.query<SessionRow, [string]>("SELECT id, title, directory, created_at, updated_at, last_seq, parent_id, archived_at, origin, last_human_at FROM sessions WHERE id = ?").get(sessionId)
-      return row ? { ...originFields(row), sessionId: row.id, title: row.title, directory: row.directory, createdAt: row.created_at, updatedAt: row.updated_at || row.created_at, lastSeq: row.last_seq, queued: q.queuedCount.get(row.id)?.n ?? 0, ...(row.parent_id ? { parentId: row.parent_id as SessionId } : {}), ...(row.archived_at !== null ? { archivedAt: row.archived_at } : {}) } : undefined
+      const row = db.query<SessionRow, [string]>(`SELECT id, title, directory, created_at, updated_at, last_seq, parent_id, archived_at, origin, last_human_at, ${LAUNCHED_BY} FROM sessions WHERE id = ?`).get(sessionId)
+      return row ? { ...originFields(row), sessionId: row.id, title: row.title, directory: row.directory, createdAt: row.created_at, updatedAt: row.updated_at || row.created_at, lastSeq: row.last_seq, queued: q.queuedCount.get(row.id)?.n ?? 0, ...(row.parent_id ? { parentId: row.parent_id as SessionId } : {}), ...(row.launched_by ? { launchedBy: row.launched_by as SessionId } : {}), ...(row.archived_at !== null ? { archivedAt: row.archived_at } : {}) } : undefined
     },
-    listSessions(options: { limit?: number | undefined; offset?: number | undefined; directory?: string | undefined; roots?: boolean | undefined; since?: number | undefined; search?: string | undefined; find?: string | undefined; agent?: string | undefined; model?: string | undefined; archived?: boolean | undefined; hideEmpty?: boolean | undefined } = {}) {
+    /** The session that started this one (see `LAUNCHED_BY`); undefined for one a person opened, and for a fork. */
+    sessionLauncher(sessionId: SessionId): SessionId | undefined {
+      return (db.query<{ launched_by: string | null }, [string]>(`SELECT ${LAUNCHED_BY} FROM sessions WHERE id = ?`).get(sessionId)?.launched_by ?? undefined) as SessionId | undefined
+    },
+    /** Every session another one started, from one read: for a walk over a whole family (`subagent`: it is a sub-agent, not a chat of its own). */
+    launchedSessions(): Array<{ id: SessionId; by: SessionId; subagent: boolean }> {
+      return db.query<{ id: SessionId; launched_by: SessionId; sub: number }, []>(`SELECT id, parent_id IS NOT NULL AS sub, ${LAUNCHED_BY} FROM sessions WHERE parent_id IS NOT NULL OR id IN (SELECT id FROM session_launchers) OR id IN (SELECT substr(key, 20) FROM meta WHERE key >= 'session.started-by:' AND key < 'session.started-by;')`).all()
+        .map((row) => ({ id: row.id, by: row.launched_by, subagent: row.sub === 1 }))
+    },
+    /** The sub-agents with activity since `since`, newest first: the ones a chat list draws under their parents. */
+    recentSubagents(since: number, limit: number): SessionId[] {
+      return db.query<{ id: SessionId }, [number, number]>("SELECT id FROM sessions WHERE parent_id IS NOT NULL AND archived_at IS NULL AND MAX(updated_at, created_at) >= ? ORDER BY updated_at DESC, id DESC LIMIT ?").all(since, limit).map((row) => row.id)
+    },
+    /** How many chats are archived, of one project or of all (sub-agents are not chats). */
+    archivedCount(directory?: string): number {
+      return db.query<{ n: number }, [string | null]>("SELECT COUNT(*) AS n FROM sessions WHERE archived_at IS NOT NULL AND parent_id IS NULL AND directory = COALESCE(?, directory)").get(directory ?? null)?.n ?? 0
+    },
+    /** The ids of every session that holds the words of `find`, the closest titles first: one read of all the titles, for as many pages as wanted. `shownOnly`: only those that hold them in what a list shows, the title and the folder's own name, in the order it draws them. */
+    findSessions(options: SessionQuery, shownOnly = false): SessionId[] {
+      return ranked(options, shownOnly) as SessionId[]
+    },
+    /**
+     * Every chat of the list with the agent and the model it runs on, the last used first: one read of the table for whoever asks
+     * about many agents or models at once (the bot list), where a query for each would scan it as many times. `empty`: nobody used it.
+     */
+    sessionRoster(): Array<{ sessionId: SessionId; agent: string; model?: string; empty: boolean }> {
+      const blank = new Set<string>(emptySessions.list().map((session) => session.sessionId))
+      return db.query<{ id: SessionId; agent: string; model: string | null }, []>("SELECT id, COALESCE(agent, CASE WHEN permission_mode = 'plan' THEN 'plan' ELSE 'build' END) AS agent, model FROM sessions WHERE archived_at IS NULL AND parent_id IS NULL ORDER BY updated_at DESC, id DESC").all()
+        .map((row) => ({ sessionId: row.id, agent: row.agent, ...(row.model !== null ? { model: row.model } : {}), empty: blank.has(row.id) }))
+    },
+    /** Every session `listSessions` would page through, in its order, as ids alone. */
+    sessionIds(options: SessionQuery = {}): SessionId[] {
+      const { filter, values, order } = sessionFilter(options)
+      return db.query<{ id: SessionId }, Array<string | number>>(`SELECT id FROM sessions${filter} ${order}`).all(...values).map((row) => row.id)
+    },
+    listSessions(options: SessionQuery = {}) {
       const limit = Math.min(options.limit ?? 100, 500)
-      const where: string[] = []
-      const values: Array<string | number> = []
-      if (options.hideEmpty) {
-        const empty = emptySessions.condition("sessions", { many: true })
-        where.push(`NOT (${empty.sql})`)
-        values.push(...empty.params)
-      }
-      if (!options.archived) where.push("archived_at IS NULL")
-      if (options.roots !== false) where.push("parent_id IS NULL")
-      if (options.directory) { where.push("directory = ?"); values.push(options.directory) }
-      if (options.since !== undefined) { where.push("MAX(updated_at, created_at) >= ?"); values.push(options.since) }
-      if (options.search !== undefined) { where.push("instr(lower(title), lower(?)) > 0"); values.push(options.search) }
-      if (options.find) { where.push("(instr(lower(title), lower(?)) > 0 OR instr(lower(directory), lower(?)) > 0 OR instr(lower(id), lower(?)) > 0)"); values.push(options.find, options.find, options.find) }
-      if (options.agent !== undefined) { where.push("COALESCE(agent, CASE WHEN permission_mode = 'plan' THEN 'plan' ELSE 'build' END) = ?"); values.push(options.agent) }
-      if (options.model !== undefined) { where.push("substr(model, 1, length(?)) = ?"); values.push(options.model, options.model) }
-      const rows = db.query<SessionRow, Array<string | number>>(`SELECT id, title, directory, created_at, updated_at, last_seq, parent_id, archived_at, origin, last_human_at FROM sessions${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`).all(...values, limit, options.offset ?? 0)
+      const { filter, values, order } = sessionFilter(options)
+      const columns = `SELECT id, title, directory, created_at, updated_at, last_seq, parent_id, archived_at, origin, last_human_at, ${LAUNCHED_BY} FROM sessions`
+      let rows: SessionRow[]
+      if (findWords(options).length) {
+        const ids = ranked(options).slice(options.offset ?? 0, (options.offset ?? 0) + limit)
+        const byId = new Map(db.query<SessionRow, [string]>(`${columns} WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)).map((row) => [row.id as string, row]))
+        rows = ids.flatMap((id) => byId.get(id) ?? [])
+      } else rows = db.query<SessionRow, Array<string | number>>(`${columns}${filter} ${order} LIMIT ? OFFSET ?`).all(...values, limit, options.offset ?? 0)
       return rows.map((row) => ({
         sessionId: row.id,
         title: row.title,
@@ -1832,6 +2173,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         lastSeq: row.last_seq,
         queued: q.queuedCount.get(row.id)?.n ?? 0,
         ...(row.parent_id ? { parentId: row.parent_id as SessionId } : {}),
+        ...(row.launched_by ? { launchedBy: row.launched_by as SessionId } : {}),
         ...(row.archived_at !== null ? { archivedAt: row.archived_at } : {}),
         ...originFields(row),
       }))
@@ -1893,7 +2235,9 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       },
       save(sessionId: SessionId, engine: string, messages: unknown[]) {
         db.transaction(() => {
-          for (let i = engineHistory.count(sessionId, engine); i < messages.length; i++) engineHistory.insert(sessionId, engine, i, codec.packText(JSON.stringify(messages[i])))
+          const from = engineHistory.count(sessionId, engine)
+          if (engine === "native") appendNativeRows(sessionId, from, messages.slice(from))
+          else for (let i = from; i < messages.length; i++) engineHistory.insert(sessionId, engine, i, codec.packText(JSON.stringify(messages[i])))
         })()
       },
       /** The first stored message alone (after a compaction, the summary), without loading the whole history. */
@@ -1905,6 +2249,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       replace(sessionId: SessionId, engine: string, messages: unknown[]) {
         db.transaction(() => {
           engineHistory.cut(sessionId, engine, 0)
+          forgetColdSizes(sessionId)
           messages.forEach((message, i) => engineHistory.insert(sessionId, engine, i, codec.packText(JSON.stringify(message))))
           // The numbering changed: the counts older turns marked for this engine point nowhere now.
           turns.dropMarks(sessionId, engine)
@@ -1988,11 +2333,89 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       q.insertBlob.run(ref.sha256, ref.bytes, ref.mime, Date.now())
       q.insertBlobRef.run(ref.sha256, sessionId)
     },
-    blobPath: blobs.pathOf,
+    privacyFiles,
+    cold: {
+      hasClaudePackages() {
+        const dir = path.join(options.dir, "claude-cold")
+        return existsSync(dir) && readdirSync(dir).some(name => /\.mzc(?:\.pending|\.lock)?$|^\.[\w-]+\.tmp$/.test(name))
+      },
+      unavailable: () => privacyFiles.enabled() || !!conversion || fileCheck !== "done" || !!(blobs.pending.size || privateFiles.pending.size),
+      recentlyUsed: blobs.recentlyUsed,
+      retirePack: blobs.retirePack,
+      syncActive: () => writeGuard !== undefined,
+      forget: forgetCold,
+      asleep(id: string, cutoff: number) {
+        return !!db.query(`SELECT 1 FROM sessions s LEFT JOIN drafts d ON d.session_id=s.id WHERE s.id=? AND
+          max(s.updated_at,s.created_at,coalesce(d.updated_at,0))<=? AND s.active_turn IS NULL
+          AND NOT EXISTS (SELECT 1 FROM queue_items WHERE session_id=s.id)`).get(id, cutoff)
+      },
+      checkpoint(value: string) {
+        // General meta.set truncates at 500 characters. The rolling budget is longer.
+        db.query("INSERT OR REPLACE INTO meta(key,value) VALUES('cold.progress.v1',?)").run(value)
+      },
+      claudeLogs(project: string) {
+        return db.query<{ externalId: string; mtime: number }, [string]>(`SELECT substr(m.key,length('cold.part:claude:')+1) AS externalId, json_extract(j.value,'$.mtime') AS mtime
+          FROM meta m, json_each(m.value,'$.logs') j WHERE m.key GLOB 'cold.part:claude:*' AND json_extract(j.value,'$.project')=?
+          ORDER BY mtime DESC LIMIT 12`).all(project)
+      },
+      record(kind: "image" | "claude" | "text", key: string, id: string, sizes: { before: number; after: number; logs?: { project: string; mtime: number }[] }) {
+        const name = `cold.part:${kind}:${key}`
+        const saved = db.query<{ value: string }, [string]>("SELECT value FROM meta WHERE key=?").get(name)
+        const prior = saved && kind === "text" ? JSON.parse(saved.value) as { before: number; after: number } : undefined
+        const data = { kind, id, before: sizes.before + (prior?.before ?? 0), after: sizes.after + (prior?.after ?? 0), ...(sizes.logs ? { logs: sizes.logs } : {}) }
+        db.query("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)").run(name, JSON.stringify(data))
+      },
+      report(afterDays: number) {
+        const stats = db.query<{ sessions: number; beforeBytes: number; afterBytes: number; packedImages: number; packedClaudeSessions: number }, []>(`SELECT
+          count(DISTINCT json_extract(value,'$.id')) AS sessions, coalesce(sum(json_extract(value,'$.before')),0) AS beforeBytes,
+          coalesce(sum(json_extract(value,'$.after')),0) AS afterBytes, count(*) FILTER (WHERE key GLOB 'cold.part:image:*') AS packedImages,
+          count(*) FILTER (WHERE key GLOB 'cold.part:claude:*') AS packedClaudeSessions FROM meta WHERE key GLOB 'cold.part:*'`).get()!
+        // The packer's own rule: every chat that holds the transcript is asleep, drafts included.
+        const pending = db.query<{ n: number }, [number]>(`SELECT count(*) AS n FROM (SELECT b.external_id FROM engine_bindings b JOIN sessions s ON s.id=b.session_id
+          LEFT JOIN drafts d ON d.session_id=s.id
+          WHERE b.engine='claude' AND NOT EXISTS (SELECT 1 FROM meta WHERE key='cold.part:claude:'||b.external_id)
+          GROUP BY b.external_id HAVING max(max(s.updated_at,s.created_at,coalesce(d.updated_at,0)))<=? AND count(s.active_turn)=0
+          AND sum(EXISTS (SELECT 1 FROM queue_items WHERE session_id=s.id))=0)`).get(now() - afterDays * 86400000)
+        return { afterDays, ...stats, pendingClaudeSessions: afterDays ? pending?.n ?? 0 : 0 }
+      },
+      async pack(id: string, options: NonNullable<Parameters<typeof import("./cold-text").packColdSession>[2]>) {
+        if (packingEnabled() === false) return { rows: 0, before: 0, after: 0 }
+        return (await import("./cold-text")).packColdSession(db, id, options)
+      },
+      restoredImage,
+      async thaw(id: string) {
+        if (!db.query("SELECT 1 FROM meta WHERE key IN (?,?,?)").get(`cold.part:text:${id}`, `cold.text.v1:${id}`, `cold.group:${id}`)) return
+        await (await import("./cold-text")).thawColdSession(db, id)
+        forgetCold("text", id)
+      },
+      async textBytes() { return (await import("./cold-text")).coldTextBytes(db) },
+      async thawAll() {
+        const count = await (await import("./cold-text")).thawAllText(db)
+        db.query("DELETE FROM meta WHERE key GLOB 'cold.part:*' OR key GLOB 'cold.group:*' OR key GLOB 'cold.text.v1:*' OR key='cold.progress.v1'").run()
+        return count
+      },
+    },
+    blobPath: blobs.materialize,
+    hasBlob: blobs.has,
+    packBlob: (sha: string) => {
+      if (writeGuard || privacyFiles.enabled() || conversion) return
+      if (fileCheck === "done" && packingEnabled()) return blobs.pack(sha)
+    },
+    originalBlobBytes: blobs.originalBytes,
+    blobStored: blobs.stored,
+    blobReadSize: blobs.readSize,
     readBlob: blobs.read,
+    modelImage,
+    trimModelImages,
+    readBlobAsync: (sha: string) => blobs.readAsync(sha, options.unpackImage),
+    readStoredFileAsync(file: string) {
+      const hash = path.basename(file)
+      if (/^[a-f0-9]{64}$/.test(hash) && blobs.matchesPath(hash, file)) return blobs.readAsync(hash, options.unpackImage)
+      return privateFiles.read(file)
+    },
     readStoredFile(file: string) {
       const hash = path.basename(file)
-      if (/^[a-f0-9]{64}$/.test(hash) && path.resolve(file) === path.resolve(blobs.pathOf(hash))) return blobs.read(hash)
+      if (/^[a-f0-9]{64}$/.test(hash) && blobs.matchesPath(hash, file)) return blobs.read(hash)
       return privateFiles.read(file)
     },
     writeStoredFile: privateFiles.write,
@@ -2004,7 +2427,7 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         const target = privacyDatabase.enabled()
         return { enabled: target && pending === 0, target, pending, unreadable: [...blobs.unreadable.keys(), ...privateFiles.unreadable.keys()] }
       },
-      set(enabled: boolean) { fileCheck = "done"; beginConversion(enabled); privacyDatabase.set(enabled); convertFiles() },
+      set(enabled: boolean) { fileCheck = "done"; beginConversion(enabled); privacyDatabase.set(enabled); convertFiles(); trimModelImages() },
       /** The opening check `deferFileCheck` left for later, a shard directory per turn of the event loop; the full opening conversion runs only when it finds something to act on. */
       checkFiles(): Promise<void> {
         if (fileCheck === "running") return fileChecking ?? Promise.resolve()
@@ -2068,6 +2491,8 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
     /** Lifetime, peak day, streaks and longest session (all time), with efforts, skills and top sessions for the range. */
     usageInsights: insights.read,
     usageScopes,
+    /** What was opened in a range (chats, sub-agents, deleted sessions); its module loads with the first report that asks. */
+    usageLaunched: async () => (await import("./usage-launched")).createUsageLaunched(db),
     /** Usage recovered from an external harness's log: separate and reversible, never written into the projections above. */
     usageRecovery: createUsageRecovery(db),
     /** Every model call and finished compaction in order, for the waste report. */
@@ -2154,17 +2579,21 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       openItems.delete(sessionId)
       transientEvents.forget(sessionId)
       sealedTurns.forget(sessionId)
-      return db.transaction(() => {
+      const deleted = db.transaction(() => {
+        dropHuddleMemberships(sessionId)
         dropSessionMemories(sessionId)
         db.query("DELETE FROM evolution_evidence WHERE session_id = ?").run(sessionId)
         engineHistory.release(sessionId)
         transcript.release(sessionId)
         const shared = eventObjects.referencedBy(sessionId)
         const removed = db.query("DELETE FROM sessions WHERE id = ?").run(sessionId).changes > 0
-        db.query("DELETE FROM meta WHERE key = ?").run(`${EXPLICIT_SESSION_KEY}${sessionId}`)
+        forgetCold("text", sessionId)
+        db.query("DELETE FROM meta WHERE key IN (?, ?, ?)").run(`${EXPLICIT_SESSION_KEY}${sessionId}`, `session.started-by:${sessionId}`, `session.later:${sessionId}`)
         eventObjects.drop(shared)
         return removed
       })()
+      huddleMembers.delete(sessionId)
+      return deleted
     },
     /** Removes blobs no session references any more and returns the bytes freed. */
     collectBlobs() {
@@ -2178,19 +2607,22 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
      * Deletes blob files no row owns and no draft holds that are older than `graceMs` (a week by default): images pasted
      * and never sent. Only files go; rows and sessions are untouched, so it is safe whenever the daemon is idle.
      */
-    removeStrayBlobs(graceMs = STRAY_SWEEP_GRACE_MS) {
+    removeStrayBlobs(graceMs = STRAY_SWEEP_GRACE_MS, shard?: number) {
+      if (!shard) trimModelImages()
       let freedBytes = 0
-      const strays = strayFiles(graceMs)
+      const strays = strayFiles(graceMs, blobs.scan(shard?.toString(16).padStart(2, "0")))
       for (const file of strays) {
-        blobs.remove(file.name)
+        removeBlob(file.name)
         freedBytes += file.bytes
       }
       return { removed: strays.length, freedBytes }
     },
     /**
      * Where the disk goes. Aggregates only: one pass over events for per-session bytes (octet_length
-     * reads the record header, not the payload), no per-row work in JS beyond the session count.
+     * reads the record header, not the payload). Charge references their actual on-disk size.
      */
+    /** What the database takes on disk now. */
+    databaseBytes: () => fileSize(dbPath),
     storageReport(): StorageReport {
       const one = <T>(sql: string) => db.query<T, []>(sql).get()
       const num = (sql: string) => Number(one<{ n: number | null }>(sql)?.n ?? 0)
@@ -2203,19 +2635,19 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
         ) GROUP BY id`)
         .all()
       const eventBytes = perSession.reduce((sum, row) => sum + row.bytes, 0)
-      const blobBytesBySession = new Map(
-        db
-          .query<{ id: string; bytes: number }, []>("SELECT r.session_id AS id, SUM(b.bytes) AS bytes FROM blob_refs r JOIN blobs b ON b.sha256 = r.sha256 GROUP BY r.session_id")
-          .all()
-          .map((row) => [row.id, row.bytes] as const),
-      )
+      const files = blobs.scan()
+      const sizes = new Map(files.map((file) => [file.name, file.bytes] as const))
+      const blobBytesBySession = new Map<string, number>()
+      for (const row of db.query<{ id: string; sha256: string }, []>("SELECT session_id AS id, sha256 FROM blob_refs").iterate()) {
+        blobBytesBySession.set(row.id, (blobBytesBySession.get(row.id) ?? 0) + (sizes.get(row.sha256) ?? 0))
+      }
       const ranked = perSession
         .map((row) => ({ id: row.id, bytes: row.bytes + (blobBytesBySession.get(row.id) ?? 0) }))
         .sort((a, b) => b.bytes - a.bytes)
         .slice(0, TOP_SESSIONS)
       const info = db.query<{ title: string; directory: string; updated_at: number }, [string]>("SELECT title, directory, updated_at FROM sessions WHERE id = ?")
-      const orphan = one<{ n: number; bytes: number | null }>(`SELECT COUNT(*) AS n, SUM(bytes) AS bytes FROM blobs WHERE sha256 NOT IN (SELECT sha256 FROM blob_refs) AND sha256 NOT IN (${draftBlobsSql})`)
-      const strays = strayFiles()
+      const orphan = db.query<{ sha256: string }, []>(`SELECT sha256 FROM blobs WHERE sha256 NOT IN (SELECT sha256 FROM blob_refs) AND sha256 NOT IN (${unsent})`).all()
+      const strays = strayFiles(undefined, files)
       const objectives = goalFiles()
       const orphanObjectives = objectives.filter((file) => file.orphan)
       const engineBytes = num("SELECT SUM(octet_length(payload)) AS n FROM engine_messages")
@@ -2236,10 +2668,10 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       return {
         dbBytes,
         walBytes: fileSize(`${dbPath}-wal`),
-        blobBytes: blobs.totalBytes(),
+        blobBytes: files.reduce((sum, file) => sum + file.bytes, 0),
         blobs: num("SELECT COUNT(*) AS n FROM blobs"),
-        orphanBlobs: (orphan?.n ?? 0) + strays.length,
-        orphanBytes: Number(orphan?.bytes ?? 0) + strays.reduce((sum, file) => sum + file.bytes, 0),
+        orphanBlobs: orphan.length + strays.length,
+        orphanBytes: orphan.reduce((sum, row) => sum + (sizes.get(row.sha256) ?? 0), 0) + strays.reduce((sum, file) => sum + file.bytes, 0),
         goalFiles: objectives.length,
         goalBytes: objectives.reduce((sum, file) => sum + file.bytes, 0),
         orphanGoalFiles: orphanObjectives.length,
@@ -2292,14 +2724,12 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       for (const id of ids) mark.run(id)
       const sum = (sql: string) => Number(db.query<{ n: number | null }, []>(sql).get()?.n ?? 0)
       const eventsRemoved = eligible.reduce((total, row) => total + row.last_seq, 0)
-      const freed = db
-        .query<{ n: number; bytes: number | null }, []>(
-          "SELECT COUNT(*) AS n, SUM(b.bytes) AS bytes FROM blobs b WHERE NOT EXISTS (SELECT 1 FROM blob_refs r WHERE r.sha256 = b.sha256 AND r.session_id NOT IN (SELECT id FROM clean_ids))",
-        )
-        .get()
       const base = { dryRun, olderThanDays: options.olderThanDays, sessionsRemoved: ids.length, eventsRemoved, protectedSessions: old.length - eligible.length, goalFilesRemoved: orphanObjectives.length }
       if (dryRun) {
-        const strays = strayFiles(options.strayGraceMs)
+        const files = blobs.scan()
+        const strays = strayFiles(options.strayGraceMs, files)
+        const removable = new Set(db.query<{ sha256: string }, []>(`SELECT b.sha256 FROM blobs b WHERE NOT EXISTS (SELECT 1 FROM blob_refs r WHERE r.sha256 = b.sha256 AND r.session_id NOT IN (SELECT id FROM clean_ids)) AND b.sha256 NOT IN (${unsent})`).all().map((row) => row.sha256))
+        const freed = { n: removable.size, bytes: files.reduce((total, file) => total + (removable.has(file.name) ? file.bytes : 0), 0) }
         const estimate = sum("SELECT SUM(octet_length(payload)) AS n FROM events WHERE session_id IN (SELECT id FROM clean_ids)") + sum("SELECT SUM(length(data)) AS n FROM turn_blocks WHERE session_id IN (SELECT id FROM clean_ids)") + sum("SELECT SUM(octet_length(payload)) AS n FROM engine_messages WHERE session_id IN (SELECT id FROM clean_ids)") + Number(freed?.bytes ?? 0) + strays.reduce((total, file) => total + file.bytes, 0) + orphanObjectives.reduce((total, file) => total + file.bytes, 0)
         db.run("DELETE FROM clean_ids")
         return { ...base, blobsRemoved: (freed?.n ?? 0) + strays.length, bytesReclaimed: estimate, vacuumed: false, sessionIds: ids }
@@ -2309,15 +2739,21 @@ export function openStore(options: { dir: string; warn?: (message: string) => vo
       const remove = db.transaction((batch: string[]) => {
         const stmt = db.query("DELETE FROM sessions WHERE id = ?")
         for (const id of batch) {
+          dropHuddleMemberships(id)
           dropSessionMemories(id)
           db.query("DELETE FROM evolution_evidence WHERE session_id = ?").run(id)
           engineHistory.release(id)
           transcript.release(id)
           stmt.run(id)
+          forgetCold("text", id)
           openItems.delete(id)
         }
       })
-      for (let i = 0; i < ids.length; i += CLEAN_BATCH) remove(ids.slice(i, i + CLEAN_BATCH))
+      for (let i = 0; i < ids.length; i += CLEAN_BATCH) {
+        const batch = ids.slice(i, i + CLEAN_BATCH)
+        remove(batch)
+        for (const id of batch) huddleMembers.delete(id)
+      }
       // Global events are read back only as the newest gseq and the settings history: older quota snapshots, job states and the like
       // go with the same cutoff. The newest row stays, so the next gseq keeps counting up.
       if (options.olderThanDays > 0) db.query("DELETE FROM global_events WHERE at < ? AND type != 'settings.changed' AND gseq < (SELECT MAX(gseq) FROM global_events)").run(cutoff)

@@ -121,7 +121,7 @@ export function groupSessions(sessions: SessionSummary[], filter: string, curren
     .sort((a, b) => sort === "name" ? a.directory.localeCompare(b.directory) : newest(b.sessions) - newest(a.sessions))
   // Today comes after the bots, as one group headed `Today · <its folder>`, newest day first.
   const todays = [...byToday.entries()].map(([directory, group]): SessionGroup => ({ directory, section: "Today", sessions: sortSessions(group, sort) }))
-  return [...bots, ...todays, ...projects.flatMap((project) => ["Pinned", "Active", "Settled"].map((section) => ({ ...project, section, sessions: project.sessions.filter((session) => (session.archivedAt !== undefined ? "Settled" : session.lifecycle?.pinnedAt !== undefined ? "Pinned" : "Active") === section) })).filter((group) => group.sessions.length))]
+  return [...bots, ...todays, ...projects.flatMap((project) => ["Pinned", "Active", "Tucked away"].map((section) => ({ ...project, section, sessions: project.sessions.filter((session) => (session.archivedAt !== undefined ? "Tucked away" : session.lifecycle?.pinnedAt !== undefined ? "Pinned" : "Active") === section) })).filter((group) => group.sessions.length))]
 }
 
 /** The selection order: every visible session, group by group. */

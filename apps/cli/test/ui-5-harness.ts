@@ -3,7 +3,8 @@ import type { UsageReport } from "@mendcode/protocol"
 import { appHarness, conversation, ids, NOW, tempDir } from "./session-ui-harness"
 
 export const UI5_PAGES = ["context", "storage", "changes", "memory", "mcps", "tools", "packages", "loops", "workflows", "agents", "status", "extensions", "providers", "connect", "secrets", "timeline", "permissions", "model", "settings", "help", "sessions", "diagram"] as const
-export const UI5_RELAID = ["context", "storage", "agents", "status", "extensions", "providers", "connect", "secrets", "timeline", "model", "settings"] as const
+/** Pages laid out in boxes on a wide terminal; Context has a list and one bar instead (`context-page.test.ts`). */
+export const UI5_RELAID = ["storage", "agents", "status", "extensions", "providers", "connect", "secrets", "timeline", "model", "settings"] as const
 
 export function usageFixture(): UsageReport {
   const days = Array.from({ length: 365 }, (_, index) => {

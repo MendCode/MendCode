@@ -5,7 +5,9 @@ import path from "node:path"
 import { createClient } from "@mendcode/client"
 import { createFauxEngine } from "@mendcode/engine-faux"
 import { Command, createIdFactory, MAX_PINNED_MEMORIES, type MemoryEntry, type MemoryGraphReport, type MemoryId, type SessionId } from "@mendcode/protocol"
+import { createRememberTool } from "@mendcode/engine-native"
 import { startDaemon } from "../src"
+import type { MemoryAccess } from "../src/daemon"
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -19,9 +21,10 @@ function temp(prefix: string) {
 }
 
 async function boot() {
+  let access!: MemoryAccess
   const dir = temp("mendd-memscope-")
   const project = temp("memscope-project-")
-  const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), engine: ({ clock }) => createFauxEngine({ clock, deltaMs: 1 }) })
+  const daemon = await startDaemon({ dir, socketPath: path.join(dir, "mendd.sock"), engine: ({ clock, memory }) => { access = memory; return createFauxEngine({ clock, deltaMs: 1 }) } })
   const client = createClient({ socketPath: daemon.socketPath, name: "memscope" })
   await client.connect()
   cleanups.push(() => daemon.stop(), () => client.close())
@@ -38,7 +41,7 @@ async function boot() {
     const reply = await client.send({ type: "memory.graph", directory: project })
     return (reply.ok ? reply.result : undefined) as MemoryGraphReport
   }
-  return { daemon, client, project, add, session, get, graph }
+  return { daemon, client, project, add, session, get, graph, memory: access }
 }
 
 describe("memory.update scope", () => {
@@ -115,5 +118,55 @@ describe("memory.update scope", () => {
     // Unpinned, it moves.
     expect(await client.send({ type: "memory.update", memoryId: pinned, scope: "project", directory: target, pinned: false })).toMatchObject({ ok: true })
     expect(get(pinned)).toMatchObject({ directory: target })
+  })
+})
+
+describe("what the agent saves for every project", () => {
+  const FACT = "Use the other model for work that is not interface, to save quota"
+  async function chat() {
+    const h = await boot()
+    const sessionId = await h.session()
+    /** Sent and read: what still waits in the queue is nothing the agent was told yet. */
+    const say = async (text: string) => {
+      await h.client.send({ type: "user.submit", sessionId, text, attachments: [] })
+      for (let turn = 0; turn < 400 && h.daemon.store.queueOf(sessionId).length; turn++) await Bun.sleep(5)
+    }
+    const tool = createRememberTool(h.memory.propose, h.memory)
+    const remember = async (text: string, scope: "user" | "project" | "session" = "user") => JSON.parse((await tool.execute({ text, scope, category: "preferences" }, { cwd: h.project, sessionId, signal: new AbortController().signal })).output) as { memory: MemoryEntry; written: boolean; note?: string }
+    const seen = (session: SessionId, directory = h.project) => h.memory.visible({ directory, sessionId: session }).map((entry) => entry.text)
+    return { ...h, sessionId, say, remember, seen }
+  }
+
+  test("a choice for now stays in its chat, and the agent is told", async () => {
+    const h = await chat()
+    await h.say("yes, approved. btw use the other model if it is not interface, to save quota")
+    const saved = await h.remember(FACT)
+    expect(saved).toMatchObject({ written: true, memory: { scope: "session", sessionId: h.sessionId } })
+    expect(saved.note).toContain("this chat only")
+    expect(h.seen(h.sessionId)).toEqual([FACT])
+    expect(h.seen(await h.session())).toEqual([])
+    expect(h.seen(await h.session(temp("memscope-elsewhere-")))).toEqual([])
+    // Asked twice, kept once.
+    expect((await h.remember(FACT)).written).toBe(false)
+  })
+
+  test("once the user says it always holds, the same memory moves to every project", async () => {
+    const h = await chat()
+    await h.say("use the other model")
+    const first = await h.remember(FACT)
+    await h.say("from now on do that in every chat")
+    const second = await h.remember(FACT)
+    expect(second.memory).toMatchObject({ memoryId: first.memory.memoryId, scope: "user" })
+    expect(second.note).toBeUndefined()
+    const other = temp("memscope-other-project-")
+    expect(h.seen(await h.session(other), other)).toEqual([FACT])
+    expect(h.seen(h.sessionId)).toEqual([FACT])
+  })
+
+  test("project facts and a chat's own choices are saved where the agent says", async () => {
+    const h = await chat()
+    await h.say("deploy it")
+    expect((await h.remember("It deploys from the east server", "project")).memory.scope).toBe("project")
+    expect(await h.remember("Skip the slow suite", "session")).toMatchObject({ memory: { scope: "session" } })
   })
 })

@@ -17,6 +17,14 @@ The setting is read at every call, so a change applies to the next one. This pol
 
 `legacy` is exactly what v2 sent before the setting existed, so an unset setting changes nothing.
 
+## Image attachments
+
+For ChatGPT, OpenAI and Anthropic, MendCode records which images in each new message have a smaller WebP copy before saving the message. An unmarked image always uses its original bytes and format, even if another message uses a WebP copy of the same file. This keeps earlier requests' prefixes intact after an upgrade.
+
+If the initial conversion fails, that image stays original for the life of the message. A new message can try again. Resuming, forking, rewinding or syncing a conversation preserves those choices.
+
+If the cache evicts a marked image's WebP copy and MendCode can't recreate it, MendCode sends the original for that request. This changes the prefix at that image.
+
 ## Lineage keys (`smart`)
 
 A cache key only routes a request to the machine that probably holds its prefix. A compaction replaces the whole history with one summary message, giving later requests a different prefix.
@@ -186,7 +194,8 @@ mendcode --dir /tmp/mend-data cache disable --global --project-path /work/privat
 | Selector | Rule |
 |---|---|
 | `--model` | Requires `--provider` |
-| Project targets | Require `--global`; cannot combine with other targets |
+| `--scope session` or `--scope project` | Choose the scope of a smart cache key, not where the policy is saved. ChatGPT OAuth keeps a session key. |
+| `--project-path PATH` | Requires `--global`; cannot combine with other targets |
 | Session targets | Cannot combine with provider/model |
 | `--global` | Edits the data directory's policy; without it only the current project is edited |
 

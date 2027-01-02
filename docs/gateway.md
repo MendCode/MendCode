@@ -46,6 +46,7 @@ When `systemd-analyze` is available, setup also prints the gateway unit's exposu
 |---|---|---|
 | `--funnel` | off | Serve through Tailscale Funnel instead of Caddy |
 | `--port N` | 7480 | Loopback port, Funnel mode only |
+| `--binary PATH` | Running program | Compiled MendCode binary to install, not the Bun executable |
 | `--admin NAME` | `admin` | Name of the first account |
 | `--memory-max`, `--cpu-quota` | `2G`, `200%` | Per-account daemon limits |
 | `--state DIR` | `/var/lib/mendcode-gateway` | Gateway state (every command accepts it) |
@@ -60,6 +61,8 @@ When `systemd-analyze` is available, setup also prints the gateway unit's exposu
 | `gateway disable ID` / `enable ID` | Stops or restores an account: its sign-ins, its tokens, its open connections and its daemon |
 | `gateway revoke-device ID DEVICE` | Removes one paired device |
 | `gateway status`, `gateway migrate` | Shows the address, service and counts; checks the state version |
+
+Both forms of `gateway invite` accept `--expires-hours N` (1 to 720 whole hours). `--admin` is only for a new account. `mendcode gateway run [--state DIR]` runs the gateway itself, normally under systemd.
 
 `gateway invite NAME` creates the account's Linux user `mc-<id>` with a 0700 home in `/var/lib/mendcode-users/<id>`. It also creates the user's data and work folders, makes two tokens for that account's daemon and starts `mendcode-user@<id>.service`. The gateway keeps the tokens in 0600 files and never prints them.
 

@@ -29,6 +29,8 @@ export function commandTimeout(command: CommandInput | Command, defaultMs: numbe
   if (command.type === "config.parity" && (command.input.op === "run" || command.input.op === "apply")) return Math.max(defaultMs, 240_000)
   if (command.type === "sync.control" && command.input.action === "now") return Math.max(defaultMs, 240_000)
   if (command.type === "continuity.wait") return Math.max(defaultMs, (command.timeoutMs ?? 10000) + 5000)
+  // The bots of a cloud account are read from a far server.
+  if (command.type === "bot.activity" || command.type === "bot.list" && command.fresh) return Math.max(defaultMs, 60_000)
   if (command.type === "setup.ask") return Math.max(defaultMs, 35_000)
   // From a session's shell, a mode above its own can wait on the user's card (daemon `ELEVATION_WAIT_MS`).
   if (command.type === "session.permission.set" && command.launch) return Math.max(defaultMs, 125_000)
@@ -463,6 +465,11 @@ export function createClient(options: {
     async archiveSession(sessionId: SessionId, restore = false): Promise<{ ok: true; session: SessionDetail } | { ok: false; error: ErrorPayload }> {
       const reply = await request({ type: "session.archive", sessionId, ...(restore ? { restore: true } : {}), id: ids("command"), clientId }, true)
       return reply.ok ? { ok: true, session: reply.result?.session as SessionDetail } : reply
+    },
+    /** Tucks chats away, leaves them for later or brings them back. `moved` sent back as `items`, without `family`, undoes it. */
+    async placeSessions(items: import("@mendcode/protocol").SessionPlaceItem[], options: { family?: boolean; reason?: string } = {}): Promise<({ ok: true } & import("@mendcode/protocol").SessionPlaceResult) | { ok: false; error: ErrorPayload }> {
+      const reply = await request({ type: "session.place", items, ...options, id: ids("command"), clientId }, true)
+      return reply.ok ? { ok: true, ...(reply.result as import("@mendcode/protocol").SessionPlaceResult) } : reply
     },
     async sessionTree(sessionId: SessionId): Promise<{ ok: true; current: SessionId; nodes: SessionTreeNode[] } | { ok: false; error: ErrorPayload }> {
       const reply = await request({ type: "session.tree", sessionId, id: ids("command"), clientId }, true)

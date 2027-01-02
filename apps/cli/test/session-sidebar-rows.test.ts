@@ -64,7 +64,7 @@ describe("one row per session with a state symbol", () => {
     expect(lineOf(out, "#412").find((span) => span.text === " #412")?.fg).toBe("success")
   })
 
-  test("groups are Pinned, Today, Earlier and a folded Settled row, with a blank row before every heading but the first", () => {
+  test("groups are Pinned, Today, Earlier and a folded Tucked away row, with a blank row before every heading but the first", () => {
     const out = draw([
       row("p", "Pinned one", { lifecycle: { pinnedAt: 1 }, updatedAt: NOW - 5 * DAY }),
       row("t", "From today", { updatedAt: NOW - 30 * MINUTE }),
@@ -73,10 +73,10 @@ describe("one row per session with a state symbol", () => {
       row("s2", "Settled two", { archivedAt: 1 }),
     ], { header: false })
     const text = textOf(out).map((line) => line.replace("│", "").trim().replace(/ +/g, " "))
-    expect(text.slice(0, 11)).toEqual(["Pinned", "· Pinned one 5d", "", "Today", "· From today 30m", "", "Earlier", "· From before 2d", "", "✗ Settled · 2 ▸", ""])
+    expect(text.slice(0, 11)).toEqual(["Pinned", "· Pinned one 5d", "", "Today", "· From today 30m", "", "Earlier", "· From before 2d", "", "✗ Tucked away · 2 ▸", ""])
     expect(lineOf(out, "Today").find((span) => span.text === "Today")).toMatchObject({ fg: "muted" })
     // The folded row shows the most urgent symbol among the settled sessions, and their titles stay out until it is opened.
-    expect(plain(lineOf(out, "Settled · 2"))).toContain("✗ Settled")
+    expect(plain(lineOf(out, "Tucked away · 2"))).toContain("✗ Tucked away")
     expect(textOf(out).join("\n")).not.toContain("Settled one")
     expect(out.hits.find((hit) => hit.sessionId === SETTLED_ROW)).toBeDefined()
     const open = draw([row("s1", "Settled one", { archivedAt: 1 })], { settledOpen: true })
@@ -183,18 +183,18 @@ describe("the sessions sidebar in the app", () => {
     expect(h.frames.length).toBe(settled)
   })
 
-  test("the keyboard stops on the Settled row, Enter unfolds it and a click folds it again", async () => {
+  test("the keyboard stops on the Tucked away row, Enter unfolds it and a click folds it again", async () => {
     const h = sidebarApp()
     await Bun.sleep(5)
     h.app.render()
     expect(side(h).join("\n")).not.toContain("Put away")
     await h.app.onKey("\x1b[D")
-    // The open session is the second stop; one down reaches Settled (a second would wrap to the first row).
+    // The open session is the second stop; one down reaches it (a second would wrap to the first row).
     await h.app.onKey("\x1b[B")
     await h.app.onKey("\r")
     expect(side(h).join("\n")).toContain("Put away")
     expect(h.sentOf("session.open")).toHaveLength(0)
-    const settledRow = side(h).findIndex((line) => line.includes("Settled · 1"))
+    const settledRow = side(h).findIndex((line) => line.includes("Tucked away · 1"))
     await h.app.onKey(`\x1b[<0;6;${settledRow + 1}M`)
     await h.app.onKey(`\x1b[<0;6;${settledRow + 1}m`)
     expect(side(h).join("\n")).not.toContain("Put away")
@@ -282,7 +282,7 @@ describe("T3-style marks on the rows", () => {
     expect(textOf(other).join("\n")).not.toContain("main")
   })
 
-  test("the Settled shelf shows 10, then `+ N more` reveals 25 at a time", () => {
+  test("the Tucked away shelf shows 10, then `+ N more` reveals 25 at a time", () => {
     const settled = Array.from({ length: 43 }, (_, n) => row(`s${String(n).padStart(2, "0")}`, `Old thing ${String(n).padStart(2, "0")}`, { archivedAt: 1 }))
     const first = draw(settled, { settledOpen: true, height: 80 })
     expect(textOf(first).filter((line) => line.includes("Old thing")).length).toBe(10)
@@ -317,10 +317,10 @@ describe("a merged or closed PR settles its session", () => {
     expect(settle({ updatedAt: NOW - 5 * MINUTE }).archivedAt).toBeUndefined()
   })
 
-  test("the settled session lands on the Settled shelf", () => {
+  test("the settled session lands on the Tucked away shelf", () => {
     const sessions = autoSettled([row("a", "Shipped", { lifecycle: { pr: { number: 1, url: "u", title: "t", state: "MERGED", branch: "b", checkedAt: NOW } }, updatedAt: NOW - DAY }), row("b", "Live")] as never, "b")
     const out = draw(sessions as never, { header: false })
-    expect(textOf(out).join("\n")).toContain("Settled · 1")
+    expect(textOf(out).join("\n")).toContain("Tucked away · 1")
     expect(textOf(out).join("\n")).not.toContain("Shipped")
   })
 })

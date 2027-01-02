@@ -163,10 +163,26 @@ const ATTACHMENTS = new Set<string>(["attachment.add", "attachment.put", "attach
  * more authority than it has, or delete, archive or rename a session it did not start. A caller whose session is unknown
  * counts as `ask`.
  */
-export function createAgentGate(input: { modeOf(sessionId: SessionId): PermissionMode | undefined; /** Keeps which session started a child, so the link outlives the daemon. */ launchers?: { get(child: string): string | undefined; set(child: string, launcher: string): void } }) {
+export function createAgentGate(input: {
+  modeOf(sessionId: SessionId): PermissionMode | undefined
+  /** Keeps which session started a child, so the link outlives the daemon. */
+  launchers?: { get(child: string): string | undefined; set(child: string, launcher: string): void }
+  startedBy?(child: SessionId): string | undefined
+  /** The running sub-agents a stop of `target` would reach too. */
+  below?(target: SessionId): { taskId: string; parentId: string; background: boolean }[]
+}) {
   /** Sessions started by agent-origin clients, with the session that started each ("" when unknown). The known launchers are also kept in `input.launchers`; one started by a caller whose session is unknown is not. */
   const created = new Map<string, string>()
   const launcherFor = (target: string): string | undefined => created.get(target) ?? input.launchers?.get(target)
+  function descendant(caller: string, target: string) {
+    for (let depth = 0; depth < 32; depth++) {
+      const parent = launcherFor(target) ?? input.startedBy?.(target as SessionId)
+      if (!parent) return false
+      if (parent === caller) return true
+      target = parent
+    }
+    return false
+  }
   const ceiling = (origin: AgentOrigin): PermissionMode => (origin.sessionId ? input.modeOf(origin.sessionId as SessionId) : undefined) ?? "ask"
   const mine = (origin: AgentOrigin, target: string) => target === origin.sessionId || launcherFor(target) === (origin.sessionId ?? "")
   const within = (origin: AgentOrigin, target: string) => mine(origin, target) || permissionRank(input.modeOf(target as SessionId) ?? "full") <= permissionRank(ceiling(origin))
@@ -194,9 +210,29 @@ export function createAgentGate(input: { modeOf(sessionId: SessionId): Permissio
       const target = "sessionId" in command && typeof command.sessionId === "string" ? command.sessionId : ATTACHMENTS.has(command.type) ? origin.sessionId : undefined
       if (!target) return refuse(`${command.type} without a session`)
       const level = ceiling(origin)
+      // A stop reaches down the tree: one sub-agent above the caller there refuses it all. A turn cancel stops only the
+      // sub-agents joined to the target by foreground links, and none when it spares them.
+      const outranked = (all: boolean) => {
+        const tasks = input.below?.(target as SessionId) ?? []
+        const reached = new Set<string>([target])
+        if (!all) for (let size = 0; size < reached.size; ) {
+          size = reached.size
+          for (const task of tasks) if (!task.background && reached.has(task.parentId)) reached.add(task.taskId)
+        }
+        return tasks.some((task) => (all || reached.has(task.taskId)) && permissionRank(input.modeOf(task.taskId as SessionId) ?? "full") > permissionRank(level))
+      }
+      const over = `a sub-agent under it has more authority than this chat (${level})`
+      if (command.type === "session.control") {
+        if (command.action !== "stop") return `[DAEMON]: Ask the user to ${command.action} this chat; only the user can do that.`
+        const mode = input.modeOf(target as SessionId)
+        if (!origin.sessionId || !mode || !descendant(origin.sessionId, target)) return `[DAEMON]: Ask the user to stop ${target}; this chat did not open it.`
+        if (permissionRank(mode) > permissionRank(level)) return `[DAEMON]: Ask the user to stop ${target}; it has more authority than this chat (${level}).`
+        return outranked(true) ? `[DAEMON]: Ask the user to stop ${target}; ${over}.` : undefined
+      }
       if (command.type === "request.resolve" && command.decision.kind !== "deny") return refuse(`${command.type} (${command.decision.kind}): a session cannot answer an approval, a question or a plan review on the user's behalf`)
       if (command.type === "session.permission.set" && permissionRank(command.mode) > permissionRank(level)) return refuse(`session.permission.set ${command.mode}: above the calling session's own mode (${level})`)
       if (command.type === "session.delete" || command.type === "session.archive" || command.type === "session.rename") return mine(origin, target) ? undefined : refuse(`${command.type} on a session the caller did not start`)
+      if (command.type === "turn.cancel" && !command.spareAgents && outranked(false)) return refuse(`turn.cancel: ${over}`)
       return within(origin, target) ? undefined : refuse(`${command.type} on a session with more authority than the caller's own mode (${level})`)
     },
   }
@@ -215,6 +251,23 @@ export function connectionOrigin(connection: { dialogs?: boolean | undefined; ag
   return connection.client?.callerAgent || connection.client?.name.endsWith("-bridge") ? "agent" : "cli"
 }
 
+/** A client with a token that no person types in: an HTTP client, or the token of a bot. */
+export const isProgram = (connection: { remoteAddress?: string | undefined; peer?: { scope?: string | undefined } | undefined }) => connection.remoteAddress === "http" || connection.peer?.scope === "bot"
+
 /** The user's own interactive terminal: it draws cards, is local, and is neither a session's shell nor a remote or peer client. */
 export const isHumanTerminal = (connection: { dialogs?: boolean | undefined; agent?: unknown; remoteAddress?: string | undefined; peer?: unknown }) =>
   connection.dialogs === true && !connection.agent && !connection.remoteAddress && !connection.peer
+
+type Presence = { dialogs?: boolean | undefined; agent?: unknown; remoteAddress?: string | undefined; peer?: { readOnly?: boolean | undefined; scope?: string | undefined } | undefined; subscriptions: { has(sessionId: never): boolean } }
+/** A person's screen that can answer: their own terminal, or a paired phone or computer that may write (an HTTP client and a bot are programs). */
+const personScreen = (connection: Presence) => isHumanTerminal(connection) || (connection.remoteAddress !== undefined && !isProgram(connection) && connection.peer !== undefined && !connection.peer.readOnly)
+
+/**
+ * Whether a person will answer a session's approval, so it waits for them (unattended-requests.ts): they have the session open, they
+ * typed in it from their own screen (`typed`), or it is a chat of a person's (`human`) while a screen of theirs is open on any chat.
+ */
+export function personAnswers(input: { sessionId: string; connections: Iterable<Presence>; typed: boolean; human: boolean }): boolean {
+  if (input.typed) return true
+  for (const connection of input.connections) if (personScreen(connection) && (input.human || connection.subscriptions.has(input.sessionId as never))) return true
+  return false
+}

@@ -35,6 +35,7 @@ export const PREVIEW_KEY_WIDTH = 60
 export const STACKED_PREVIEW_HEIGHT = 34
 
 export type OnboardingState = {
+  refreshFailed?: boolean
   row: number
   /** The model picked; absent follows the recommendation. */
   model?: string
@@ -74,6 +75,7 @@ export type OnboardingAction =
   | { type: "recheck" }
   /** Enter on a sign-in row: `/connect <target>` (the provider list when empty), then back to this page, checked again. */
   | { type: "connect"; target: string }
+  | { type: "acp-registry" }
   /** Enter on "Use Codex · its own harness" before its models are listed: turn its thread bridge on, then back here, checked again. */
   | { type: "harness"; engine: "codex" }
 
@@ -137,6 +139,7 @@ export type ConnectRow = { id: ReadyItem["id"]; target: string }
  * external harness keeps the login of its own tool, so its row has nothing MendCode could run.
  */
 export function connectRows(detected: Detected | undefined): ConnectRow[] {
+  if (!detected?.canConnect) return []
   return (detected?.items ?? []).filter((item) => shownItem(item) && NATIVE_ITEMS.has(item.id)).map((item) => ({ id: item.id, target: item.id === "chatgpt" ? "chatgpt" : "" }))
 }
 
@@ -150,6 +153,11 @@ export const wayRows = (detected: Detected | undefined): WayRow[] => (detected?.
  * made so far is kept.
  */
 export function focusAfterCheck(state: OnboardingState, detected: Detected, before?: Detected): OnboardingState {
+  if (state.model && !detected.options.some((option) => option.id === state.model)) {
+    state = { ...state }
+    delete state.model
+  }
+  if (state.models) return state
   const { ready, ...choosing } = state
   void ready
   const rows = wayRows(detected)
@@ -180,6 +188,10 @@ export function onboardingKey(state: OnboardingState, key: string, ctx: { detect
     const { picker, ...rest } = state
     void picker
     return none({ ...rest, ...(result.picker ? { picker: result.picker } : {}), ...(result.commit ? { imports: result.commit } : {}) })
+  }
+  if (!state.preview || state.models) {
+    if (key === "c" && ctx.detected?.canConnect) return { state, action: { type: "connect", target: "" } }
+    if (key === "a" && ctx.detected?.canRegister) return { state, action: { type: "acp-registry" } }
   }
   if (state.models) {
     const result = modelPickerKey({ picker: state.models, key, detected: ctx.detected, connects: modelConnects(ctx.detected, connectRows(ctx.detected)), chosen: state.model ?? ctx.detected?.recommended })
@@ -249,7 +261,7 @@ export function onboardingKey(state: OnboardingState, key: string, ctx: { detect
     if (row === "import") return none({ ...state, picker: openPicker(importRow, state.imports) })
     // Nothing can answer yet: only the last row ("skip for now") leaves; Enter elsewhere goes to the first way to fix that.
     if (ctx.detected && !ctx.detected.usable && row !== "start" && ways.length) return none({ ...state, ready: 0 })
-    const model = state.model ?? ctx.detected?.recommended
+    const model = modelOf(ctx.detected, state)?.id
     return { state, action: { type: "finish", choices: { ...(model ? { model } : {}), tier: state.tier, permission: state.permission, ...(state.look !== undefined ? { theme: state.look } : {}), ...(state.glyphs !== undefined ? { glyphs: state.glyphs } : {}), ...(state.style ? { style: state.style } : {}), imports: validSelection(importRow, state.imports) } } }
   }
   return none()
@@ -554,6 +566,8 @@ export function renderOnboardingPage(input: OnboardingInput): Line[] {
     : input.firstRun
     ? ["welcome · all optional · nothing is saved until you start chatting", "all optional · nothing is saved until you start chatting", "all optional · saved when you start"]
     : ["nothing is saved until you start chatting", "saved when you start chatting"], inner)
+  const shortcuts = connectionHints(detected, state)
+  const chooseTitle = shortcuts ? `Choose · ${shortcuts}` : "Choose"
   const hintRoom = inner - "Setup".length - 2
   const importRow = detected?.importRow
   if (state.picker && importRow) {
@@ -563,11 +577,12 @@ export function renderOnboardingPage(input: OnboardingInput): Line[] {
   }
   if (state.models) {
     const list = { picker: state.models, detected, connects: modelConnects(detected, connectRows(detected)), chosen: state.model ?? detected?.recommended }
-    const hints = modelPickerFocus(list) === "connect"
+    const focus = modelPickerFocus(list)
+    const hints = focus === "registry" ? "enter abrir · esc volver" : focus === "connect"
       ? firstFit(["↑↓ move · enter sign in, then back here · esc back", "enter sign in · esc back"], hintRoom)
       : firstFit(["↑↓ move · enter pick · r check again · esc back", "↑↓ move · enter pick · esc back", "enter pick · esc back"], hintRoom)
     const body = renderModelPicker({ ...list, width: Math.min(inner, 110), height: room, glyphs })
-    return appearancePage({ title: "Setup", subtitle, hints, body, width, height })
+    return appearancePage({ title: "Setup", subtitle: shortcuts || subtitle, hints, body, width, height })
   }
   const keyed = width < PREVIEW_KEY_WIDTH || width < 72 && height < STACKED_PREVIEW_HEIGHT
   const way = focusedWay(input)
@@ -602,7 +617,7 @@ export function renderOnboardingPage(input: OnboardingInput): Line[] {
     const chooseHeight = Math.min(choose.lines.length + 2, Math.max(6, room - readyHeight - action.length - 3))
     const panels = panelGrid({ width: leftWidth, compact: true, maxColumns: 1, padding: false, gap: 1, rows: [
       [{ title: readyTitle(usable), body: readyBody }],
-      [{ title: "Choose", body: focusedWindow(choose.lines, choose.focus, chooseHeight - 2) }],
+      [{ title: chooseTitle, body: focusedWindow(choose.lines, choose.focus, chooseHeight - 2) }],
     ], heights: [readyHeight, chooseHeight] })
     // The whole height: the Enter line stands at the foot of the column, level with the bottom of the preview.
     const left = [...panels, ...Array.from({ length: Math.max(1, room - 1 - panels.length - action.length) }, (): Line => []), ...action]
@@ -630,7 +645,7 @@ export function renderOnboardingPage(input: OnboardingInput): Line[] {
     const chooseHeight = Math.max(4, Math.min(choose.lines.length + 2, room - readyHeight - action.length - previewRoom))
     const top = panelGrid({ width: inner, compact: true, maxColumns: 1, gap: 0, rows: [
       [{ title: readyTitle(usable), body: readyBody }],
-      [{ title: "Choose", body: focusedWindow(choose.lines, choose.focus, chooseHeight - 2) }],
+      [{ title: chooseTitle, body: focusedWindow(choose.lines, choose.focus, chooseHeight - 2) }],
     ], heights: [readyHeight, chooseHeight] })
     body = [...top, ...action]
     if (!keyed) {
@@ -642,14 +657,20 @@ export function renderOnboardingPage(input: OnboardingInput): Line[] {
 }
 
 /** Plain linear text for screen-reader mode: one line per fact, no panels. */
+function connectionHints(detected: Detected | undefined, state: OnboardingState) {
+  return [state.refreshFailed && "r try again", detected?.canConnect && "c API", detected?.canRegister && "a ACP"].filter(Boolean).join(" · ")
+}
+
 export function onboardingText(input: OnboardingInput): string[] {
   const { detected, state } = input
   if (state.picker && detected?.importRow) return importPickerText(detected.importRow, state.picker)
-  if (state.models) return modelPickerText({ picker: state.models, detected, connects: modelConnects(detected, connectRows(detected)), chosen: state.model ?? detected?.recommended })
+  const shortcuts = connectionHints(detected, state)
+  if (state.models) return [...(shortcuts ? [shortcuts] : []), ...modelPickerText({ picker: state.models, detected, connects: modelConnects(detected, connectRows(detected)), chosen: state.model ?? detected?.recommended })]
   const usable = detected?.usable !== false
   const out = [usable
     ? "Setup. Enter starts chatting with the choices below. Escape keeps working defaults. Nothing is written until you start chatting."
     : "Setup. Nothing can answer yet: choose how to run first. Up and down move between the ways below; Enter acts on the focused one. Escape skips for now."]
+  if (shortcuts) out.push(shortcuts)
   for (const way of detected?.ways ?? []) out.push(`${way.label}: ${wayStateWord(way)}, ${way.detail}.${way.actions.length ? ` Actions: ${way.actions.map((action) => action.label).join("; ")}.` : ""}`)
   const focused = focusedWay(input)
   if (focused) out.push(`Focused: ${focused.way.label}, ${focused.action.label}. Enter: ${focused.action.note}.`)

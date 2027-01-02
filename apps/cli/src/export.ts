@@ -1,3 +1,4 @@
+import { withoutUnfinished } from "@mendcode/protocol/unfinished"
 import type { ItemId, ItemKind, SessionEvent } from "@mendcode/protocol"
 
 type Item = { kind: ItemKind; text: string; title?: string; status?: string }
@@ -71,7 +72,7 @@ export function sessionToMarkdown(events: SessionEvent[], options: { title?: str
         out.push(`## User\n\n${item.text.trim()}`)
         break
       case "agent_message":
-        if (item.text.trim()) out.push(`## Assistant\n\n${item.text.trim()}`)
+        if (withoutUnfinished(item.text).trim()) out.push(`## Assistant\n\n${withoutUnfinished(item.text).trim()}`)
         break
       case "reasoning":
         if (options.reasoning && item.text.trim()) out.push(`<details><summary>Reasoning</summary>\n\n${item.text.trim()}\n\n</details>`)

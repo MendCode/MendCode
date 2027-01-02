@@ -2,6 +2,7 @@
 import "@mendcode/protocol/zod-config"
 import { dataDirFromEnv, defaultDataDirNow, isDefaultDataDir, mendEnv, recordStartFailure, sameDir } from "@mendcode/program/data-dir"
 import { engineEnvironment } from "./engine-environment"
+import { createNeedsYouTool } from "./needs-you-tool"
 import { instructionControls, projectSources } from "./project-control"
 import { remoteInstructions } from "./remote-instructions"
 import { createWebfetchResources } from "./webfetch-resources"
@@ -14,7 +15,7 @@ import packageJson from "../../../apps/cli/package.json"
 import { otlpFromEnvironment } from "./tracing"
 import { PROGRAM_NAME } from "@mendcode/program"
 import { appendFileSync, existsSync } from "node:fs"
-import { logLevel } from "./logging"
+import { logLevel, stderrLog } from "./logging"
 import { dropHostSessionEnv, droppedEnvLog, parseDroppedEnv, restartWithoutHostSessionEnv } from "@mendcode/client/inherited-env"
 import { completeToolPath } from "./tool-path"
 import { claudeStatus, codexStatus } from "./harness-status"
@@ -63,7 +64,7 @@ import {
 import { createModelsDev } from "./models-dev"
 import { acpAgentName } from "./acp-registry"
 import { BUILTIN_TOOLS, sandboxPolicy, canonicalDir, shellSession, createToolDefine, createWebSearchTool, loopTool, worktreeTool, prWatchTool, createComputerTools, browserTool, createUserBrowserTool, type Tool, aiConfigTool, agentProcesses, imageSetupProblem } from "@mendcode/tools"
-import { createDaemonImageGenTool, imageGenImplicit, imageGenSearchHint } from "./image-generation"
+import { createDaemonImageGenTool, hostedImageNeeded, imageGenImplicit, imageGenSearchHint } from "./image-generation"
 import { ptyAvailable } from "./pty-native"
 import { createAcpAgents } from "../../engine-acp/src/agents"
 import { connectorAgents, connectorBot, lazyHermesConnector } from "./bot-connector-agents"
@@ -86,6 +87,7 @@ import { BOT_TOOLS } from "./bot-tools"
 import { packagesTool } from "./packages-tool"
 import { sessionMetaTool } from "./session-meta-tool"
 import { todayTool } from "./today-tool"
+import { blueprintTool } from "./blueprint-tool"
 import { createLazyCodegraph } from "./lazy-codegraph"
 import { graphIndexMode, graphScope, hiddenGraphTools } from "./graph-gate"
 import { CatalogRefreshError, filteredCatalog, modelAllowed, oncePerTurn } from "./models"
@@ -114,7 +116,7 @@ import { createPromptModes, graphAutopilotPart, graphLocatePart, visiblePlanPart
 import { renderingFor, renderingText, selfKnowledgeText, visiblePlanText } from "./prompt-guidance"
 import { foreignEngine, imageRefusal, invalidChoice, modelEngine, resolveModel, unusableRoles, usableEffort, type ModelCatalog } from "./models"
 import { withRunLimitGuard } from "./run-limit-guard"
-import { claudeAlias, claudeCompactEnv, claudeSubagentEnv, createClaudeDetection, createClaudeModelCatalog, probeClaude } from "./claude-models"
+import { claudeAlias, claudeCompactPolicy, claudeSubagentEnv, createClaudeDetection, createClaudeModelCatalog, probeClaude } from "./claude-models"
 import { createEngineRouter } from "./engine-router"
 import { withCodexEngine } from "./codex-router"
 import { threadMcpEnabled } from "./thread-mcp-policy"
@@ -122,14 +124,14 @@ import { createProviderService } from "./providers"
 import { createProviderAuth } from "./provider-auth"
 import { createCacheTtl } from "./cache-ttl"
 import { readUsageProfile } from "./usage-profile"
-import { windowOverride } from "./session-context-window"
+import { lastMeasuredContext, readContextWindow, windowOverride } from "./session-context-window"
 import { memoryExtractionPrompt } from "./memory-extract-prompt"
 import { wellFormed } from "./well-formed"
 import { createResumeSource } from "./memory-resume"
 import type { ModelChoice, ModelInfo } from "@mendcode/protocol"
 import { effectiveSettings, featureOn, findModel, modelContextOf, setBuildChannel } from "@mendcode/protocol"
 import { buildChannelOf } from "../../upgrade/src/releases"
-import { claudeFastModel } from "@mendcode/protocol/wire"
+import { fastFor } from "@mendcode/protocol/wire"
 import { globalTrigger } from "./context-limits"
 import { breathe, hosting } from "./hosting"
 import { createLocalDictation } from "./voice-local"
@@ -144,7 +146,7 @@ const argv = hosting.argv ?? process.argv
 // The channel of this binary, for features that are on by default only in some (graph_autopilot).
 setBuildChannel(buildChannelOf(packageJson.version))
 /** A log line: the daemon's log file when a terminal hosts it (its screen is the TUI), stderr otherwise. */
-const logLine = (message: string) => (hosting.log ? hosting.log("info", message) : console.error(message))
+const logLine = (message: string) => (hosting.log ? hosting.log("info", message) : stderrLog("info", message))
 // Before anything is started: what a Claude Code shell left in the environment must not reach the sessions' commands and programs
 // (docs/claude-code.md, "Started from Claude Code"). The daemon program itself (`mendcode __daemon`, `bun main.ts`, not a command or
 // terminal that hosts it in its own process) restarts in place without them; a launcher that dropped them already names them in `--dropped-env`.
@@ -331,7 +333,7 @@ const backendHeaders = async () => {
 }
 /** The models the ChatGPT account can use, asked of the subscription backend with that same login and kept in `<dir>/chatgpt-models.json` (docs/connect.md#where-each-list-comes-from). */
 const chatgptModels = createChatgptModelCatalog({ dir, headers: subscriptionHeaders, signedIn: subscriptionLogin, planAccount: () => providerAuth.chatgpt.planAccount(), latestClientVersion: () => latestCodexRelease(), log: (message) => logLine(`[MODELS]: ${message}`) })
-const codexModels = () => chatgptModels.list()
+const codexModels = () => chatgptModels.list(planRoute())
 /** External agents that speak the Agent Client Protocol, from `<dir>/acp-agents.json`; each is a model `acp:<name>`. */
 const acpAgents = createAcpAgents({
   dir,
@@ -346,7 +348,9 @@ const acpAgents = createAcpAgents({
 // The directories of daemons that died without stopping are removed once, a while after start, a few at a time.
 setTimeout(() => void sweepHostMcpDirs().catch(() => undefined), 10_000).unref?.()
 // The catalog is only fetched for a daemon with somewhere to use it, and well after the first frame.
-if (engineName === "native") setTimeout(() => { if (providerService.models(true).length > 0 || acpAgents.models().length > 0) void modelsDev.refresh() }, 5_000).unref?.()
+/** Set once the daemon stops: a terminal that hosted it lives on, and no timer of this module may read the closed store. */
+let stopping = false
+if (engineName === "native") setTimeout(() => { if (!stopping && (providerService.models(true).length > 0 || acpAgents.models().length > 0)) void modelsDev.refresh() }, 5_000).unref?.()
 /**
  * The user's own pi over its RPC mode (docs/pi-engine.md). Opt-in twice: the tier must allow it (`full`, or no tier) and the user
  * must ask for it with `<dir>/pi.json` or `/tier pi on`. Its models are listed then; pi itself starts on the first turn of a session that picks one.
@@ -367,7 +371,9 @@ const modelCatalog: ModelCatalog = filteredCatalog({
   list: oncePerTurn((readOnly) => { const real = realModels(readOnly); return engineName === "native" ? [...real, ...extensionVirtualModels(real)] : real }),
   refresh: async (fresh) => {
     // Asked for by name (`mendcode models --refresh`): a list that could not be refreshed is an error, not the kept one called fresh.
-    if (fresh && (await (await loadModelDiscovery()).refresh()).includes(CHATGPT_SOURCE)) throw new CatalogRefreshError(`${CHATGPT_SOURCE} model list not refreshed: ${chatgptModels.status().error ?? "no answer"}`)
+    const failed = fresh ? await (await loadModelDiscovery()).refresh() : []
+    if (fresh && stopping) throw new CatalogRefreshError("model lists not refreshed: MendCode is stopping")
+    if (failed.includes(CHATGPT_SOURCE)) throw new CatalogRefreshError(`${CHATGPT_SOURCE} model list not refreshed: ${chatgptModels.status().error ?? "no answer"}`)
     await Promise.all([claudeProbed ? claudeDetection.refresh() : undefined, chatgptModels.settle()])
     // A terminal asks for the list at start and on /model: the new models no terminal was told of yet are said now.
     modelDiscovery?.flush()
@@ -405,10 +411,12 @@ const loadModelDiscovery = () => (discoveryLoading ??= import("./model-discovery
   ],
   models: () => modelCatalog.list(true),
   notify: (text) => announceModels(text),
+  stopping: () => stopping,
   log: (message) => logLine(`[MODELS]: ${message}`),
 })))
 // The first sweep a minute after start, well after the first frame; it arms the next one itself.
-setTimeout(() => void loadModelDiscovery().then((discovery) => discovery.start(0)), 60_000).unref?.()
+setTimeout(() => stopping ? undefined : void loadModelDiscovery().then((discovery) => { if (!stopping) discovery.start(0) }), 60_000).unref?.()
+const stopModels = () => { stopping = true; modelDiscovery?.stop() }
 let stopClaude: (() => void) | undefined
 let stopAcp: (() => void) | undefined
 
@@ -421,11 +429,19 @@ const CHATGPT_HEADER_TIMEOUT_MS = 10_000
 /** After the headers the backend sends `response.created` in the same second; a body with no byte for this long is retried at once. Later silence keeps the stream's own 120 s limit. */
 const CHATGPT_FIRST_EVENT_TIMEOUT_MS = 20_000
 /** The ChatGPT login's provider: a Sign in with ChatGPT login is spent on api.openai.com, a Codex-style one on the subscription backend; chosen per call. */
-function chatgptProvider(input: { onResponseHeaders?: (headers: Headers) => void }): import("@mendcode/engine-native").ModelProvider {
-  const common = { id: NATIVE_DEFAULTS.providerId, model: NATIVE_DEFAULTS.model, effort: NATIVE_DEFAULTS.effort, headers: subscriptionHeaders, headerTimeoutMs: CHATGPT_HEADER_TIMEOUT_MS, firstEventTimeoutMs: CHATGPT_FIRST_EVENT_TIMEOUT_MS, ...(input.onResponseHeaders ? { onResponseHeaders: input.onResponseHeaders } : {}) }
-  const codex = createResponsesProvider({ ...common, baseUrl: CHATGPT_CODEX_BASE_URL, systemAsDeveloper: true, serviceTier: () => extractionSettings().serviceTier === "fast" ? "priority" : undefined })
+function chatgptProvider(input: { onResponseHeaders?: (headers: Headers) => void; pace?: false }): import("@mendcode/engine-native").ModelProvider {
+  const common = { id: NATIVE_DEFAULTS.providerId, model: NATIVE_DEFAULTS.model, effort: NATIVE_DEFAULTS.effort, headers: subscriptionHeaders, headerTimeoutMs: CHATGPT_HEADER_TIMEOUT_MS, firstEventTimeoutMs: CHATGPT_FIRST_EVENT_TIMEOUT_MS, ...(input.pace === false ? {} : { pace: { log: logLine } }), ...(input.onResponseHeaders ? { onResponseHeaders: input.onResponseHeaders } : {}) }
+  const priority = {
+    fastSettings: () => extractionSettings(),
+    allowsPriority: chatgptModels.allowsPriority,
+    tierRejected(model: string) {
+      if (chatgptModels.refusePriority(model)) announceModels(`OpenAI refused the priority tier for ${model}. MendCode retries without it and keeps this model on standard speed until it restarts.`)
+    },
+  }
+  const codex = createResponsesProvider({ ...common, ...priority, baseUrl: CHATGPT_CODEX_BASE_URL, systemAsDeveloper: true })
   // The route's own limits and its cache routing header: CHATGPT_PLAN_ROUTE (chatgpt-auth.ts).
-  const plan = createResponsesProvider({ ...common, ...CHATGPT_PLAN_ROUTE })
+  const plan = createResponsesProvider({ ...common, ...priority, ...CHATGPT_PLAN_ROUTE,
+    ...(input.pace === false ? {} : { pace: { log: logLine, account: () => providerAuth.chatgpt.planAccount() } }) })
   const pick = () => providerAuth.chatgpt.route() === "plan" ? plan : codex
   return {
     id: common.id,
@@ -437,7 +453,7 @@ function chatgptProvider(input: { onResponseHeaders?: (headers: Headers) => void
     compact: (request) => { const chosen = pick(); if (!chosen.compact) throw new Error("[PROVIDER]: no native compaction on this route"); return chosen.compact(request) },
   }
 }
-function routedProvider(input: { onResponseHeaders?: (headers: Headers) => void } = {}) {
+function routedProvider(input: { onResponseHeaders?: (headers: Headers) => void; pace?: false } = {}) {
   const router = createProviderRouter({
     fallback: chatgptProvider(input),
     providers: () => providerService.runtime(),
@@ -450,7 +466,10 @@ function routedProvider(input: { onResponseHeaders?: (headers: Headers) => void 
     // A model another engine runs (Claude Code, an ACP agent) is never sent here: the fallback provider would answer that it does not know it.
     const elsewhere = request.model ? foreignEngine(request.model, modelCatalog) : undefined
     if (elsewhere) throw new Error(`[PROVIDER]: ${request.model} runs on ${elsewhere}, not on a provider of MendCode's own engine`)
-    yield* router.stream(request)
+    const events = router.stream(request)
+    // Kept by this frame, the history would live as long as the answer streams.
+    request = { system: "", messages: [], tools: [], signal: request.signal }
+    yield* events
   } }
 }
 
@@ -458,7 +477,7 @@ function routedProvider(input: { onResponseHeaders?: (headers: Headers) => void 
 let completionTrace: import("@mendcode/protocol").TracePort | undefined
 /** One Tree's memory of a session (set where it is built), dropped when the session is deleted. */
 /** The daemon once started; one tree asks it whether a writer was a finished workflow step. */
-let daemonReady: { workflowStepFinished(writer: import("@mendcode/protocol").SessionId, reader: import("@mendcode/protocol").SessionId): boolean } | undefined
+let daemonReady: { loadNote(sessionId: string): string | undefined; workflowStepFinished(writer: import("@mendcode/protocol").SessionId, reader: import("@mendcode/protocol").SessionId): boolean } | undefined
 let forgetOneTree: ((sessionId: import("@mendcode/protocol").SessionId) => void) | undefined
 async function completeWithUsage(input: { system: string; prompt: string; images?: import("@mendcode/engine-native").RequestImage[]; signal: AbortSignal; model?: ModelChoice | undefined; onText?(text: string): void }) {
   const span = completionTrace?.start("session.llm")
@@ -469,7 +488,7 @@ async function completeWithUsage(input: { system: string; prompt: string; images
     const provider = routedProvider()
     // An ACP agent runs whole sessions, not single completions: a session on one falls back to the default model here.
     const model = input.model && acpAgents.agentOf(input.model.model) === undefined ? usableEffort(input.model, modelCatalog) : undefined
-    const request = { system: input.system, messages: [{ role: "user" as const, content: input.prompt, ...(input.images?.length ? { images: input.images } : {}) }], tools: [], ...(model ? { model: model.model, effort: model.effort, parameters: model.parameters } : {}), signal: input.signal }
+    const request = { badRequestRetry: { used: false }, system: input.system, messages: [{ role: "user" as const, content: input.prompt, ...(input.images?.length ? { images: input.images } : {}) }], tools: [], ...(model ? { model: model.model, effort: model.effort, parameters: model.parameters, fast: model.fast } : {}), signal: input.signal }
     for await (const event of retryingCompletion({ attempt: () => provider.stream(request), signal: input.signal })) {
       if (event.type === "text") {
         text += event.delta
@@ -526,7 +545,7 @@ function systemParts(root: string, memory: string, prompts: PromptFiles, modelID
 }
 
 // Only the selected engine's package is loaded (P5): codex and faux are not needed by a native daemon.
-const createCodexEngine = engineName === "codex" ? (await import("@mendcode/engine-codex")).createCodexEngine : undefined
+const codex = engineName === "codex" ? await import("@mendcode/engine-codex") : undefined
 const createFauxEngine = engineName !== "native" && engineName !== "codex" ? (await import("@mendcode/engine-faux")).createFauxEngine : undefined
 
 const otlp = otlpFromEnvironment(process.env)
@@ -536,7 +555,11 @@ const foreignRoot = process.env.MENDCODE_FOREIGN_HOME || (atDefaultDir ? homedir
 // (the runtime, the modules, the prompts) loaded while N stopped; the store is opened the moment N lets go of the data directory.
 const afterPid = Number(arg("after-pid"))
 if (Number.isSafeInteger(afterPid) && afterPid > 1 && !hosting.active) await (await import("@mendcode/program/handover")).waitForHandover(dir, afterPid)
+// A script run with `nice` that starts the daemon must not leave it slow for every terminal (priority.ts). A terminal hosting it keeps its own.
+const lowered = hosting.active ? undefined : (await import("./priority")).restorePriority()
+if (lowered) process.stderr.write(`${new Date().toISOString()} WARN [DAEMON]: running below the normal priority (${(await import("./priority")).priorityText(lowered)}), taken from the process that started it: everything will be slow. Run mendcode daemon restart from a normal shell\n`)
 export const daemon = await startDaemon({
+  ...(lowered ? { priority: lowered } : {}),
   acpChats: {
     known: (agent) => acpAgents.get(agent) !== undefined,
     list: async (input) => (await import("../../engine-acp/src/history")).createAcpHistory({ agents: acpAgents }).list(input),
@@ -549,7 +572,7 @@ export const daemon = await startDaemon({
   ...(hosting.log ? { log: hosting.log } : {}),
   release: { version: packageJson.version },
   // Experimental bots: the Hermes connector loads with the first `bot.list` that runs with the flag on, never at start.
-  botConnectors: [lazyHermesConnector({ dir })],
+  botConnectors: [lazyHermesConnector({ dir, agents: () => acpAgents.load().agents })],
   trace: argv.includes("--trace") || process.env.MENDCODE_TRACE === "1",
   ...(otlp ? { otlp } : {}),
   ...(arg("mflow-listen") ? { mflowListen: arg("mflow-listen")! } : {}),
@@ -584,7 +607,7 @@ export const daemon = await startDaemon({
             read: async (signal) => (await import("@mendcode/engine-native/chatgpt-usage")).readChatgptUsage({ headers: subscriptionHeaders, signal }),
             // The usage page belongs to the subscription backend: a Sign in with ChatGPT login has none.
             everyMinutes: () => quotaReadsOn() && subscriptionLogin() && !planRoute() ? FREE_CODEX_READ_MINUTES : undefined,
-            paid: nativeCodexProbe({ provider: (onHeaders) => routedProvider({ onResponseHeaders: onHeaders }), models: () => codexModels(), now: Date.now }),
+            paid: nativeCodexProbe({ provider: (onHeaders) => routedProvider({ onResponseHeaders: onHeaders, pace: false }), models: () => codexModels(), now: Date.now }),
           }),
           claude: freeProbe({
             read: async (signal) => {
@@ -609,7 +632,7 @@ export const daemon = await startDaemon({
   // `/tier computer on` (features.computer) switches it on while the daemon runs; the environment variable still does at start.
   computer: { enabled: process.env.MENDCODE_COMPUTER === "1" ? true : () => extractionSettings().features?.computer === true },
   browser: { enabled: process.env.MENDCODE_BROWSER === "1", ...(process.env.MENDCODE_BROWSER_PATH ? { executable: process.env.MENDCODE_BROWSER_PATH } : {}) },
-  engine: ({ notify, compactionAhead, engineBackground, engineAgentEvent, trace, continuity, tasks, clock, store, grants, runLimits, sessionRules, emitGlobal, secrets, memory, background, interactive, workflows, peers, threads, packages, sessionMeta, loops, bot, today, loopRun, worktrees, prWatch, prReview, goals, review, customTools, extensionLayers, agents, plans, extensions, skills: skillLoader, recall, computer, browser, harness, compound, budget, auxiliary, aiConfig, inlineShell, reasoning, settingsWrite, overlap }) => {
+  engine: ({ notify, compactionAhead, engineBackground, engineAgentEvent, trace, continuity, tasks, clock, store, grants, runLimits, sessionRules, emitGlobal, secrets, memory, background, interactive, workflows, peers, huddle, threads, packages, sessionMeta, loops, bot, today, blueprint, loopRun, worktrees, prWatch, prReview, goals, review, customTools, extensionLayers, agents, plans, extensions, skills: skillLoader, recall, computer, browser, harness, compound, budget, auxiliary, aiConfig, inlineShell, reasoning, settingsWrite, overlap }) => {
     claudeQuotaSeen = () => store.latestQuota().some((quota) => quota.provider === "claude")
     announceModels = (text) => emitGlobal({ type: "extension.feedback", extension: "models", text: text.slice(0, 300), level: "info", action: { label: "/model", command: "/model" } })
     extensionProviders = () => extensions.transportProviders()
@@ -635,6 +658,8 @@ export const daemon = await startDaemon({
       const title = store.sessionInfo(sessionId)?.title?.trim()
       return agent ? `a sub-agent${title ? ` of «${title.slice(0, 30)}»` : ""}` : title
     } })
+    // The line under a tool result: files another session is changing, and an overloaded machine (docs/host-load.md).
+    const resultNote = (input: Parameters<typeof oneTree.note>[0]) => [oneTree.note(input), daemonReady?.loadNote(input.sessionId)].filter(Boolean).join("\n") || undefined
     completionTrace = trace
     forgetOneTree = oneTree.forget
     extractionSettings = () => store.settings.get()
@@ -659,7 +684,12 @@ export const daemon = await startDaemon({
     let replyLanguageLine: Promise<ReturnType<typeof import("./reply-language").createReplyLanguage>> | undefined
     const replyLanguage = async (sessionId: import("@mendcode/protocol").SessionId, text: string) => {
       const line = await (replyLanguageLine ??= import("./reply-language").then(({ createReplyLanguage }) => createReplyLanguage()))
-      const language = line(sessionId, runLimits.get(sessionId)?.responseLanguage ?? store.settings.get().language, text)
+      const spoken = line(sessionId, runLimits.get(sessionId)?.responseLanguage ?? store.settings.get().language, text)
+      // Bots of another app, once listed, and a message that names them: how to reach them, on that message only (bot-mention.ts). An ACP
+      // agent has no shell of ours to run it from.
+      const botIds = Object.keys(connectorAgents()).map((agent) => agent.slice(agent.indexOf("-") + 1))
+      const aboutBots = botIds.length > 0 && store.sessionModel(sessionId)?.model.startsWith("acp:") !== true ? await import("./bot-mention").then((module) => module.mentionsBots(text, botIds) ? module.BOTS_NOTE : "") : ""
+      const language = aboutBots ? [spoken, aboutBots].filter(Boolean).join(" ") : spoken
       // `fanout` in the message, or automatic workflows: the model is told to write a workflow script, and it starts without a prompt.
       // Only where the tier offers `workflow_script` (`fanoutOffered`): minimalist is never told to use a tool it lacks.
       const settings = store.settings.get()
@@ -698,12 +728,13 @@ export const daemon = await startDaemon({
       const problem = cfg?.enabled === true ? imageProblem(cfg) : undefined
       return imageGenSearchHint({ query, settings, tierAllows: imageTierAllows(), credential: imageCredential(), ...(problem ? { problem } : {}) })
     }
-    const builtinTools = [...BUILTIN_TOOLS, ...keyedTools, diagnosticsTool, questionTool, todoTool, createSkillTool(skills, { docs: `${PROGRAM_NAME} docs skills` }), createRememberTool(memory.propose, memory), createMemoryGraphTool(memory), createToolDefine({ userDir: dir }), workflowStartTool, workflowScriptTool, workflowStatusTool, createSidebarTool(dir, (directory, widgets) => emitGlobal({ type: "sidebar.changed", ...(directory ? { directory } : {}), widgets })), sessionsTool, tellTool, threadsTool, ...BOT_TOOLS, packagesTool, sessionMetaTool, todayTool, loopTool, worktreeTool, prWatchTool, ...codeGraphTools, lspTool, workflowSaveTool, workflowControlTool, workflowEventsTool, workflowArtifactsTool, aiConfigTool]
+    const builtinTools = [...BUILTIN_TOOLS, ...keyedTools, diagnosticsTool, questionTool, todoTool, createSkillTool(skills, { docs: `${PROGRAM_NAME} docs skills` }), createRememberTool(memory.propose, memory), createMemoryGraphTool(memory), createToolDefine({ userDir: dir }), workflowStartTool, workflowScriptTool, workflowStatusTool, createSidebarTool(dir, (directory, widgets) => emitGlobal({ type: "sidebar.changed", ...(directory ? { directory } : {}), widgets })), sessionsTool, tellTool, threadsTool, ...BOT_TOOLS, packagesTool, sessionMetaTool, todayTool, blueprintTool, loopTool, worktreeTool, prWatchTool, ...codeGraphTools, lspTool, workflowSaveTool, workflowControlTool, workflowEventsTool, workflowArtifactsTool, aiConfigTool]
     // Extensions tell an override from a clash, and `api.builtinTool` wraps, by these.
     builtinTools.push(createCustomizeUiTool(dir, extensions.reload, emitGlobal))
     builtinTools.push(createExtendTool({ dir, extensions: { reload: extensions.reload, report: extensions.report, routeInput: extensions.routeInput, checkTool: extensionToolCheck(extensions) } }))
     builtinTools.push(createSettingsTool({ settings: () => store.settings.get(), check: (patch) => store.settings.check(patch), models: (patch) => unusableRoles(patch, store.settings.get().models, modelCatalog), imageProblem: (cfg) => imageProblem(cfg), write: settingsWrite }))
     builtinTools.push(createMemoryTool(memory))
+    if (!safeMode) builtinTools.push(createNeedsYouTool({ store, mask: (id, text) => secrets.mask(id, text), now: () => clock.now(), changed: (sessionId) => emitGlobal({ type: "session.background.changed", sessionId }) }))
     // `review_config` (pr_review): the PR reviewer's config, `global` or `personal`, never guessed; its modules load on its first call.
     // Listed only while the reviewer is on (the tier permits it and `experimental.pr_review` is set), like the daemon's `pr.review`.
     const prReviewOn = () => featureOn(store.settings.get(), "pr_review", { safeMode }) && effectiveSettings(store.settings.get(), { safeMode }).experimental?.pr_review === true
@@ -773,7 +804,7 @@ export const daemon = await startDaemon({
                 set: (sessionId, agent, acpSessionId) => store.engineBindings.set(sessionId, `acp:${agent}`, acpSessionId),
               },
               clock,
-              readBlob: async (ref) => new Uint8Array(store.readBlob(ref.sha256)),
+              readBlob: ref => store.readBlobAsync(ref.sha256),
               ...(process.env.MENDCODE_ACP_TRACE
                 ? { trace: (direction: "in" | "out", line: string) => appendFileSync(process.env.MENDCODE_ACP_TRACE!, `${direction} ${line.trimEnd().slice(0, 2000)}\n`) }
                 : {}),
@@ -790,7 +821,11 @@ export const daemon = await startDaemon({
             const lean = () => claudeContextArgs(store.settings.get().claudeContext ?? "lean")
             const harnessText = await harnessSystem()
             const appendSystem = withMemoryFor(harnessText)
+            const { claudeBeforeResume, claudeRestore } = await import("./session-import-source")
+            const projectsDir = foreignRoot ? path.join(process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(foreignRoot, ".claude"), "projects") : ""
+            const restore = claudeRestore(store, dir, projectsDir)
             const engine = createClaudeEngine({
+              beforeResume: claudeBeforeResume(restore),
               bin: claudeBin,
               // A Read of a picture: its image goes to the blob store, owned by the session, so the call's card shows it.
               storeImage: (bytes, mime, sessionId) => {
@@ -805,7 +840,7 @@ export const daemon = await startDaemon({
               sessionArgs: (sessionId) => [...harness.args(sessionId), ...claudeRunLimits(runLimits.get(sessionId)).args, ...lean().args],
               waitingForMcp: harness.waiting,
               subagentContext: (sessionId) => harness.instructions(sessionId),
-              oneTree: oneTree.note,
+              oneTree: resultNote,
               overlap,
               // A Grep or a Bash grep/rg for identifiers the code graph knows gets its answer as the call's context (its sub-agents' calls too).
               ...(searchHint ? { searchHint } : {}),
@@ -829,8 +864,8 @@ export const daemon = await startDaemon({
               },
               ownTools: `mcp__${HOST_MCP_SERVER}__`,
               // The Claude Code process is the session's own: a `mendcode` client run by its tools is agent-origin with this session's mode.
-              onProcess: (sessionId, pid) => { const tracked = agentProcesses.agent(pid, sessionId); return () => tracked.exited() },
-              planApplied: (sessionId, destination) => { const target = agents.planExit?.(sessionId, destination); if (target) agents.select?.(sessionId, target.name) },
+              onProcess: (sessionId, pid) => { const tracked = agentProcesses.agent(pid, sessionId, "engine"); return () => tracked.exited() },
+              planApplied: (sessionId, destination) => { const target = agents.planExit?.(sessionId, destination); if (target?.capped && target.profile?.permission === "plan") return false; if (target) agents.select?.(sessionId, target.name) },
               // The same MendCode docs pointer a native session carries: slash commands, the PR reviewer and other MendCode features
               // are found with `mendcode docs --search`, not guessed from the harness's own tools.
               appendSystem,
@@ -839,7 +874,7 @@ export const daemon = await startDaemon({
                 const turn = turnModel(sessionId, override)
                 const choice = claudeAlias(turn)
                 const advisor = claudeAdvisorAlias(advisorFor(sessionId))
-                return { ...((turn.fast ?? store.settings.get().serviceTier === "fast") && claudeFastModel(choice.model) ? { ...choice, fast: true } : choice), ...(advisor ? { advisor } : {}) }
+                return { ...(fastFor(store.settings.get(), { engine: "claude", id: choice.model }, turn.fast) ? { ...choice, fast: true } : choice), ...(advisor ? { advisor } : {}) }
               },
               bindings: {
                 get: (sessionId) => store.engineBindings.get(sessionId, "claude"),
@@ -858,20 +893,23 @@ export const daemon = await startDaemon({
                 const settings = store.settings.get()
                 const subagent = claudeSubagentEnv({ model: model.model, subagent: rolesFor(settings, store.sessionDirectory(sessionId) || cwd).subagent, cheap: featureOn(settings, "cheap_subagents", { safeMode }), inherited: process.env.CLAUDE_CODE_SUBAGENT_MODEL })
                 const cache = claudeCacheEnv(settings)
-                // Compaction at MendCode's point (`claude_compact`), not near Claude Code's 1M window.
-                const compact = claudeCompactEnv({ model: model.model, settings, on: featureOn(settings, "claude_compact", { safeMode }) })
                 const limited = claudeRunLimits(runLimits.get(sessionId)).env
                 const leanEnv = lean().env
                 // Claude Code's background Bash is not cut by default: its cap follows `processLimits.lifetimeMinutes` (none unset), unless the user's own environment sets one.
                 const background = claudeBackgroundEnv({ lifetimeMinutes: settings.processLimits?.lifetimeMinutes, inherited: process.env.BASH_MAX_TIMEOUT_MS })
-                return { ...cache, ...subagent, ...compact, ...limited, ...leanEnv, ...background }
+                return { ...cache, ...subagent, ...limited, ...leanEnv, ...background }
               },
+              compactPolicy: (sessionId, model, reportedWindow, context) => {
+                const settings = store.settings.get()
+                return claudeCompactPolicy({ model: model.model, settings, on: featureOn(settings, "claude_compact", { safeMode }), sessionWindow: readContextWindow(store.meta, sessionId), reportedWindow, context })
+              },
+              lastContext: (sessionId) => lastMeasuredContext(store, sessionId),
               environment: credentialsFor,
               // An `/env` save reaches a running Claude Code's next Bash command. Its private updates folder is in the user's temporary
               // folder, one per data directory (never in a copy of the data directory); the next daemon empties what a crash left there.
               onEnvironmentChange: (listener) => store.environment.subscribe(listener),
               environmentDir: path.join(tmpdir(), `mendcode-claude-env-${Bun.hash(dir).toString(36)}`),
-              readBlob: async (ref) => new Uint8Array(store.readBlob(ref.sha256)),
+              readBlob: ref => store.readBlobAsync(ref.sha256),
               ...(process.env.MENDCODE_CLAUDE_TRACE
                 ? { trace: (direction: "in" | "out", line: string) => appendFileSync(process.env.MENDCODE_CLAUDE_TRACE!, `${direction} ${line.trimEnd().slice(0, 2000)}\n`) }
                 : {}),
@@ -913,6 +951,7 @@ export const daemon = await startDaemon({
           continuity,
           workflows,
           peers,
+          huddle,
           threads,
           packages,
           sessionMeta,
@@ -922,6 +961,7 @@ export const daemon = await startDaemon({
           loops,
           bot,
           today,
+          blueprint,
           loopRun,
           // Smart-mode reads of what this session's prompt was built from: the folders of the skills it may load and its instruction files, as the system prompt finds them.
           instructionRoots: (sessionId, root) => {
@@ -1034,13 +1074,14 @@ export const daemon = await startDaemon({
           lateWriteNotes: afterWrite.late,
           // Feature `syntax_check` (docs/syntax-check.md): on in every tier; `/tier syntax_check off` turns it off.
           syntaxCheck: () => featureOn(store.settings.get(), "syntax_check", { safeMode }),
-          oneTree: oneTree.note,
+          oneTree: resultNote,
           overlap,
           // A `grep` or a shell grep/rg for identifiers the code graph knows carries its answer above the search's own output.
           ...(searchHint ? { searchHint } : {}),
           // The subscription backend runs web search itself: no API key, no local process. MENDCODE_WEB_SEARCH=0 turns it off.
+          // Pictures go through `image_gen`, found with `tool_search`, in every tier: the provider-run tool added about 300 tokens to each request.
           // The provider-run web search is offered only when no `websearch` tool is registered: the model needs one way to search, and the hosted one has been failing.
-          hostedTools: () => [...(process.env.MENDCODE_WEB_SEARCH === "0" || keyedTools.length ? [] : (["web_search"] as const)), ...(process.env.MENDCODE_IMAGE_GEN === "0" ? [] : (["image_generation"] as const))],
+          hostedTools: () => [...(process.env.MENDCODE_WEB_SEARCH === "0" || keyedTools.length ? [] : (["web_search"] as const)), ...(hostedImageNeeded({ settings: store.settings.get(), credential: imageCredential(), problem: imageProblem }) ? (["image_generation"] as const) : [])],
           blobPath: (ref) => store.blobPath(ref.sha256),
           // Env wins for testing; then the model's `modelContext.compactAt`; then the user's setting; otherwise the engine default.
           compactAtTokens: (_sessionId, model) => {
@@ -1051,14 +1092,16 @@ export const daemon = await startDaemon({
           compactionAhead,
           transcript: (input) => transcripts.save(input),
           pause: breathe,
-          readStoredFile: store.readStoredFile,
+          readStoredFile: store.readStoredFileAsync,
           contextWindowFor: (sessionId) => modelCatalog.list().find((model) => model.id === mainModel(sessionId).model)?.contextWindow,
           defaultContextWindow: () => store.settings.get().defaultContextWindow,
           contextWindowOverrideFor: (sessionId, model) => windowOverride({ meta: store.meta, sessionId, model: model ? findModel(modelCatalog.list(), model) : undefined, settings: store.settings.get() })?.tokens,
-          cwdFor: (sessionId) => store.sessionDirectory(sessionId) || cwd,
+          cwdFor: (sessionId) => store.sessionDirectoryHuddle(sessionId)?.directory || cwd,
           // `read` and `@file` load nearby instructions by the same rules (names, root markers, includes) as the system prompt.
           instructions: instructionControls(() => store.settings.get()),
-          readBlob: async (ref) => new Uint8Array(store.readBlob(ref.sha256)),
+          modelImage: (ref) => store.modelImage(ref, async bytes => (await import("@mendcode/tools/image-downscale")).modelWebp(bytes)),
+          blobReadSize: store.blobReadSize,
+          readBlob: ref => store.readBlobAsync(ref.sha256),
           // Tool images (screenshots): bytes go to the blob store, history keeps the ref, and the session owns it so cleaning keeps it.
           storeBlob: async (bytes, mime, sessionId) => {
             const ref = store.putBlob(bytes, mime)
@@ -1081,7 +1124,8 @@ export const daemon = await startDaemon({
         }),
         })
       : engineName === "codex"
-      ? createCodexEngine!({
+      ? codex!.createCodexEngine({
+          get fast() { return fastFor(store.settings.get(), { engine: "codex", id: codex!.CODEX_MODEL }) },
           cwd,
           clock,
           replyLanguage,
@@ -1110,7 +1154,7 @@ export const daemon = await startDaemon({
         const hostServers = harness.servers(turn.sessionId)
         const hostInstructions = hostServers.length ? await harness.instructions(turn.sessionId, "codex") : undefined
         return createCodexEngine({
-          cwd: store.sessionDirectory(turn.sessionId) || cwd, clock, model: model.model.slice("codex:".length), ...(model.effort ? { effort: model.effort } : {}), ...((model.fast ?? store.settings.get().serviceTier === "fast") ? { fast: true } : {}),
+          cwd: store.sessionDirectory(turn.sessionId) || cwd, clock, model: model.model.slice("codex:".length), ...(model.effort ? { effort: model.effort } : {}), ...(fastFor(store.settings.get(), { engine: "codex", id: model.model }, model.fast) ? { fast: true } : {}),
           bindings: { get: (id) => store.engineBindings.get(id, "codex"), set: (id, thread) => store.engineBindings.set(id, "codex", thread) },
           onQuota: emitGlobal,
           environment: credentialsFor(turn.sessionId),
@@ -1173,7 +1217,7 @@ export const daemon = await startDaemon({
             set: (sessionId, sessionFile) => store.engineBindings.set(sessionId, "pi", sessionFile),
           },
           clock,
-          readBlob: async (ref) => new Uint8Array(store.readBlob(ref.sha256)),
+          readBlob: ref => store.readBlobAsync(ref.sha256),
           ...(process.env.MENDCODE_PI_TRACE
             ? { trace: (direction: "in" | "out", line: string) => appendFileSync(process.env.MENDCODE_PI_TRACE!, `${direction} ${line.trimEnd().slice(0, 2000)}\n`) }
             : {}),
@@ -1236,7 +1280,7 @@ export const daemon = await startDaemon({
         const [confidence, durability, changeRisk] = [score(memory.confidence), score(memory.durability), score(memory.changeRisk)]
         const sensitivity = memory.sensitivity === "low" || memory.sensitivity === "medium" || memory.sensitivity === "high" ? memory.sensitivity : undefined
         const details = { ...(confidence !== undefined ? { confidence } : {}), ...(durability !== undefined ? { durability } : {}), ...(changeRisk !== undefined ? { changeRisk } : {}), ...(sensitivity ? { sensitivity } : {}) }
-        return { scope: memory.scope as "project" | "user", text: memory.text, category: memory.category, ...(Object.keys(details).length ? { details } : {}) }
+        return { scope: memory.scope as "project" | "user", text: memory.text, category: memory.category, ...(typeof memory.quote === "string" ? { quote: memory.quote } : {}), ...(Object.keys(details).length ? { details } : {}) }
       })
     },
   } : {}),
@@ -1254,9 +1298,12 @@ export const daemon = await startDaemon({
     stopAcp?.()
     stopPi?.()
     userBrowser?.stop()
+    stopModels()
     void Promise.allSettled([mcp.stop(), lsp.stop(), formatter.stop()]).finally(() => hosting.active ? hosting.onStopped?.() : process.exit(0))
   },
 }).catch((error: unknown) => {
+  // The store may be closed already, and a terminal that hosted this start lives on.
+  stopModels()
   // A detached daemon's stderr goes nowhere: why it could not start (the data directory held by another process, a broken
   // store) is left where the terminal that started it reads it (launcher.ts `startFailureDetail`).
   if (!hosting.active) recordStartFailure(dir, error)
@@ -1273,6 +1320,7 @@ for (const signal of hosting.active ? [] : ["SIGINT", "SIGTERM"] as const) {
     stopAcp?.()
     stopPi?.()
     userBrowser?.stop()
+    stopModels()
     void Promise.allSettled([daemon.stop(), mcp.stop(), lsp.stop(), formatter.stop()]).then(() => process.exit(0))
   })
 }
@@ -1283,5 +1331,6 @@ export async function stopDaemon() {
   stopAcp?.()
   stopPi?.()
   userBrowser?.stop()
+  stopModels()
   await Promise.allSettled([daemon.stop(), mcp.stop(), lsp.stop(), formatter.stop()])
 }

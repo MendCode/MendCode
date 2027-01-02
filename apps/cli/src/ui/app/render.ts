@@ -1,3 +1,4 @@
+import { blueprintSheet, blueprintShown } from "./blueprint-slot"
 import { psCard } from "../../view/ps-card"
 import { inProject } from "../../view/project-scope"
 import { renderEnvironmentPage } from "../lazy-pages"
@@ -25,12 +26,13 @@ import { renderReasoningPage } from "../lazy-pages"
 import { renderReleasePage } from "../lazy-pages"
 import { renderTsmPage } from "../lazy-pages"
 import { renderInfoCard, renderRewindCard } from "../../view/rewind-card"
-import { goalPromptCard } from "../../view/goal"
+import { goalPromptCard, uncoveredHits } from "../../view/goal"
 import { returnPromptCard } from "../../view/return-card"
 import { fit } from "../../view/deck"
 import { paneChildren } from "./session-children"
 import { attachSidebar, SIDEBAR_GAP } from "../../view/sidebar"
 import { renderAcpPage, renderAgentPicker, renderThemePicker, themeEntries, filterPalette, composeOverlay, renderToolsPage, renderChangesPage, renderContextPage, renderLoopsPage, renderMcpsPage, renderTasksPage, renderMemoryPage, renderMemoryAssistant, memoryAssistantCursor, renderPalette, renderModelQuick, renderSetupPage, renderStoragePage, renderUsagePage, renderAgentsPage, renderPackagesPage, renderPetPicker, renderWorkflowsPage, renderCustomizePage, renderSettingsPage, renderExtensionsPage, renderHooksPage, renderConnectPage, renderProvidersPage, renderSecretsPage, renderPermissionsPage, reviewerStatus, renderDiagramView, renderSidebarEditor } from "../lazy-pages"
+import { dreamTime } from "@mendcode/protocol/memory-config"
 import type { Settings } from "@mendcode/protocol"
 import { activeTheme, themeList, themeModeState, themeSelection } from "../theme"
 import { asciiLine } from "../ascii"
@@ -40,7 +42,9 @@ import { renderModelPage } from "../lazy-pages"
 import type { PaletteItem, PaletteOverlay, PaletteState } from "../../view/palette"
 import { pageModel } from "../../view/page-views"
 import { changesData, customizeData, helpData, loopsData, modelPickerData, sessionsData, workflowsData } from "../../view/page-data"
-import { sideChat, sideChatRows, sideInput, sideInputRow } from "./aside"
+import { sideChat, sideInputRow, type createAside } from "./aside"
+import { fieldLine } from "../../view/editor"
+import { renderSideCard, type SideCard } from "./side-card"
 import { markdownStyleFor } from "../../view/markdown-style"
 import { renderFetchCard } from "../../view/fetch-card"
 import { viewRows } from "./view-rows"
@@ -84,6 +88,8 @@ export function createRender(ctx: AppContext, actions: {
   syncBackgroundTick: () => void
   syncTopbarTick: () => void
   sessionTitle: () => string
+  asideCard: ReturnType<typeof createAside>["asideCard"]
+  typedAside: ReturnType<typeof createAside>["typedAside"]
   paletteItems: () => PaletteItem[]
   rightLayout: (width: number) => { right: number; bottom: boolean }
   fileOpen: ReturnType<typeof import("./file-open").createFileOpen>
@@ -91,7 +97,7 @@ export function createRender(ctx: AppContext, actions: {
   sidebarShown: (width: number) => boolean
   /** Columns the left list takes (without the gap); 0 when it does not show. */
   sidebarCells: (width: number) => number
-  chatRows: (width: number, height: number, inlineView?: { tail: Line[] }, bottomPanel?: (room: number) => Line[], toastRow?: Line) => { rows: Line[]; placements: ImagePlacement[]; cursor: { row: number; col: number; }; panel?: { top: number; height: number } | undefined; promptFirst?: number; body: { top: number; end: number } }
+  chatRows: (width: number, height: number, inlineView?: { tail: Line[] }, bottomPanel?: (room: number) => Line[], toastRow?: Line, sideCard?: (input: { width: number; maxRows: number; lead: string }) => SideCard) => { rows: Line[]; placements: ImagePlacement[]; cursor: { row: number; col: number; }; /** The cursor is scrolled out of the box that has the keyboard: none is drawn. */ caretAway?: true; panel?: { top: number; height: number } | undefined; promptFirst?: number; sideCard?: { top: number; height: number }; body: { top: number; end: number } }
   sidebarRows: (height: number) => Line[]
   memoryDirectory: ReturnType<typeof createMemory>["memoryDirectory"]
   memoryPageData: ReturnType<typeof createMemory>["memoryPageData"]
@@ -156,6 +162,7 @@ export function createRender(ctx: AppContext, actions: {
       state.pet?.setVisible(false)
       const planRows = planLeft ? attachSidebar(plan.rows, sidebarRows(height), width - planLeft, planSide, sidebarCells(width)) : plan.rows
       const planCursor = plan.cursor && planSide === "left" ? { ...plan.cursor, col: plan.cursor.col + planLeft } : plan.cursor
+      state.drawnRows = planRows
       input.screen.draw(planRows, planCursor)
       return
     }
@@ -180,7 +187,7 @@ export function createRender(ctx: AppContext, actions: {
       : built
     const paint = overlay?.rows.length ? overlay : undefined
     // An extension modal (`api.modal`) is a card over the chat or the page, through the `overlay` slot like the other cards; it hides the caret.
-    const modalBuilt = !paint && state.extModalId ? actions.extensionModalOverlay(width, height) : !paint ? state.sidebarPicker?.overlay({ width, height, ascii: state.tuiProfile.accessible || asciiChrome(state) }) : undefined
+    const modalBuilt = !paint && state.extModalId ? actions.extensionModalOverlay(width, height) : !paint ? [state.goTo, state.chatPlace].find((window) => window?.isOpen())?.overlay({ width, height, ascii: state.tuiProfile.accessible || asciiChrome(state) }) : undefined
     const modal = modalBuilt?.rows.length ? card(modalBuilt.title ?? "", modalBuilt) : undefined
     const layered = (rows: Line[]) => (paint ? composeOverlay(rows, paint, width) : modal ? overlayLines(rows, modal.rows, { row: modal.top, col: modal.left }, width) : rows)
     // A toast floats over everything, the palette included (v1: z 4000 over the dialogs' 3000).
@@ -218,20 +225,25 @@ export function createRender(ctx: AppContext, actions: {
       const sidebarOn = sidebarShown(width)
       const chat = sideChat(ctx)
       const bottomPanel = right.bottom ? (room: number) => {
-        const sheetHeight = Math.min(Math.floor(height * (chat.open && chat.wide ? .85 : .55)), room)
+        const sheetHeight = Math.min(Math.floor(height * .55), room)
         if (sheetHeight < 3) return []
-        // An open side chat is being typed in and keeps its sheet; the cards give the chat back its rows (`panelNarrow: hide`).
-        return chat.open ? sideChatRows(chat, chatCols, sheetHeight, undefined, now(), markdownStyleFor({ profile: state.tuiProfile, mode: state.mode })) : state.tuiProfile.rightSidebar && state.tuiProfile.panelNarrow === "sheet" ? actions.rightRows(chatCols, sheetHeight) : []
+        if (blueprintShown(state)) return actions.rightRows(chatCols, blueprintSheet(state, sheetHeight))
+        return state.tuiProfile.rightSidebar && state.tuiProfile.panelNarrow === "sheet" ? actions.rightRows(chatCols, sheetHeight) : []
       } : undefined
-      const laid = chatRows(chatCols, height, undefined, bottomPanel, current && !cornerInChat ? toastView(true, chatCols)[0] : undefined)
-      const { rows, cursor, placements, panel } = laid
-      state.sideSheet = panel && chat.open && !right.right ? { ...panel, left: chatOffset, width: chatCols } : undefined
+      // `/btw`, open or being typed, is a card in the prompt's place (ui/app/side-card.ts); in the panel it is drawn with the panel.
+      const typedSide = chat.open ? undefined : actions.typedAside()
+      const sideCard = actions.asideCard() ? (room: { width: number; maxRows: number; lead: string }) => card("btw", renderSideCard(chat, { ...room, now: now(), style: markdownStyleFor({ profile: state.tuiProfile, mode: state.mode }), ...(typedSide ? { typed: typedSide } : {}) }))! : undefined
+      const laid = chatRows(chatCols, height, undefined, bottomPanel, current && !cornerInChat ? toastView(true, chatCols)[0] : undefined, sideCard)
+      const { rows, cursor, placements } = laid
+      state.blueprintSheet = right.bottom && laid.panel && blueprintShown(state) ? { left: chatOffset, width: chatCols, ...laid.panel } : undefined
+      state.sideSheet = laid.sideCard && chat.open ? { ...laid.sideCard, left: chatOffset + PROMPT_MARGIN, width: chatCols - PROMPT_MARGIN * 2 } : undefined
       const bottom = Math.max(0, Math.min(cursor.row, laid.promptFirst ?? cursor.row) - 1)
       const asideCard = state.palette ? undefined : state.fetchFacts ? card("Fetch", renderFetchCard({ facts: state.fetchFacts, width: chatCols, bottom })) : undefined
       const withAside = asideCard ? overlayLines(rows, asideCard.rows, { row: asideCard.top, col: asideCard.left }, chatCols) : rows
       const rewind = state.palette || asideCard || !state.rewindCard ? undefined : card("Rewind", renderRewindCard({ card: state.rewindCard, width: chatCols, bottom }))
       const withRewind = rewind ? overlayLines(withAside, rewind.rows, { row: rewind.top, col: rewind.left }, chatCols) : withAside
-      const goalView = state.palette || asideCard || rewind || !state.goalPrompt ? undefined : card("Goal", renderInfoCard({ card: goalPromptCard(state.goalPrompt, state.transcript.goal, now()), width: chatCols, bottom }))
+      const goalView = state.palette || asideCard || rewind || !state.goalPrompt || state.goalPrompt.kind === "summary" && state.goalArea?.open ? undefined : card("Goal", renderInfoCard({ card: goalPromptCard(state.goalPrompt, state.transcript.goal, now()), width: chatCols, bottom, plain: g.goal === "@" || state.accessible || state.mode === "minimal" }))
+      state.goalButtons = goalView?.buttons
       const withGoal = goalView ? overlayLines(withRewind, goalView.rows, { row: goalView.top, col: goalView.left }, chatCols) : withRewind
       const returnView = state.palette || asideCard || rewind || goalView || !state.returnPrompt ? undefined : card("Return", renderInfoCard({ card: returnPromptCard(state.returnPrompt), width: chatCols, bottom }))
       const withReturn = returnView ? overlayLines(withGoal, returnView.rows, { row: returnView.top, col: returnView.left }, chatCols) : withGoal
@@ -244,6 +256,8 @@ export function createRender(ctx: AppContext, actions: {
       const withQuick = quick ? overlayLines(withPs, quick.rows, { row: quick.top, col: quick.left }, chatCols) : withPs
       const preview = state.palette || modal || asideCard || rewind || goalView || returnView || psView || quick || toast.length || state.transcript.pendingRequests.length ? undefined : imagePreview(chatCols, Math.min(laid.body.end, (state.selectionMap?.promptTop ?? cursor.row) - 1))
       const withPreview = preview ? overlayLines(withQuick, preview.rows, { row: preview.top, col: preview.left }, chatCols) : withQuick
+      // A card drawn over the goal's row takes its clicks with it.
+      for (const over of [asideCard, rewind, goalView, returnView, psView, quick, preview]) if (over && state.goalArea) state.goalArea = { ...state.goalArea, hits: uncoveredHits(state.goalArea.hits, state.goalArea.top, { top: over.top, left: over.left, height: over.rows.length, width: Math.max(...over.rows.map((row) => lineWidthOf(row))) }) }
       const withRight = rightRows ? withPreview.map((row, i) => [...fit(row, chatCols), { text: " " }, ...fit(rightRows[i] ?? [], right.right)]) : withPreview
       const withSidebar = sidebarOn ? attachSidebar(withRight, sidebarRows(height), width - leftWidth, sessionsSide, sidebarCells(width)) : withRight
       // An image under the palette, a card or a toast would cover them: it shows only on a clear prompt.
@@ -251,13 +265,14 @@ export function createRender(ctx: AppContext, actions: {
       const shiftedCursor = state.sidebarFocus && sidebarOn
         ? { row: state.sidebarHits?.find((hit) => hit.sessionId === (state.sidebarSelected ?? state.sessionId))?.row ?? 0, col: sessionsSide === "left" ? 3 : width - sidebarCells(width) + 3 }
         : { ...cursor, col: cursor.col + chatOffset }
-      const sideCursor = chat.open && chat.focused && (right.right || panel) ? { row: right.right ? ((state.rightChatArea?.top ?? 0) + sideInputRow(state.rightChatArea?.height ?? height)) : panel!.top + sideInputRow(panel!.height), col: (right.right ? chatOffset + chatCols + 5 : chatOffset + 4) + sideInput(chat, right.right || chatCols).cursor } : shiftedCursor
+      const sideCursor = chat.open && chat.focused && right.right && !laid.sideCard && state.rightChatArea ? { row: state.rightChatArea.top + sideInputRow(state.rightChatArea.height), col: chatOffset + chatCols + 5 + fieldLine(chat.editor, right.right - 6).cursor } : laid.caretAway && !(state.sidebarFocus && sidebarOn) ? undefined : shiftedCursor
 
       // A picture stays unless a card is over it: the pet keeps its place while a picker or card opens elsewhere on the screen.
       const coverOfCard = (shown: { rows: Line[]; top: number; left: number } | undefined, shift: number) => shown ? coverOf({ rows: shown.rows, top: shown.top, left: shown.left + shift, measure: lineWidthOf }) : undefined
       const covers = [coverOfCard(paint, 0), coverOfCard(modal, 0), coverOfCard(quick, chatOffset), coverOfCard(asideCard, chatOffset), coverOfCard(rewind, chatOffset), coverOfCard(goalView, chatOffset), coverOfCard(returnView, chatOffset), coverOfCard(psView, chatOffset), coverOfCard(preview, chatOffset)].filter((cover) => cover !== undefined)
       const previewPlacement = preview?.placement && !paint ? [{ ...preview.placement, col: preview.placement.col + chatOffset }] : []
-      input.screen.draw(withToast(layered(withSidebar)), paint ? paint.cursor : modal ? undefined : quick ? { row: quick.cursor.row, col: quick.cursor.col + chatOffset } : sideCursor, toast.length ? [] : [...uncovered([...placements.map((placement) => ({ ...placement, col: placement.col + chatOffset })), ...(sidebarOn ? (state.sidebarImages ?? []).map((placement) => ({ ...placement, col: placement.col + (sessionsSide === "left" ? 0 : width - sidebarCells(width)) })) : [])], covers), ...previewPlacement])
+      state.drawnRows = withToast(layered(withSidebar))
+      input.screen.draw(state.drawnRows, paint ? paint.cursor : modal ? undefined : quick ? { row: quick.cursor.row, col: quick.cursor.col + chatOffset } : sideCursor, toast.length ? [] : [...uncovered([...placements.map((placement) => ({ ...placement, col: placement.col + chatOffset })), ...(sidebarOn ? (state.sidebarImages ?? []).map((placement) => ({ ...placement, col: placement.col + (sessionsSide === "left" ? 0 : width - sidebarCells(width)) })) : [])], covers), ...previewPlacement])
     } else {
       if (state.rightTick) {
         clearInterval(state.rightTick)
@@ -274,7 +289,8 @@ export function createRender(ctx: AppContext, actions: {
       const pageCursor = state.page === "memory-assistant" && state.memoryAssistant ? memoryAssistantCursor(state.memoryAssistant, pageWidth, height - (state.tuiProfile.showStatus && state.tuiProfile.pageFooter ? actions.statusRows(pageWidth).length : 0)) : state.page === "compaction" ? state.compactionCursor : undefined
       const shiftedPageCursor = pageCursor ? { ...pageCursor, col: pageCursor.col + chatOffset } : undefined
       const sidebarPlacements = sidebarOn ? (state.sidebarImages ?? []).map((placement) => ({ ...placement, col: placement.col + (sessionsSide === "left" ? 0 : width - sidebarCells(width)) })) : []
-      input.screen.draw(withToast(layered(rows)), paint?.cursor ?? (modal ? undefined : shiftedPageCursor), paint || modal || toast.length ? [] : [...placements.map((placement) => ({ ...placement, col: placement.col + chatOffset })), ...sidebarPlacements])
+      state.drawnRows = withToast(layered(rows))
+      input.screen.draw(state.drawnRows, paint?.cursor ?? (modal ? undefined : shiftedPageCursor), paint || modal || toast.length ? [] : [...placements.map((placement) => ({ ...placement, col: placement.col + chatOffset })), ...sidebarPlacements])
     }
   }
 
@@ -284,7 +300,9 @@ export function createRender(ctx: AppContext, actions: {
    */
   function noticeHint(toast: Toast, cols: number, margin: number): string {
     const more = !!state.commandOutput && !state.commandOutputReturn && (!!toast.detail || !(toast.oneLine && toast.hint) && toastCut(toast, cols, margin))
-    return [toast.action ? `enter ${toast.action}` : "", toast.hint, ...(more ? [DETAILS_HINT] : [])].filter(Boolean).join(" · ")
+    // The undo of a chat put away names the key that works at this moment (ui/app/chat-place.ts); every other action is Enter's.
+    const key = toast.action ? state.chatPlace?.undoKey(toast) ?? "enter" : ""
+    return [key ? `${key} ${toast.action}` : "", toast.hint, ...(more ? [DETAILS_HINT] : [])].filter(Boolean).join(" · ")
   }
 
   /** Inline mode: the blocks that became final go above the region once; the region is the live blocks, the prompt and the footer. */
@@ -402,7 +420,7 @@ export function createRender(ctx: AppContext, actions: {
     else if (state.page === "tasks") body = renderTasksPage({ tasks: state.childTasks ?? [], selected: state.taskSelected ?? 0, scroll: state.taskScroll ?? 0, error: state.taskError ?? "", width, height: bodyHeight })
     else if (state.page === "memory-assistant" && state.memoryAssistant) body = renderMemoryAssistant({ chat: state.memoryAssistant, memories: state.memories, width, height: bodyHeight })
     else if (state.page === "memory")
-      body = renderMemoryPage({ memories: state.memories, state: state.memoryState, ...(memoryDirectory() ? { directory: memoryDirectory()! } : {}), width, height: bodyHeight, now: now(), glyphs: g, graph: state.memoryGraph, dream: { runs: state.dreamRuns, dreamAt: state.settingsNow.dreamAt }, data: memoryPageData(width, bodyHeight) })
+      body = renderMemoryPage({ memories: state.memories, state: state.memoryState, ...(memoryDirectory() ? { directory: memoryDirectory()! } : {}), width, height: bodyHeight, now: now(), glyphs: g, graph: state.memoryGraph, dream: { runs: state.dreamRuns, dreamAt: dreamTime(state.settingsNow) }, data: memoryPageData(width, bodyHeight) })
     else if (state.page === "context") body = renderContextPage({ report: state.contextReport, error: state.contextError, state: state.contextState, width, height: bodyHeight, glyphs: g })
     else if (state.page === "changes") {
       // A click on the page is resolved against the rows this frame drew. Inside the Git page the tabs row takes the first one.

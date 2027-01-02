@@ -72,22 +72,27 @@ export function pacedFrames(clock: () => number = () => performance.now()): Fram
 }
 
 /**
- * `run` at most once per `gapMs`: the first call goes out at once, calls inside the gap fold into one that follows when it ends.
+ * The first call goes out at once. After idle, allow one earlier follow-up to catch siblings launched together;
+ * sustained changes still fold into one refresh per gap.
  * For a list asked again on every change of something that changes many times a second.
  */
-export function paced(run: () => void, gapMs: number = REFRESH_GAP_MS, clock: () => number = () => performance.now()): () => void {
+export function paced(run: () => void, gapMs: number = REFRESH_GAP_MS, clock: () => number = () => performance.now(), firstGapMs = gapMs): () => void {
   let last = -Infinity
+  let gap = gapMs
   let timer: ReturnType<typeof setTimeout> | undefined
   return () => {
     if (timer) return
-    const wait = last + gapMs - clock()
+    const now = clock()
+    const wait = last + gap - now
     if (wait <= 0) {
-      last = clock()
+      gap = now - last >= 2 * gapMs ? firstGapMs : gapMs
+      last = now
       run()
       return
     }
     timer = setTimeout(() => {
       timer = undefined
+      gap = gapMs
       last = clock()
       run()
     }, wait)

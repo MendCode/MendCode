@@ -1,6 +1,6 @@
 import type { FooterPackFile } from "@mendcode/protocol/wire"
 
-/** Coloured badges for the agent and the permission (` BUILD `, ` FULL `), and the context with its real denominator (48K/200K). */
+/** Coloured badges for plan mode or an agent and for the permission (` PLAN `, ` FULL `), and the context with its real denominator (48K/200K). */
 export default {
   label: "Badges",
   help: "coloured mode and permission badges, the context as used of its limit (48K/200K)",

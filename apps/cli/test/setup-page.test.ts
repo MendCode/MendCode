@@ -60,6 +60,8 @@ describe("setupPageKey choices", () => {
     expect(patch("dream", "l")).toEqual({ dreamAt: "03:00" })
     expect(patch("dream", "l", { dreamAt: "03:00" })).toEqual({ dreamAt: null })
     expect(patch("dream", "l", { dreamAt: "05:30" })).toEqual({ dreamAt: null })
+    // Full runs it with nothing set, so turning it off there has to be said.
+    expect(patch("dream", "l", { dreamAt: "03:00", tier: "full" })).toEqual({ dreamAt: "off" })
     expect(patch("dream", "h", { dreamAt: "05:30" })).toEqual({ dreamAt: "03:00" })
   })
   test("retention cycles presets", () => {

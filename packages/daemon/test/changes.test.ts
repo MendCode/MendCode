@@ -56,6 +56,20 @@ describe("readChanges", () => {
     expect(report.files.map((f) => `${f.path}:${f.status}:${f.binary}`)).toEqual(["img.bin:untracked:true", "readme.md:added:false"])
   })
 
+  test("changed files stay in the report when the folder holds more untracked files than it has room for", async () => {
+    const dir = repo()
+    writeFileSync(path.join(dir, "zeta.ts"), "one\n")
+    sh(dir, "add", ".")
+    sh(dir, "commit", "-q", "-m", "init")
+    writeFileSync(path.join(dir, "zeta.ts"), "two\n")
+    for (let index = 0; index < 320; index++) writeFileSync(path.join(dir, `data-${String(index).padStart(3, "0")}.txt`), "x\n")
+    const report = await readChanges(dir)
+    expect(report.files).toHaveLength(300)
+    expect(report.omittedFiles).toBe(21)
+    expect(report.files.at(-1)).toMatchObject({ path: "zeta.ts", status: "modified", additions: 1 })
+    expect(report.files[0]).toMatchObject({ path: "data-000.txt", status: "untracked", additions: 1 })
+  })
+
   test("an untracked symlink is reported without reading what it points to", async () => {
     const dir = repo()
     const outside = mkdtempSync(path.join(tmpdir(), "changes-outside-"))

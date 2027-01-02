@@ -112,8 +112,7 @@ Who may post and who may ask:
 
 - `publishers: maintainers` (the default): only a login with write access posts. A reviewer that may not post keeps its reviews
   in its own session.
-- `@mendcode` commands are taken only from someone with write access. Anyone else gets one reply that only maintainers can run
-  it, and nothing changes ([commands](pr-review.md#commands-in-a-pull-request)).
+- For `@mendcode` commands, the daemon checks write access. If GitHub cannot return a commenter's permission, it can use the comment's author association instead. See [permission checks](pr-review.md#permission-checks).
 
 ## A. Hosted workflow (GitHub only)
 
@@ -347,10 +346,14 @@ Open `/reviews` (or `/pr dashboard`) for review jobs grouped by state and stack.
 | `s`, `S` | Open the review session or fix session |
 | `p`, `u` | Pause or resume |
 | `x` | Cancel |
-| `R` | Retry; asks for a reason |
+| `r` | Refresh the page and PR states |
+| `R` | Retry a failed, cancelled or stale job; asks for a reason |
+| `d` | Confirm removal of a finished PR and its earlier runs from the list. Nothing changes on the PR |
 | `t` | Take over the job's fix session, or release it |
 | `c` | Show effective config and where each key came from |
 | `/` | Filter |
+| `f`, `F` | Cycle the state filter forward or back |
+| `m` | Cycle repositories |
 | `2` | Show watches and reviewers, with each device and its availability |
 | `?` | List every key under the tabs |
 
@@ -360,8 +363,7 @@ The Watches tab's ledger keeps the 24-hour totals and tokens.
 
 ### Inspect or start a review
 
-`/pr list` shows each watched PR and why an unreviewed PR is waiting: `draft: waits for ready for review`, or `label
-  \`no-review\` excluded`. It also shows `jobs: N queued, M waiting`.
+`/pr repos` shows each repository watch. Below the table, look for `jobs: N queued, M waiting` and up to three skipped PRs per watch with reasons such as `draft: waits for ready for review`. `/pr list` shows only this session's individual [PR watches](pr-watch.md).
 
 Run `/pr review 42` to review one PR now in your session. Asking your session "review PR 42" does the same through `pr_review`, which asks approval first unless the session has full access.
 
@@ -382,6 +384,10 @@ In a pull request (write access needed):
 |---|---|
 | `@mendcode review` | Reviews the PR. A head already reviewed gets one reply linking that review ("the next push will be reviewed"), and the request is kept: the next head is reviewed even with `triggers.synchronize` off, after a restart too, until the PR closes. A PR the filters exclude gets one reply naming the filter. |
 | `@mendcode review @alice` | The same, answered only by the reviewer running as `@alice`. |
+| `@mendcode review full` | Request the whole diff again rather than just new work. |
+| `@mendcode describe` | Update the PR description from the finished review, requesting a review first if needed. |
+| `@mendcode resolve` | Resolve threads for MendCode findings marked fixed, on GitHub or GitLab. |
+| `@mendcode approve` | Submit an approval only with `commands.approve: true`, a finished review of this head and no open confirmed findings. |
 | `@mendcode fix [what]` | One fix commit, pushed only with `fixes: true` and passing checks; never on the hosted workflow. |
 | `@mendcode explain [question]` | A reply to one of MendCode's review comments: a read-only child answers about that finding. |
 | `@mendcode pause` / `resume` | Stop or restart automatic reviews of new pushes on this PR. |
@@ -398,9 +404,9 @@ A comment from the daemon's own login runs like `/pr review`; its `@mendcode fix
 | `/pr repos` says `ended (unreadable)` | A permanent error for 15 awake minutes: the repository is gone, access was revoked, or the origin changed. Fix the access, then run `/pr watch-repo` again. A network outage does not end a watch. |
 | `/pr repos` says `paused (…)` | `gh` is missing or logged out (GitLab: `glab`; Gitea: `GITEA_TOKEN`). Log it in. The watch retries every 5 minutes and resumes by itself, and `/pr watch-repo` retries now. |
 | Nothing is posted | `enabled: true` is missing on the base branch, `/pr publish on` was never answered, the login is not a publisher, or another reviewer already posted a MendCode review of that head. The session notice says which. |
-| A PR is not reviewed | `/pr list` gives the reason (draft, label, path, author, mode). On a `requested` watch, only PRs that request your login, are assigned to you, or route to your personal reviewer by area or label count. A PR open before the watch started is reviewed only within the backlog's limits, and the `/pr watch-repo` answer says why it skipped one. |
+| A PR is not reviewed | Check `/pr repos` for skip reasons (draft, label, path, author, mode). On a `requested` watch, only PRs that request your login, are assigned to you, or route to your personal reviewer by area or label count. A PR open before the watch started is reviewed only within the backlog's limits, and the `/pr watch-repo` answer says why it skipped one. |
 | A job is `waiting` | Another device or login runs that reviewer, a claim is held elsewhere, a quota reset is due, or a network outage is being waited out. The job's detail in `/reviews` says which. |
-| A job is `checkpointed` | The token budget, a quota or a rate limit stopped it. Its candidates are kept. Raise `budget.tokens_per_pr` if it was the budget, then `R` retry with a reason: only the verify pass runs, and nothing is reviewed twice. With `on_quota: wait`, a quota stop resumes by itself after the reset ([budgets](pr-review.md#budgets-quotas-and-accounting)). MendCode never switches to another model, provider or paid usage. |
+| A job is `checkpointed` | Use `/pr review <n>` to continue a partial review with its remaining work. Raise `budget.tokens_per_pr` if needed. With `on_quota: wait`, a quota stop resumes by itself after the reset ([budgets](pr-review.md#budgets-quotas-and-accounting)). MendCode never switches to another model, provider or paid usage. |
 | A job is `stale` | Someone pushed while it ran. Its result is not posted, and the new head gets its own job. |
 | A job is `failed` | It failed 5 attempts on something other than a network or forge outage. Or its fix round left a finding open: the re-check of the pushed fix still found it, the stop names it (`1 confirmed finding still open (cancel.ts:8)`), and `fix-once` never ends `done` then. The detail shows the reason. `R` retries it, and a new push starts a new job. |
 | A turn "stalled" | The model sent no event for 10 minutes (a fix session waiting for your approval does not count), or the turn reached its 2-hour cap. The job's work is kept in its checkpoint and retried with backoff, and each retry spends an attempt. There is no fixed time limit for a turn that keeps working. |

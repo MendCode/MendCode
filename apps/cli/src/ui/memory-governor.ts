@@ -28,7 +28,14 @@ export const INPUT_QUIET_MS = 400
  */
 export const MAX_SKIPPED_COLLECTIONS = 3
 
-export type MemoryGovernor = { frame(): void; /** A key arrived: a due collection waits until the keys rest. */ noteInput(): void; dispose(): void }
+/**
+ * While the window is dragged every frame lays the whole chat out again and leaves far more garbage than a normal one. Every this many of
+ * them ask for an asynchronous collection, so the process reuses its pages, and only every second one counts towards the next full
+ * collection: a drag over a long chat peaks lower and takes less CPU than with full collections alone.
+ */
+export const RESIZED_FRAMES_PER_NUDGE = 4
+
+export type MemoryGovernor = { /** `resized`: the frame laid everything out again for another window size. */ frame(resized?: boolean): void; /** A key arrived: a due collection waits until the keys rest. */ noteInput(): void; dispose(): void }
 
 /**
  * While keys arrive the due full collection waits, but frames keep leaving garbage: an asynchronous collection request
@@ -74,6 +81,7 @@ export function createMemoryGovernor(options: { every?: number; startupFrames?: 
   const intervalAt = (drawn: number) => drawn < startupFrames ? Math.min(every, STARTUP_FRAMES_PER_COLLECTION) : every
   let frames = 0
   let drawn = 0
+  let resizes = 0
   let wait = intervalAt(0)
   let lastInput = -Infinity
   let skipped = 0
@@ -99,8 +107,12 @@ export function createMemoryGovernor(options: { every?: number; startupFrames?: 
     }, Math.max(1, lastInput + INPUT_QUIET_MS - now()))
   }
   return {
-    frame() {
+    frame(resized = false) {
       drawn++
+      if (resized && every > 0) {
+        if (++resizes % RESIZED_FRAMES_PER_NUDGE === 0) nudge()
+        if (resizes % 2) return
+      }
       if (every <= 0 || ++frames < wait) return
       if (typing() && skipped < MAX_SKIPPED_COLLECTIONS) {
         skipped++

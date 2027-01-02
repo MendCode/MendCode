@@ -463,6 +463,24 @@ export type WorkflowVerification = z.infer<typeof WorkflowVerification>
 
 const Override = lazySchema(() => z.strictObject({ reason: z.string().min(1).max(500), at: z.number().int().nonnegative() }))
 
+/** Room for the 200 agents of a run and the ones script edits drop; past it the oldest are forgotten. */
+export const WORKFLOW_RETIRED_SESSIONS = 512
+
+const count = () => z.number().int().nonnegative()
+const retiredTally = () => ({ done: count(), failed: count(), checks: count(), checksFailed: count(), startedAt: count().optional(), endedAt: count().optional() })
+
+/** Totals of the finished tasks a long run took out of its record (their usage is in `retiredUsage`). */
+const WorkflowScriptRetired = lazySchema(() => z.strictObject({
+  /** In first-seen order; `other` holds tasks of no listed phase. */
+  phases: z.array(z.strictObject({ title: z.string().max(80), ...retiredTally() })).max(24),
+  other: z.strictObject(retiredTally()),
+  engines: z.array(z.strictObject({ engine: WorkflowEngineId, agents: count(), tokens: count() })).max(32).optional(),
+  /** Unfinished tasks dropped, still counted against the call ceiling. */
+  discarded: count().optional(),
+  /** Sessions of the retired and dropped tasks: the run still owns them. */
+  sessions: z.array(SessionId).max(WORKFLOW_RETIRED_SESSIONS).optional(),
+}))
+
 /**
  * What a script run keeps in its row (the journal holds the rest): whether its host process runs, how many agent calls it
  * made, where it is, its log tail and result. `budget` replaces the declared caps once the user raised them.
@@ -481,6 +499,7 @@ export const WorkflowScriptState = lazySchema(() => z.strictObject({
   budget: WorkflowScriptBudget.optional(),
   /** Times the host process started (a restart or a resume replays the journal). */
   starts: z.number().int().nonnegative(),
+  retired: WorkflowScriptRetired.optional(),
 }))
 export type WorkflowScriptState = z.infer<typeof WorkflowScriptState>
 
@@ -509,6 +528,8 @@ export const WorkflowRun = lazySchema(() => z.strictObject({
   startedAt: z.number().int().nonnegative(),
   endedAt: z.number().int().nonnegative().optional(),
   updatedAt: z.number().int().nonnegative(),
+  /** Milliseconds the run was active up to `updatedAt` (not paused, blocked, queued or without a daemon); absent when a reader derives the same without it: zero while queued, else the time its tasks were running, at most `updatedAt - startedAt`. */
+  activeMs: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   definitionId: WorkflowDefinitionId.optional(),
   revisionId: WorkflowRevisionId.optional(),
   revision: z.number().int().positive().optional(),
@@ -580,6 +601,24 @@ export const WorkflowScriptSummary = lazySchema(() => z.strictObject({
   outcome: z.strictObject({ state: z.string().max(40), reason: z.string().max(200).optional() }).optional(),
 }))
 export type WorkflowScriptSummary = z.infer<typeof WorkflowScriptSummary>
+
+/** Every session a run owns: root, tasks (in the record or retired from it) and auditors. */
+export function workflowSessionIds(run: Pick<WorkflowRun, "rootSessionId" | "tasks" | "script" | "verifications">): SessionId[] {
+  return [run.rootSessionId, ...(run.script?.retired?.sessions ?? []), ...run.tasks.flatMap((task) => (task.sessionId ? [task.sessionId] : [])), ...run.verifications.flatMap((round) => (round.audit ? [round.audit.sessionId] : []))]
+}
+
+/** Tasks over the run's whole life: the rows it holds and those it retired. */
+export function workflowTaskTotals(run: Pick<WorkflowRun, "tasks" | "script">): { done: number; failed: number; total: number } {
+  const retired = run.script?.retired
+  const totals = { done: 0, failed: 0, total: run.tasks.length }
+  for (const tally of retired ? [...retired.phases, retired.other] : []) {
+    totals.done += tally.done
+    totals.failed += tally.failed
+    totals.total += tally.done + tally.failed
+  }
+  for (const task of run.tasks) if (task.state === "done" || task.state === "failed") totals[task.state]++
+  return totals
+}
 
 /** The caps a script run is held to now: the raised ones, else the declared ones, else the built-in defaults. */
 export function effectiveScriptBudget(run: Pick<WorkflowRun, "plan" | "script">): WorkflowScriptBudget {
@@ -730,26 +769,30 @@ function summarizeScript(run: WorkflowRun): { summary: WorkflowScriptSummary; li
   const finished = run.tasks.filter((task) => FINISHED_TASK.has(task.state))
   const kept = new Set([...finished.filter((task) => task.kind !== "check").slice(-SCRIPT_LISTED_STEPS), ...finished.filter((task) => task.kind === "check").slice(-SCRIPT_LISTED_FINISHED)])
   const listed = run.tasks.filter((task) => !FINISHED_TASK.has(task.state) || kept.has(task))
-  const titles = [...script.meta.phases.map((phase) => phase.title), ...run.tasks.flatMap((task) => (task.phase ? [task.phase] : []))]
+  const totals = workflowTaskTotals(run)
+  const titles = [...script.meta.phases.map((phase) => phase.title), ...(host.retired?.phases.map((phase) => phase.title) ?? []), ...run.tasks.flatMap((task) => (task.phase ? [task.phase] : []))]
   const phases = [...new Set(titles)].slice(0, 24).map((title) => {
     const tasks = run.tasks.filter((task) => task.phase === title)
-    const completed = tasks.filter((task) => task.state === "done").length
-    const terminal = tasks.length > 0 && tasks.every((task) => ["done", "failed", "skipped", "stopped"].includes(task.state))
-    const progress = tasks.length === 0 ? (host.phase === title ? "running" as const : "pending" as const) : completed === tasks.length ? "done" as const : terminal ? "blocked" as const : "running" as const
+    const past = host.retired?.phases.find((phase) => phase.title === title)
+    const total = tasks.length + (past ? past.done + past.failed : 0)
+    const completed = tasks.filter((task) => task.state === "done").length + (past?.done ?? 0)
+    const terminal = total > 0 && tasks.every((task) => ["done", "failed", "skipped", "stopped"].includes(task.state))
+    const progress = total === 0 ? (host.phase === title ? "running" as const : "pending" as const) : completed === total ? "done" as const : terminal ? "blocked" as const : "running" as const
     const detail = script.meta.phases.find((phase) => phase.title === title)?.detail
-    const starts = tasks.flatMap((task) => (task.startedAt !== undefined ? [task.startedAt] : []))
-    const ends = tasks.flatMap((task) => (task.endedAt !== undefined ? [task.endedAt] : []))
+    const starts = [past?.startedAt, ...tasks.map((task) => task.startedAt)].filter((at) => at !== undefined)
+    const ends = [past?.endedAt, ...tasks.map((task) => task.endedAt)].filter((at) => at !== undefined)
     const checks = tasks.filter((task) => task.kind === "check")
+    const checked = checks.length + (past?.checks ?? 0)
     return {
-      title, ...(detail ? { detail } : {}), state: progress, completed, total: tasks.length,
+      title, ...(detail ? { detail } : {}), state: progress, completed, total,
       ...(starts.length ? { startedAt: Math.min(...starts) } : {}), ...(terminal && ends.length ? { endedAt: Math.max(...ends) } : {}),
-      agents: tasks.length - checks.length, checks: checks.length, checksFailed: checks.filter((task) => task.state === "failed").length,
+      agents: total - checked, checks: checked, checksFailed: checks.filter((task) => task.state === "failed").length + (past?.checksFailed ?? 0),
     }
   })
   const outcome = outcomeOf(host.result)
-  const usage = run.tasks.reduce((sum, task) => ({ tokens: sum.tokens + (task.usage?.input ?? 0) + (task.usage?.output ?? 0), costMicros: sum.costMicros + (task.usage?.costMicros ?? 0) }), { tokens: 0, costMicros: 0 })
+  const usage = run.tasks.reduce((sum, task) => ({ tokens: sum.tokens + (task.usage?.input ?? 0) + (task.usage?.output ?? 0), costMicros: sum.costMicros + (task.usage?.costMicros ?? 0) }), { tokens: (run.retiredUsage?.input ?? 0) + (run.retiredUsage?.output ?? 0), costMicros: run.retiredUsage?.costMicros ?? 0 })
   const count = (...states: string[]) => run.tasks.filter((task) => states.includes(task.state)).length
-  const engines: Record<string, { agents: number; tokens: number }> = {}
+  const engines: Record<string, { agents: number; tokens: number }> = Object.fromEntries((host.retired?.engines ?? []).map(({ engine, agents, tokens }) => [engine, { agents, tokens }]))
   for (const task of run.tasks) {
     if (!task.engine) continue
     const entry = engines[task.engine] ?? { agents: 0, tokens: 0 }
@@ -766,8 +809,8 @@ function summarizeScript(run: WorkflowRun): { summary: WorkflowScriptSummary; li
       phases,
       budget: effectiveScriptBudget(run),
       usage: { agents: host.calls, tokens: usage.tokens, costMicros: usage.costMicros, ...(Object.keys(engines).length ? { engines } : {}) },
-      counts: { pending: count("pending"), running: count("running", "needs_input"), done: count("done"), failed: count("failed") },
-      omitted: run.tasks.length - listed.length,
+      counts: { pending: count("pending"), running: count("running", "needs_input"), done: totals.done, failed: totals.failed },
+      omitted: totals.total - listed.length,
       logs: host.logs,
       ...(host.approvals?.length ? { approvals: host.approvals } : {}),
       ...(host.result ? { result: host.result.slice(0, 500) } : {}),

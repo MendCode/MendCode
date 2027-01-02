@@ -19,7 +19,7 @@ Children inherit your permission mode (lowered by their agent's cap), work in yo
 Model: task's, agent's, subagent role, else (cheap_subagents, balanced) your provider's mid tier under a large one (Sol → Luna, Opus → Sonnet), else yours.
 
 Limits (a call over one fails by name: wait or continue a task_id, do not retry in a loop):
-  [[setting:subagentDepth]] 1 (0 turns task off) · [[setting:subagentMaxChildren]] 4 running per parent · [[setting:subagentMaxDescendants]] 16 per tree · 256 per tree started · approval wait [[setting:subagentApprovalTimeout]] 10 min · no-one-attached [[setting:unattendedApprovalTimeout]] 10.
+  [[setting:subagentDepth]] 1 (0 turns task off) · [[setting:subagentMaxChildren]] 4 running per parent · [[setting:subagentMaxDescendants]] 16 per tree · 256 per user message · approval wait [[setting:subagentApprovalTimeout]] 10 min · no-one-attached [[setting:unattendedApprovalTimeout]] 10.
 
 Controls (no model tool): /pause [id] finishes the turn, holds the queue; /unpause; /stop [id] cancels it and every child. /tasks lists children (x cancel, b detach, w wait); /bg detaches to Agent View; /tree; /relaunch restarts stopped Claude Code agents.
 

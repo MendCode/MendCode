@@ -217,7 +217,8 @@ describe("prompt area in the app", () => {
     const rules = rows.flatMap((row, index) => (row.trimEnd() === `  ${"─".repeat(96)}` && row.length === 100 ? [index] : []))
     expect(rules).toHaveLength(2)
     expect(rows[rules[0]! + 1]!.trimEnd()).toBe('  ❭ Ask anything... "Fix a TODO in the codebase"')
-    expect(rows.at(-1)!.trim()).toBe("Build")
+    // Nothing to say yet: the normal agent is not named, and the row keeps its place.
+    expect(rows.at(-1)!.trim()).toBe("")
     expect(rows.some((row) => row.includes("ctrl+v image"))).toBe(false)
   })
 
@@ -242,7 +243,7 @@ describe("prompt area in the app", () => {
     await Bun.sleep(5)
     app.render()
     // Balanced places the reasoning effort beside the model (its tier's `effort` segment); the loop follows behind the divider.
-    expect(text().at(-1)).toBe("   Build · GPT-6-Luna · high · codex │ ↻ 1 loop")
+    expect(text().at(-1)).toBe("   GPT-6-Luna · high · codex │ ↻ 1 loop")
   })
 
   test("minimal keeps bare rules and nothing below the prompt", () => {
@@ -254,6 +255,19 @@ describe("prompt area in the app", () => {
     expect(rows.at(-2)).toBe("─".repeat(100))
   })
 
+  test("minimal says plan mode on its blank last row, and nothing moves", () => {
+    const { app, text, ev } = harness({ mode: "minimal" })
+    app.render()
+    const before = text()
+    ev({ type: "session.permission", mode: "plan" })
+    app.render()
+    expect(text().at(-1)).toBe("Plan")
+    expect(text().findLastIndex((row) => /^─+$/.test(row))).toBe(before.findLastIndex((row) => /^─+$/.test(row)))
+    ev({ type: "session.permission", mode: "ask" })
+    app.render()
+    expect(text().at(-1)).toBe("")
+  })
+
   test("full keeps one footer row and the working state above the prompt", async () => {
     const { app, text, ev, turnId } = harness({ mode: "full" })
     app.applySettings({})
@@ -261,7 +275,7 @@ describe("prompt area in the app", () => {
     ev({ type: "foreground.state", state: "generating", turnId })
     app.render()
     const rows = text()
-    expect(rows.at(-1)!.trim()).toBe("Build")
+    expect(rows.at(-1)!.trim()).toBe("")
     expect(rows.at(-2)!.trim()).toMatch(/^─+$/)
   })
 
@@ -316,6 +330,31 @@ describe("prompt area in the app", () => {
     expect(sent.find((command) => command.type === "turn.cancel")).toBeDefined()
     expect(text().some((row) => row.includes("[esc again to interrupt]"))).toBe(false)
     now += 1
+  })
+
+  test("Esc pressed again and again while the daemon is busy takes the message back once and says it is stopping", async () => {
+    let free!: () => void
+    const busy = new Promise<void>((resolve) => { free = resolve })
+    const message = ids("item")
+    const { app, text, ev, turnId, sent } = harness({
+      now: () => NOW,
+      send: (async (command: { type: string }) => {
+        await busy
+        return command.type === "session.undo" ? { ok: true, result: { turnIds: [turnId], itemId: message, files: { restored: [], removed: [], skipped: [] }, history: { messages: 1, tracked: true }, shellUntracked: false, notes: [], prompt: { text: "su dale", attachments: [] }, canRedo: true, changes: [] } } : { ok: true, result: {} }
+      }) as never,
+    })
+    ev({ type: "turn.started", turnId, queueId: ids("queue") })
+    ev({ type: "item.started", turnId, itemId: message, kind: "user_message" })
+    ev({ type: "item.completed", itemId: message, status: "ok", text: "su dale" })
+    ev({ type: "foreground.state", state: "generating", turnId })
+    const pressed = Array.from({ length: 20 }, () => app.onKey("\x1b"))
+    await Bun.sleep(5)
+    expect(text().some((row) => row.includes("stopping"))).toBe(true)
+    free()
+    await Promise.all(pressed)
+    await Bun.sleep(5)
+    expect(sent.filter((command) => command.type === "session.undo")).toHaveLength(1)
+    expect(app.editor.text).toBe("su dale")
   })
 
   test("Esc Esc before the model answered takes the message back: an undo of it, its text in the prompt to fix, no cancel left over", async () => {
@@ -732,19 +771,22 @@ describe("approvals and the queue", () => {
     expect(h.sent.at(-1)).toMatchObject({ type: "request.resolve", decision: { kind: "approve", scope: "session" } })
   })
 
-  test("a queued message has a QUEUED chip, and the next one a SEND chip that promotes it", async () => {
+  test("one queue summary and one clickable send action for the first message", async () => {
     const h = harness({ height: 40 })
     h.ev({ type: "turn.started", turnId: h.turnId, queueId: ids("queue") })
     h.ev({ type: "foreground.state", state: "generating", turnId: h.turnId })
     const first = ids("queue")
     h.ev({ type: "queue.changed", queue: [{ queueId: first, preview: "one", attachments: 0 }, { queueId: ids("queue"), preview: "two", attachments: 0 }] })
     const rows = h.text()
-    const at = rows.findIndex((row) => row.includes("… one"))
-    expect(rows[at]).toContain("↗ SEND")
-    expect(rows[at]).toContain("QUEUED")
-    expect(rows[at + 1]).toContain("QUEUED")
-    expect(rows[at + 1]).not.toContain("SEND")
-    const col = rows[at]!.indexOf("SEND")
+    const at = rows.findIndex((row) => row.includes("2 queued ·"))
+    expect(rows[at + 1]).toContain("1. one")
+    expect(rows[at + 2]).toContain("2. two")
+    expect(rows[at]).toContain("↗ Send")
+    expect(rows.join("\n")).toContain("2 queued ·")
+    expect(rows[at]).not.toContain("QUEUED")
+    expect(rows[at + 1]).not.toContain("QUEUED")
+    expect(rows[at + 1]).not.toContain("↗ Send")
+    const col = rows[at]!.indexOf("Send")
     await h.app.onKey(`\x1b[<0;${col + 1};${at + 1}M`)
     expect(h.sent.at(-1)).toMatchObject({ type: "queue.promote", queueId: first })
     await h.app.onKey(`\x1b[<0;3;${at + 1}M`)
@@ -837,8 +879,8 @@ describe("shell mode", () => {
     h.ev({ type: "queue.added", queueId: shellId, text: "bun test", attachments: [], shell: true })
     h.ev({ type: "queue.changed", queue: [{ queueId: shellId, preview: "bun test", attachments: 0 }, { queueId: ids("queue"), preview: "then explain", attachments: 0 }] })
     const rows = h.text()
-    expect(rows.some((row) => row.includes("… $ bun test"))).toBe(true)
-    expect(rows.some((row) => row.includes("… then explain"))).toBe(true)
+    expect(rows.some((row) => row.includes("1. $ bun test"))).toBe(true)
+    expect(rows.some((row) => row.includes("2. then explain"))).toBe(true)
   })
 
   test("minimal marks shell mode with a ! lead and still draws nothing below", async () => {
@@ -871,7 +913,7 @@ describe("script status line", () => {
     h.app.onGlobal(line({ left: [{ text: "main", fg: "#22c55e", bold: true }, { text: "3 changed" }], right: [{ text: "12:04", fg: "#38bdf8" }] }))
     const row = h.text().at(-1)!
     // Balanced adds the effort beside the model; the script's right segment still ends the row.
-    expect(row).toMatch(/^ {3}Build · GPT-6-Luna · high · codex · main · 3 changed +12:04$/)
+    expect(row).toMatch(/^ {3}GPT-6-Luna · high · codex · main · 3 changed +12:04$/)
     const spans = h.frame().at(-1)!
     expect(spans.find((span) => span.text === "main")).toMatchObject({ fgHex: "#22c55e", bold: true })
     expect(spans.find((span) => span.text === "3 changed")).toMatchObject({ fg: "muted" })

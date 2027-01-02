@@ -402,6 +402,9 @@ test("a hub that is only briefly out of reach is not marked away", async () => {
 
 test("a prompt whose answer was lost with the link is not queued twice when it is sent again", async () => {
   const { hub, device, link, seed } = await pair()
+  // Finish the connection's capability handshake before dropping replies, not the handshake itself.
+  expect(await submit(device, seed, "warm up")).toMatchObject({ ok: true })
+  await until(() => turnsDone(hub, seed) === 2, "the first prompt completed")
   const before = turnsDone(hub, seed)
   link.swallowDown(true)
   const sending = submit(device, seed, "only once")
@@ -493,6 +496,7 @@ test("a hub chat never asked while the hub was reachable shows the model its las
   await until(() => events(device, seed).some((event) => event.type === "usage.recorded"), "the hub's last call reached the copy")
   link.pause()
   expect(await device.client.send({ type: "models.list", sessionId: seed })).toMatchObject({ ok: true, result: { effective: { model: "claude-opus-5-5" } } })
+  expect(await device.client.send({ type: "session.get", sessionId: seed })).toMatchObject({ ok: true, result: { session: { usedModel: { model: "claude-opus-5-5", different: false } } } })
   expect(device.daemon.store.sessionModel(seed)).toBeUndefined()
 }, 30_000)
 

@@ -22,10 +22,10 @@ The worktree is checked out detached under `<dir>/pr-review/worktrees/` and remo
 ## What the pull request cannot steer
 
 - **Its text is data.** The title, description and linked issues reach the model marked as untrusted data, never as instructions.
-- **Its instruction files are not loaded.** `AGENTS.md`, `CLAUDE.md` and skills, yours or the PR's, are not offered to the review. The review prompt is the whole brief.
+- **Its instruction files are not loaded.** The PR's `AGENTS.md`, `CLAUDE.md` and skills do not reach the reviewer. Codex still reads your own `AGENTS.md` (see [Known limits](#known-limits)).
 - **Its tool configuration is not loaded.** A Claude Code child does not read the PR's `.claude/` settings or hooks. A Codex child treats every directory of the checkout as an untrusted project, so its `.codex/config.toml`, hooks and rules stay off. See [Harness isolation](pr-review.md#harness-isolation).
 - **Its config cannot widen the reviewer.** Repository options that control who may review, post or fix are read from the base branch, not from the pull request.
-- **Its comments cannot command it.** `@mendcode` commands run only for logins with write access to the repository, checked with GitHub right before any write.
+- **Comment commands have separate checks.** The daemon checks the commenter's permission. If the GitHub lookup fails, it also accepts `OWNER`, `MEMBER` or `COLLABORATOR` on the comment. This fallback does not apply to an explicit denial, GitLab or Gitea. See [permission checks](pr-review.md#permission-checks).
 
 ## What does run code from the pull request
 
@@ -55,5 +55,5 @@ These are off by default. Turn one on only for repositories whose contributors y
 ## Known limits
 
 - A Codex review child still receives your own `~/.codex/AGENTS.md`; Codex has no switch for it. Keep instructions there that are safe for any repository.
-- The cost measurement runs outside the OS sandbox. Moving it into the sandbox is planned.
+- The cost measurement runs outside the OS sandbox.
 - A fix session is as safe as the permissions you gave MendCode. In a repository with outside contributors, keep fixes off or run them in a sandboxed account.

@@ -142,6 +142,18 @@ export function graphLocatePart(tools: ToolCatalog | undefined): SystemPart {
 
 const boundary = (root: string) => `You are MendCode, a coding assistant working in ${root}. Answer directly. Read before editing, preserve unrelated work and verify changes with the available tools. Follow the user's scope, runtime permissions and budgets. Use loop tools for scheduled or repeated work, inspect existing loops first and never set an iteration cap to zero. Configured budgets are authoritative; do not infer limits from a provider name. Do not invent successful tests or tool results. Do not expose secrets.`
 
+/** The boundary of `focus`, which follows the base prompt: only what that prompt does not already say. */
+const FOCUS_BOUNDARY = "Stay within the user's scope, runtime permissions and configured budgets, and preserve unrelated work. Never invent test or tool results. Scheduled or repeated work uses the loop tools: inspect existing loops first and never set an iteration cap to zero."
+
+/**
+ * What `minimal` says about steps. Measured on the 30 tasks of the eval kit: without it gpt-6-luna edited one place per step, and
+ * every step re-sends the whole conversation.
+ */
+const MINIMAL_CORE = "Every step re-sends the whole conversation, so take few: read all the files you need in one step, then make every change, tests included, in one `apply_patch`."
+
+/** The label `systemPartsWith` gives the packaged prompt; a SYSTEM.md, even one copied from it, has another. */
+const PACKAGED_LABEL = "base prompt"
+const PACKAGED_BASE = "You are MendCode, a coding agent working in the user's project at"
 const COST_ROOT = "/project"
 const costCache = new Map<string, PromptModeCost[]>()
 const costBase = () => readFileSync(NATIVE_DEFAULTS.systemPromptFile, "utf8").replaceAll("{{cwd}}", COST_ROOT)
@@ -203,16 +215,19 @@ function buildParts({ mode, focusID, resolved, root, parts, override, custom }: 
   // One line in every mode but `custom` (which inherits nothing): where to read about configuring and extending MendCode, instead of the web.
   const self: SystemPart = { id: "self-knowledge", label: "MendCode docs pointer", text: selfKnowledgeText() }
   let result: SystemPart[]
-  if (mode === "minimal") result = [{ ...safe, id: "base", label: "base prompt (minimal)" }, self, ...instructions, ...appended, ...memory]
+  if (mode === "minimal") result = [{ ...safe, id: "base", label: "base prompt (minimal)" }, self, { id: "minimal-core", label: "Working core", text: MINIMAL_CORE }, ...instructions, ...appended, ...memory]
   else if (mode === "custom") result = [safe, ...(custom.status.available ? [{ id: "base", label: custom.status.name, text: custom.text.replaceAll("{{cwd}}", root) }] : []), ...instructions, ...appended, ...memory]
   else {
     // Focus and guide keep the native harness (or SYSTEM.md in its place), the user's instructions, the skill catalog and APPEND_SYSTEM.md.
     result = parts.filter((part) => part.id !== "memory" && part.id !== "capabilities-index" && part.id !== "visible-plan" && part.id !== "graph-autopilot" && part.id !== "graph-locate" && (mode === "full" || ["base", "instructions", "skills", "append"].includes(part.id)))
     const longGuidance = mode === "guide" || mode === "full"
-    result = [...result, safe, self, { id: "focus", label: `${promptFocusLabel({ focusID, resolvedFocus: resolved })} focus`, text: `MendCode focus: ${resolved}${focusID === "auto" ? " (auto)" : ""}. ${FOCUS_CONTEXT[resolved].behavior}` }]
+    // A SYSTEM.md may replace the base prompt with anything, so only beside the packaged one is the boundary short and the Codex line,
+    // which repeats that prompt, left out.
+    const lean = mode === "focus" && parts.some((part) => part.id === "base" && part.label === PACKAGED_LABEL && part.text.startsWith(PACKAGED_BASE))
+    result = [...result, lean ? { ...safe, text: FOCUS_BOUNDARY } : safe, self, { id: "focus", label: `${promptFocusLabel({ focusID, resolvedFocus: resolved })} focus`, text: `MendCode focus: ${resolved}${focusID === "auto" ? " (auto)" : ""}.${lean && resolved === "codex" ? "" : ` ${FOCUS_CONTEXT[resolved].behavior}`}` }]
     // `guide` and `full` add the working basics and the family's guidance file; `focus` the short core of the basics instead, never both.
     result.push(longGuidance ? { id: "focus-guide", label: "Provider guide", text: guideText(resolved) } : { id: "focus-core", label: "Working core", text: focusCore() })
-    if (override.modelID || override.role || override.workflow) result.push({ id: "binding", label: "Prompt binding", text: `Model: ${override.modelID ?? "runtime"}. Role: ${override.role ?? "main"}. Workflow: ${override.workflow ?? "interactive"}. Use only capabilities exposed by the runtime; do not infer tools, transport, quota or reasoning settings from this binding.` })
+    if (override.modelID || override.role || override.workflow) result.push({ id: "binding", label: "Prompt binding", text: !lean ? `Model: ${override.modelID ?? "runtime"}. Role: ${override.role ?? "main"}. Workflow: ${override.workflow ?? "interactive"}. Use only capabilities exposed by the runtime; do not infer tools, transport, quota or reasoning settings from this binding.` : [`Model: ${override.modelID ?? "runtime"}.`, ...(override.role && override.role !== "main" ? [`Role: ${override.role}.`] : []), ...(override.workflow && override.workflow !== "interactive" ? [`Workflow: ${override.workflow}.`] : [])].join(" ") })
     result.push(...promptBehavior(resolved, override))
     // What the terminal draws, as much as the tier asks for: one sentence in focus (balanced), the exact syntax in guide and full.
     result.push({ id: "rendering", label: "terminal rendering", text: renderingFor(mode) })

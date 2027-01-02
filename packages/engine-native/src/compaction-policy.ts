@@ -1,4 +1,4 @@
-import { estimateTokens } from "@mendcode/protocol/wire"
+import { estimateTokens, stepCeiling } from "@mendcode/protocol/wire"
 import type { CompactionConfig, CompactionOverride } from "@mendcode/protocol"
 import { pairToolCalls } from "./history"
 import type { ModelMessage } from "./provider"
@@ -28,6 +28,13 @@ export function compactionThreshold(config: CompactionConfig, limits: Compaction
   // opencode 20k or the output limit), an input limit does not. Whichever comes first, 90% or that reserve, is the point.
   const reserve = limits.inputLimit ? 0 : config.reserved ?? Math.min(20_000, limits.outputLimit ?? 20_000)
   return Math.max(1, Math.min(Math.floor(window * DEFAULT_COMPACTION_PERCENT / 100), window - reserve))
+}
+
+/** Keep room for the reply and the summary request (docs/compaction.md). */
+export function compactionCeiling(point: number, config: CompactionConfig, limits: CompactionLimits) {
+  const hard = limits.inputLimit ?? limits.contextWindow
+  const reserved = config.reserved ?? Math.min(20_000, limits.outputLimit ?? 20_000)
+  return stepCeiling(point, hard, reserved, config.max_summary_tokens)
 }
 
 export function recentBudget(config: CompactionConfig, limits: CompactionLimits) {

@@ -18,9 +18,20 @@ export function modelRef(model: Row): string {
   return `${provider}/${model.provider ? model.id.slice(model.provider.length + 1) : model.id}`
 }
 
-/** The `modelContext` entry of a catalog model, or undefined when it has none. */
+/** A Claude Code family alias pinned to a version (`claude-opus-5-6`, `claude-haiku-4-5-20251001`): the alias, the version's two numbers, the release date. */
+export const PINNED_CLAUDE = /^(claude-[a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?:-(\d{8}))?$/
+
+/**
+ * The `modelContext` entry of a catalog model, or undefined when it has none. A Claude Code model pinned to a version follows its
+ * family's entry (`claude/claude-opus`) until it has one of its own, which then replaces the family's whole.
+ */
 export function modelContextOf(settings: ModelContextSettings, model: Row | undefined): ModelContextEntry | undefined {
-  return model ? settings.modelContext?.[modelRef(model)] : undefined
+  const entries = settings.modelContext
+  if (!model || !entries) return undefined
+  const own = entries[modelRef(model)]
+  if (own || model.engine !== "claude" || model.provider) return own
+  const family = PINNED_CLAUDE.exec(model.id)?.[1]
+  return family ? entries[modelRef({ id: family, engine: "claude" })] : undefined
 }
 
 /** A window no larger than the model's known maximum (`maxContextWindow`); without one the window is kept as asked. */

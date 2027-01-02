@@ -493,12 +493,15 @@ describe("/terminal-setup on a Mac", () => {
   const page = (platform: string | undefined, state = createTerminalSetupState(platform), env: Record<string, string> = GHOSTTY, width = 100, height = 30) =>
     renderTerminalSetupPage({ env, state, width, height, ...(platform ? { platform } : {}) }).map((line) => line.map((span) => span.text).join("")).join("\n")
 
-  test("opens on the Option setup with the exact Ghostty line, and tab goes to Shift+Enter", () => {
+  test("opens on the Option setup with the exact Ghostty line, and tab goes through cmd+k and Shift+Enter", () => {
     const text = page("darwin")
     expect(text).toContain("Option as Alt")
     expect(text).toContain("macos-option-as-alt = true")
     expect(text).toContain("Ghostty · detected")
-    expect(text).toContain("tab Shift+Enter")
+    expect(text).toContain("tab cmd+k")
+    const goTo = page("darwin", { guide: 0, topic: "goto" })
+    expect(goTo).toContain("keybind = cmd+k=text:\\x1b[107;9u")
+    expect(goTo).toContain("tab Shift+Enter")
     expect(text).toContain("Ctrl+J is a newline everywhere. Option+Enter needs the setting.")
     const newline = page("darwin", { guide: 0 })
     expect(newline).toContain("keybind = shift+enter=text:\\x1b[13;2u")
@@ -521,6 +524,8 @@ describe("/terminal-setup on a Mac", () => {
     expect(page("darwin", createTerminalSetupState("darwin"), APPLE)).toContain(`Tick "Use Option as Meta key"`)
     expect(page("darwin", createTerminalSetupState("darwin"), { TERM_PROGRAM: "iTerm.app" })).toContain("Esc+")
     expect(page("darwin", createTerminalSetupState("darwin"), { KITTY_WINDOW_ID: "1" })).toContain("macos_option_as_alt both")
+    expect(page("darwin", createTerminalSetupState("darwin"), { KITTY_WINDOW_ID: "1", TERM_PROGRAM: "kitty", TERM: "xterm-256color" })).toContain("macos_option_as_alt both")
+    expect(page("darwin", createTerminalSetupState("darwin"), { ...APPLE, KITTY_WINDOW_ID: "1" })).toContain(`Tick "Use Option as Meta key"`)
     expect(page("darwin", createTerminalSetupState("darwin"), { TERM_PROGRAM: "WezTerm" })).toContain("send_composed_key_when_right_alt_is_pressed = false")
     expect(page("darwin", createTerminalSetupState("darwin"), { ALACRITTY_LOG: "/x" })).toContain(`option_as_alt = "Both"`)
   })
@@ -540,7 +545,7 @@ describe("/terminal-setup on a Mac", () => {
   })
 
   test("the page fits 80x24 and 60x20 on a Mac", () => {
-    for (const [width, height] of [[80, 24], [60, 20]] as const) for (const topic of [undefined, "option"] as const) {
+    for (const [width, height] of [[80, 24], [60, 20]] as const) for (const topic of [undefined, "option", "goto"] as const) {
       const text = page("darwin", topic ? { guide: 0, topic } : { guide: 0 }, GHOSTTY, width, height)
       for (const row of text.split("\n")) expect([...row].length).toBeLessThanOrEqual(width)
     }
@@ -557,6 +562,10 @@ describe("/terminal-setup on a Mac", () => {
     expect(frame(h)).toContain("opt+q: Option sends Alt")
     await h.app.onKey("œ")
     expect(frame(h)).toContain("Option typed a character, not Alt (opt+q does not fire)")
+    await h.app.onKey("\t")
+    expect(frame(h)).toContain("keybind = cmd+k=text")
+    await h.app.onKey("\x1b[107;9u")
+    expect(frame(h)).toContain("cmd+k: reaches MendCode, it opens Go to")
     await h.app.onKey("\t")
     expect(frame(h)).toContain("keybind = shift+enter")
     await h.app.onKey("\t")

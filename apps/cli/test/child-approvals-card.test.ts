@@ -136,3 +136,24 @@ describe("the notice for children waiting in another session", () => {
     expect(rows).not.toContain("wait for approval")
   })
 })
+
+describe("the notice for another chat that starts to wait", () => {
+  const push = (patch: Record<string, unknown> = {}) => ({ type: "session.activity", sessionId: "ses_far", directory: "/work/far", title: "Memory safety", state: "waiting_approval", updatedAt: NOW, hub: "vps", hubDirectory: "/srv/far", ...patch })
+
+  test("it names the chat and what it wants", () => {
+    const h = harness({ width: 140 })
+    h.chat()
+    h.global(push({ state: "generating" }))
+    expect(h.text().join("\n")).not.toContain("asks you something")
+    h.global(push({ pendingKind: "question" }))
+    expect(h.text().join("\n")).toContain("\"Memory safety\" asks you something")
+  })
+
+  test("the open chat and a sub-agent raise none", () => {
+    const h = harness({ width: 140 })
+    h.chat()
+    h.global(push({ sessionId: h.sessionId }))
+    h.global(push({ sessionId: "ses_child", parentId: "ses_far" }))
+    expect(h.text().join("\n")).not.toContain("\"Memory safety\" waits for approval")
+  })
+})

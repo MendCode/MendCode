@@ -500,6 +500,8 @@ export const messageEntries: TranscriptActionsMod["messageEntries"] = (...args) 
 export const renderMessageActions: TranscriptActionsMod["renderMessageActions"] = (...args) => transcriptActions.get().renderMessageActions(...args)
 export const renderExportOptions: TranscriptActionsMod["renderExportOptions"] = (...args) => transcriptActions.get().renderExportOptions(...args)
 
+/** Whether the plan page can be drawn yet: until then it has no rows. */
+export const planReviewReady = () => planReview.loaded()
 export const renderPlanReviewPage: typeof import("../view/plan-review-page")["renderPlanReviewPage"] = (...args) => planReview.loaded() ? planReview.get().renderPlanReviewPage(...args) : { rows: [] }
 export const createPromptModeState: typeof import("../view/prompt-mode-page").createPromptModeState = (...args) => promptMode.get().createPromptModeState(...args)
 export const renderPromptModePage: typeof import("../view/prompt-mode-page").renderPromptModePage = (...args) => promptMode.get().renderPromptModePage(...args)

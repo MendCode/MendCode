@@ -69,10 +69,10 @@ describe("family guidance files", () => {
     expect(guideText("neutral")).toBe(basics)
     expect(guideText("codex")).toBe(`${basics}\n\n${familyGuidance("codex")!.body}`)
   })
-  test("the focus core is the short part of the basics: preambles, path:line, result first, inside its budget", () => {
+  test("the focus core is the short part of the basics: preambles and result first, inside its budget", () => {
     const core = focusCore()
     expect(core.length).toBeLessThanOrEqual(PROMPT_BUDGETS.focus.core)
-    for (const habit of ["say in one sentence what you will do", "`path:line`", "result first"]) expect(core).toContain(habit)
+    for (const habit of ["say in one sentence what you will do", "result first"]) expect(core).toContain(habit)
     expect(core).not.toContain("`todo`")
     // The base prompt's rendering block already says edits show as diff cards; the core does not repeat it.
     expect(core).not.toMatch(/paste diffs/i)
@@ -151,7 +151,7 @@ describe("focus is what it was before the provider guide", () => {
   const old = ["codex", "claude", "gemini", "kimi", "deepseek", "mistral", "neutral"]
   const models = [undefined, "gpt-6-astra", "gpt-5.6", "claude-sonnet-5-5", "claude-opus-5", "deepseek-v4-pro", "kimi-k2.5"]
   /** The parts the fixture predates: the one-line docs pointer, and in focus the working core and the model note. What is left must be the pinned output byte for byte. */
-  const ADDED = ["self-knowledge", "focus-core", "model-guidance", "rendering"]
+  const ADDED = ["self-knowledge", "minimal-core", "focus-core", "model-guidance", "rendering"]
   const withoutPointer = (composed: ReturnType<typeof composePromptParts>) => composed.parts.filter((part) => !ADDED.includes(part.id))
   test("minimal and focus parts are identical to the pre-change output for every earlier family, model and role, plus the docs pointer and, in focus, the core and the model note", () => {
     const dir = temp()
@@ -201,11 +201,11 @@ describe("composition by mode", () => {
   test("modes are ordered minimal, focus, guide, full, then custom", () => {
     expect([...PROMPT_MODES]).toEqual(["minimal", "focus", "guide", "full", "custom"])
   })
-  test("minimal is the boundary, byte for byte as before, then the one-line docs pointer, for every family", async () => {
+  test("minimal is the boundary, byte for byte as before, the one-line docs pointer and the sentence on few steps, for every family", async () => {
     for (const family of FAMILIES) {
       const dir = temp(), root = temp()
       const composed = composePromptParts(dir, root, await baseParts(root), { mode: "minimal", focusID: family === "neutral" ? "auto" : family })
-      expect(joined(composed.parts)).toBe(`You are MendCode, a coding assistant working in ${root}. Answer directly. Read before editing, preserve unrelated work and verify changes with the available tools. Follow the user's scope, runtime permissions and budgets. Use loop tools for scheduled or repeated work, inspect existing loops first and never set an iteration cap to zero. Configured budgets are authoritative; do not infer limits from a provider name. Do not invent successful tests or tool results. Do not expose secrets.\n\n${selfKnowledgeText()}`)
+      expect(joined(composed.parts)).toBe(`You are MendCode, a coding assistant working in ${root}. Answer directly. Read before editing, preserve unrelated work and verify changes with the available tools. Follow the user's scope, runtime permissions and budgets. Use loop tools for scheduled or repeated work, inspect existing loops first and never set an iteration cap to zero. Configured budgets are authoritative; do not infer limits from a provider name. Do not invent successful tests or tool results. Do not expose secrets.\n\n${selfKnowledgeText()}\n\nEvery step re-sends the whole conversation, so take few: read all the files you need in one step, then make every change, tests included, in one \`apply_patch\`.`)
     }
   })
   test("guide is focus with the basics and the family file in place of the core, inside the guide budget; full adds the operator guide inside the full budget", async () => {
@@ -217,7 +217,9 @@ describe("composition by mode", () => {
       expect(added.text.length).toBeLessThanOrEqual(PROMPT_BUDGETS.guide.basics + PROMPT_BUDGETS.guide.family)
       // One of the two, never both: the core would repeat what the basics already say.
       expect(guide.parts.map((part) => part.id === "focus-guide" ? "focus-core" : part.id)).toEqual(focus.parts.map((part) => part.id))
-      expect(guide.parts.filter((part) => part.id !== "focus-guide" && part.id !== "rendering")).toEqual(focus.parts.filter((part) => part.id !== "focus-core" && part.id !== "rendering"))
+      // Beside the packaged base prompt, focus shortens the boundary, the family line and the binding (prompt-modes.test.ts); every other part is the same text.
+      const same = (parts: SystemPart[]) => parts.filter((part) => !["focus-guide", "focus-core", "rendering", "boundary", "focus", "binding"].includes(part.id))
+      expect(same(guide.parts)).toEqual(same(focus.parts))
       for (const composed of [guide, full]) expect(composed.parts.some((part) => part.id === "focus-core")).toBe(false)
       expect(joined(guide.parts).length).toBeLessThanOrEqual(PROMPT_BUDGETS.composed.guide)
       expect(joined(full.parts).length).toBeLessThanOrEqual(PROMPT_BUDGETS.composed.full)
@@ -363,6 +365,7 @@ describe("the docs pointer: one line in every mode but custom", () => {
     expect(line.length).toBeLessThanOrEqual(PROMPT_BUDGETS.selfKnowledge)
     expect(line).toContain(`${PROGRAM_NAME} docs --search <words>`)
     expect(line).toContain("You run inside MendCode")
+    expect(line).toContain("Edit/write files, not shell heredocs")
     expect(line).toMatch(/screen \(start screen, logo, sidebars, bars, prompt, footer, labels\), keys, slash commands, Galaxy panel, pet, agents, models, settings and your own tools, hooks and system prompt are MendCode's, not the project's/)
     expect(line).not.toMatch(/\n|\{\{/)
   })
@@ -370,7 +373,7 @@ describe("the docs pointer: one line in every mode but custom", () => {
     expect(selfKnowledgeText()).toContain("A rule the user sets for later (block, always, before or when X do Y) is an extension, not a promise or a one-time check.")
   })
   test("every mode but custom tells the model to answer in the user's language and never switch on its own", async () => {
-    expect(selfKnowledgeText()).toContain("Reply in the language of the user's latest message (English when unclear) and never switch language on your own; code, identifiers and commands stay as they are.")
+    expect(selfKnowledgeText()).toContain("Reply in the language of the user's latest message (English when unclear), never another; code and commands stay as they are.")
     for (const mode of ["minimal", "focus", "guide", "full"] as const) {
       expect(joined((await compose(mode, "deepseek")).parts)).toContain("Reply in the language of the user's latest message")
     }
@@ -392,15 +395,17 @@ describe("the docs pointer: one line in every mode but custom", () => {
     const dir = temp(), root = temp()
     expect(composePromptParts(dir, root, await baseParts(root), { mode: "custom", focusID: "codex" }).parts.some((part) => part.id === "self-knowledge")).toBe(false)
   })
-  test("minimal stays small with it: the boundary and the pointer, under half the size of focus", async () => {
+  test("minimal stays small with it: the boundary, the pointer and its core, well under the size of focus", async () => {
     for (const family of FAMILIES) {
       const place = { dir: temp(), root: "/project" }
       const minimal = joined((await compose("minimal", family, place)).parts), focus = joined((await compose("focus", family, place)).parts)
       // 920: the pointer names the screen's parts (look requests) and MendCode's behavior (extensions): 428 bytes (PROMPT_BUDGETS.selfKnowledge).
       // 960 -> 1,120: the language rule (161 characters) is on the same line.
-      expect(minimal.length).toBeLessThanOrEqual(1_120)
+      // 1,120 -> 1,290: the working core, one sentence on few steps; it made minimalist send less over a task (docs/prompt-modes.md).
+      expect(minimal.length).toBeLessThanOrEqual(1_290)
       // 3x -> 2x: focus carries one sentence about what the terminal draws instead of the long block, so it got smaller, not minimal bigger.
-      expect(minimal.length * 2).toBeLessThan(focus.length)
+      // 2x -> 1.8x: focus lost about 1,500 characters of repeated rules and minimal gained its working core (124 characters).
+      expect(minimal.length * 1.8).toBeLessThan(focus.length)
       expect(minimal).toContain(selfKnowledgeText())
     }
   })

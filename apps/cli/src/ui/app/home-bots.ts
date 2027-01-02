@@ -1,5 +1,5 @@
 import type { BotListReport, SessionId } from "@mendcode/protocol"
-import { botIndex, patchBotReport } from "../../view/bot-live"
+import { botIndex, keepKnownExternal, patchBotReport } from "../../view/bot-live"
 import { botsShown } from "./bots-gate"
 import type { HomeBotHit, HomeBots } from "../../view/home"
 import { homeBotEntries, renderHomeBots, type HomeBotEntry } from "../../view/home-bots"
@@ -39,15 +39,18 @@ export function createHomeBots(ctx: AppContext) {
   const shared = () => (state.sidebarBots?.live() ? state.sidebarBots.report() : undefined)
   const on = () => botsShown(state) && !input.remote
 
-  async function load() {
+  async function load(fresh = false) {
     loading = true
     askedAt = now()
     stale = false
     during.length = 0
     try {
-      const reply = await askBotList(input)
+      const reply = await askBotList(input, { fresh })
       if (reply.ok) {
-        report = reply.result as BotListReport
+        const answered = reply.result as BotListReport
+        report = keepKnownExternal(report, answered)
+        // Where the bots live was still being asked: once more, waiting for it.
+        if (answered.refreshing && !fresh) queueMicrotask(() => void load(true))
         for (const event of during) report = patchBotReport(report, event, now()) ?? report
         botOfSession = botIndex(report)
         for (const id of unknown) if (!botOfSession.has(id)) classified.add(id)

@@ -281,13 +281,40 @@ describe("screen with an image layer", () => {
     expect(calls).toEqual(["size:20x6", "size:30x10", "invalidate"])
   })
 
-  test("enter and resize invalidate the layer, because both write ESC[2J", () => {
+  test("enter and resize invalidate a layer that cannot place again, because both erase the screen", () => {
     const { l, calls } = fakeLayer()
     const { s, writes } = capture({ images: l })
     s.enter()
+    s.draw(rows, undefined, [placement()])
+    expect(writes[0]).toContain("\x1b[2J")
+    writes.length = 0
     s.resize(20, 6)
     expect(calls.filter((c) => c === "invalidate")).toHaveLength(2)
-    expect(writes.every((w) => w.includes("\x1b[2J"))).toBe(true)
+    // The erase travels with the frame that covers it, never on its own.
+    expect(writes).toEqual([])
+    s.draw(rows, undefined, [placement()])
+    const frame = writes.find((w) => w.includes("\x1b[2J"))!
+    expect(frame.startsWith("\x1b[?2026h")).toBe(true)
+    expect(frame.indexOf("\x1b[2J")).toBeLessThan(frame.indexOf("hello"))
+    expect(frame.endsWith("\x1b[?2026l")).toBe(true)
+  })
+
+  test("resizing with kitty images places them again without uploading them, and drops the one that no longer fits", () => {
+    const { s, writes } = capture({ images: createKittyLayer({ random: () => 0 }) })
+    const image = solid(2, 2)
+    const at = (row: number) => [{ slot: "pet", key: "k", image, row, col: 4, cols: 8, rows: 2 }]
+    s.draw(rows, undefined, at(1))
+    writes.length = 0
+    s.resize(24, 8)
+    s.draw(rows, undefined, at(1))
+    expect(commands(writes.join("")).map((c) => c.control)).toEqual(["a=p,i=1,p=1,c=8,r=2,C=1,q=2"])
+    expect(writes.join("")).not.toContain("\x1b[2J")
+    writes.length = 0
+    s.draw(rows, undefined, at(1))
+    expect(commands(writes.join(""))).toEqual([])
+    s.resize(10, 4)
+    s.draw(rows, undefined, at(1))
+    expect(commands(writes.join("")).map((c) => c.control)).toEqual(["a=d,d=i,i=1,p=1,q=2"])
   })
 
   test("leave clears our images before the alternate screen is left", () => {

@@ -94,7 +94,7 @@ describe("engine resilience", () => {
   test("two hours offline: the turn keeps waiting at 30 s and finishes when the network is back", async () => {
     // 31.5 s of short waits, then 30 s each: 250 failures is just over two hours.
     const failures = 250
-    const { provider } = scriptedProvider([...Array.from({ length: failures }, () => network()), stop("back online")])
+    const { provider } = scriptedProvider([...Array.from({ length: failures }, () => Object.assign(network(), { hostUnreachable: true })), stop("back online")])
     const waits: number[] = []
     const { engine } = engineWith(provider, { sleep: async (ms) => void waits.push(ms) })
     const { input, events } = turn()

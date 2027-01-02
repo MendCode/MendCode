@@ -195,10 +195,13 @@ test("an assistant message carries the context its turn's last call left, apart 
   store.sessionSink.append({ type: "item.started", sessionId: session.id, turnId, itemId: answer, kind: "agent_message" })
   store.sessionSink.append({ type: "item.completed", sessionId: session.id, itemId: answer, status: "ok", text: "done" })
   store.sessionSink.append({ type: "usage.recorded", sessionId: session.id, turnId, provider: "claude", model: "claude-opus-5-5", input: 128, output: 175_306, reasoning: 0, cacheRead: 8_434_194, cacheWrite: 1_271_597, context: 98_571, contextWindow: 1_000_000, compactAt: 250_000 })
+  // What followed without calling a model does not rename the one that answered.
+  store.sessionSink.append({ type: "usage.recorded", sessionId: session.id, turnId, provider: "claude", model: "claude-opus-5-1", input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, context: 98_571, contextWindow: 1_000_000, compactAt: 250_000 })
   store.sessionSink.append({ type: "turn.completed", sessionId: session.id, turnId })
   const rows = await (await h.request(`/session/${session.id}/message`)).json() as Array<{ info: Record<string, any>; parts: Array<Record<string, any>> }>
   for (const row of rows) RestMessageDto.parse(row)
   const reply = rows.find((row) => row.info.role === "assistant")!
+  expect(reply.info.modelID).toBe("claude-opus-5-5")
   expect(reply.info.tokens).toMatchObject({ input: 128, output: 175_306, cache: { read: 8_434_194, write: 1_271_597 } })
   expect(reply.info.context).toEqual({ tokens: 98_571, window: 1_000_000, compactAt: 250_000 })
   expect(reply.parts.find((part) => part.type === "step-finish")?.context).toEqual({ tokens: 98_571, window: 1_000_000, compactAt: 250_000 })

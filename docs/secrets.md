@@ -84,6 +84,10 @@ Only built-in tools resolve values. A tool an extension overrides, a custom tool
 
 A tiny read-only tool, `secrets`, lists markers with kind and tail (no values).
 
+It also lists the names of currently available [environment credentials](environment-privacy.md#use-credentials-in-the-native-engine). A pasted `‹secret:N›` is a substitution marker. `‹env:NAME›` only masks output: a shell uses the environment variable itself.
+
+Neither `shell_session` input nor [`shell_admin`](permissions.md#commands-that-need-admin-rights) arguments expand pasted markers. The interactive shell inherits applicable `/env` values at startup; the admin command does not.
+
 ### Tool output
 
 Everything a tool returns is masked before the model or event log sees it. The exact value and its JSON-escaped form become the marker in `output`, `title`, `meta`, the render tree and the `afterWrite` diagnostics.

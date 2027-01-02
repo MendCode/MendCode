@@ -115,6 +115,13 @@ describe("native engine contextReport", () => {
     expect(report.largest.map((m) => m.chars)).toEqual([...report.largest.map((m) => m.chars)].sort((a, b) => b - a))
   })
 
+  test("a tool result is named by its command or file, not by its first words", async () => {
+    const engine = makeEngine([[{ type: "tool_call", call: { callId: "c1", name: "read", args: { path: "notes.txt" } } }, { type: "finish", reason: "tool_calls" }], stop("ok")])
+    const sessionId = ids("session")
+    await engine.runTurn(turnInput(sessionId, "read it"))
+    expect((await engine.contextReport!(sessionId)).largest.find((message) => message.role === "tool")?.preview).toBe("read: notes.txt")
+  })
+
   test("more than five messages report only the five largest", async () => {
     const engine = makeEngine(Array.from({ length: 4 }, () => stop("a")))
     const sessionId = ids("session")

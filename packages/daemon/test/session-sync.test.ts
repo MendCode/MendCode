@@ -1,3 +1,4 @@
+import { z } from "zod"
 import { readdirSync } from "node:fs"
 import { afterEach, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
@@ -12,6 +13,7 @@ import { openStore } from "@mendcode/store"
 import { startDaemon } from "../src"
 import { remoteTokens } from "../src/remote"
 import { canonical } from "../src/sync/ingest"
+import { syncEvents } from "../src/sync-blobs"
 import { hubLacksFolders } from "../src/sync/run-peer"
 import { HUB_KINDS, hubSamples } from "./hub-command-samples"
 
@@ -118,6 +120,7 @@ test("a sync token sends only hello and sync.peer; a read-only token cannot sync
   expect(() => tokens.create({ name: "both", sync: true, readOnly: true })).toThrow()
 
   expect(await sync.send({ type: "sync.peer", input: { op: "hello" } } as never)).toMatchObject({ ok: true, result: { hub: true } })
+  expect(await sync.send({ type: "sync.peer", input: { op: "hello" } } as never)).toMatchObject({ ok: true, result: { version: expect.any(String), protocolVersion: expect.any(Number), features: [] } })
   expect(await sync.send({ type: "session.list", limit: 5 })).toMatchObject({ ok: false, error: { code: "forbidden", message: expect.stringContaining("sync token") } })
   expect(await sync.send({ type: "settings.get" } as never)).toMatchObject({ ok: false, error: { code: "forbidden" } })
   expect(await sync.send({ type: "sync.control", input: { action: "status" } } as never)).toMatchObject({ ok: false, error: { code: "forbidden" } })
@@ -519,7 +522,7 @@ test("memories and preference settings sync both ways; deletes travel; credentia
   const paired = pairDevice(hub.dir, hub.daemon.remotePort!, "laptop", `127.0.0.1:${relay.port}`)
   writeFileSync(path.join(paired.dir, "providers.json"), JSON.stringify({ providers: [{ id: "x", type: "openai", apiKey: SECRETS[0] }] }), { mode: 0o600 })
   const device = await startDevice(paired.dir)
-  expect(await device.client.send({ type: "settings.set", patch: { language: "es", shellCommandPrefix: SECRETS[3], defaultAgent: SECRETS[2] } } as never)).toMatchObject({ ok: true })
+  expect(await device.client.send({ type: "settings.set", patch: { language: "es", coldAfterDays: 30, shellCommandPrefix: SECRETS[3], defaultAgent: SECRETS[2] } } as never)).toMatchObject({ ok: true })
   writeFileSync(path.join(paired.dir, "environment.enc"), SECRETS[4]!, { mode: 0o600 })
   const remembered = await device.client.send({ type: "memory.add", scope: "user", text: "prefers short answers", category: "preferences" } as never)
   expect(remembered.ok).toBe(true)
@@ -530,6 +533,11 @@ test("memories and preference settings sync both ways; deletes travel; credentia
   expect(texts(hub)).toEqual(["deploys from the hub", "prefers short answers"])
   expect(texts(device)).toEqual(["deploys from the hub", "prefers short answers"])
   expect((hub.daemon.store.settings.get() as Record<string, unknown>).language).toBe("es")
+  // An older MendCode refuses a settings patch over a key it does not know: this one stays on its machine, in both directions.
+  expect(hub.daemon.store.settings.get().coldAfterDays).toBeUndefined()
+  hub.daemon.store.settings.set({ coldAfterDays: 7 })
+  await syncNow(device.client)
+  expect(device.daemon.store.settings.get().coldAfterDays).toBe(30)
   expect((hub.daemon.store.settings.get() as Record<string, unknown>).shellCommandPrefix).toBeUndefined()
   expect((hub.daemon.store.settings.get() as Record<string, unknown>).defaultAgent).toBeUndefined()
 
@@ -768,6 +776,35 @@ async function deviceCountingTurns(hubDir: string, port: number, here: string, h
   return { ...node, ran, threads: (sessionId: SessionId) => threadsPort!(sessionId) }
 }
 
+test("hub history keeps the image reference when only the device holds the original PNG", async () => {
+  const folder = path.join(tempDir("hubroot"), "app")
+  mkdirSync(folder, { recursive: true })
+  const hub = await boot(tempDir("hub"), { listen: "127.0.0.1:0", sync: { leaseMs: LEASE_MS }, engine: scripted })
+  const id = await newSession(hub.client, folder)
+  const original = Buffer.alloc(4096, 5)
+  const ref = hub.daemon.store.putBlob(original, "image/png")
+  expect((await hub.client.send({ type: "user.submit", sessionId: id, text: "look", attachments: [ref] })).ok).toBe(true)
+  await until(() => turnsDone(hub.daemon, id) === 1 && hub.daemon.store.lastTurnStatus(id) === "completed", "image turn")
+  const file = hub.daemon.store.blobPath(ref.sha256)
+  const restored = Buffer.alloc(2048, 7)
+  const hash = (data: Buffer) => new Bun.CryptoHasher("sha256").update(data).digest("hex")
+  const body = `${ref.sha256}:${ref.bytes}:${hash(restored)}:${restored.length}:${"b".repeat(64)}`
+  writeFileSync(`${file}.mzi.info`, `${body}:${hash(Buffer.from(body))}`)
+  writeFileSync(file, restored)
+  expect(hub.daemon.store.blobStored(ref.sha256, ref.bytes, true)).toBe(false)
+  const port = hub.daemon.remotePort
+  if (port === undefined) throw new Error("missing hub port")
+  const here = path.join(tempDir("deviceroot"), "app")
+  const { dir } = pairDevice(hub.dir, port, "laptop", undefined, { run: true, pathMap: [{ from: here, to: folder }] })
+  const local = openStore({ dir })
+  try { local.putBlob(original, ref.mime) } finally { local.close() }
+  const device = await deviceCountingTurns(hub.dir, port, here, folder, dir)
+  await syncNow(device.client)
+  sameElsewhere(events(device.daemon, id), hubLast(hub, id))
+  expect(device.daemon.store.sessionBlob(id, ref.sha256)?.bytes).toBe(original.length)
+  expect(device.daemon.store.readBlob(ref.sha256)).toEqual(original)
+})
+
 test("a hub chat whose attachment is missing on the hub is still copied (with a note), and a message to it runs on the hub, never on the device", async () => {
   const hubFolder = path.join(tempDir("hubroot"), "app")
   mkdirSync(hubFolder, { recursive: true })
@@ -949,7 +986,7 @@ test("a session on the device that messages a hub chat gets the answer back as a
     expect(replies().at(-1)).toContain(`re: [message from session ${local}`)
   }
   const waited = await threads.wait({ sessionId: seed, timeoutSeconds: 5, elsewhere: true })
-  expect(waited.output ?? waited.message).not.toContain("still running")
+  expect(waited.output ?? waited.message).not.toContain("still running after")
   expect(waited.output).toContain("state=idle")
   expect(waited.output).toContain("question 5")
   const read = await threads.read({ sessionId: seed })
@@ -1098,6 +1135,7 @@ test("a chat the hub owns says so in the device's list (the hub's name and its r
   // An approval the hub waits on shows as waiting here, a running hub turn as generating, and both end as idle.
   expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "ask first", attachments: [] })).toMatchObject({ ok: true })
   await until(async () => (await listed()).state === "waiting_approval", "the hub's approval shows as waiting in the device's list")
+  expect(await listed()).toMatchObject({ pendingKind: "approval", pending: expect.any(String) })
   const request = events(device.daemon, seed).find((event) => event.type === "server.request") as Extract<SessionEvent, { type: "server.request" }>
   expect(await device.client.send({ type: "request.resolve", sessionId: seed, requestId: request.requestId, decision: { kind: "approve", scope: "once" } })).toMatchObject({ ok: true })
   await until(async () => texts(events(device.daemon, seed)).includes("re: ask first (approve)") && (await listed()).state === "idle", "the settled chat is idle")
@@ -1503,18 +1541,55 @@ test("a hub chat a device has open is attended: its approval waits past the unat
   await until(() => texts(events(hub.daemon, seed)).includes("re: ask first (approve)"), "the approved call ran on the hub")
 }, 30_000)
 
+test("an unattended approval that ends at once, or whose daemon stops, leaves no timer to read a closed store", async () => {
+  const { setTimeout: set, clearTimeout: clear } = globalThis
+  const waiting = new Set<unknown>()
+  let armed = 0
+  globalThis.setTimeout = ((handler: never, ms?: number, ...rest: never[]) => { const timer = set(handler, ms, ...rest); if (ms === 7 * 60_000) { waiting.add(timer); armed++ } return timer }) as unknown as typeof setTimeout
+  globalThis.clearTimeout = ((timer: never) => { waiting.delete(timer); clear(timer) }) as typeof clearTimeout
+  cleanups.push(() => { globalThis.setTimeout = set; globalThis.clearTimeout = clear })
+  // "ask and leave" ends its turn in the tick it asks in, before the module that times the request has loaded.
+  const engine = () => { const base = scripted(); return { ...base, runTurn: async (input: Parameters<EnginePort["runTurn"]>[0]) => { if (input.text !== "ask and leave") return base.runTurn(input); void input.ask({ kind: "approval", title: "run it", detail: "echo hi", tool: "bash", permission: "execute" } as never); return { status: "ok" } } } as unknown as EnginePort }
+  const solo = await boot(tempDir("solo"), { engine })
+  const id = await newSession(solo.client, tempDir("solo-project"))
+  expect(await solo.client.send({ type: "settings.set", patch: { unattendedApprovalTimeout: 7 } } as never)).toMatchObject({ ok: true })
+  expect(await solo.client.send({ type: "user.submit", sessionId: id, text: "ask and leave", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => requestOf(solo.daemon, id) !== undefined && turnsDone(solo.daemon, id) === 1, "the turn asked and ended")
+  await until(() => armed === 1 && waiting.size === 0, "the first request armed its timer and the end of its turn cleared it")
+  const before = armed
+  expect(await solo.client.send({ type: "user.submit", sessionId: id, text: "ask first", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => armed === before + 1 && waiting.size === 1, "the second request waits")
+  await solo.stop()
+  expect(waiting.size).toBe(0)
+}, 30_000)
+
 test("a hub chat no device has open is rejected after the unattended timeout, and a device closing it starts the wait again", async () => {
   shortMinute()
   const { hub, device, seed } = await runPair({ run: true })
   expect(await hub.client.send({ type: "settings.set", patch: { unattendedApprovalTimeout: 1 } } as never)).toMatchObject({ ok: true })
   expect(await device.client.subscribe(seed, events(device.daemon, seed).at(-1)?.seq ?? 0)).toMatchObject({ ok: true })
-  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "ask first", attachments: [] })).toMatchObject({ ok: true })
+  // A program of the hub asks: nobody typed in this chat, so only a screen that has it open keeps its approval waiting.
+  expect(await hub.client.send({ type: "user.submit", sessionId: seed, text: "ask first", attachments: [] })).toMatchObject({ ok: true })
   await until(() => requestOf(hub.daemon, seed) !== undefined, "the approval was asked on the hub")
   // The person leaves the chat on the device: the hub is told, and the wait that was running ends with the old message.
   await device.client.send({ type: "client.unsubscribe", sessionId: seed } as never)
   await until(() => denied(hub.daemon, seed), "nobody was attached, so the hub rejected it", 8_000)
   const reason = events(hub.daemon, seed).filter((event) => event.type === "item.completed").map((event) => (event as { text?: string }).text ?? "").join("\n")
   expect(reason).toContain("ask first (deny)")
+}, 30_000)
+
+test("a hub chat a person typed in from a device waits for them after they leave it", async () => {
+  shortMinute()
+  const { hub, device, seed } = await runPair({ run: true })
+  expect(await hub.client.send({ type: "settings.set", patch: { unattendedApprovalTimeout: 1 } } as never)).toMatchObject({ ok: true })
+  expect(await device.client.subscribe(seed, events(device.daemon, seed).at(-1)?.seq ?? 0)).toMatchObject({ ok: true })
+  expect(await device.client.send({ type: "user.submit", sessionId: seed, text: "ask first", attachments: [] })).toMatchObject({ ok: true })
+  await until(() => requestOf(device.daemon, seed) !== undefined, "the approval reached the device")
+  await device.client.send({ type: "client.unsubscribe", sessionId: seed } as never)
+  await Bun.sleep(1_500)
+  expect(denied(hub.daemon, seed)).toBe(false)
+  expect(await device.client.send({ type: "request.resolve", sessionId: seed, requestId: requestOf(device.daemon, seed)!.requestId, decision: { kind: "approve", scope: "once" } })).toMatchObject({ ok: true })
+  await until(() => texts(events(hub.daemon, seed)).includes("re: ask first (approve)"), "the approved call ran on the hub")
 }, 30_000)
 
 test("a device without a run token does not count as attending the chat", async () => {
@@ -1585,3 +1660,35 @@ for (const { cursorPassed, longHistory, why } of [{ why: "" }, { cursorPassed: t
     expect(device.daemon.store.sessionsWithActiveTurn()).toEqual([])
   }, 30_000)
 }
+
+test("what goes to the hub leaves out the service tiers an older hub would refuse", () => {
+  const usage = { type: "usage.recorded", input: 1, tiers: ["default", null] } as unknown as SessionEvent
+  expect(syncEvents({} as Parameters<typeof syncEvents>[0], [usage])).toEqual([{ type: "usage.recorded", input: 1 } as unknown as SessionEvent])
+})
+
+test("what a hub sends down and what is resent to it pass a v0.0.23-beta.1 device despite recorded service tiers", async () => {
+  // That release's `usage.recorded` is strict, and these are all its keys (git show v0.0.23-beta.1:packages/protocol/src/events.ts).
+  const released = z.strictObject(Object.fromEntries(["sessionId", "seq", "at", "type", "turnId", "provider", "model", "input", "output", "reasoning", "cacheRead", "cacheWrite", "costMicros", "profile", "thinkingDropped", "cacheTtl", "context", "contextWindow", "contextApprox", "partial", "compactAt"].map((key) => [key, z.unknown().optional()])))
+  const hub = await startHub()
+  const sessionId = await newSession(hub.client, tempDir("hubfolder"))
+  expect(await turn(hub, sessionId, "hello")).toMatchObject({ ok: true })
+  const base = events(hub.daemon, sessionId).at(-1)!.seq
+  hub.daemon.store.sessionSink.append({ type: "usage.recorded", sessionId, turnId: createIdFactory()("turn"), provider: "openai", model: "m", input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0, tiers: ["default", null] })
+  const sync = createClient({ name: "dev", remote: { hostname: "127.0.0.1", port: hub.daemon.remotePort!, token: remoteTokens(hub.dir).create({ name: "dev", sync: true }).token }, reconnect: false })
+  await sync.connect()
+  cleanups.push(() => sync.close())
+  const ask = async (input: Record<string, unknown>) => {
+    const reply = await sync.send({ type: "sync.peer", input } as never)
+    if (!reply.ok) throw new Error(reply.error.message)
+    return reply.result as Record<string, any>
+  }
+  const history = (await ask({ op: "history", sessionId, after: base })).events as SessionEvent[]
+  const tail = (await ask({ op: "tail", sessions: [{ sessionId, after: base }], waitMs: 0 })).sessions[0].events as SessionEvent[]
+  for (const page of [history, tail]) {
+    const usage = page.filter((event) => event.type === "usage.recorded")
+    expect(usage).toHaveLength(1)
+    expect(released.safeParse(usage[0]).error?.issues).toBeUndefined()
+  }
+  const lease = await ask({ op: "lease", action: "acquire", sessionId })
+  expect(await ask({ op: "push", sessionId, base, epoch: lease.lease.epoch, lastSeq: history.at(-1)!.seq, events: history })).toMatchObject({ stored: 0 })
+}, 30_000)

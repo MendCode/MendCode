@@ -1,5 +1,7 @@
 # Emoji
 
+Type `:fire:` to send 🔥 or `:fi` to pick from a list. Add your own pictures with `mendcode emoji add` and list them in the terminal with `/emoji`.
+
 | Tier | Shortcodes (`emoji_shortcodes`) | Custom emoji (`custom_emoji`) |
 |---|---|---|
 | minimalist | off | off |
@@ -29,12 +31,22 @@ mendcode emoji pack rm my-pack             removes the pack and its emoji
 
 `/emoji` in the terminal lists what you have added.
 
+Use `--dir D` or `--data-dir D` to manage a different data directory. `remove` works in place of `rm` for both a single emoji and a pack.
+
 ### Rules
 
 - A name is 2 to 32 characters of `a-z`, `0-9` and `_`. A name that is a built-in emoji or already added is refused and reported; nothing is overwritten (remove the old one first).
 - A picture is at most 1 MB, a pack zip at most 16 MB. A URL must be https on a public host; redirects are followed only to other https URLs, the content type and the file's own bytes must be a picture (or a zip for a pack).
 - Pictures are shrunk into a 40 by 40 square on a transparent background. A GIF or animated WebP keeps up to 60 frames.
 - A pack folder or zip may hold a `pack.json`: `{ "name": "my-pack", "emojis": [{ "name": "party", "file": "party.gif" }] }`. Without one, each picture's file name is its emoji name. `--name PACK` sets the pack name. Pack names use `a-z`, `0-9`, `-` and `_`.
+
+### Pack and download limits
+
+- Pack names are 2 to 32 characters. `mendcode emoji pack import ./party.zip --name team-party` overrides the name in `pack.json`. An existing pack name stops the import.
+- A pack holds at most 600 emoji. A zip can contain up to 600 entries, 1 MiB per file and 48 MiB unpacked. Import reports skipped entries, such as a missing picture or a duplicate name, and keeps the ones it could add.
+- Export never replaces an existing file. Removing the last emoji leaves the empty pack listed. Use `mendcode emoji pack rm team-party` to remove the pack itself.
+- Downloads have 15 seconds including address lookup and follow at most three redirects. Each destination must be public and use HTTPS.
+- A GIF canvas can be at most 4,096 pixels on either side, with a 60 million pixel decoding budget across frames. An animated WebP canvas can be at most 2,048 pixels on either side.
 
 ### Where they show
 

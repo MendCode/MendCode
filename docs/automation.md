@@ -224,7 +224,7 @@ The check uses the command's project (`--cwd`/`--project`, otherwise the shell's
 
 | Attachment limit | Value |
 |---|---|
-| Text file or prompt | 200 KiB each |
+| Text file or prompt | 4 MiB each |
 | Images | 20 MiB |
 | Attachment count | 32 |
 | Directory listing | 1,000 entries |
@@ -267,6 +267,8 @@ A refused command says `it may be an older build` only when the daemon is anothe
 |---|---|
 | `--approve` | approve pending tool approvals once |
 | `--dangerously-skip-permissions` | the same, plus commands Claude Code flagged as dangerous in `full` access ([permissions](permissions.md#commands-the-engine-flags-in-full-access)) |
+
+Neither flag authorizes `shell_admin`. Only the main agent answering a message you typed in a local terminal can request [admin rights](permissions.md#commands-that-need-admin-rights). A headless turn is refused before a card appears.
 
 Engine-flagged commands are the one difference. With `--approve` alone, the call is rejected and nothing runs:
 
@@ -337,6 +339,12 @@ The wait's pause never outlives it. Messages sent to a session during the wait q
 While it waits, `daemon status --json` shows `drain` (`waiting`, `asking` for the sessions waiting for you, `until`, `done`).
 
 An idle daemon restarts without waiting, and a daemon older than this wait restarts as before.
+
+### A daemon at low priority
+
+A process passes its priority to what it starts. A daemon started from a script run with `nice` or `taskpolicy`, or with `&` in zsh, would be slow for every terminal. At start the daemon leaves macOS's background mode by itself; a `nice` value stays, because the system lets only an administrator raise it.
+
+When it stays low, `daemon status` shows `Priority: low (nice 15)` (`priority` in `--json`) and the daemon log says so. `daemon restart` run at a lower priority than the running daemon refuses before stopping anything, also with `--force`: run it from a normal shell. The next terminal opened normally replaces a slowed daemon once it is idle.
 
 ### Check work killed by a stop
 
@@ -542,8 +550,10 @@ mendcode workflow save-run <id> <name>         # keep a run's script as a saved 
 mendcode workflow events|artifacts|receipt <id> [--limit N] [--before SEQ]
 mendcode workflow export <id> [--format json|markdown]
 
-mendcode bot list [--json]                     # every bot: state, chats, schedules (read only)
-mendcode bot show NAME [--json]                # one bot's chats by folder, and its schedules
+mendcode bot list [--json]                     # every bot: who works and on what, chats, schedules
+mendcode bot show NAME [--json]                # one bot's chats by folder and in its app, and its schedules
+mendcode bot send NAME "text" [--new] [--async] [--timeout SECONDS] [--json]   # talk to a bot, print its answer
+mendcode bot read NAME [CHAT] [--limit N] [--json]   # one of its chats; --limit only for an app's chat
 
 mendcode area [list]
 mendcode area add <name> <folder>... [--permission ask|edits|full]
@@ -697,6 +707,8 @@ See [areas.md](areas.md).
 ## Memory control plane
 
 `memory` defaults to `status`. `control-plane memory …` is an alias for the same operations.
+
+For packages, `mendcode memory recall [task] --budget 600` reads relevant memories with reasons. `mendcode memory contribute` proposes a learning for review, never saves it directly. A session's shell can propose only for its own session. See [Memory for packages](memory.md#memory-for-packages) and the [extension API](extensions.md#memory).
 
 ```text
 memory preview [query] [--mode request|after-compaction|manual] [--provider P] [--model M]
@@ -944,6 +956,8 @@ Keep these producer rules:
 2. Never put literal `</comment>`, `</note>`, `</quote>` or `</mendcode_comments>` in the user's words or note. The terminal writes `</\comment>`; `parseCommentMessage` in `apps/cli/src/view/reply-comments.ts` turns it back.
 3. Set `of` to `last answer`, `earlier answer` or `context`.
 4. Use `cut="N"` on `<quote>` for N characters dropped from an over-long quote; 2000 characters are kept.
+
+To attach an image or a file to one comment, put its token in that comment's words and send the file with the same `label` in `attachments` (`at` is the offset right after the token): `{"sha256": "…", "bytes": 2048, "mime": "image/png", "label": "[Image #1]", "at": 412}`. The model gets the file at that point of the text.
 
 Text may appear before or after the envelope. The whole message stays under 60,000 characters.
 

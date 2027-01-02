@@ -45,13 +45,15 @@ export const questionTool = defineTool({
 export const todoTool = defineTool({
   name: "todo",
   tier: "balanced",
-  description: "Your visible plan: the user follows it in the transcript and Todos dock. Call it at the start of any task with 3+ steps or several requests, before the first edit or command. Send the whole list each time (it replaces the previous; [] clears). Keep exactly one item in_progress; mark an item done as soon as it is finished, cancelled if dropped. Skip it for one-step or conversational requests. Do not repeat the list in your reply.",
+  description: "Your plan, shown live to the user. Only for long work (several separate requests or parts), not a single fix, feature or question. Send the whole list each time ([] clears), in the same response as your next tool call, never alone, with one item in_progress.",
   permission: "read",
   args: z.object({
     items: z
       .array(z.object({ text: z.string().min(1).max(300), status: z.enum(["pending", "in_progress", "done", "completed", "cancelled"]), priority: z.enum(["high", "medium", "low"]).optional() }))
       .max(50),
   }),
+  // `completed` and `priority` are accepted from models that know them, not offered.
+  listedArgs: z.object({ items: z.array(z.object({ text: z.string(), status: z.enum(["pending", "in_progress", "done", "cancelled"]) })) }),
   async execute({ items }) {
     const list = items.map((item): TodoListItem => ({ text: item.text, status: todoListStatus(item.status), ...(item.priority ? { priority: item.priority } : {}) }))
     const card = todoListCard(list)

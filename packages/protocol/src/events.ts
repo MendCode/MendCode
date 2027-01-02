@@ -1,4 +1,5 @@
 import { ContinuitySummary } from "./continuity"
+import { HuddleMessage } from "./huddle"
 import { AHEAD_DISCARD_REASONS } from "./compaction-ahead-data"
 import { z } from "zod"
 import { AttachmentDescription, TranscriptMetadata } from "./session-transfer"
@@ -21,6 +22,7 @@ import { ReviewSnapshot } from "./review"
 import { TuiRequest } from "./tui-actions"
 import { lazySchema } from "./lazy"
 import { SessionDraft, SessionLifecycle } from "./session-lifecycle"
+import { SessionLater } from "./session-place"
 
 const InlineText = z.string().max(MAX_INLINE_TEXT)
 
@@ -70,6 +72,8 @@ export const QueueAdded = lazySchema(() => z.strictObject({
   turnOptions: TurnOptions.optional(),
   /** Who sent a message or ran a `!command` (set by the daemon). Absent on older rows; a notice or a compaction is the daemon's own. */
   origin: SessionOrigin.optional(),
+  /** With origin `tui`: it came through a token no person types with (an HTTP client, a bot). */
+  program: z.literal(true).optional(),
 }))
 
 export const QueueChanged = lazySchema(() => z.strictObject({
@@ -129,6 +133,8 @@ export const TurnInterrupted = lazySchema(() => z.strictObject({
   /** Why the daemon ended the turn: its own orderly stop, so the next start resumes it (an Esc or an error never carries this). */
   cause: z.literal("daemon_shutdown").optional(),
 }))
+
+export { OPENAI_LIMIT_NEAR, OPENAI_SHORT_PAUSE } from "./constants"
 
 /** The engine is waiting to retry a failed model call (rate limit, 5xx, stalled stream); the turn is still running. */
 export const TurnRetrying = lazySchema(() => z.strictObject({
@@ -306,6 +312,8 @@ export const UsageRecorded = lazySchema(() => z.strictObject({
   thinkingDropped: z.literal(true).optional(),
   /** The call asked the provider to keep what it cached for an hour (Anthropic `ttl: "1h"`) and was answered; absent for the provider's default lifetime. */
   cacheTtl: z.literal("1h").optional(),
+  /** Responses service tier: [sent, reported]. Null means absent, never inferred. */
+  tiers: z.tuple([z.string().max(32).nullable(), z.string().max(32).nullable()]).optional(),
   /**
    * Tokens the conversation occupies after this call (its prompt plus its answer). External engines report counts
    * that sum a whole turn, so they say it themselves; without it the view derives it from one call's counts.
@@ -514,12 +522,20 @@ export const SessionActivity = lazySchema(() => z.strictObject({
   paused: z.boolean().optional(),
   /** How many of its sub-agents work right now (child sessions in a turn, an engine's own agent calls, background ones too); omitted at none. */
   agents: z.number().int().nonnegative().max(99).optional(),
+  /** The session's unfinished goal, as `session.list` carries it; null says it has none; omitted by older daemons. */
+  goal: z.enum(["working", "waiting"]).nullable().optional(),
   /** True while the running turn compacts the conversation; omitted otherwise. */
   compacting: z.boolean().optional(),
   /** True while a shell or edit call of the session runs at the same time as another one in its repository (overlap notes); omitted otherwise. */
   sharing: z.boolean().optional(),
   /** Null explicitly clears the archive timestamp; omitted by older daemons. */
   archivedAt: z.number().int().nonnegative().nullable().optional(),
+  /** The session that started this one, as `session.list` carries it. */
+  launchedBy: SessionId.optional(),
+  /** The chat's snooze while it waits in Later; null says it has none; omitted by older daemons. */
+  later: SessionLater.nullable().optional(),
+  /** When it came back by itself, as `session.list` carries it; null clears it. */
+  backAt: z.number().int().nonnegative().nullable().optional(),
   /** The session's unsent draft, so other terminals can label an untitled session; null says it was cleared; omitted by older daemons and for peers. */
   draft: SessionDraft.nullable().optional(),
   /** Set on a copy of a chat the sync hub owns and runs: the hub's name and its folder of the chat, as `session.list` carries them, so a terminal that was open before the copy appeared labels it. */
@@ -588,7 +604,10 @@ export const McpChanged = lazySchema(() => z.strictObject({
   server: z.string().min(1).max(200),
 }))
 
+export const HuddleMessageEvent = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("huddle.message"), gseq: z.literal(0), message: HuddleMessage }))
 export const AsideChanged = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("aside.changed"), gseq: z.number().int().nonnegative(), sessionId: SessionId, thread: AsideThread }))
+/** A short answer to a message typed while a turn runs (feature `quick_replies`): from a copy of the chat's conversation, never stored; the agent gets a note of it. `message` and `sentAt` say which message it stands under. */
+export const QuickReply = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("quick.reply"), gseq: z.number().int().nonnegative(), sessionId: SessionId, queueId: QueueId, message: z.string().max(200), sentAt: z.number().int().nonnegative(), text: z.string().max(1_000) }))
 export const SidebarChanged = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("sidebar.changed"), directory: z.string().optional(), widgets: SidebarSpec }))
 
 export const TuiChanged = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("tui.changed"), profile: TuiProfilePatch }))
@@ -663,6 +682,17 @@ export const PrReviewActivity = lazySchema(() => z.strictObject({
     steps: z.array(z.strictObject({ label: z.string().max(120), detail: z.string().max(200).optional(), startedAt: z.number().int().nonnegative(), endedAt: z.number().int().nonnegative().optional() })).max(12),
   })).max(16),
 }))
+/** This machine cannot keep up while chats work (docs/host-load.md), live only; `kinds` is empty once it recovered. `top` is what uses the most processor: a chat's command, or a program no chat started. */
+export const HostLoadChanged = lazySchema(() => z.strictObject({
+  ...globalBase,
+  gseq: z.number().int().nonnegative(),
+  type: z.literal("host.load"),
+  level: z.enum(["none", "elevated", "severe"]),
+  kinds: z.array(z.enum(["cpu", "memory", "heat", "disk"])).max(4),
+  cores: z.number().int().positive(),
+  load: z.number().nonnegative().optional(),
+  top: z.strictObject({ sessionId: SessionId.optional(), title: z.string().max(200).optional(), name: z.string().max(200), cores: z.number().nonnegative() }).optional(),
+}))
 export const ReviewChanged =lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("review.changed"), gseq: z.number().int().nonnegative(), sessionId: SessionId, review: ReviewSnapshot, reload: z.boolean().optional() }))
 export const AgentCommandsChanged = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("agent-commands.changed"), sourceSessionId: SessionId, targetSessionId: SessionId }))
 export const SessionBackgroundChanged = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("session.background.changed"), sessionId: SessionId }))
@@ -675,7 +705,7 @@ export const MflowWaiting = lazySchema(() => z.strictObject({ ...globalBase, typ
 export const TuiControlRequest = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("tui.control.request"), directory: z.string().max(4096), ...TuiRequest.shape }))
 /** An on-device dictation of this terminal, live: the microphone level (0..1) and the transcript so far. Sent only to the terminal that records. */
 export const VoiceLive = lazySchema(() => z.strictObject({ ...globalBase, type: z.literal("voice.live"), level: z.number().min(0).max(1).optional(), text: z.string().max(20_000).optional() }))
-export const GlobalEvent = lazySchema(() => z.discriminatedUnion("type", [VoiceLive, ExtensionsChanged, ExtensionFeedback, ChildrenWaiting, CompactionAhead, CodegraphStatus, TuiChanged, AsideChanged, SidebarChanged, UsageToday, TurnTokens, JobStateChanged, QuotaSnapshot, MemoryChanged, SettingsChanged, SessionActivity, LoopChanged, WorkflowChanged, DreamChanged, StatusLineChanged, McpChanged, ReviewChanged, PrReviewActivity, AgentCommandsChanged, SessionBackgroundChanged, SessionRemoved, ChildTaskChanged, ServerLifecycle, ReleaseAvailable, MflowWaiting, TuiControlRequest]))
+export const GlobalEvent = lazySchema(() => z.discriminatedUnion("type", [HuddleMessageEvent, VoiceLive, HostLoadChanged, ExtensionsChanged, ExtensionFeedback, ChildrenWaiting, CompactionAhead, CodegraphStatus, TuiChanged, AsideChanged, QuickReply, SidebarChanged, UsageToday, TurnTokens, JobStateChanged, QuotaSnapshot, MemoryChanged, SettingsChanged, SessionActivity, LoopChanged, WorkflowChanged, DreamChanged, StatusLineChanged, McpChanged, ReviewChanged, PrReviewActivity, AgentCommandsChanged, SessionBackgroundChanged, SessionRemoved, ChildTaskChanged, ServerLifecycle, ReleaseAvailable, MflowWaiting, TuiControlRequest]))
 export type GlobalEvent = z.infer<typeof GlobalEvent>
 
 export const ErrorPayload = lazySchema(() => z.strictObject({

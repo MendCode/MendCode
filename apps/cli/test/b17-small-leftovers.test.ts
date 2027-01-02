@@ -157,6 +157,17 @@ describe("slash commands", () => {
     expect(screen(h)).toContain("fast mode on · not applied to Sonnet 5.5 (Claude")
   })
 
+  test("/fast status does not claim priority for a model whose parameters ask for another tier", async () => {
+    const choice = { model: "gpt-6-sol", fast: true, parameters: { service_tier: "flex" } }
+    const models = { ok: true, result: { engine: "native", session: choice, effective: choice, models: [{ id: "gpt-6-sol", name: "GPT 6 Sol" }] } }
+    const { h } = app({ reply: (command) => (command.type === "models.list" ? models : undefined) })
+    h.app.applySettings({ onboarded: true })
+    await Bun.sleep(5)
+    await h.type("/fast status\r")
+    expect(screen(h)).toContain("GPT 6 Sol asks for the flex tier")
+    expect(screen(h)).not.toContain("priority requested")
+  })
+
   test("/output-style lists, sets and clears the preset", async () => {
     const { h } = app()
     await h.type("/output-style\r")

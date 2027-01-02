@@ -23,7 +23,7 @@ t3 code uses this conversation with Codex:
 
 1. Send `initialize`, then `thread/start` or `thread/resume`, then `turn/start`.
 2. Handle notifications: `turn/started`, `item/started`, `item/agentMessage/delta`, `item/completed`, `turn/completed`.
-3. Handle server requests: `item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/tool/requestUserInput`.
+3. Handle server requests: `item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/tool/requestApproval` and `item/tool/requestUserInput`.
 4. Use `turn/interrupt` to interrupt.
 
 A host written for that conversation needs little more than a different command and the method names below.
@@ -80,6 +80,8 @@ Requests are handled side by side, so `turn/interrupt` and approval replies are 
 
 The Codex values `untrusted`, `on-request` and `never` are not mapped, so a host never grants more than it meant.
 
+`approvalPolicy` on `thread/start`, `thread/resume` or `turn/start` sets the session's mode. Even on `turn/start`, it is not a one-turn override. Watch `thread/approvalPolicy/changed` for updates.
+
 | `input` entry | Content |
 |---|---|
 | `{type: "text", text}` | Text. |
@@ -130,6 +132,8 @@ The daemon decides what needs approval, so the policy (`approvalPolicy`, project
 | `item/tool/requestApproval` | Everything else, including MCP tools. |
 
 Each request has `requestId`, `title`, `detail`. Answer with `{decision: "accept" | "acceptForSession" | "decline" | "cancel"}`.
+
+`acceptForSession` does not make a one-call approval reusable. In particular, an app-server reply cannot replace the [local terminal check for admin commands](permissions.md#commands-that-need-admin-rights).
 
 - `cancel` declines and interrupts the turn.
 - An error reply declines; it never approves.

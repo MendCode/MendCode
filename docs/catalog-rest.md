@@ -31,12 +31,14 @@ None is in `READ_ONLY_COMMANDS`. Directory/workspace routing, size limits, CORS 
 | POST `/mcp/:name/auth/callback` | `{code}` completes pending flow, restarts server and returns status |
 | POST `/mcp/:name/auth/authenticate` | waits for an existing flow; otherwise HTTP 202 plus authorization URL |
 | DELETE `/mcp/:name/auth` | forget registration/tokens and disconnect; `{success: true}` |
-| POST `/mcp/:name/connect`, `/disconnect` | `true`; disconnect suppresses lazy discovery until explicit reconnect |
+| POST `/mcp/:name/connect`, `/mcp/:name/disconnect` | `true`; disconnect suppresses lazy discovery until explicit reconnect |
 | GET `/provider` | `{all, default, connected}` with native/preset/plugin model metadata; ACP agents (bots) are the provider `acp`, not ChatGPT models |
 | GET `/provider/auth` | provider-keyed indexed `{type, label, prompts?}[]` |
 | POST `/provider/:providerID/oauth/authorize` | `{method, inputs?}` → `{url, method, instructions}` |
 | POST `/provider/:providerID/oauth/callback` | `{method, code?}` → `true`, only for this project's pending method |
 | GET `/experimental/resource` | name-keyed MCP resources with `client` server name (B47 bridge) |
+
+`GET /provider` lists both `chatgpt` and `openai` in `connected` when an authorized ChatGPT login serves subscription models. This includes the Codex fallback when allowed. It does not mean an OpenAI API key is stored.
 
 The existing POST `/command` framed-command bridge is unchanged.
 

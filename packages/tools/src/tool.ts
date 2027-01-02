@@ -14,11 +14,13 @@ export type QuestionPrompt = { title: string; detail: string; options?: Question
 
 export type ToolContext = {
   /** Decrypted application-owned files, without ever writing a plaintext temporary copy. */
-  readStoredFile?: ((file: string) => Uint8Array | undefined) | undefined
+  readStoredFile?: ((file: string) => Uint8Array | Promise<Uint8Array> | undefined) | undefined
   /** Absolute project root; relative paths resolve against it. */
   cwd: string
   /** The session whose turn runs this call, for tools that record where their result came from (memory). */
   sessionId?: string | undefined
+  /** The user approved this very call on its card. */
+  userApproved?: boolean | undefined
   /** This call: the same in its `preview` and its `execute`, so a tool can hold what it runs to what the user was shown. */
   callId?: string | undefined
   /** Frozen by the engine before permission review; never persisted or sent to clients. */
@@ -70,6 +72,8 @@ export type ToolContext = {
   bot?: BotPort
   /** The Today chat's assistant (`today`); present only in a Today chat (docs/today.md). */
   today?: TodayPort
+  /** The Blueprint draft open in this chat (`blueprint`); absent in any other chat (docs/blueprints.md). */
+  blueprint?: BlueprintPort
   /** This session's git worktree (`worktree`); absent where the host has none. */
   worktrees?: WorktreePort
   /** This session's pull request watches (`pr_watch`); absent where the host has none. */
@@ -180,6 +184,9 @@ export type TodayResult = { ok: true; text: string; meta?: Record<string, string
 /** What a Today chat may do (docs/today.md): read the brief, decide pending memories, keep memory rules and standing instructions. */
 export type TodayPort = { run(input: TodayRequest): TodayResult | Promise<TodayResult> }
 
+/** What a chat thinking an idea through may write (docs/blueprints.md): its own draft, whole, at the path the daemon gave it. */
+export type BlueprintPort = { save(document: import("@mendcode/protocol").BlueprintDocument): Promise<{ ok: true; text: string } | { ok: false; message: string }> }
+
 /** What a worktree move did: where the session works now and what to tell the model. */
 export type WorktreeMove = { ok: true; text: string; directory: string } | { ok: false; message: string }
 
@@ -234,8 +241,8 @@ export type RemoteSession = { sessionId: string; title: string; state: string; u
 /** What a list covers: this session's project (default), every project of this daemon, or one other project's folder. */
 export type PeerScope = { scope?: "project" | "all" | undefined; directory?: string | undefined; /** Only sessions whose title contains this text. */ query?: string | undefined; /** Only sessions that are working (`busy`) or not (`idle`). */ state?: "busy" | "idle" | undefined; /** Only sessions whose folder contains this text; it searches every project. */ project?: string | undefined; /** A bot's own chats in every folder (the `threads` tool's `mine`; ignored for a session that is not a bot's). */ mine?: boolean | undefined }
 
-/** A session started in another project's folder with a first message; the message and its answer follow the `tell` rules. */
-export type PeerStart = { directory: string; text: string; title?: string | undefined }
+/** A session opened in this project (no `directory`) or another project's folder with a first message; the message and its answer follow the `tell` rules. */
+export type PeerStart = { directory?: string | undefined; text: string; title?: string | undefined; /** Its model by exact id, else the user's default. */ model?: string | undefined; effort?: string | undefined; callId?: string | undefined; onOpened?: (id: string) => void }
 export type PeerStartResult = { ok: true; sessionId: string; directory: string; permission: string; trusted: boolean } | { ok: false; message: string }
 
 /**
@@ -254,12 +261,14 @@ export type PeerPort = {
   projectOf?(target: string): string | undefined
   /** Why a message to `target` (another project's session) would be refused for authority, or undefined. */
   refusal?(target: string): string | undefined
+  /** This session just read `answer` of that one (`threads wait` or `read`): the notice that carries the same answer holds no message back. */
+  answerRead?(target: string, answer: string): void
   /** Opens a session in `directory` (any project) and sends it the first message as a peer message; it never starts above this session's own permission mode. */
   start?(input: PeerStart): Promise<PeerStartResult>
   /** `mode`: auto and queue never interrupt; steer joins the target's running turn after its next tool result (queued where the engine cannot). `clientRequestId` makes a retry return the first answer. */
-  tell(target: string, text: string, options?: { mode?: "auto" | "queue" | "steer"; clientRequestId?: string; /** Allows a session of another project; set only by tools that ask the user for each such message. */ elsewhere?: boolean }): Promise<{ ok: true; waiting: boolean } | { ok: false; message: string }>
+  tell(target: string, text: string, options?: { mode?: "auto" | "queue" | "steer"; clientRequestId?: string; /** Told the queue entry a message to a session of this daemon became. */ queued?(queueId: string): void; /** Allows a session of another project; set only by tools that ask the user for each such message. */ elsewhere?: boolean }): Promise<{ ok: true; waiting: boolean } | { ok: false; message: string }>
   /** A session's figures as text (this one for `self`): time per turn, day and hour, usage per model, tools, sub-agents, approval waits. Same project only. */
-  stats?(target: string): { ok: true; output: string } | { ok: false; message: string }
+  stats?(target: string): Promise<{ ok: true; output: string } | { ok: false; message: string }>
   /**
    * One page of a session's conversation by its exact id, of any project of this daemon: user and assistant messages, a line per tool
    * call, no tool output or reasoning. `cursor` is the `next` of the previous page; `next` is absent on the last page.
@@ -286,10 +295,14 @@ export type ThreadPort = {
   projectOf?(ref: string): string | undefined
   /** Why a message to `ref` (another project's session) would be refused for authority, or undefined. */
   refusal?(ref: string): string | undefined
-  /** Opens a session in another project's folder with a first message (see `PeerPort.start`). */
+  /** Opens a session in this project or another's folder with a first message (see `PeerPort.start`). */
   start?(input: PeerStart): Promise<ThreadResult>
-  /** What a `start` into `directory` would do, for the approval: its folder, the permission mode the session would get and whether the folder is trusted. */
+  /** What a `start` into `directory` (empty: this project) would do, for the approval: its folder, the permission mode the session would get and whether the folder is trusted. */
   startPlan?(directory: string): string
+  assignmentPreview?(request: PeerStart, signal: AbortSignal): string | undefined
+  canAssign?(request: PeerStart): boolean
+  proposedAssignment?(id: string, preview: string): boolean
+  confirmAssignment?(callId: string, preview: string): void
   read(input: { sessionId: string; limit?: number | undefined; before?: string | undefined; offset?: number | undefined }):ThreadResult | Promise<ThreadResult>
   search(input: { sessionId: string; query: string; limit?: number | undefined; before?: string | undefined }): ThreadResult | Promise<ThreadResult>
   /** `elsewhere` lets `sessionId` name a session of another project (its full id); only the `threads` tool sets it, and it always asks first. */
@@ -299,7 +312,7 @@ export type ThreadPort = {
   /** Brings what a fork of this session did since it branched into this session, as context for its next turn. Only a fork of this very session. */
   mergeBack(input: { sessionId: string }): ThreadResult
   /** Figures of a session (this one without an id): time per turn, day and hour, usage per model, tools, sub-agents, approvals. No message text. */
-  stats(input: { sessionId?: string | undefined }): ThreadResult
+  stats(input: { sessionId?: string | undefined }): ThreadResult | Promise<ThreadResult>
   /** Set for a bot's turn while `experimental.thread_tools` is off: only list, stats, read, search and notes work, so the tool offers a bot its own recall and nothing else. */
   recallOnly?: boolean
   /** A bot's own saved notes (everywhere and every project) that mention `query`, or its newest notes; absent for a session that is not a bot's. */
@@ -389,6 +402,8 @@ export interface Tool<Args extends z.ZodType = z.ZodType> {
   /** The lowest tier that offers this tool to the model (docs/tiers.md); absent means every tier. Ignored while no `tier` is set. */
   tier?: import("@mendcode/protocol/wire").Tier
   args: Args
+  /** The schema the model is shown when `args` (which still validates every call) costs too much to send: the same keys, flatter. */
+  listedArgs?: z.ZodType
   execute(args: z.infer<Args>, context: ToolContext): Promise<ToolResult>
   /**
    * Optional read-only preview of what `execute` would change, shown to the user inside the approval

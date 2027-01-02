@@ -134,7 +134,7 @@ The session directory is the selected project. Runtime work is never resumed.
 
 ### Local sync limits
 
-Local workspaces share one authoritative store, so `sync.start` requires no background loop. Cross-daemon/remote synchronization remains open for SERVER-122.
+Local workspaces share one authoritative store, so `sync.start` requires no background loop. These `/sync/*` routes do not pair daemons. To follow or transfer chats between machines, use [session sync](sync.md).
 
 ## Implementation and frames
 

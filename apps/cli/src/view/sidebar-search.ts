@@ -1,6 +1,27 @@
-import type { BotListReport, BotState, SessionSummary } from "@mendcode/protocol"
+import type { BotListReport, SessionSummary } from "@mendcode/protocol"
+import { bareText, folderWords, foldText as fold, matchScore, packed, scatteredScore, TIER_WORDS, wordStart } from "@mendcode/protocol/wire"
+
+/** One character per letter with its accent, as folder names on a Mac are not. */
+const whole = (text: string) => text.normalize("NFC")
+/** A folded text and, when it is shorter than the text, where each of its characters stands there. */
+function foldedPlaces(text: string): { hay: string; places?: number[] } {
+  const hay = fold(text)
+  if (hay.length === text.length) return { hay }
+  let out = ""
+  const places: number[] = []
+  let at = 0
+  for (const char of text) {
+    const folded = fold(char)
+    // A character of two halves (an emoji) keeps both places, so a mark never cuts it in two.
+    for (let n = 0; n < folded.length; n++) places.push(folded.length === char.length ? at + n : at)
+    out += folded
+    at += char.length
+  }
+  return { hay: out, places }
+}
+
 import { glyphs, marksFor, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
-import { botStateMark } from "./bot-state-mark"
+import { botStateMark, shownState, STATE_FG, STATE_WORD, type ShownState } from "./bot-state-mark"
 import { botIcon } from "./bot-icon"
 import { fit, spread } from "./deck"
 import { relativeTime } from "./session-list"
@@ -17,27 +38,38 @@ import { lineWidth, truncateEnd } from "./wrap"
  * longer stays as it is), so a position found in it marks the same char of `label`. `mask` holds one bit per letter, one for the
  * digits and five for the rest: a query whose bits are not all in an item's mask cannot match it and is skipped before any scan.
  */
-export type SearchSession = Pick<SessionSummary, "sessionId" | "title" | "directory" | "updatedAt" | "state" | "queued"> & Partial<Pick<SessionSummary, "archivedAt" | "draft" | "pendingKind" | "paused" | "lifecycle" | "since">>
+export type SearchSession = Pick<SessionSummary, "sessionId" | "title" | "directory" | "updatedAt" | "state" | "queued"> & Partial<Pick<SessionSummary, "archivedAt" | "draft" | "pendingKind" | "paused" | "lifecycle" | "since" | "hubDirectory">>
 
 export type SearchSources = {
   /** Lists of sessions, the first one winning for a session in several (this terminal's own list, then the other folders'). */
   sessions: ReadonlyArray<readonly SearchSession[]>
   bots?: BotListReport | undefined
+  /** Chats the service no longer has: left out whatever list holds them. */
+  gone?: ReadonlySet<string> | undefined
   home: string
   tmpRoots: readonly string[]
   /** `sidebarHiddenProjects`: never offered. */
   hidden?: ReadonlySet<string> | undefined
+  /** The folders to offer, in order, instead of the ones the sessions name (the "Go to" window, which holds a hub's folders too). */
+  projects?: ReadonlyArray<{ id: string; label: string; path: string; at: number }> | undefined
+  /** The computers a chat can run on ("Go to" only). */
+  devices?: ReadonlyArray<{ id: string; label: string }> | undefined
+  /** Also finds a chat by the folder it is in ("Go to" only). */
+  chatPaths?: boolean | undefined
 }
 
 export const KIND_SESSION = 0
 export const KIND_PROJECT = 1
 export const KIND_BOT = 2
+export const KIND_DEVICE = 3
 /** Results kept in rank order; the count says how many matched in all. */
 export const SEARCH_TOP = 64
 /** A session row id is its own id; these are the sidebar's own (view/sidebar-multi.ts). */
-const GROUP = "group:"
+export const GROUP = "group:"
 const BOT = "bot:"
 const EXTERNAL = "xbot:"
+/** The real name of a MendCode bot's row, which its icon derives from; its label may be the name a person gave it. */
+export const botNameOf = (id: string): string | undefined => id.startsWith(BOT) ? id.slice(BOT.length) : undefined
 
 export type SearchIndex = {
   size: number
@@ -45,33 +77,29 @@ export type SearchIndex = {
   id: string[]
   label: string[]
   lower: string[]
+  /** `label` and `path` without accents, in step with `lower` and `pathLower`: their capitals tell where a word starts. */
+  bare: string[]
+  pathBare: string[]
   /** A project's folder (`~` for home) and its lower case; "" for the others. */
   path: string[]
   pathLower: string[]
   mask: Int32Array
   recency: Float64Array
   session: Array<SearchSession | undefined>
-  botState: Array<BotState | undefined>
+  botState: Array<ShownState | undefined>
   botLook: Array<Partial<BotListReport["bots"][number]["identity"]> | undefined>
   /** Origin of a bot, for the detail line. */
   note: string[]
   /** Scratch of the last query, reused: the matching items (`hits`, `hitCount`), each one's score, and the best `SEARCH_TOP` in order. */
   hits: Int32Array
   hitCount: number
+  /** How many of `hits` a longer query looks at: also the loose ones `hitCount` leaves out. */
+  scanned: number
   score: Int32Array
   top: Int32Array
   topCount: number
   /** The query `hits` answers; undefined before the first. */
   query: string | undefined
-}
-
-/** Lower case of the same length, so positions agree with the label. */
-function lowerSameLength(text: string): string {
-  const lower = text.toLowerCase()
-  if (lower.length === text.length) return lower
-  let out = ""
-  for (const char of text) { const one = char.toLowerCase(); out += one.length === char.length ? one : char }
-  return out
 }
 
 function charBit(code: number): number {
@@ -86,16 +114,6 @@ function maskOf(lower: string, into = 0): number {
   return mask
 }
 
-const isLowerCode = (code: number) => code >= 97 && code <= 122
-const isUpperCode = (code: number) => code >= 65 && code <= 90
-const isWordCode = (code: number) => isLowerCode(code) || isUpperCode(code) || (code >= 48 && code <= 57) || code > 127
-/** A word starts at the first char, after a char that is no letter or digit, and at a camelCase hump. */
-function wordStart(raw: string, at: number): boolean {
-  if (at === 0) return true
-  const before = raw.charCodeAt(at - 1)
-  return !isWordCode(before) || (isUpperCode(raw.charCodeAt(at)) && isLowerCode(before))
-}
-
 const baseName = (directory: string) => directory.replace(/\/+$/, "").split("/").pop() || directory
 
 export function buildSearchIndex(sources: SearchSources): SearchIndex {
@@ -103,15 +121,15 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
   const label: string[] = []
   const path: string[] = []
   const session: Array<SearchSession | undefined> = []
-  const botState: Array<BotState | undefined> = []
+  const botState: Array<ShownState | undefined> = []
   const botLook: SearchIndex["botLook"] = []
   const note: string[] = []
   const recency: number[] = []
   const kind: number[] = []
-  const seen = new Set<string>()
+  const seen = new Set<string>(sources.gone)
   const projects = new Map<string, number>()
-  const add = (item: { kind: number; id: string; label: string; recency: number; path?: string; session?: SearchSession; state?: BotState; look?: SearchIndex["botLook"][number]; note?: string }) => {
-    kind.push(item.kind); id.push(item.id); label.push(item.label); recency.push(item.recency); path.push(item.path ?? "")
+  const add = (item: { kind: number; id: string; label: string; recency: number; path?: string; session?: SearchSession; state?: ShownState; look?: SearchIndex["botLook"][number]; note?: string }) => {
+    kind.push(item.kind); id.push(item.id); label.push(whole(item.label)); recency.push(item.recency); path.push(whole(item.path ?? ""))
     session.push(item.session); botState.push(item.state); botLook.push(item.look); note.push(item.note ?? "")
   }
   const addSession = (summary: SearchSession) => {
@@ -121,7 +139,7 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
     const directory = summary.directory
     if (directory && !sources.hidden?.has(directory)) projects.set(directory, Math.max(projects.get(directory) ?? 0, at))
     const title = summary.title.trim()
-    if (title) add({ kind: KIND_SESSION, id: summary.sessionId, label: title, recency: at, session: summary })
+    if (title) add({ kind: KIND_SESSION, id: summary.sessionId, label: title, recency: at, session: summary, ...(sources.chatPaths ? { path: folderWords(summary.hubDirectory ?? directory) } : {}) })
   }
   for (const list of sources.sessions) for (const summary of list) addSession(summary)
   for (const bot of sources.bots?.bots ?? []) {
@@ -130,113 +148,79 @@ export function buildSearchIndex(sources: SearchSources): SearchIndex {
       latest = Math.max(latest, member.updatedAt)
       addSession({ sessionId: member.sessionId, title: member.title, directory: project.directory, updatedAt: member.updatedAt, state: (member.status === "running" ? "generating" : "idle") as SearchSession["state"], queued: 0 })
     }
-    add({ kind: KIND_BOT, id: `${BOT}${bot.name}`, label: bot.name, recency: latest, state: bot.state, look: bot.identity, note: bot.identity.origin })
+    add({ kind: KIND_BOT, id: `${BOT}${bot.name}`, label: bot.identity.displayName ?? bot.name, recency: latest, state: bot.state, look: bot.identity, note: bot.identity.origin })
   }
   for (const external of sources.bots?.external ?? []) {
     if (!external.chat) continue
-    add({ kind: KIND_BOT, id: `${EXTERNAL}${external.origin}:${external.id}`, label: external.name, recency: 0, state: external.state, look: external.identity ?? { origin: external.origin }, note: external.origin })
+    add({ kind: KIND_BOT, id: `${EXTERNAL}${external.origin}:${external.id}`, label: external.name, recency: Math.max(0, ...(external.projects ?? []).flatMap((project) => project.sessions.map((member) => member.updatedAt)), ...[...(external.activity ?? []), ...(external.recent ?? [])].map((chat) => chat.activeAt ?? chat.startedAt ?? 0)), state: shownState(external), look: external.identity ?? { origin: external.origin }, note: external.place ? `${external.origin} · ${external.place}` : external.origin })
   }
   const home = sources.home.replace(/\/+$/, "")
-  for (const [directory, at] of projects) {
+  for (const device of sources.devices ?? []) add({ kind: KIND_DEVICE, id: device.id, label: device.label, recency: 0 })
+  for (const project of sources.projects ?? []) add({ kind: KIND_PROJECT, id: project.id, label: project.label, recency: project.at, path: project.path })
+  if (!sources.projects) for (const [directory, at] of projects) {
     if (!eligibleDirectory({ directory, home: sources.home, tmpRoots: sources.tmpRoots })) continue
     const shown = home && (directory === home || directory.startsWith(`${home}/`)) ? `~${directory.slice(home.length)}` : directory
     add({ kind: KIND_PROJECT, id: `${GROUP}${directory}`, label: baseName(directory), recency: at, path: shown })
   }
   const size = id.length
-  const lower = label.map(lowerSameLength)
-  const pathLower = path.map(lowerSameLength)
+  const lower = label.map(fold)
+  const pathLower = path.map(fold)
+  const bare = label.map(bareText)
+  const pathBare = path.map(bareText)
   const mask = new Int32Array(size)
   for (let at = 0; at < size; at++) mask[at] = maskOf(pathLower[at]!, maskOf(lower[at]!))
   return {
-    size, kind: Uint8Array.from(kind), id, label, lower, path, pathLower, mask, recency: Float64Array.from(recency), session, botState, botLook, note,
-    hits: new Int32Array(size), hitCount: 0, score: new Int32Array(size), top: new Int32Array(Math.min(SEARCH_TOP, size)), topCount: 0, query: undefined,
+    size, kind: Uint8Array.from(kind), id, label, lower, path, pathLower, bare, pathBare, mask, recency: Float64Array.from(recency), session, botState, botLook, note,
+    hits: new Int32Array(size), hitCount: 0, scanned: 0, score: new Int32Array(size), top: new Int32Array(Math.min(SEARCH_TOP, size)), topCount: 0, query: undefined,
   }
 }
 
-const TIER_PREFIX = 4
-const TIER_WORD = 3
-const TIER_INSIDE = 2
-const TIER_SCATTERED = 1
-const SUB = 65535
-const packed = (tier: number, sub: number) => (tier << 16) | Math.max(0, Math.min(SUB, sub))
-
-/**
- * How well `query` matches `hay` (the lower case, or the label itself for an exact query); 0 for no match. Higher tiers win:
- * a prefix (shorter labels first), a run at a word start, a run inside a word (earlier first), then the chars in order with the
- * fewest gaps and the most word starts. Spaces in the query are skipped for the scattered match.
- */
-function rankIn(hay: string, raw: string, query: string, scattered: boolean): number {
-  const n = query.length
-  const m = hay.length
-  if (n > m) return 0
-  let at = hay.indexOf(query)
-  if (at === 0) return packed(TIER_PREFIX, SUB - m)
-  if (at > 0) {
-    const first = at
-    while (at > 0) {
-      if (wordStart(raw, at)) return packed(TIER_WORD, SUB - at)
-      at = hay.indexOf(query, at + 1)
-    }
-    return packed(TIER_INSIDE, SUB - first)
-  }
-  if (!scattered) return 0
-  let from = 0
-  let begin = -1
-  let end = 0
-  let starts = 0
-  for (let index = 0; index < n; index++) {
-    const code = query.charCodeAt(index)
-    if (code === 32) continue
-    while (from < m && hay.charCodeAt(from) !== code) from++
-    if (from === m) return 0
-    if (begin < 0) begin = from
-    if (wordStart(raw, from)) starts++
-    end = from++
-  }
-  return begin < 0 ? 0 : packed(TIER_SCATTERED, 32768 + starts * 512 - (end - begin) * 8 - begin)
+/** An item's score: what holds the words, by the order the store shares (`matchScore`), and after all of those the loose letters of a label. */
+const scoreOf = (index: SearchIndex, item: number, query: string, words: readonly string[]): number =>
+  matchScore(index.lower[item]!, index.bare[item]!, index.pathLower[item]!, index.pathBare[item]!, query, words) || scatteredScore(index.lower[item]!, index.bare[item]!, query)
+/** Whether a chat holds what was typed, by the title and folder known here; `loose`: also by letters in order with gaps. */
+export function holdsWords(session: Pick<SearchSession, "title" | "directory" | "hubDirectory">, query: string, loose = false): boolean {
+  const needle = fold(query).trim()
+  const title = whole(session.title.trim())
+  const folder = whole(folderWords(session.hubDirectory ?? session.directory))
+  return matchScore(fold(title), bareText(title), fold(folder), bareText(folder), needle, needle.includes(" ") ? needle.split(/\s+/) : []) > 0 || loose && scatteredScore(fold(title), bareText(title), needle) > 0
 }
-
-/** An item's score: its label first; a project's path also matches as a run, one step below the label's own tier. */
-function scoreOf(index: SearchIndex, item: number, query: string, exact: boolean): number {
-  const label = index.label[item]!
-  const own = rankIn(exact ? label : index.lower[item]!, label, query, true)
-  const ownTier = own >>> 16
-  let best = own ? packed(ownTier * 2 + 1, own & SUB) : 0
-  const path = index.path[item]!
-  if (path && ownTier < TIER_PREFIX) {
-    const other = rankIn(exact ? path : index.pathLower[item]!, path, query, false)
-    if (other && packed((other >>> 16) * 2, other & SUB) > best) best = packed((other >>> 16) * 2, other & SUB)
-  }
-  return best
-}
+/** Scores under this are letters in order with gaps: kept only when nothing holds the words themselves. */
+const LOOSE = packed(TIER_WORDS * 2, 0)
+/** Whether an item matched the last query by loose letters only. */
+export const isLoose = (index: SearchIndex, item: number) => index.score[item]! < LOOSE
 
 const better = (index: SearchIndex, a: number, b: number) => index.score[a]! > index.score[b]! || (index.score[a] === index.score[b] && index.recency[a]! > index.recency[b]!)
 
 /**
  * Runs `query` over the index into its scratch arrays: `hitCount` items match, `top[0..topCount)` are the best in order. A query
- * that extends the previous one only rescans the previous matches. Nothing is allocated per item.
+ * that extends the previous one only rescans the previous matches. Letters in order with gaps count only when no item holds the
+ * words themselves. Nothing is allocated per item.
  */
 export function runSearch(index: SearchIndex, query: string): void {
-  const lowerQuery = query.toLowerCase()
-  // Smart case: a query with an uppercase letter matches the label's own case.
-  const exact = lowerQuery !== query
-  const needle = exact ? query : lowerQuery
+  const needle = fold(query)
+  const words = needle.includes(" ") ? needle.split(" ").filter(Boolean) : []
   let qmask = 0
-  for (let at = 0; at < lowerQuery.length; at++) qmask |= charBit(lowerQuery.charCodeAt(at))
+  for (let at = 0; at < needle.length; at++) qmask |= charBit(needle.charCodeAt(at))
   const narrowing = index.query !== undefined && index.query.length > 0 && query.startsWith(index.query)
-  const scan = narrowing ? index.hitCount : index.size
+  const scan = narrowing ? index.scanned : index.size
   const { hits, score, mask } = index
   let count = 0
+  let strong = 0
   for (let k = 0; k < scan; k++) {
     const item = narrowing ? hits[k]! : k
     if (needle.length) {
       if ((qmask & ~mask[item]!) !== 0) continue
-      const value = scoreOf(index, item, needle, exact)
+      const value = scoreOf(index, item, needle, words)
       if (!value) continue
       score[item] = value
-    } else score[item] = 1
-    hits[count++] = item
+    } else score[item] = LOOSE
+    // The ones that hold the words stand first; the others stay behind them for the next key.
+    if (score[item]! >= LOOSE) { hits[count++] = hits[strong]!; hits[strong++] = item }
+    else hits[count++] = item
   }
+  index.scanned = count
+  if (strong) count = strong
   index.hitCount = count
   index.query = query
   // The best few by insertion: a short array, so a match that does not beat the last one costs one comparison.
@@ -253,6 +237,16 @@ export function runSearch(index: SearchIndex, query: string): void {
   index.topCount = size
 }
 
+/** Keeps the item `id` among the drawn results of the last query, last, when better ones left no place for it. */
+export function keepResult(index: SearchIndex, id: string): void {
+  const item = index.id.indexOf(id)
+  if (item < 0 || index.top.subarray(0, index.topCount).includes(item)) return
+  // One the search left out counts as one more row.
+  if (!index.hits.subarray(0, index.hitCount).includes(item)) index.hitCount++
+  if (index.topCount < index.top.length) index.topCount++
+  index.top[index.topCount - 1] = item
+}
+
 /** The ids of the kept results, best first (tests and the controller's lookups; drawing reads `top` directly). */
 export function resultIds(index: SearchIndex): string[] {
   const out: string[] = []
@@ -260,15 +254,27 @@ export function resultIds(index: SearchIndex): string[] {
   return out
 }
 
-/** The positions of `text` that `query` matched (same rules and smart case as the search); undefined when it does not match. */
+/** The positions of `text` that `query` matched (same rules as the search); undefined when it does not match. */
 export function matchPositions(text: string, query: string): number[] | undefined {
   if (!query) return []
-  const exact = query.toLowerCase() !== query
-  const hay = exact ? text : lowerSameLength(text)
+  text = whole(text)
+  const { hay, places } = foldedPlaces(text)
+  const found = placesIn(hay, bareText(text), fold(query))
+  return places ? found?.map((at) => places[at]!) : found
+}
+function placesIn(hay: string, text: string, query: string): number[] | undefined {
   let at = hay.indexOf(query)
   if (at >= 0) {
     for (let next = at; next > 0; next = hay.indexOf(query, next + 1)) if (wordStart(text, next)) { at = next; break }
     return Array.from({ length: query.length }, (_, offset) => at + offset)
+  }
+  if (query.includes(" ")) {
+    const held = new Set<number>()
+    for (const word of query.split(" ")) {
+      const start = word ? hay.indexOf(word) : -1
+      if (start >= 0) for (let offset = 0; offset < word.length; offset++) held.add(start + offset)
+    }
+    if (held.size) return [...held].sort((a, b) => a - b)
   }
   const out: number[] = []
   let from = 0
@@ -300,7 +306,8 @@ const PAD_X = 2
 const HIT: Pick<Span, "fg" | "bold" | "underline"> = { fg: "primary", bold: true, underline: true }
 
 /** `label` cut to `room` cells with the matched chars marked. */
-function marked(label: string, query: string, room: number, fg: ColorName, bold: boolean): Line {
+export function marked(label: string, query: string, room: number, fg: ColorName, bold: boolean): Line {
+  label = whole(label)
   const cut = truncateEnd(label, room)
   const kept = cut === label ? label.length : Math.max(0, cut.length - 1)
   const positions = matchPositions(label, query) ?? []
@@ -319,9 +326,6 @@ function marked(label: string, query: string, room: number, fg: ColorName, bold:
   if (kept < label.length) out.push({ text: "…", fg })
   return out
 }
-
-const STATE_WORD: Record<BotState, string> = { working: "working", idle: "idle", waiting: "waiting", problem: "problem" }
-const STATE_FG: Record<BotState, ColorName> = { working: "primary", idle: "muted", waiting: "warning", problem: "error" }
 
 /** One result row: its mark (a session's state, a project's fold glyph, a bot's icon), the marked label and what it is on the right. */
 function resultRow(input: SearchDraw, item: number, inner: number, picked: boolean): Line {
@@ -342,7 +346,7 @@ function resultRow(input: SearchDraw, item: number, inner: number, picked: boole
     right = [{ text: "project", fg: "muted" }]
   } else {
     const look = index.botLook[item] ?? {}
-    const icon = botIcon({ name: label, shape: look.shape, color: look.color, ascii })
+    const icon = botIcon({ name: botNameOf(index.id[item]!) ?? label, shape: look.shape, color: look.color, ascii })
     before = [{ text: ascii ? `${icon.text} ` : icon.text, fg: icon.fg }]
     const state = index.botState[item] ?? "idle"
     right = [{ text: `${botStateMark(state, marksFor(ascii))} ${STATE_WORD[state]}`, fg: STATE_FG[state] }]
@@ -369,7 +373,7 @@ export function renderSidebarSearch(input: SearchDraw): { rows: Line[]; hits: Ar
   const count = index.topCount < index.hitCount ? `${index.topCount}/${index.hitCount}` : String(index.hitCount)
   const field: Line = [{ text: "/ ", fg: "muted" }, { text: input.query, fg: "text" }, { text: " ", bg: "primary" }]
   body.push({ line: spread(field, [{ text: input.query && !index.hitCount ? "0" : count, fg: input.query && !index.hitCount ? "warning" : "muted" }], inner) })
-  body.push({ line: [{ text: "↑↓ move  ↵ open  esc back", fg: "muted" }] })
+  body.push({ line: [{ text: inner >= 31 ? "↑↓ move ↵ open tab all esc back" : "↑↓ move  ↵ open  esc back", fg: "muted" }] })
   body.push({ line: [] })
   const hits: Array<{ row: number; id: string }> = []
   const detailRows = 2

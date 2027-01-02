@@ -1,5 +1,6 @@
 import type { PermissionMode, StatusSegment } from "@mendcode/protocol"
 import type { ColorName, Glyphs, Line, Span } from "../ui/theme"
+import { paintCommand } from "./command-paint"
 import { fit } from "./deck"
 import type { TokenLook } from "./attachments"
 import { truncateEnd } from "./session-list"
@@ -134,7 +135,7 @@ function textSpans(line: string): Span[] {
 }
 
 /** One editor row. The first carries the lead glyph (or the placeholder while the prompt is empty). */
-export function promptRow({ text, first, rich, glyphs, placeholder, shell, lead: leadText = "❭", selection, tokens = [], body }: { text: string; first: boolean; rich: boolean; glyphs: Glyphs; placeholder?: string; shell?: boolean; lead?: string; selection?: { start: number; end: number }; tokens?: readonly TokenLook[]; /** A `prompt.body` view's styled spans for this row (the same text); used when nothing is selected. */ body?: Line }): Line {
+export function promptRow({ text, first, rich, glyphs, placeholder, shell, lead: leadText = "❭", selection, tokens = [], body, command }: { /** The text starts with a command that exists: where its word ends, whether a field follows it, and the field's guide. */ command?: { end: number; field?: boolean; hint?: string }; text: string; first: boolean; rich: boolean; glyphs: Glyphs; placeholder?: string; shell?: boolean; lead?: string; selection?: { start: number; end: number }; tokens?: readonly TokenLook[]; /** A `prompt.body` view's styled spans for this row (the same text); used when nothing is selected. */ body?: Line }): Line {
   const margin: Span[] = rich ? [{ text: " ".repeat(PROMPT_MARGIN) }] : []
   // Minimal has no row that says `Shell`, so its lead becomes `!` in shell mode.
   const lead: Span = first ? (rich ? { text: `${leadText} `, fg: "muted" } : { text: `${shell ? "!" : glyphs.user} `, fg: "primary", bold: true }) : { text: " ".repeat(rich ? textWidth(leadText) + 1 : 2) }
@@ -142,7 +143,19 @@ export function promptRow({ text, first, rich, glyphs, placeholder, shell, lead:
   // Split into graphemes only to cut a selection out of the row.
   const chars = selection ? graphemes(text) : []
   const content = body && !selection ? body : selection ? [...promptSpans(chars.slice(0, selection.start).join(""), tokens), { text: chars.slice(selection.start, selection.end).join(""), fg: "background" as const, bg: "primary" as const }, ...promptSpans(chars.slice(selection.end).join(""), tokens)] : promptSpans(text, tokens)
-  return [...margin, lead, ...content]
+  const painted = command && first ? paintCommand(content, command.end) : content
+  if (!command?.field) return [...margin, lead, ...painted, ...(command?.hint && first ? [{ text: command.hint, fg: "muted" as const }] : [])]
+  // The command's field: what is typed after its space on the field's fill, and the guide while nothing is.
+  const from = first ? command.end + 1 : 0
+  let at = 0
+  const filled = painted.flatMap((span): Span[] => {
+    const start = at
+    at += span.text.length
+    if (span.bg || at <= from) return [span]
+    if (start >= from) return [{ ...span, bg: "element" }]
+    return [{ ...span, text: span.text.slice(0, from - start) }, { ...span, text: span.text.slice(from - start), bg: "element" }]
+  })
+  return [...margin, lead, ...filled, ...(command.hint && first ? [{ text: `${command.hint} `, fg: "muted" as const, bg: "element" as const }] : [])]
 }
 
 const PERMISSION_COLOR: Record<PermissionMode, ColorName> = { ask: "muted", smart: "info", edits: "warning", full: "error", plan: "heading" }
@@ -152,6 +165,7 @@ export type StatusRowInput = {
   rightItems?: Line
   separator?: string
   width: number
+  /** Who answers; `Build`, the normal state, is not named. */
   agent?: string
   agentColor?: Pick<Span, "fg" | "fgHex">
   model?: string
@@ -201,8 +215,11 @@ export type StatusRowInput = {
  */
 export type FooterRowPart = { id: string; spans: Line; rank: number; compact?: Line }
 
-/** Never dropped: the row always says which agent answers. */
+/** Never dropped: a row with plan mode or an agent on always says so. */
 const KEEP = Number.POSITIVE_INFINITY
+
+/** The agent of a chat in its normal state; no footer names it. */
+export const NORMAL_AGENT = "build"
 
 /** Rows an extension slot adds above or below the prompt: each cut to `width`, at most `maxRows` of them. */
 export function slotRows(lines: readonly Line[], width: number, maxRows: number): Line[] {
@@ -226,7 +243,8 @@ function identityParts(input: StatusRowInput): FooterRowPart[] {
   for (const segment of input.scriptLeft ?? []) if (segment.text && segment.prepend) parts.push({ id: "script", spans: [segmentSpan(segment)], rank: 2 })
   if (input.area) parts.push({ id: "area", spans: [{ text: `${input.plainMarks ? "" : "◆ "}${input.area}`, fg: "heading", bold: true }], rank: 3 })
   if (input.pr) parts.push({ id: "pr", spans: [{ text: `#${input.pr.number} ${input.pr.state.toLowerCase()}`, fg: "link", bold: true }], rank: 3 })
-  if (input.agent) parts.push({ id: "agent", spans: [{ text: input.agent, fg: "primary", ...input.agentColor, bold: true }], rank: KEEP })
+  // Normal is never named: the row speaks of who answers only in plan mode, with an agent or with a bot.
+  if (input.agent && input.agent.toLowerCase() !== NORMAL_AGENT) parts.push({ id: "agent", spans: [{ text: input.agent, fg: "primary", ...input.agentColor, bold: true }], rank: KEEP })
   // A permission that lets the agent act without asking never gives way: at worst it is cut with `…`.
   // Plan mode is named once: the agent label already says `Plan`, so the permission does not repeat it.
   const sayPermission = input.permission !== "plan" || input.agent?.toLowerCase() !== "plan"
@@ -461,7 +479,7 @@ function cutSpans(spans: Span[], width: number): Span[] {
   return out
 }
 
-function fitSpans(spans: Span[], width: number): Span[] {
+export function fitSpans(spans: Span[], width: number): Span[] {
   const out: Span[] = []
   let used = 0
   for (const span of spans) {

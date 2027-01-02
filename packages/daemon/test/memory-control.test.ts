@@ -158,7 +158,7 @@ describe("B19 daemon memory controls", () => {
     expect(h.daemon.store.memories.get(memoryId)?.status).toBe("saved")
   })
   test("project generation config reaches the durable extraction worker with global generation off", async () => {
-    const h = await boot({ dreamEligible: () => true, extractMemory: async () => [{ scope: "project", category: "commands", text: "Build this repository with pnpm build" }] })
+    const h = await boot({ dreamEligible: () => true, extractMemory: async () => [{ scope: "project", category: "commands", text: "Build this repository with pnpm build", quote: "Our build procedure" }] })
     await h.control({ operation: "config", project: true, patch: { memoryGenerate: true } })
     await h.client.send({ type: "settings.set", patch: { memoryReviewEveryTurns: 2 } })
     const created = await h.client.send({ type: "session.create", directory: "/repo" })

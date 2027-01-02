@@ -4,7 +4,7 @@ import { redactSecrets, type SessionEvent } from "@mendcode/protocol"
 export const REVIEW_DIGEST_LIMITS = { chars: 3_000, user: 2_400, agent: 200, minUser: 80 } as const
 
 /** Texts MendCode or another agent writes on the user's side of a chat, for events older than the `notice` mark. */
-const WRITTEN_FOR_USER = /^(\[background task |Background command |Internal child-task notification|\[workflow |\[reply from session |goal · continuing|daemon restarted · resumed)/
+const WRITTEN_FOR_USER = /^(\[background task |\[quiet command |Background command |Internal child-task notification|\[workflow |\[reply from session |goal · continuing|daemon restarted · resumed)/
 const TAG = /<\/?[a-z_]+[^>]*>/g
 
 /** The longest per-line cap that fits `budget`: short lines stay whole, long ones share what is left. */
@@ -20,10 +20,11 @@ function fairCap(lengths: readonly number[], budget: number) {
 }
 
 /** Head and tail of a long message: what the user wants is often the last thing said. */
-function clip(text: string, cap: number) {
+function clip(text: string, cap: number, gap = " … ") {
   if (text.length <= cap) return text
   if (cap < 40) return text.slice(0, cap)
-  return `${text.slice(0, Math.ceil(cap * 0.6) - 2)} … ${text.slice(text.length - Math.floor(cap * 0.4) + 2)}`
+  const head = Math.ceil((cap - gap.length) * .6)
+  return text.slice(0, head) + gap + text.slice(head + gap.length - cap)
 }
 
 /**
@@ -50,13 +51,13 @@ export function reviewDigest(events: readonly SessionEvent[], limits = REVIEW_DI
     if (agentItems.has(event.itemId)) current.agent = text
     else if (!WRITTEN_FOR_USER.test(plain)) current.user.push(text)
   }
-  let kept = turns.filter((turn) => turn.user.length).map((turn) => ({ user: turn.user.join(" / "), agent: turn.agent }))
+  let kept = turns.flatMap((turn) => turn.user.map((user, i) => ({ user, agent: i === turn.user.length - 1 ? turn.agent : "" })))
   if (!kept.length) return ""
   const userLengths = () => kept.map((turn) => turn.user.length + 7)
   // More messages than fit at the floor: the first request and the newest ones, like the session digest.
   while (kept.length > 1 && fairCap(userLengths(), limits.user) < limits.minUser) kept = [kept[0]!, ...kept.slice(2)]
   const userCap = fairCap(userLengths(), limits.user) - 7
-  const users = kept.map((turn) => `user: ${clip(turn.user, userCap)}`)
+  const users = kept.map((turn) => `user: ${clip(turn.user, userCap, "\n…\nuser: ")}`)
   const room = Math.max(0, limits.chars - users.reduce((sum, line) => sum + line.length + 1, 0))
   const agentCap = Math.min(limits.agent, fairCap(kept.map((turn) => (turn.agent ? turn.agent.length + 8 : 0)), room) - 8)
   return kept.flatMap((turn, index) => [users[index]!, ...(turn.agent && agentCap >= 40 ? [`agent: ${clip(turn.agent, agentCap)}`] : [])]).join("\n")

@@ -1,6 +1,6 @@
 Choose how MendCode notifies you, recaps work when you return, and handles resumed sessions. This guide also covers crash recovery and checking your terminal's environment.
 
-Open `/customize` > Terminal to change these settings. They are saved in `<data dir>/tui/profile.json` like the rest of the terminal's look.
+Open `/customize` > Notifications to change these settings. They are saved in `<data dir>/tui/profile.json` like the rest of the terminal's look.
 
 Everything here is local to the terminal except the `notify` command, which is a daemon hook.
 
@@ -13,8 +13,8 @@ Use **Notify when** to control the bell and desktop notice for a turn that ends 
 | Setting | Default | Does |
 |---|---|---|
 | `notifyWhen` (**Notify when**) | `unfocused` | Chooses `unfocused` or `always`; gates the bell and desktop notice |
-| `turnBell` | | Bell, gated by `notifyWhen` |
-| `turnNotify` | | Desktop notice (OSC 9 or 777), gated by `notifyWhen` |
+| `turnBell` | `false` | Bell, gated by `notifyWhen` |
+| `turnNotify` | `off` | Desktop notice (`osc9` or `osc777`), gated by `notifyWhen` |
 
 A terminal that never sends a focus report counts as unfocused, so notices behave as they did before. For tmux, set `set -g focus-events on`.
 

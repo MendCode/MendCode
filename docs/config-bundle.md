@@ -16,6 +16,8 @@ A profile is something to share and install; a bundle is your own setup. To move
    mendcode config-bundle export me.json
    ```
 
+   Export refuses to replace an existing file. Add `--overwrite` only if you want to replace it.
+
 3. Inspect the bundle at the target. This checks every hash and reads nothing else.
 
    ```sh

@@ -386,7 +386,7 @@ test("an engine's agent started above the history shown opens as a sub-agent thr
   const page = (events: SessionEvent[], more: boolean) => ({ ok: true as const, window: { events, firstSeq: events[0]!.seq, lastSeq: events.at(-1)!.seq, sessionLastSeq: log.at(-1)!.seq, more } })
   const opened = async () => {
     const h = appHarness({
-      dataDir, sessionId, width: 110, height: 34,
+      dataDir, sessionId, width: 170, height: 34,
       events: { loadWindow: async () => page(log.slice(older), true), loadBefore: async () => page(log.slice(0, older), false) },
       reply: (command) => {
         if (command.type === "session.get") return { ok: true, result: { session: { sessionId: command.sessionId, directory: "/work" } } } as never
@@ -404,6 +404,9 @@ test("an engine's agent started above the history shown opens as a sub-agent thr
     return h
   }
   const byClick = await opened()
+  await Bun.sleep(5)
+  byClick.app.render()
+  expect(byClick.text().find(line => line.includes("Modo edificio con ascensor"))).toContain("building.ts")
   const rows = byClick.text()
   const row = rows.findIndex((text) => /Modo edificio con ascensor\s+async/.test(text))
   expect(row).toBeGreaterThanOrEqual(0)

@@ -7,7 +7,13 @@ import { createFauxEngine } from "@mendcode/engine-faux"
 import { createIdFactory, type SessionEvent, type SessionId } from "@mendcode/protocol"
 import { startDaemon } from "../src"
 import { remoteTokens } from "../src/remote"
+import { createEngineRouter } from "../src/engine-router"
+import { withCodexEngine } from "../src/codex-router"
+import { withRunLimitGuard } from "../src/run-limit-guard"
+import { withAcpEngine } from "@mendcode/engine-acp"
+import { withPiEngine } from "@mendcode/engine-pi"
 
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
@@ -173,6 +179,32 @@ describe("a draft in session lists", () => {
     expect(await client.send({ type: "draft.get", sessionId })).toEqual({ ok: true, result: {} })
   })
 
+  test("a secret masked in a draft or a message leaves each file at its own token", async () => {
+    const { daemon } = await boot(tempDir())
+    const client = await connect(daemon.socketPath)
+    const sessionId = await untitled(client)
+    const text = `${"ghp_" + "a1B2".repeat(9)}\n> old [Image #1]\nmine [Image #1]`
+    const attachments = [{ sha256: "a".repeat(64), bytes: 9, mime: "image/png", label: "[Image #1]", at: text.length }]
+    expect(await client.send({ type: "draft.set", sessionId, text, attachments })).toEqual({ ok: true })
+    const { draft } = (await client.send({ type: "draft.get", sessionId }) as unknown as { result: { draft: { text: string; attachments: Array<{ at: number }> } } }).result
+    expect(draft.text).not.toContain("ghp_")
+    expect(draft.attachments[0]!.at).toBe(draft.text.length)
+    const { attachment } = (await client.send({ type: "attachment.put", name: "a.png", data: PNG }) as unknown as { result: { attachment: (typeof attachments)[number] } }).result
+    expect(await client.send({ type: "user.submit", sessionId, text, attachments: [{ ...attachment, label: "[Image #1]", at: text.length }] })).toMatchObject({ ok: true })
+    const added = daemon.store.readAfter(sessionId, 0, 50).find((event) => event.type === "queue.added")!
+    expect(added.text).not.toContain("ghp_")
+    expect(added.attachments[0]!.at).toBe(added.text.length)
+  })
+
+  test("a draft holds as many files as a message", async () => {
+    const { daemon } = await boot(tempDir())
+    const client = await connect(daemon.socketPath)
+    const sessionId = await untitled(client)
+    const attachments = Array.from({ length: 32 }, (_, n) => ({ sha256: "a".repeat(64), bytes: 9, mime: "image/png", label: `[Image #${n + 1}]` }))
+    expect(await client.send({ type: "draft.set", sessionId, text: "all", attachments })).toEqual({ ok: true })
+    expect(await client.send({ type: "draft.get", sessionId })).toMatchObject({ result: { draft: { attachments } } })
+  })
+
   test("a draft keeps an untitled session in the people's list, and clearing it lets the empty chat go again", async () => {
     const { daemon } = await boot(tempDir())
     const client = await connect(daemon.socketPath)
@@ -273,5 +305,36 @@ describe("sending while the daemon is away", () => {
     await first.stop()
     await until(() => client.unanswered === 0)
     expect(await client.send({ type: "session.list", limit: 1 })).toMatchObject({ ok: false })
+  })
+})
+
+describe("a chat with an external agent", () => {
+  test("starting to write gets its process ready, through every engine in front of it; an empty prompt and a chat on another model do not", async () => {
+    const dir = tempDir()
+    const prepared: string[] = []
+    const daemon = await startDaemon({
+      dir, socketPath: path.join(dir, "mendd.sock"),
+      engine: ({ clock, store }) => {
+        const faux = createFauxEngine({ clock, deltaMs: 1 })
+        const never = async () => { throw new Error("not used") }
+        // The order main.ts stacks them in.
+        const acp = withAcpEngine({
+          usesAcp: (id) => store.sessionModel(id)?.model.startsWith("acp:") === true,
+          acp: async () => ({ ...faux, prepare: (id: SessionId) => void prepared.push(id) }),
+          base: createEngineRouter({ primary: faux, claude: never, usesClaude: () => false }),
+        })
+        return withRunLimitGuard({ limits: () => undefined, route: () => ({ model: "", engine: undefined }), base: withPiEngine({ base: withCodexEngine({ base: acp, usesCodex: () => false, create: never }), usesPi: () => false, pi: never }) })
+      },
+    })
+    cleanups.push(() => daemon.stop())
+    const client = await connect(daemon.socketPath)
+    const external = await createSession(client)
+    const plain = await createSession(client)
+    daemon.store.setSessionModel(external, { model: "acp:helper" })
+    await client.send({ type: "draft.set", sessionId: plain, text: "hello" })
+    await client.send({ type: "draft.set", sessionId: external, text: "" })
+    await client.send({ type: "draft.set", sessionId: external, text: "hello" })
+    await until(() => prepared.length > 0)
+    expect(prepared).toEqual([external])
   })
 })

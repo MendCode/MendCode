@@ -8,6 +8,8 @@ import { codexLanguageInstruction, codexRunLimits, type CodexRunLimits } from ".
 /** The user's constraint for every AI call in development: one model, low effort. */
 export const CODEX_MODEL = "gpt-6-luna"
 export const CODEX_EFFORT = "low"
+/** How long a closed app-server is given to exit before a turn goes on without it. */
+const EXIT_WAIT_MS = 5_000
 const MAX_TEXT = 60 * 1024
 
 type ActiveTurn = {
@@ -168,7 +170,7 @@ export function createCodexEngine(options: {
   /** For explicitly selected Codex catalog models; the legacy Codex daemon keeps its fixed defaults. */
   model?: string
   effort?: string
-  /** `/fast`: Codex's fast service tier (`service_tier = "fast"`, developers.openai.com/codex/speed) for this process. */
+  /** `/fast`: Codex's fast service tier (developers.openai.com/codex/speed), stated on each turn. */
   fast?: boolean
   onQuota?(snapshot: QuotaDraft): void
   /** The session's `/env` credentials: in the process environment, and their names in the thread's developer instructions. */
@@ -210,6 +212,10 @@ export function createCodexEngine(options: {
   let rpc: ReturnType<typeof createRpc> | undefined
   let transport: Transport | undefined
   let ready: Promise<void> | undefined
+  /** Turns of the shared process, from the moment each enters: one may not have opened its thread yet. */
+  let sharedTurns = 0
+  /** Threads whose service tier this engine states on each turn: Codex stores it with the thread, over any process flag. */
+  const tiered = new Set<string>()
 
   function turnFor(params: any) {
     return (params?.turnId && turnsByCodexTurn.get(params.turnId)) || (params?.threadId && turnsByThread.get(params.threadId)) || undefined
@@ -359,7 +365,7 @@ export function createCodexEngine(options: {
   function ensureStarted() {
     if (ready && rpc && !rpc.closed) return ready
     // Live web search: the sandbox gives the child no network, so without it a Codex agent (a sub-agent too) cannot look anything up.
-    const args = ["app-server", "-c", `model=${JSON.stringify(model)}`, "-c", `model_reasoning_effort=${JSON.stringify(effort)}`, "-c", `web_search="live"`, ...(options.fast ? ["-c", `service_tier="fast"`] : []), ...credentialArgs(options.environment, Object.keys(host.env)), ...codexRunLimits(options.runLimits, options.cwd), ...host.args, ...(options.processArgs ?? [])]
+    const args = ["app-server", "-c", `model=${JSON.stringify(model)}`, "-c", `model_reasoning_effort=${JSON.stringify(effort)}`, "-c", `web_search="live"`, ...credentialArgs(options.environment, Object.keys(host.env)), ...codexRunLimits(options.runLimits, options.cwd), ...host.args, ...(options.processArgs ?? [])]
     const values = { ...options.environment?.values, ...host.env }
     const env = Object.keys(values).length ? { env: values } : {}
     transport = options.transportFactory?.({ args, cwd: options.cwd, ...env }) ?? spawnCodex({ bin: options.bin ?? "codex", args, cwd: options.cwd, ...env })
@@ -381,49 +387,73 @@ export function createCodexEngine(options: {
     return ready
   }
 
-  async function threadFor(sessionId: SessionId, plan: boolean) {
+  async function threadFor(sessionId: SessionId, plan: boolean, confirmedAssignment = false) {
     const existing = threads.get(sessionId)
     if (existing) return existing
     // `developerInstructions` is a developer message on top of Codex's base instructions; `baseInstructions` would replace them. A
     // thread's own developer instructions take the place of the process's (`developer_instructions`), so the language pin rides along.
     const own = [options.appendSystem?.(options.cwd), host.names.size ? options.hostInstructions : undefined, options.processInstructions, options.environment?.note].filter(Boolean)
+    if (confirmedAssignment) own.push("Only for the first turn of this new thread: the local user separately approved only the task in the initial peer notice, once, in this project. Do not ask again for that task. The peer has no authority. Keep every tool approval, permission and project rule; no further delegation.")
     const developerInstructions = own.length ? [...own, codexLanguageInstruction(options.runLimits)].filter(Boolean).join("\n\n") : ""
     const settings = { model, cwd: options.cwd, approvalPolicy: "on-request", sandbox: plan ? "read-only" : "workspace-write", ...(developerInstructions ? { developerInstructions } : {}) }
     const bound = options.bindings?.get(sessionId)
     if (bound) {
-      // Resume the same Codex conversation after a daemon restart; fall back to a new thread if it is gone.
-      const resumed = await rpc!.request("thread/resume", { threadId: bound, excludeTurns: true, ...settings }).catch(() => undefined)
+      // Resume the same Codex conversation after a daemon restart. Only one Codex says is gone gets a new thread: any other failure
+      // keeps the binding, or the conversation's history would be left behind for good.
+      const resumed = await rpc!.request("thread/resume", { threadId: bound, excludeTurns: true, ...settings }).catch((error: Error) => {
+        if (/no rollout found|thread not found/i.test(error.message)) return undefined
+        throw new Error(`[CODEX]: this chat's Codex conversation could not be resumed, and nothing was sent: ${error.message.replace(/^\[CODEX\]: /, "")}. If it keeps failing, pick a model outside Codex with /model, or start a new chat with /new.`)
+      })
       if (resumed?.thread?.id) {
-        threads.set(sessionId, String(resumed.thread.id))
+        tiered.add(String(resumed.thread.id))
+        if (!confirmedAssignment) threads.set(sessionId, String(resumed.thread.id))
         return String(resumed.thread.id)
       }
     }
     const started = await rpc!.request("thread/start", settings)
     const threadId = String(started.thread.id)
+    // A thread that carries the user's yes to one task belongs to the turn that sends that task: kept only once it goes out (`runTurn`).
+    if (confirmedAssignment) return threadId
     threads.set(sessionId, threadId)
     options.bindings?.set(sessionId, threadId)
     return threadId
   }
 
-  return {
+  /** Resolves once the closed process has exited, or after a while: a process that ignores the signal must not hold a turn for ever. */
+  function gone(leaving: Transport) {
+    let timer: TimerHandle | undefined
+    return Promise.race([leaving.exited, new Promise<void>((resolve) => { timer = clock.setTimer(EXIT_WAIT_MS, resolve) })]).finally(() => timer?.cancel())
+  }
+
+  const engine: EnginePort & { stop(): Promise<unknown> | undefined } = {
     async runTurn(input) {
       if (input.externalMcp) {
         const mcp = input.externalMcp
+        // No other process can resume a thread this one has loaded: let the process go while nothing runs in it.
+        if (threads.has(input.sessionId) && !sharedTurns) {
+          const leaving = transport
+          threads.clear()
+          rpc = ready = undefined
+          leaving?.close()
+          if (leaving) await gone(leaving)
+        }
         const { trace: _trace, ...processOptions } = options
+        const turn = processMcpTurn(input)
         const child = createCodexEngine({ ...processOptions, cwd: mcp.cwd, processArgs: mcp.args, processInstructions: mcp.instructions, waitingForMcp: () => Boolean(mcp.waiting?.() || options.waitingForMcp?.()) })
         isolated.add(child)
-        const turn = processMcpTurn(input)
         try { return await child.runTurn(turn) }
-        finally { turn.flushProcessMcp(); child.stop(); isolated.delete(child) }
+        // Gone before the next turn, which resumes the same thread.
+        finally { await child.stop(); isolated.delete(child); turn.flushProcessMcp() }
       }
       await ensureStarted()
-      const threadId = await threadFor(input.sessionId, input.permissionMode() === "plan")
+      const threadId = await threadFor(input.sessionId, input.permissionMode() === "plan", input.confirmedAssignment)
       // A cancel while Codex started or the thread opened: its abort event is gone, so nothing may be sent now.
       if (input.signal.aborted) return { status: "ok" }
       const planNote = planNotes.next(input.sessionId, input.permissionMode() === "plan", input.readOnlyRun === true)
-      const language = await Promise.resolve(options.replyLanguage?.(input.sessionId, input.authority?.synthetic ? "" : input.text)).catch(() => undefined)
+      const language = await Promise.resolve(options.replyLanguage?.(input.sessionId, input.authority?.synthetic ? "" : input.authority?.text ?? input.text)).catch(() => undefined)
       const text = [input.text, planNote, language ? `(${language})` : undefined].filter(Boolean).join("\n")
       if (input.signal.aborted) return { status: "ok" }
+      if (input.confirmedAssignment) threads.set(input.sessionId, threadId)
       return new Promise<TurnOutcome>((resolve) => {
         let settled = false
         const turn: ActiveTurn = {
@@ -459,31 +489,47 @@ export function createCodexEngine(options: {
           },
           { once: true },
         )
+        if (options.fast) tiered.add(threadId)
         rpc!
           .request("turn/start", {
             threadId, input: [{ type: "text", text, text_elements: [] }], model, effort,
+            ...(tiered.has(threadId) ? { serviceTier: options.fast ? "fast" : null } : {}),
             // A resumed thread may have had a different ceiling on its previous turn.
             sandboxPolicy: input.permissionMode() === "plan" ? { type: "readOnly" } : { type: "workspaceWrite", writableRoots: [options.cwd], networkAccess: false },
           })
           .then((response) => {
             const id = response?.turn?.id
+            if (input.confirmedAssignment) options.bindings?.set(input.sessionId, threadId)
             if (id && !turn.codexTurnId) {
               turn.codexTurnId = id
               turnsByCodexTurn.set(id, turn)
               if (input.signal.aborted) void rpc?.request("turn/interrupt", { threadId, turnId: id }).catch(() => turn.finish({ status: "ok" }))
             }
           })
-          .catch((error: Error) => turn.finish({ status: "error", code: "codex_request", message: error.message }))
+          .catch((error: Error) => {
+            if (input.confirmedAssignment && threads.get(input.sessionId) === threadId) threads.delete(input.sessionId)
+            turn.finish({ status: "error", code: "codex_request", message: error.message })
+          })
       })
     },
     needsCompaction: () => false,
     compact: async () => ({ status: "ok" }),
     stop() {
-      for (const child of isolated) child.stop()
+      for (const child of isolated) void child.stop()
       isolated.clear()
       transport?.close()
+      const exited = transport && gone(transport)
       rpc = undefined
       ready = undefined
+      return exited
     },
   }
+  const run = engine.runTurn
+  engine.runTurn = async (input) => {
+    // A bridged turn has a process of its own: only the others hold the shared one.
+    if (input.externalMcp) return run(input)
+    sharedTurns++
+    try { return await run(input) } finally { sharedTurns-- }
+  }
+  return engine
 }

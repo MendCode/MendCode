@@ -146,6 +146,17 @@ describe("what a pack draws", () => {
     expect(text(row).match(/PLAN/g)).toHaveLength(1)
   })
 
+  test("normal has no badge; plan mode is its name alone at every width, and the last thing a narrow row keeps", () => {
+    for (const name of ["badges", "plain", "powerline"]) expect(draw(name, FULL).map(text).join("\n")).not.toMatch(/build/i)
+    const planning = { ...QUIET, permission: "plan" as const, permissionLabel: "plan mode", mode: "Plan" }
+    expect(text(draw("badges", planning)[0]!)).toContain(" PLAN ")
+    expect(text(draw("plain", planning, 200, "text")[0]!)).toContain("[PLAN]")
+    expect(squeeze(draw("clean", planning)[0]!)).toContain("Plan · GPT-6-Luna")
+    expect(squeeze(draw("clean", planning, 60)[0]!)).toContain("Plan · GPT-6-Luna")
+    // The tag outlives everything but the permission: at the narrowest it is still said.
+    expect(squeeze(draw("clean", planning, 16)[0]!)).toBe("Plan")
+  })
+
   test("bars: several rows, the context and each quota window as a bar; plain: words, brackets, no symbols", () => {
     expect(draw("bars", FULL).map(squeeze).slice(1)).toEqual(["ctx ▕█▌░░░░▏ 24%  $0.42 · 1 shell · 2 agents", "5h ▕█████▎▏ 12% left"])
     const plainRow = draw("plain", { ...FULL, permission: "full", permissionLabel: "full access" }, 200, "nerd").map(squeeze)[0]!
@@ -213,7 +224,24 @@ describe("the pack in the app", () => {
     const template = await scene({ profile: { statusLeft: "model,reasoning" } })
     expect(template.below()[0]).toMatch(/^GPT-6-Luna · high/)
     const off = await scene({ profile: { footerPack: "off" } })
-    expect(off.below()[0]).toMatch(/^Build · GPT-6-Luna · high/)
+    expect(off.below()[0]).toMatch(/^GPT-6-Luna · high/)
+  })
+
+  test("normal names nothing; plan mode and an agent show only their name, on every built-in pack and on the built-in row", async () => {
+    for (const footerPack of [...FOOTER_PACK_BUILTINS, "off"]) {
+      const { h, below } = await scene({ profile: { footerPack } })
+      expect(below().join("\n")).not.toMatch(/build|plan|exits/i)
+      h.event({ type: "session.permission", mode: "plan" })
+      h.app.render()
+      expect(below().join("\n").match(/plan/gi)).toHaveLength(1)
+      expect(below().join("\n")).not.toMatch(/exits|shift\+tab/i)
+      // Shift+Tab still leaves it.
+      await h.type("\x1b[Z")
+      expect(h.sent.filter((command) => command.type === "session.permission.set").at(-1)).toMatchObject({ mode: "ask" })
+      h.event({ type: "session.permission", mode: "ask" })
+      h.app.render()
+      expect(below().join("\n")).not.toMatch(/build|plan|exits/i)
+    }
   })
 
   test("footerPackStack draws the pack above the user's own footer instead of standing aside", async () => {

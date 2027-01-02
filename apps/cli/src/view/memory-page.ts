@@ -1,5 +1,5 @@
-import type { DreamRun, EvolutionMode, MemoryCategoryInfo, MemoryEntry, MemoryGraphReport, MemoryKind, MemoryScope } from "@mendcode/protocol"
-import { glyphs as defaultGlyphs, glyphModeOf, type ColorName, type Glyphs, type Line, type Span } from "../ui/theme"
+import type { DreamRun, EvolutionMode, MemoryCategoryInfo, MemoryEntry, MemoryGraphReport, MemoryScope } from "@mendcode/protocol"
+import { glyphs as defaultGlyphs, glyphModeOf, type Glyphs, type Line, type Span } from "../ui/theme"
 import { isWide } from "../ui/breakpoints"
 import { beside, deck, deckChrome, type DeckStatus } from "./deck"
 import { createDreamTabState, dreamTabHints, dreamTabKey, renderDreamTab, type DreamTabState } from "./dream-tab"
@@ -15,7 +15,9 @@ import type { MemoryWorkspacesReport } from "@mendcode/protocol"
 import { appearancePage } from "./appearance-layout"
 import { section, tabsRow, type PageTab } from "./page"
 import { pageSearchKey, pageSearchRow, SEARCH_HINT } from "./page-search"
-import { relativeTime, shortenMiddle, truncateEnd } from "./session-list"
+import { actionRows, proposalCard, proposalRow } from "./memory-proposal"
+import { memoryOrigin, memoryUse } from "./memory-words"
+import { relativeTime, shortenMiddle, timeAgo, truncateEnd } from "./session-list"
 import { lineWidth, textWidth, wrap } from "./wrap"
 
 export type MemoryTab = "pending" | "saved" | "archived"
@@ -93,7 +95,6 @@ export type MemoryPageAction = SharingAction | ExtractionAction
 const TABS: MemoryTab[] = ["pending", "saved", "archived"]
 const PAGE_TAB_ORDER: MemoryPageTab[] = [...TABS, "dream", "graph", "policies", "evolution", "extraction", "sharing"]
 const MAX_TEXT_LINES = 3
-const MAX_DIFF_SIDE_LINES = 2
 const DEFAULT_VISIBLE_ROWS = 3
 const NONE: MemoryPageAction = { type: "none" }
 const UP = new Set(["\x1b[A", "\x1bOA", "\x10"])
@@ -424,16 +425,10 @@ function clampLine(line: Line, width: number): Line {
   return out
 }
 
-function accent(tab: MemoryTab): ColorName {
-  return tab === "pending" ? "warning" : "primary"
-}
-
 function emptyText(tab: MemoryTab, filter: string): string {
   if (filter) return `no match for "${filter}"`
   return { pending: "no pending proposals", saved: "nothing saved yet · /remember <text>", archived: "nothing archived" }[tab]
 }
-
-const KIND_BADGE: Record<MemoryKind, { text: string; fg: ColorName }> = { new: { text: "new", fg: "success" }, update: { text: "update", fg: "warning" }, archive: { text: "archive", fg: "error" } }
 
 /** Wraps `text` into at most `max` lines of `width` cells, ending the last one with an ellipsis when cut. */
 function clippedLines(text: string, width: number, max: number): string[] {
@@ -443,27 +438,14 @@ function clippedLines(text: string, width: number, max: number): string[] {
   return shown
 }
 
-function entryLines(input: { memory: MemoryEntry; previous?: MemoryEntry | undefined; selected: boolean; tab: MemoryTab; directory?: string | undefined; width: number; now: number; glyphs: Glyphs }): Line[] {
-  const { memory, previous, selected, tab, directory, width, now, glyphs } = input
-  const bodyWidth = Math.max(1, width - 2)
-  const kind: MemoryKind = tab === "pending" ? (memory.kind ?? "new") : "new"
+/** A saved or archived memory in the list: its text in up to three rows, then its scope, project, category and age. */
+function entryLines(input: { memory: MemoryEntry; selected: boolean; directory?: string | undefined; width: number; now: number; glyphs: Glyphs }): Line[] {
+  const { memory, selected, directory, width, now, glyphs } = input
   const textStyle: Partial<Span> = selected ? { fg: "primary", bold: true } : { fg: "body" }
-  const marker = (index: number): Span => (index === 0 && selected ? { text: `${glyphs.user} `, fg: accent(tab), bold: true } : { text: "  " })
-  const lines: Line[] = []
-  if (kind === "new") {
-    clippedLines(memory.text, bodyWidth, MAX_TEXT_LINES).forEach((text, index) => lines.push([marker(index), { text, ...textStyle }]))
-  } else {
-    // A revision reads as a diff: what is saved now (-) and what it would become (+); an archive shows only what would be retired.
-    const oldText = previous ? previous.text : kind === "archive" ? memory.text : "(the memory no longer exists)"
-    const oldLines = clippedLines(oldText, bodyWidth - 2, kind === "update" ? MAX_DIFF_SIDE_LINES : MAX_TEXT_LINES)
-    oldLines.forEach((text, index) => lines.push([marker(index), { text: "- ", fg: "error", bold: true }, { text, fg: previous || kind === "archive" ? "error" : "muted", dim: !selected }]))
-    if (kind === "update") clippedLines(memory.text, bodyWidth - 2, MAX_DIFF_SIDE_LINES).forEach((text) => lines.push([{ text: "  " }, { text: "+ ", fg: "success", bold: true }, { text, ...(selected ? { fg: "success" as const, bold: true } : { fg: "success" as const }) }]))
-    if (memory.reason) lines.push(clampLine([{ text: "  " }, { text: "why ", fg: "muted" }, { text: memory.reason.replace(/\s+/g, " "), fg: "muted", dim: true }], width))
-  }
+  const marker = (index: number): Span => (index === 0 && selected ? { text: `${glyphs.user} `, fg: "primary", bold: true } : { text: "  " })
+  const lines: Line[] = clippedLines(memory.text, Math.max(1, width - 2), MAX_TEXT_LINES).map((text, index) => [marker(index), { text, ...textStyle }])
 
-  const left: Line = [{ text: "  " }]
-  if (tab === "pending") left.push({ ...KIND_BADGE[kind], bold: true }, { text: " · ", fg: "muted" })
-  left.push(...scopeSpans(memory))
+  const left: Line = [{ text: "  " }, ...scopeSpans(memory)]
   if (memory.scope === "project" && memory.directory && memory.directory !== directory) {
     left.push({ text: " · ", fg: "muted" }, { text: shortenMiddle(memory.directory, Math.max(8, Math.floor(width / 3))), fg: "muted", dim: true })
   }
@@ -473,49 +455,30 @@ function entryLines(input: { memory: MemoryEntry; previous?: MemoryEntry | undef
   const room = Math.max(0, width - textWidth(time) - 1)
   const clipped = clampLine(left, room)
   const pad = Math.max(1, width - lineWidth(clipped) - textWidth(time))
-  lines.push(clampLine([...clipped, { text: " ".repeat(pad) }, { text: time, fg: tab === "pending" ? "warning" : "muted" }], width))
+  lines.push(clampLine([...clipped, { text: " ".repeat(pad) }, { text: time, fg: "muted" }], width))
   return lines
 }
 
-/** The right-rail counterpart of a compact entry row: the full text/diff/reason, never truncated to 3 lines. */
+/** The panel beside the list: the open proposal on Pending; on the other tabs the whole text, where it came from, when it is used and its evidence. */
 function detailRows(input: { active: MemoryEntry | undefined; tab: MemoryTab; byId: Map<string, MemoryEntry>; directory: string | undefined; width: number; now: number }): Line[] {
   const { active, tab, byId, directory, width, now } = input
   if (!active) return [[{ text: "no entry selected", fg: "muted", dim: true }]]
-  const kind: MemoryKind = tab === "pending" ? (active.kind ?? "new") : "new"
+  if (tab === "pending") return proposalCard({ memory: active, previous: active.targetId ? byId.get(active.targetId) : undefined, directory, width, now })
   const rows: Line[] = []
-  const meta: Line = []
-  if (tab === "pending") meta.push({ ...KIND_BADGE[kind], bold: true }, { text: " · ", fg: "muted" })
-  meta.push(...scopeSpans(active))
+  const meta: Line = scopeSpans(active)
   if (active.category) meta.push({ text: " · ", fg: "muted" }, { text: active.category, fg: "muted" })
-  if (active.source) meta.push({ text: " · ", fg: "muted" }, { text: active.source === "agent" ? "agent" : "manual", fg: "muted", dim: true })
   rows.push(clampLine(meta, width))
+  rows.push(clampLine([{ text: "from ", fg: "muted" }, { text: memoryOrigin(active), fg: "body" }, { text: ` · ${timeAgo(now, active.createdAt)}`, fg: "muted" }], width))
+  rows.push(clampLine([{ text: "used ", fg: "muted" }, { text: memoryUse(active), fg: "body" }], width))
   if (active.scope === "session" && active.sessionId) rows.push(clampLine([{ text: "session ", fg: "muted" }, { text: active.sessionId, fg: "muted" }], width))
   if (active.scope !== "user" && active.directory) rows.push(clampLine([{ text: "dir ", fg: "muted" }, { text: active.directory, fg: active.directory === directory ? "body" : "muted" }], width))
   rows.push(clampLine([{ text: "updated ", fg: "muted" }, { text: relativeTime(now, active.updatedAt), fg: "muted" }], width))
   rows.push([])
-  const clean = (text: string) => text.replace(/\s+/g, " ").trim()
-  if (kind === "new") {
-    wrap(clean(active.text), width).forEach((line) => rows.push([{ text: line, fg: "text" }]))
-    if (active.details?.action) {
-      rows.push([], [{ text: `Action · ${active.details.action.kind}`, fg: "primary" }])
-      for (const [label, value] of Object.entries(active.details.action)) if (value !== undefined && label !== "text" && label !== "kind") wrap(`${label}: ${Array.isArray(value) ? value.join(", ") : value}`, width).forEach((line) => rows.push([{ text: line, fg: "muted" }]))
-    }
-    if (active.details?.evidence) {
-      rows.push([], [{ text: "Evidence", fg: "primary" }])
-      wrap(active.details.evidence, width).forEach((line) => rows.push([{ text: line, fg: "muted" }]))
-    }
-    return rows
-  }
-  const previous = active.targetId ? byId.get(active.targetId) : undefined
-  const oldText = previous ? previous.text : kind === "archive" ? active.text : "(the memory no longer exists)"
-  wrap(clean(oldText), Math.max(1, width - 2)).forEach((line) => rows.push([{ text: "- ", fg: "error", bold: true }, { text: line, fg: "error" }]))
-  if (kind === "update") {
-    rows.push([])
-    wrap(clean(active.text), Math.max(1, width - 2)).forEach((line) => rows.push([{ text: "+ ", fg: "success", bold: true }, { text: line, fg: "success" }]))
-  }
-  if (active.reason) {
-    rows.push([], [{ text: "why", fg: "muted" }])
-    wrap(clean(active.reason), width).forEach((line) => rows.push([{ text: line, fg: "muted", dim: true }]))
+  wrap(active.text.replace(/\s+/g, " ").trim(), width).forEach((line) => rows.push([{ text: line, fg: "text" }]))
+  rows.push(...actionRows(active, width))
+  if (active.details?.evidence) {
+    rows.push([], [{ text: "Evidence", fg: "primary" }])
+    wrap(active.details.evidence, width).forEach((line) => rows.push([{ text: line, fg: "muted" }]))
   }
   return rows
 }
@@ -565,7 +528,7 @@ export function renderMemoryPage(input: {
   }
   const gridKeys = pageHints(hints, ["w projects", "tab tabs", "esc back"])
   const gridTab = (title: string, body: (w: number, h: number) => Line[]) => framed(gridKeys, panelGrid({ width, compact: false, padding: true, heights: [Math.max(0, height - 3)], rows: [[{ title, body: (w) => body(w, Math.max(0, height - 7)) }]] }))
-  if (input.data?.workspaces && state.tab === "graph") return framed(pageHints(hints, ["w projects"]), renderMemoryGraph({ report: input.graph, state: state.graph, width, height: Math.max(0, height - 3), ascii }))
+  if (input.data?.workspaces && state.tab === "graph") return framed(pageHints(hints, ["w projects"]), renderMemoryGraph({ report: input.graph, state: state.graph, width, height: Math.max(0, height - 3), ascii, now }))
   if (input.data?.workspaces && state.tab === "dream") return gridTab("Dream", (w, h) => renderDreamTab({ runs: input.dream?.runs, state: state.dream, dreamAt: input.dream?.dreamAt, dreamMaxTokens: input.data?.dreamMaxTokens, pending: counts.pending, width: w, height: h, now }))
   if (input.data?.workspaces && state.tab === "policies") return gridTab("Policies", (w, h) => renderPoliciesTab({ categories: input.data?.categories, state: state.policies, width: w, height: h }))
   if (state.tab === "evolution") return framed(`←→ mode · ${EVOLUTION_HINTS.replace(" · ←→ mode", "")}`, renderEvolutionTab({ mode: input.data?.evolutionMode ?? "off", data: input.data?.evolution, state: state.evolution, width, height: Math.max(0, height - 3), now }))
@@ -578,7 +541,7 @@ export function renderMemoryPage(input: {
     return appearancePage({ title: "Memory", subtitle: `${subtitle} · ${summary}`, body, hints, width, height })
   }
   if (state.tab === "graph") {
-    const body = renderMemoryGraph({ report: input.graph, state: state.graph, width: inner, height: room, ascii })
+    const body = renderMemoryGraph({ report: input.graph, state: state.graph, width: inner, height: room, ascii, now })
     return deck({ page: "Memory", subtitle, summary, tabs: PAGE_TABS, activeTab, body, hints, width, height })
   }
   if (state.tab === "dream") {
@@ -610,7 +573,12 @@ export function renderMemoryPage(input: {
   if (visible.length === 0) entryRows.push(clampLine([{ text: emptyText(tab, state.filter), fg: "muted" }], listWidth))
   else {
     const entryCapacity = Math.max(0, (input.data?.workspaces ? height - 7 : room) - headRows.length)
-    const rows = visible.map((memory, index) => entryLines({ memory, previous: memory.targetId ? byId.get(memory.targetId) : undefined, selected: index === selected, tab, directory, width: listWidth, now, glyphs }))
+    // One proposal is open at a time: beside the list where there is room, inside it on a narrow page.
+    const rows = visible.map((memory, index) => {
+      if (tab !== "pending") return entryLines({ memory, selected: index === selected, directory, width: listWidth, now, glyphs })
+      if (wide || index !== selected) return [proposalRow({ memory, selected: index === selected, marker: glyphs.user, width: listWidth, now })]
+      return proposalCard({ memory, previous: memory.targetId ? byId.get(memory.targetId) : undefined, directory, width: listWidth, now, marker: glyphs.user })
+    })
     let start = Math.min(Math.max(0, state.scroll), selected)
     const span = (from: number, to: number) => rows.slice(from, to + 1).reduce((sum, row) => sum + row.length, 0)
     while (start < selected && span(start, selected) > entryCapacity) start++
@@ -619,11 +587,12 @@ export function renderMemoryPage(input: {
   }
 
   const listBody = [...headRows, ...entryRows]
+  const detailTitle = tab === "pending" && active ? `Proposal ${selected + 1} of ${visible.length}` : input.data?.workspaces ? "Origin / Detail" : "Detail"
   const body = wide
     ? beside(
         [
           { lines: listBody, width: listWidth },
-          { lines: section({ title: "Detail", body: detailRows({ active, tab, byId, directory, width: detailWidth, now }), width: detailWidth }), width: detailWidth },
+          { lines: section({ title: detailTitle, body: detailRows({ active, tab, byId, directory, width: detailWidth, now }), width: detailWidth }), width: detailWidth },
         ],
         GUTTER,
       )
@@ -633,7 +602,7 @@ export function renderMemoryPage(input: {
     const panelRoom = Math.max(0, height - 3)
     const grid = panelGrid({ width, compact: false, padding: true, maxColumns: wide ? 2 : 1, heights: [panelRoom], rows: [[
       { title: `${TAB_LABELS[tab].label} · ${visible.length}`, body: listBody, active: true, weight: 3 },
-      ...(wide ? [{ title: "Origin / Detail", body: detailRows({ active, tab, byId, directory, width: detailWidth, now }), weight: 2 }] : []),
+      ...(wide ? [{ title: detailTitle, body: detailRows({ active, tab, byId, directory, width: detailWidth, now }), weight: 2 }] : []),
     ]] })
     return framed(hints, grid, `${summary}${input.data.omitted ? ` · ${input.data.omitted} omitted` : ""}`)
   }

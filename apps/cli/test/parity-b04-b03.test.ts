@@ -160,6 +160,8 @@ test("Ctrl-Z invokes the terminal lifecycle hook without quitting", async () => 
   let suspended = 0
   const h = appHarness({ terminal: { suspend: async (run) => run(), suspendProcess: async () => { suspended++ } } })
   await h.type("\x1a")
+  expect(suspended).toBe(0)
+  await h.type("\x1a")
   expect(suspended).toBe(process.platform === "win32" ? 0 : 1)
   expect(h.app.page).toBe("chat")
 })

@@ -84,6 +84,12 @@ export const DreamRun = lazySchema(() => z.strictObject({
   runId: z.number().int().positive(),
   directory: z.string(),
   status: z.enum(["running", "done", "skipped", "failed"]),
+  progress: z.strictObject({
+    phase: z.enum(["queued", "reading", "foreground", "budget", "model", "retry", "review", "consolidate", "finish"]),
+    since: z.number().int().nonnegative(),
+    attempt: z.number().int().positive().optional(),
+    retryAt: z.number().int().nonnegative().optional(),
+  }).optional(),
   /** Absent on runs recorded before triggers existed (they were manual or scheduled). */
   trigger: DreamTrigger.optional(),
   startedAt: z.number().int().nonnegative(),

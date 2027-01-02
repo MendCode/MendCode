@@ -21,7 +21,16 @@ export function offerConnectorAgents(prefix: string, agents: Readonly<Record<str
 }
 
 /** The Hermes connector as `bot.list` sees it: its module is imported by the first `list()`, which only runs with the flag on. */
-export function lazyHermesConnector(options: { dir: string }): import("./bot-service").BotConnector {
-  let loaded: Promise<import("./bot-service").BotConnector> | undefined
-  return { id: "hermes", list: async () => (await (loaded ??= import("./bot-hermes").then((module) => module.hermesConnector(options)))).list() }
+export function lazyHermesConnector(options: { dir: string; /** Every ACP agent there is, the user's own (`acp-agents.json`) among them. */ agents?(): Readonly<Record<string, AcpAgentConfig>> }): import("./bot-service").BotConnector {
+  type Connector = import("./bot-service").BotConnector
+  let loaded: Promise<Connector> | undefined
+  let ready: Connector | undefined
+  const load = () => (loaded ??= import("./bot-hermes").then((module) => ready = module.hermesConnector(options)))
+  return {
+    id: "hermes",
+    list: async (input) => (await load()).list(input),
+    session: async (input) => (await load()).session!(input),
+    pending: () => ready?.pending?.() ?? false,
+    problem: () => ready?.problem?.(),
+  }
 }

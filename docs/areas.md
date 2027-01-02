@@ -28,9 +28,15 @@ Nothing to switch: opening a terminal in `~/Code/acme/api` is working as `compan
 
 Project memories already belong to their folder. Dream files its user-scope proposals under the area of the project it read.
 
+Dream also keeps a separate [memory profile](memory.md#your-profile) for each area. Its standing rules follow you between projects in that area. This is separate from the profiles you install with `/profiles`.
+
 Sessions, profiles, themes and the daemon are shared.
 
 ## Limits and removal
+
+`mendcode area add NAME DIR [DIR ...]` replaces the folder list when the name already exists. Include every folder you want to keep. `--permission` takes `ask`, `edits` or `full`; omit it to keep the existing default.
+
+Use `mendcode area remove NAME` to remove an area. `personal` is reserved for folders outside your named areas.
 
 - You can have up to 8 areas.
 - Names use lowercase letters, digits and `-`.

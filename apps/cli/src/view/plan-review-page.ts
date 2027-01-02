@@ -7,7 +7,7 @@ import { assistantBody } from "./message-views"
 import type { MarkdownStyle } from "./markdown-style"
 import { styleKey } from "./markdown-style"
 import { mermaidGeneration } from "./mermaid-lazy"
-import { createEditor, graphemes } from "./editor"
+import { type createEditor, editorTop, fieldRow, graphemes } from "./editor"
 import { textWidth } from "./wrap"
 
 export type PlanStage = "preview" | "edit" | "comments" | "reject"
@@ -61,9 +61,8 @@ export function renderPlanReviewPage(input: { record: PlanReviewRecord; draft: P
   const visual = draft.editor.visualLines()
   let cursorRow = visual.findLastIndex((row) => row.start <= draft.editor.cursorOffset)
   cursorRow = Math.max(0, cursorRow)
-  const body = editing ? visual.map((row) => [{ text: row.text, fg: "text" as const }]) : planRows({ draft, source: [draft.markdown.replace(/^\s*#\s+[^\n]+\n{1,2}/, ""), ...(draft.comments ? [`## Implementation comments\n\n${draft.comments}`] : []), ...(record.reply?.reason ? [`## Rejection reason\n\n${record.reply.reason}`] : [])].join("\n\n"), room: textRoom, renderer: input.renderer, markdown: input.markdown })
-  if (editing) draft.scroll = Math.min(draft.scroll, cursorRow)
-  if (editing && cursorRow >= draft.scroll + visible) draft.scroll = cursorRow - visible + 1
+  if (editing) draft.scroll = editorTop(draft.editor, visual, visible)
+  const body = editing ? visual.map((row, index) => fieldRow(draft.editor, row, { row: index - draft.scroll, rows: visible })) : planRows({ draft, source: [draft.markdown.replace(/^\s*#\s+[^\n]+\n{1,2}/, ""), ...(draft.comments ? [`## Implementation comments\n\n${draft.comments}`] : []), ...(record.reply?.reason ? [`## Rejection reason\n\n${record.reply.reason}`] : [])].join("\n\n"), room: textRoom, renderer: input.renderer, markdown: input.markdown })
   draft.scroll = Math.max(0, Math.min(draft.scroll, body.length - visible))
   const title = draft.stage === "preview" ? record.title || "Plan" : draft.stage === "edit" ? "Edit plan" : draft.stage === "comments" ? "Implementation comments" : "Reject reason"
   const reviewHeight = compact ? panelsHeight - mainHeight - 1 : panelsHeight
@@ -78,7 +77,7 @@ export function renderPlanReviewPage(input: { record: PlanReviewRecord; draft: P
   // Keep a single header hint row even on a narrow terminal.
   const rows: Line[] = [spread(header, [{ text: hints, fg: "muted" }], width), [], ...grid.map((row) => [{ text: "  " }, ...row]), [{ text: draft.note || (body.length > visible ? `${draft.scroll + 1}–${Math.min(body.length, draft.scroll + visible)} / ${body.length}` : ""), fg: draft.note ? "warning" : "muted" }]]
   while (rows.length < height) rows.push([])
-  const cursor = editing ? { row: 2 + 2 + cursorRow - draft.scroll, col: 2 + (compact ? 0 : 2) + textWidth(graphemes(draft.editor.text).slice(visual[cursorRow]!.start, draft.editor.cursorOffset).join("")) } : undefined
+  const cursor = editing && cursorRow >= draft.scroll && cursorRow < draft.scroll + visible ? { row: 2 + 2 + cursorRow - draft.scroll, col: 2 + (compact ? 0 : 2) + textWidth(graphemes(draft.editor.text).slice(visual[cursorRow]!.start, draft.editor.cursorOffset).join("")) } : undefined
   return { rows: rows.slice(0, height).map((row) => fit(row, width)), ...(cursor ? { cursor: { row: Math.min(height - 1, cursor.row), col: Math.min(width - 1, cursor.col) } } : {}) }
 }
 

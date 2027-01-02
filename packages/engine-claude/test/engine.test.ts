@@ -5,6 +5,10 @@ import path from "node:path"
 import { createIdFactory, partialToolArgs, type PermissionMode, type SessionId } from "@mendcode/protocol"
 import { createVirtualClock, SPARE_AGENTS, type EngineEvent, type EngineRequest, type EngineResolution, type GlobalEventDraft, type TurnInput } from "@mendcode/kernel"
 import { CANCEL_GRACE_MS, OFFLINE_CEILING_MS, STALL_CHECK_MS, STALL_LIMIT_MS, plainTextContent, type ClaudeModelChoice, changesMcpServers, messageUuid, claudeArgs, claudeEditPatch, claudeCacheEnv, claudeBackgroundEnv, claudeProcessEnv, claudeContextArgs, claudeRunLimits, claudeQuota, claudeToolTitle, createClaudeEngine, createTurnMapper, mergeSettingsArgs, retainAgentTurns, resultOutcome, signInHint, transientFailure, spawnClaude, type ClaudeTransport } from "../src"
+import { subagentToolAnswer } from "../src/engine"
+
+// A run started from a Claude Code chat inherits that chat's own compaction window, which the engine honours over its policy.
+delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
 
 const ids = createIdFactory()
 
@@ -41,11 +45,13 @@ test("a bridged turn that leaves a background agent running keeps its process: t
   })
   const closes: Array<[string, number]> = []
   const h = engineWith([started], { onClose: (_sessionId, reason, background) => void closes.push([reason, background]) })
-  const mcp = { args: ["--mcp-config", "/tmp/test-mcp.json"], cwd: "/temporary-project", scrub: (text: string) => text }
+  let held = 0
+  const mcp = { keep: () => { held++; return () => { held-- } }, args: ["--mcp-config", "/tmp/test-mcp.json"], cwd: "/temporary-project", scrub: (text: string) => text }
   const first = turnInput()
   expect(await h.engine.runTurn({ ...first.input, externalMcp: mcp })).toEqual({ status: "ok" })
   expect(closes).toEqual([])
   expect(h.engine.busy()).toBe(true)
+  expect(held).toBe(1)
   // The next turn, bridged too, joins the agent's process instead of starting one that would end it.
   expect(await h.engine.runTurn({ ...turnInput({ sessionId: first.input.sessionId }).input, externalMcp: mcp })).toEqual({ status: "ok" })
   expect(h.spawned).toHaveLength(1)
@@ -54,30 +60,96 @@ test("a bridged turn that leaves a background agent running keeps its process: t
   await Bun.sleep(5)
   expect(closes).toEqual([["its bridged turn ended", 0]])
   expect(h.engine.busy()).toBe(false)
+  expect(held).toBe(0)
   h.engine.stop()
 })
 
-test("a kept process that has to start again uses the bridge of the turn that joins it, not the released one of the turn that started it", async () => {
+test("a kept process that exits with a notice unread, or is stopped with the service, lets go of its bridge token", async () => {
+  for (const end of ["exit", "stop"] as const) {
+    const started = fakeClaude({
+      onUser(api) {
+        api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+        api.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "a1", task_type: "local_agent", description: "Run tests" }] })
+        api.push(result())
+      },
+    })
+    const h = engineWith([started], { notify: () => {} })
+    let held = 0
+    const mcp = { keep: () => { held++; return () => { held-- } }, args: ["--mcp-config", "/tmp/test-mcp.json"], cwd: "/temporary-project", scrub: (text: string) => text }
+    expect(await h.engine.runTurn({ ...turnInput().input, externalMcp: mcp })).toEqual({ status: "ok" })
+    started.api.push({ type: "system", subtype: "task_notification", task_id: "a1", status: "completed", output_file: "", summary: "Run tests completed" })
+    started.api.push({ type: "system", subtype: "background_tasks_changed", tasks: [] })
+    await Bun.sleep(5)
+    expect(held).toBe(1)
+    if (end === "exit") started.api.exit()
+    else h.engine.stop()
+    await Bun.sleep(5)
+    expect(held).toBe(0)
+    h.engine.stop()
+    expect(held).toBe(0)
+  }
+})
+
+test("a bridged turn on another model or effort never ends the background agents of the kept process: the model switches live, the effort waits until they end", async () => {
   let turns = 0
   const started = fakeClaude({
     onUser(api) {
       api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
-      if (++turns === 1) api.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", task_type: "local_bash", description: "Run dashboard dev server" }] })
+      if (++turns === 1) api.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "a1", task_type: "local_agent", description: "Fix torn_tail tests" }] })
       api.push(result())
     },
   })
   const restarted = fakeClaude({ onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }); api.push(result()) } })
-  const h = engineWith([started, restarted])
+  const closes: Array<[string, number]> = []
+  const h = engineWith([started, restarted], { onClose: (_sessionId, reason, background) => void closes.push([reason, background]) })
+  const bridge = (name: string) => ({ args: ["--mcp-config", `/tmp/${name}/mcp.json`], cwd: "/temporary-project", scrub: (text: string) => text })
   const first = turnInput()
-  const firstBridge = { args: ["--mcp-config", "/tmp/released-turn/mcp.json"], cwd: "/temporary-project", scrub: (text: string) => text }
-  expect(await h.engine.runTurn({ ...first.input, externalMcp: firstBridge })).toEqual({ status: "ok" })
-  expect(h.engine.busy()).toBe(true)
-  // The first turn's bridge folder is gone with its turn; a new effort restarts the kept process for the next turn.
-  h.setModel({ model: "haiku", effort: "high" })
-  const secondBridge = { args: ["--mcp-config", "/tmp/current-turn/mcp.json"], cwd: "/temporary-project", scrub: (text: string) => text }
-  expect(await h.engine.runTurn({ ...turnInput({ sessionId: first.input.sessionId }).input, externalMcp: secondBridge })).toEqual({ status: "ok" })
+  const next = (name: string) => h.engine.runTurn({ ...turnInput({ sessionId: first.input.sessionId }).input, externalMcp: bridge(name) })
+  // A bot's messages name its model in full and the notices of the same chat use the chat's alias of it.
+  h.setModel({ model: "claude-opus-5-6", effort: "medium" })
+  expect(await h.engine.runTurn({ ...first.input, externalMcp: bridge("released-turn") })).toEqual({ status: "ok" })
+  h.setModel({ model: "opus", effort: "medium" })
+  expect(await next("notice-turn")).toEqual({ status: "ok" })
+  h.setModel({ model: "opus", effort: "high" })
+  expect(await next("effort-turn")).toEqual({ status: "ok" })
+  expect(h.spawned).toHaveLength(1)
+  expect(closes).toEqual([])
+  expect(started.written.filter((message) => message.type === "control_request").map((message) => message.request)).toContainEqual({ subtype: "set_model", model: "opus" })
+  // The agent ended: the next turn starts a process with its own bridge, not the released one of the turn that started the first.
+  started.api.push({ type: "system", subtype: "background_tasks_changed", tasks: [] })
+  await Bun.sleep(5)
+  expect(closes.map(([, background]) => background)).toEqual([0])
+  expect(await next("current-turn")).toEqual({ status: "ok" })
   expect(h.spawned).toHaveLength(2)
-  expect(h.spawned[1]!.args).toEqual(expect.arrayContaining(secondBridge.args))
+  expect(h.spawned[1]!.args).toEqual(expect.arrayContaining([...bridge("current-turn").args, "--effort", "high"]))
+  expect(h.spawned[1]!.args).not.toContain("/tmp/released-turn/mcp.json")
+  h.engine.stop()
+})
+
+test("a kept process that has to start again inside a joining turn uses that turn's bridge, not the released one", async () => {
+  // The last agent ends while the joining turn switches the model live, so the new effort can no longer wait: the process starts again there and then.
+  const started = fakeClaude({
+    onUser(api) {
+      api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+      api.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "a1", task_type: "local_agent", description: "Fix torn_tail tests" }] })
+      api.push(result())
+    },
+    onControl(api, request) {
+      if (request.subtype === "set_model") api.push({ type: "system", subtype: "background_tasks_changed", tasks: [] })
+      return {}
+    },
+  })
+  const restarted = fakeClaude({ onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }); api.push(result()) } })
+  const h = engineWith([started, restarted])
+  const bridge = (name: string) => ({ args: ["--mcp-config", `/tmp/${name}/mcp.json`], cwd: "/temporary-project", scrub: (text: string) => text })
+  const first = turnInput()
+  h.setModel({ model: "opus", effort: "medium" })
+  expect(await h.engine.runTurn({ ...first.input, externalMcp: bridge("released-turn") })).toEqual({ status: "ok" })
+  h.setModel({ model: "haiku", effort: "high" })
+  expect(await h.engine.runTurn({ ...turnInput({ sessionId: first.input.sessionId }).input, externalMcp: bridge("current-turn") })).toEqual({ status: "ok" })
+  expect(started.written.filter((message) => message.type === "control_request").map((message) => message.request)).toContainEqual({ subtype: "set_model", model: "haiku" })
+  expect(h.spawned).toHaveLength(2)
+  expect(h.spawned[1]!.args).toEqual(expect.arrayContaining([...bridge("current-turn").args, "--effort", "high"]))
   expect(h.spawned[1]!.args).not.toContain("/tmp/released-turn/mcp.json")
   h.engine.stop()
 })
@@ -202,6 +274,69 @@ test("the reply language holds beyond the user's own messages: a standing rule i
   expect(compactText).toContain("/compact Write the summary in the user's language. Reply in Spanish.")
   // The user's words are judged; the notice and the /compact line are not taken for the user's language.
   expect(asked).toEqual(["arregla el test que falla", "", "", ""])
+  // An agent's English instructions in front of the message are not the user's words either.
+  const agent = turnInput({ sessionId: first.input.sessionId, text: "You review the code and report what is wrong with it.\n\nrevisa el pago" })
+  await h.engine.runTurn({ ...agent.input, authority: { sourceId: "item-agent", text: "revisa el pago" } })
+  expect(asked.at(-1)).toBe("revisa el pago")
+  // A message that is only a paste is judged by the paste, not by its label.
+  const pasted = turnInput({ sessionId: first.input.sessionId, text: "[Pasted Content 9000 chars]\n<pasted>\nrevisa el disco\n</pasted>\n" })
+  await h.engine.runTurn({ ...pasted.input, authority: { sourceId: "item-paste", text: "[Pasted Content 9000 chars]", pasted: "revisa el disco" } })
+  expect(asked.at(-1)).toBe("revisa el disco")
+  h.engine.stop()
+})
+
+test("a notice written into a running turn is no language of the user's, and a message of theirs written there is", async () => {
+  const notice = "Internal notification. A session you started is blocked waiting for the user's approval."
+  const queued = [{ text: notice, attachments: [], authority: { sourceId: "n", text: notice, synthetic: true } }, { text: "Background command ended and the output is there", attachments: [] }, { text: "You review the code.\n\nahora el pago", attachments: [], authority: { sourceId: "u", text: "[Pasted Content 9000 chars]", pasted: "ahora el pago" } }]
+  let hooks = 0
+  let written = 0
+  const fake = fakeClaude({
+    onUser(api, content) {
+      const text = content.map((part: any) => part.text ?? "").join("")
+      const uuid = fake.written.at(-1).uuid
+      api.push({ type: "control_request", request_id: `hook-${++hooks}`, request: { subtype: "hook_callback", callback_id: "mendcode-reply-language", input: { hook_event_name: "UserPromptSubmit", prompt: text } } })
+      api.push({ type: "command_lifecycle", command_uuid: uuid, state: "started" })
+      if (++written === 1) {
+        api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+        streamTool(api, 0, "toolu_1", "Bash", { command: "ls" })
+        api.push({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "" }] } })
+      }
+      if (written === 4) setTimeout(() => { streamText(api, 0, "listo"); api.push(result()) }, 5)
+    },
+  })
+  const asked: string[] = []
+  const h = engineWith([fake], { replyLanguage: async (_sessionId: string, text: string) => (asked.push(text), "Reply in Spanish.") })
+  const turn = turnInput({ text: "revisa el disco" })
+  turn.input.takeQueued = async () => queued.shift()
+  expect(await h.engine.runTurn(turn.input)).toEqual({ status: "ok" })
+  expect(asked).toEqual(["revisa el disco", "", "", "ahora el pago"])
+  h.engine.stop()
+})
+
+test("a message written into a running turn that Claude Code drops leaves nothing to judge the next one by", async () => {
+  const said = (text: string) => ({ text, attachments: [], authority: { sourceId: "u", text } })
+  const queued = [said("thanks"), said("dile thanks y sube el cambio")]
+  let written = 0
+  const fake = fakeClaude({
+    onUser(api, content) {
+      const uuid = fake.written.at(-1).uuid
+      // The second message is dropped: done without a start, and no hook asks about it.
+      if (++written === 2) return void api.push({ type: "command_lifecycle", command_uuid: uuid, state: "completed" })
+      api.push({ type: "control_request", request_id: `hook-${written}`, request: { subtype: "hook_callback", callback_id: "mendcode-reply-language", input: { hook_event_name: "UserPromptSubmit", prompt: content.map((part: any) => part.text ?? "").join("") } } })
+      api.push({ type: "command_lifecycle", command_uuid: uuid, state: "started" })
+      if (written === 1) {
+        api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+        streamTool(api, 0, "toolu_1", "Bash", { command: "ls" })
+        api.push({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "" }] } })
+      } else setTimeout(() => { streamText(api, 0, "listo"); api.push(result()) }, 5)
+    },
+  })
+  const asked: string[] = []
+  const h = engineWith([fake], { replyLanguage: async (_sessionId: string, text: string) => (asked.push(text), "Reply in Spanish.") })
+  const turn = turnInput({ text: "revisa el disco" })
+  turn.input.takeQueued = async () => queued.shift()
+  expect(await h.engine.runTurn(turn.input)).toEqual({ status: "ok" })
+  expect(asked).toEqual(["revisa el disco", "dile thanks y sube el cambio"])
   h.engine.stop()
 })
 
@@ -246,6 +381,50 @@ test("overlap notes: a Bash or edit call starts on PreToolUse and ends on PostTo
   const answers = fake.written.filter((message) => message.type === "control_response")
   expect(answers).toContainEqual({ type: "control_response", response: { subtype: "success", request_id: "pre-2", response: { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "[overlap] Not applied: a.ts is being edited" } } } })
   expect(answers).toContainEqual({ type: "control_response", response: { subtype: "success", request_id: "post-1", response: { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "[overlap] a.ts changed meanwhile" } } } })
+  h.engine.stop()
+})
+
+test("a chat that only thinks an idea through: every call is checked, also one an allow rule lets through unasked, and it starts and ends with a process of its own", async () => {
+  const hook = (id: string, callback: string, tool_name: string) => ({ type: "control_request", request_id: id, request: { subtype: "hook_callback", callback_id: callback, input: { hook_event_name: "PreToolUse", cwd: "/repo", tool_use_id: id, tool_name, tool_input: { command: "touch a", file_path: "/repo/a.ts" } } } })
+  const thinking = fakeClaude({ onUser(api) {
+    for (const name of ["Read", "Bash", "Edit", "mcp__github__create_issue", "Agent", "ToolSearch", "AskUserQuestion", "mcp__mendcode__blueprint"]) api.push(hook(name, "mendcode-strict-read", name))
+    api.push(hook("overlap", "mendcode-overlap", "Edit"))
+    setTimeout(() => api.push(result()), 8)
+  } })
+  const before = fakeClaude({ onUser(api) { api.push(result()) } }), after = fakeClaude({ onUser(api) { api.push(result()) } })
+  const h = engineWith([before, thinking, after], { ownTools: "mcp__mendcode__", overlap: { begin: async () => undefined } } as never)
+  const sessionId = ids("session")
+  await h.engine.runTurn(turnInput({ sessionId }).input)
+  await h.engine.runTurn({ ...turnInput({ sessionId, mode: () => "plan" }).input, readOnlyRun: true, strictReadOnly: true })
+  await h.engine.runTurn(turnInput({ sessionId }).input)
+  expect(h.spawned).toHaveLength(3)
+  expect(thinking.written[0].request.hooks.PreToolUse).toContainEqual({ matcher: ".*", hookCallbackIds: ["mendcode-strict-read"] })
+  // Any other process hears only of the calls no other hook covers, so an ordinary turn does not wait for it on each read, shell or edit.
+  for (const fake of [before, after]) {
+    const matcher = new RegExp(fake.written[0].request.hooks.PreToolUse.find((entry: { hookCallbackIds: string[] }) => entry.hookCallbackIds.includes("mendcode-strict-read")).matcher)
+    expect(["Read", "Grep", "Bash", "Edit", "TodoWrite", "ToolSearch", "mcp__mendcode__blueprint", "Agent", "Skill", "mcp__github__create_issue", "ReadMcpResource"].filter((name) => matcher.test(name))).toEqual(["Agent", "Skill", "mcp__github__create_issue", "ReadMcpResource"])
+  }
+  const denied = thinking.written.filter((message) => message.type === "control_response" && message.response.response?.hookSpecificOutput?.permissionDecision === "deny").map((message) => message.response.request_id)
+  expect(denied).toEqual(["Bash", "Edit", "mcp__github__create_issue", "Agent", "overlap"])
+  h.engine.stop()
+})
+
+test("a process kept alive by background work still refuses every tool that changes something once its chat only thinks", async () => {
+  const names = ["Read", "Bash", "Agent", "mcp__github__create_issue"]
+  let turns = 0
+  const kept = fakeClaude({ onUser(api) {
+    if (++turns === 1) api.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", task_type: "local_bash", description: "Run dashboard dev server" }] })
+    // Claude Code asks only the hooks whose matcher fits, as registered when the process started.
+    for (const tool_name of names) for (const { matcher, hookCallbackIds } of kept.written[0].request.hooks.PreToolUse) if (new RegExp(`^(?:${matcher})$`).test(tool_name)) api.push({ type: "control_request", request_id: `${turns}-${tool_name}`, request: { subtype: "hook_callback", callback_id: hookCallbackIds[0], input: { hook_event_name: "PreToolUse", cwd: "/repo", tool_use_id: `${turns}-${tool_name}`, tool_name, tool_input: {} } } })
+    setTimeout(() => api.push(result()), 8)
+  } })
+  const h = engineWith([kept], { ownTools: "mcp__mendcode__" } as never)
+  const sessionId = ids("session")
+  await h.engine.runTurn(turnInput({ sessionId }).input)
+  await h.engine.runTurn({ ...turnInput({ sessionId, mode: () => "plan" }).input, readOnlyRun: true, strictReadOnly: true })
+  expect(h.spawned).toHaveLength(1)
+  const denied = kept.written.filter((message) => message.type === "control_response" && message.response.response?.hookSpecificOutput?.permissionDecision === "deny").map((message) => message.response.request_id)
+  expect(denied).toEqual(["2-Bash", "2-Agent", "2-mcp__github__create_issue"])
   h.engine.stop()
 })
 
@@ -330,6 +509,13 @@ test("Claude Code's own sub-agents are refused the advisor, workflows and MendCo
   for (const id of ["hook-1", "hook-2"]) expect(answers).toContainEqual({ type: "control_response", response: { subtype: "success", request_id: id, response: { hookSpecificOutput: expect.objectContaining({ hookEventName: "PreToolUse", permissionDecision: "deny" }) } } })
   expect(answers).toContainEqual({ type: "control_response", response: { subtype: "success", request_id: "hook-3", response: {} } })
   h.engine.stop()
+})
+
+test("Claude Code's own sub-agents read other chats, and never write to, start, stop or wait for one", () => {
+  const answer = (action?: string) => subagentToolAnswer({ agent_id: "a1", tool_name: "mcp__mendcode__threads", ...(action ? { tool_input: { action } } : {}) })
+  for (const action of ["list", "stats", "read", "search"]) expect(answer(action)).toEqual({})
+  for (const action of ["message", "start", "interrupt", "merge_back", "wait", "notes", undefined]) expect(answer(action).hookSpecificOutput).toMatchObject({ permissionDecision: "deny" })
+  expect(subagentToolAnswer({ agent_id: "a1", tool_name: "mcp__mendcode_threads__thread_message", tool_input: { action: "read" } }).hookSpecificOutput).toMatchObject({ permissionDecision: "deny" })
 })
 
 /** A scripted stand-in for one `claude` process: `onUser` / `onControl` answer what MendCode writes. */
@@ -517,6 +703,163 @@ describe("claude engine turns", () => {
     api.push({ type: "assistant", message: { id: call.id, role: "assistant", usage: { input_tokens: call.input, cache_read_input_tokens: call.cacheRead, cache_creation_input_tokens: call.cacheWrite, output_tokens: call.output }, content: [] }, parent_tool_use_id: parent })
     if (call.tool) api.push({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: `toolu_${call.id}`, content: "ok", is_error: false }] }, parent_tool_use_id: parent })
   }
+  for (const scenario of ["normal", "bridge", "below", "background", "failed", "off", "already packed"] as const) test(`turn-end compaction: ${scenario}`, async () => {
+    const sent: string[] = []
+    let window = 483_000
+    const transport = () => fakeClaude({ onUser(api, content) {
+      const text = content.map((part: { text?: string }) => part.text ?? "").join("")
+      sent.push(text)
+      api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+      if (text.startsWith("/compact")) {
+        if (scenario === "failed") return api.push(result({ subtype: "error_during_execution", is_error: true, errors: ["cannot compact"] }))
+        api.push({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", post_tokens: 9000 } })
+      } else {
+        modelCall(api, { id: "main", input: 2, cacheRead: scenario === "below" ? 300_000 : 410_000, cacheWrite: 0, output: 5 })
+        modelCall(api, { id: "child", input: 1, cacheRead: 600_000, cacheWrite: 0, output: 7, parent: "agent" })
+        if (scenario === "background") api.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "a1", task_type: "local_agent", description: "working" }] })
+        if (scenario === "already packed") api.push({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto", post_tokens: 9000 } })
+      }
+      api.push(result())
+    } })
+    const fake = transport()
+    const h = engineWith([fake, transport()], { compactPolicy: () => scenario === "off" ? undefined : { point: 400_000, window, auto: true } })
+    const { input, events } = turnInput()
+    const externalMcp = { args: [], cwd: "/work/app", scrub: (text: string) => text }
+    expect(await h.engine.runTurn(scenario === "bridge" ? { ...input, externalMcp } : input)).toEqual({ status: "ok" })
+    expect(sent).toEqual(["hello"])
+    if (scenario !== "off") expect(events.find((event) => event.type === "usage" && event.context !== undefined)).toMatchObject({ compactAt: 400_000 })
+    const due = scenario === "normal" || scenario === "failed" || scenario === "bridge"
+    expect(h.engine.needsCompaction(input.sessionId)).toBe(due)
+    if (due) {
+      window = 470_000
+      const packed = await h.engine.compact(input)
+      expect(packed.status).toBe("ok")
+      if (scenario !== "failed") expect(packed).toMatchObject({ compacted: true })
+      expect(sent).toEqual(["hello", "/compact"])
+      expect(h.spawned).toHaveLength(scenario === "bridge" ? 2 : 1)
+      if (scenario !== "bridge") {
+        const messages = fake.written.filter((message) => message.type === "user")
+        expect(messages[1]!.uuid).not.toBe(messages[0]!.uuid)
+      }
+      if (scenario === "failed") await h.engine.runTurn(turnInput({ sessionId: input.sessionId }).input)
+      expect(h.engine.needsCompaction(input.sessionId)).toBe(false)
+    }
+    h.engine.stop()
+  })
+
+  test("turn-end compaction stays on the model the turn was given", async () => {
+    const fake = fakeClaude({ onUser(api, content) {
+      const text = content.map((part: { text?: string }) => part.text ?? "").join("")
+      api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+      if (text.startsWith("/compact")) api.push({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", post_tokens: 9000 } })
+      else modelCall(api, { id: "main", input: 2, cacheRead: 410_000, cacheWrite: 0, output: 5 })
+      api.push(result())
+    } })
+    const h = engineWith([fake], { modelFor: (_id: SessionId, override?: { model: string }) => ({ model: override ? "haiku" : "opus" }), compactPolicy: () => ({ point: 400_000, window: 483_000, auto: true }) })
+    const { input } = turnInput()
+    await h.engine.runTurn({ ...input, selection: { model: { model: "claude-haiku" } } })
+    expect(h.engine.needsCompaction(input.sessionId)).toBe(true)
+    expect(await h.engine.compact(input)).toMatchObject({ status: "ok", compacted: true })
+    expect(h.spawned).toHaveLength(1)
+    h.engine.stop()
+  })
+
+  /** A policy with 40k over the point, or over what the conversation holds when that is more, never past `hard`. */
+  const roomy = (point: () => number, hard = 1_000_000) => (_id: SessionId, _model: unknown, _reported?: number, context?: number) => {
+    const from = (tokens: number) => tokens + 40_000 <= hard - 35_000 ? tokens + 40_000 : undefined
+    return { point: point(), window: (from(Math.max(point(), context ?? 0)) ?? from(point())!) + 33_000, auto: true }
+  }
+  const windowsOf = (h: ReturnType<typeof engineWith>) => h.spawned.map((start) => Number((start as { env?: Record<string, string> }).env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW))
+  const chat = (sent: string[], tokens: () => number, compact?: "fails") => fakeClaude({ onUser(api, content) {
+    const text = content.map((part: { text?: string }) => part.text ?? "").join("")
+    sent.push(text)
+    api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+    if (!text.startsWith("/compact")) modelCall(api, { id: `main-${sent.length}`, input: 2, cacheRead: tokens(), cacheWrite: 0, output: 5 })
+    else if (compact === "fails") return api.push(result({ subtype: "error_during_execution", is_error: true, errors: ["cannot compact"] }))
+    else api.push({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", post_tokens: 9000 } })
+    api.push(result())
+  } })
+
+  for (const bridge of [false, true]) test(`a message over the point after a model change is answered first and compacted after${bridge ? ", bridged" : ""}`, async () => {
+    const sent: string[] = []
+    let point = 400_000
+    let model = "opus"
+    const fakes = Array.from({ length: 5 }, () => chat(sent, () => 300_000))
+    const h = engineWith(fakes, { modelFor: () => ({ model }), compactPolicy: roomy(() => point) })
+    const { input } = turnInput()
+    const turn = (id: SessionId) => {
+      const next = turnInput({ sessionId: id }).input
+      return bridge ? { ...next, externalMcp: { args: [], cwd: "/work/app", scrub: (text: string) => text } } : next
+    }
+    await h.engine.runTurn(turn(input.sessionId))
+    expect(h.engine.needsCompaction(input.sessionId)).toBe(false)
+    point = 160_000
+    model = "sonnet"
+    const second = turn(input.sessionId)
+    expect(await h.engine.runTurn(second)).toEqual({ status: "ok" })
+    // The process has room for the 300k already there; the turn ran with no compaction before it.
+    expect(windowsOf(h)[1]).toBeGreaterThan(300_000 + 33_000)
+    expect(sent).toEqual(["hello", "hello"])
+    expect(h.engine.needsCompaction(input.sessionId)).toBe(true)
+    expect(await h.engine.compact(second)).toMatchObject({ status: "ok", compacted: true })
+    expect(h.engine.needsCompaction(input.sessionId)).toBe(false)
+    h.engine.stop()
+  })
+
+  test("a live process about to compact starts again with room, and one with no safe room is left as it is", async () => {
+    for (const hard of [1_000_000, 480_000]) {
+      const sent: string[] = []
+      const h = engineWith([chat(sent, () => 436_000), chat(sent, () => 436_000)], { compactPolicy: roomy(() => 400_000, hard) })
+      const { input } = turnInput()
+      await h.engine.runTurn(input)
+      await h.engine.runTurn(turnInput({ sessionId: input.sessionId }).input)
+      expect(windowsOf(h)).toEqual(hard === 1_000_000 ? [473_000, 509_007] : [473_000])
+      expect(h.engine.needsCompaction(input.sessionId)).toBe(true)
+      h.engine.stop()
+    }
+  })
+
+  test("after a restart the recorded context gives the process its room; a session that could not compact gets none", async () => {
+    const sent: string[] = []
+    const h = engineWith([chat(sent, () => 300_000, "fails"), chat(sent, () => 300_000)], { modelFor: () => ({ model: "opus" }), compactPolicy: roomy(() => 160_000), lastContext: () => 300_000 })
+    const { input } = turnInput()
+    await h.engine.runTurn(input)
+    expect(windowsOf(h)).toEqual([373_000])
+    expect(h.engine.needsCompaction(input.sessionId)).toBe(true)
+    await h.engine.compact(input)
+    h.engine.stop()
+    await h.engine.runTurn(turnInput({ sessionId: input.sessionId }).input)
+    expect(windowsOf(h)).toEqual([373_000, 233_000])
+    h.engine.stop()
+  })
+
+  test("a live process with extra room starts again with its own window once it could not compact, one time", async () => {
+    const sent: string[] = []
+    const h = engineWith([chat(sent, () => 300_000, "fails"), chat(sent, () => 300_000), chat(sent, () => 300_000)], { modelFor: () => ({ model: "opus" }), compactPolicy: roomy(() => 160_000), lastContext: () => 300_000 })
+    const { input } = turnInput()
+    await h.engine.runTurn(input)
+    expect(h.engine.needsCompaction(input.sessionId)).toBe(true)
+    await h.engine.compact(input)
+    for (let i = 0; i < 2; i++) await h.engine.runTurn(turnInput({ sessionId: input.sessionId }).input)
+    expect(windowsOf(h)).toEqual([373_000, 233_000])
+    h.engine.stop()
+  })
+
+  test("a turn that compacted and filled up again is compacted when it ends", async () => {
+    const fake = fakeClaude({ onUser(api) {
+      api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+      modelCall(api, { id: "one", input: 2, cacheRead: 430_000, cacheWrite: 0, output: 5, tool: true })
+      api.push({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto", post_tokens: 9000 } })
+      modelCall(api, { id: "two", input: 2, cacheRead: 410_000, cacheWrite: 0, output: 5 })
+      api.push(result())
+    } })
+    const h = engineWith([fake], { compactPolicy: roomy(() => 400_000) })
+    const { input } = turnInput()
+    await h.engine.runTurn(input)
+    expect(h.engine.needsCompaction(input.sessionId)).toBe(true)
+    h.engine.stop()
+  })
+
   const longTurn = (windowTokens: number) => (api: FakeApi) => {
     api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
     modelCall(api, { id: "msg_1", input: 6, cacheRead: 40_000, cacheWrite: 2_000, output: 120, tool: true })
@@ -788,7 +1131,7 @@ describe("claude engine turns", () => {
       let mode: "ahead" | "classic" = "ahead"
       let window: string | undefined = "272000"
       const { engine, spawned } = engineWith([fakeClaude({ onUser: answer }), fakeClaude({ onUser: answer }), fakeClaude({ onUser: answer })], {
-        env: () => (window ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: window } : undefined),
+        compactPolicy: () => window ? { point: 239_000, window: 301_875, auto: true } : undefined,
         ahead: { dir, config: () => ({ mode }), prompt: () => "## Goal" },
       })
       const sessions = [0, 1, 2].map(() => turnInput())
@@ -797,7 +1140,7 @@ describe("claude engine turns", () => {
       const plugin = first.args[first.args.indexOf("--plugin-dir") + 1]!
       expect(plugin.startsWith(dir)).toBe(true)
       expect(await Bun.file(path.join(plugin, "hooks", "register.js")).exists()).toBe(true)
-      expect(first.env).toMatchObject({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: "272000", MENDCODE_AHEAD_AT: String(Math.floor((272_000 - 33_000) * 0.8)), MENDCODE_AHEAD_POINT: "239000" })
+      expect(first.env).toMatchObject({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: "301875", MENDCODE_AHEAD_AT: String(Math.floor((272_000 - 33_000) * 0.8)), MENDCODE_AHEAD_POINT: "239000" })
       expect(await Bun.file(first.env!.MENDCODE_AHEAD_PROMPT_FILE!).text()).toBe("## Goal")
       mode = "classic"
       await engine.runTurn(sessions[1]!.input)
@@ -1243,6 +1586,13 @@ describe("claude engine permissions", () => {
     expect(moves).toEqual(["review", undefined])
   })
 
+  test("a plan approved on a read-only agent leaves the access as it was and is answered, not implemented", async () => {
+    const turn = await permissionTurn({ tool_name: "ExitPlanMode", input: { plan: "1. do it" } }, { mode: "plan", answer: () => ({ kind: "approve", scope: "once" }), engine: { planApplied: () => false } })
+    expect(turn.decision.behavior).toBe("deny")
+    expect((turn.decision as { message: string }).message).toContain("read-only")
+    expect(turn.modes).toEqual([])
+  })
+
   test("a plan review that ends without a decision tells the model it was interrupted, not that the user rejected it", async () => {
     const abandoned = await permissionTurn({ tool_name: "ExitPlanMode", input: { plan: "1. do it" } }, { mode: "plan", answer: () => ({ kind: "abandoned" }) })
     expect(abandoned.decision.behavior).toBe("deny")
@@ -1622,6 +1972,26 @@ describe("MCP servers changed during a turn", () => {
     engine.stop?.()
     expect(closes).toEqual([["engine stopped", 1]])
     expect(reported.at(-1)).toEqual([])
+  })
+
+  test("a process that lists its background tasks once more while it is being ended does not bring them back", async () => {
+    const tasks = [{ task_id: "a1", task_type: "local_agent", description: "Opaque handles" }]
+    const one = fakeClaude({
+      onUser(api) {
+        api.push({ type: "system", subtype: "init", session_id: "cc-session-1" })
+        api.push({ type: "system", subtype: "background_tasks_changed", tasks })
+        streamText(api, 0, "started")
+        api.push(result())
+      },
+    })
+    // Claude Code still writes records between the signal that ends it and its exit.
+    one.transport.close = () => { one.api.push({ type: "system", subtype: "background_tasks_changed", tasks }); one.api.exit() }
+    const reported: unknown[][] = []
+    const { engine } = engineWith([one], { onBackground: (_sessionId, listed) => void reported.push(listed) })
+    await engine.runTurn(turnInput({ mode: () => "full" }).input)
+    engine.stop?.()
+    await Bun.sleep(5)
+    expect(reported.map((listed) => listed.length)).toEqual([1, 0])
   })
 
   test("stopping the engine ends every process even when reporting one's background tasks throws (a stopping daemon's closed database)", async () => {
@@ -2990,6 +3360,7 @@ describe("claude engine background tasks", () => {
     const outcome = await h.engine.compact({ sessionId: first.input.sessionId, turnId: ids("turn"), signal: new AbortController().signal, newItemId: () => ids("item"), emit: (event) => void events.push(event), instructions: "keep the filter rules" })
     expect(outcome).toEqual({ status: "ok", compacted: true })
     expect(sent.at(-1)).toBe("/compact keep the filter rules")
+    expect(events.some(event => event.type === "item.started" && event.kind === "agent_message")).toBe(false)
     expect(h.spawned).toHaveLength(1)
     const card = events.find((event) => event.type === "item.started" && event.kind === "compaction")
     expect(card).toMatchObject({ meta: { compactionMethod: "Claude Code" } })
@@ -3160,8 +3531,8 @@ describe("retainAgentTurns", () => {
     expect(kept.slice(1).map((entry) => entry.name)).toEqual(["short-14", "short-15", "short-16", "short-17", "short-18", "short-19", "short-20"])
   })
 
-  test("with every mapper still running, the oldest leaves; under the limit nothing leaves", () => {
-    expect(retainAgentTurns(Array.from({ length: 9 }, (_, n) => mapper(`m${n}`, true))).map((entry) => entry.name)).toEqual(["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"])
+  test("a mapper whose agents still run never leaves, however many there are; under the limit nothing leaves", () => {
+    expect(retainAgentTurns(Array.from({ length: 9 }, (_, n) => mapper(`m${n}`, true))).map((entry) => entry.name)).toEqual(["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"])
     expect(retainAgentTurns([mapper("a", false), mapper("b", true)]).map((entry) => entry.name)).toEqual(["a", "b"])
   })
 })
@@ -3521,6 +3892,70 @@ describe("/reload while Claude Code is busy in ways no turn shows", () => {
     expect(await running).toEqual({ status: "ok" })
     expect(fake.written.filter((message) => message.type === "user")).toHaveLength(2)
     expect(closes).toEqual(["MCP servers changed"])
+    h.engine.stop()
+  })
+})
+
+describe("a question about the running turn, and what is in the context", () => {
+  const running = async (onControl: (api: FakeApi, request: any) => unknown) => {
+    const fake = fakeClaude({
+      onUser(api) { api.push({ type: "system", subtype: "init", session_id: "cc-session-1" }) },
+      onControl: (api, request) => (request.subtype === "side_question" || request.subtype === "get_context_usage" ? onControl(api, request) : {}),
+    })
+    const h = engineWith([fake])
+    const run = turnInput()
+    const done = h.engine.runTurn(run.input)
+    await Bun.sleep(10)
+    const ask = (patch: object = {}) => h.engine.sideAnswer!({ sessionId: run.input.sessionId, question: "how is it going?", attachments: [], cache: "unknown", signal: new AbortController().signal, ...patch })
+    const finish = async () => { streamText(fake.api, 0, "done"); fake.api.push(result()); await done; return run.events }
+    return { ...h, fake, ask, finish, sessionId: run.input.sessionId }
+  }
+
+  test("Claude Code answers from its own copy; the turn's items do not change, and nothing is asked once it ends", async () => {
+    const asked: any[] = []
+    const h = await running((_api, request) => { asked.push(request); return { response: "Still on it.", synthetic: false } })
+    expect(await h.ask()).toEqual({ text: "Still on it." })
+    expect(asked).toEqual([{ subtype: "side_question", question: "how is it going?", history: [] }])
+    expect(await h.ask({ attachments: [{ sha256: "a".repeat(64), mime: "image/png", bytes: 3 }] })).toBeDefined()
+    expect(asked[1].question).toContain("an image you cannot see here")
+    expect(JSON.stringify(await h.finish())).not.toContain("Still on it.")
+    expect(await h.ask()).toBeUndefined()
+    expect(asked).toHaveLength(2)
+    h.engine.stop()
+  })
+
+  test("its canned words for no answer are not shown, a cold unknown context is not sent again, and a withdrawn question is cancelled", async () => {
+    let silent = false
+    const h = await running(() => (silent ? null : { response: "No answer.", synthetic: true }))
+    expect(await h.ask()).toBeUndefined()
+    expect(await h.ask({ cache: "cold" })).toBeUndefined()
+    expect(h.fake.written.filter((line) => line.request?.subtype === "side_question")).toHaveLength(1)
+    silent = true
+    const stop = new AbortController()
+    const waiting = h.ask({ signal: stop.signal })
+    stop.abort()
+    expect(await waiting).toBeUndefined()
+    const sent = h.fake.written.findLast((line) => line.request?.subtype === "side_question")
+    expect(h.fake.written.at(-1)).toEqual({ type: "control_cancel_request", request_id: sent.request_id })
+    await h.finish()
+    h.engine.stop()
+  })
+
+  test("the running process says what fills the context: only what is loaded, adding up to what is used", async () => {
+    const h = await running(() => ({
+      categories: [
+        { id: "system_prompt", name: "System prompt", tokens: 3_000, kind: "used" }, { id: "mcp_tools", name: "MCP tools", tokens: 500, kind: "used" }, { id: "mcp_instructions", name: "MCP instructions", tokens: 200, kind: "used" },
+        { id: "memory_files", name: "Memory files", tokens: 900, kind: "used" }, { id: "later", name: "Something new", tokens: 40, kind: "used" }, { id: "messages", name: "Messages", tokens: 5_000, kind: "used" },
+        { id: "mcp_tools_deferred", name: "MCP tools (deferred)", tokens: 270_000, kind: "deferred" }, { id: "free_space", name: "Free space", tokens: 90_000, kind: "free" }, { id: "autocompact_buffer", name: "Autocompact buffer", tokens: 33_000, kind: "buffer" },
+      ],
+      mcpTools: [{ name: "a", serverName: "graft", tokens: 500, isLoaded: true }, { name: "b", serverName: "linear", tokens: 9_000, isLoaded: false }], mcpInstructions: [{ serverName: "graft", tokens: 200 }],
+      memoryFiles: [{ path: "/work/app/CLAUDE.md", type: "Project", tokens: 900 }], agents: [], isAutoCompactEnabled: true, autoCompactThreshold: 417_000, apiUsage: { input_tokens: 1 },
+    }))
+    const live = (await h.engine.liveContext!(h.sessionId))!
+    expect(live).toMatchObject({ usedTokens: 9_640, compactAtTokens: 417_000, mcpTools: [{ label: "graft", tokens: 700, count: 1 }], memoryFiles: [{ label: "/work/app/CLAUDE.md", tokens: 900 }] })
+    expect(live.categories.map((entry) => [entry.id, entry.tokens])).toEqual([["system", 3_000], ["mcp", 700], ["memory", 900], ["later", 40], ["messages", 5_000]])
+    expect(await h.engine.liveContext!(ids("session"))).toBeUndefined()
+    await h.finish()
     h.engine.stop()
   })
 })

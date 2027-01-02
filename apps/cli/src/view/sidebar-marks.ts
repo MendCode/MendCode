@@ -31,6 +31,11 @@ export function agentsSpans(session: Live, ascii: boolean | undefined): Array<{ 
   return session.agents ? [{ text: ` ${marksFor(ascii).child}${session.agents}`, fg: "primary" }] : []
 }
 
+/** A chat with a goal has `◎` before its time: it goes on by itself, or (amber) it stopped and waits for you. */
+export function goalMark(session: Partial<Pick<SessionSummary, "goal">>, ascii: boolean | undefined): Array<{ text: string; fg: ColorName }> {
+  return session.goal ? [{ text: ascii ? "@ " : "◎ ", fg: session.goal === "working" ? "primary" : "warning" }] : []
+}
+
 /** The selected row's words for its sub-agents: `2 sub-agents working` (compacting is already said on the row itself). */
 export function liveDetail(session: Live): string[] {
   return session.agents ? [`${session.agents} sub-agent${session.agents === 1 ? "" : "s"} working`] : []
@@ -42,9 +47,9 @@ const PR_WORD: Record<string, string> = { OPEN: "open", MERGED: "merged", CLOSED
 const PR_FG: Record<string, ColorName> = { OPEN: "success", MERGED: "accent", CLOSED: "error" }
 
 /** The PR on a row's right side: `#812 merged` (number and state word, the state coloured), or just the word when the title needs the room. */
-export function prSpans(pr: Pr, withNumber = true): Array<{ text: string; fg: ColorName }> {
-  const fg = PR_FG[pr.state] ?? "muted"
-  const word = PR_WORD[pr.state] ?? ""
+export function prSpans(pr: Pr | NonNullable<SessionSummary["pr"]>, withNumber = true): Array<{ text: string; fg: ColorName }> {
+  const fg = PR_FG[pr.state.toUpperCase()] ?? "muted"
+  const word = pr.state === "draft" ? "draft" : PR_WORD[pr.state.toUpperCase()] ?? ""
   return [...(withNumber ? [{ text: ` #${pr.number}`, fg }] : []), ...(word ? [{ text: ` ${word}`, fg }] : [])]
 }
 

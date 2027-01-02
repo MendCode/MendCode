@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { renderMultiSidebar, type MultiInput, type MultiSession } from "../src/view/sidebar-multi"
 import { SIDEBAR_WIDTH } from "../src/view/sidebar"
 import { chatFolder } from "../src/view/session-label"
+import { glyphSet, setGlyphMode } from "../src/ui/theme"
 
 const NOW = 1_800_000_000_000
 const chat = (id: string, extra: Partial<MultiSession> = {}): MultiSession => ({ sessionId: id, title: `chat ${id}`, directory: "/work/app", updatedAt: NOW - 60_000, state: "idle", queued: 0, lastSeq: 3, ...extra })
@@ -22,6 +23,20 @@ describe("a chat the hub runs is marked in the sidebar, its project is not", () 
     expect(remote.find((line) => /[▾▸] app/.test(line))).not.toContain("@")
     expect(remote.find((line) => line.includes("chat a"))).toContain("@work")
     expect(remote.find((line) => line.includes("chat b"))).toContain("@work")
+  })
+})
+
+describe("a chat the hub runs that waits for you", () => {
+  test("its row has the mark of what it waits for in every glyph set, with the title in the same column as the others", () => {
+    try {
+      for (const mode of ["unicode", "nerd"] as const) for (const [pendingKind, name] of [["approval", "ask"], ["question", "goal"], ["plan", "done"]] as const) {
+        setGlyphMode(mode)
+        const rows = lines([chat("a"), chat("b", { hub: "work-hub", state: "waiting_approval", pendingKind })])
+        const row = rows.find((line) => line.includes("chat b"))!
+        expect(row, `${mode} ${pendingKind}`).toContain(`${glyphSet(mode)[name]} chat b`)
+        expect(row.indexOf("chat b")).toBe(rows.find((line) => line.includes("chat a"))!.indexOf("chat a"))
+      }
+    } finally { setGlyphMode("unicode") }
   })
 })
 

@@ -136,7 +136,7 @@ const SUBCOMMANDS: Record<string, string> = {
   workflow: "list preview start show pause resume stop verify delete retry accept",
   package: "list install remove enable disable", recipe: "list apply", profile: "list add remove",
   agent: "create list",
-  bot: "list show",
+  bot: "list show send read",
   cache: "status enable on disable off",
   daemon: "start run status logs stop service", service: "plan install start stop restart status logs uninstall", loops: "daemon service", dream: "status tick run consolidate daemon service",
   db: "path", file: "search read status list tree", lsp: "diagnostics symbols document-symbols", snapshot: "track patch diff",

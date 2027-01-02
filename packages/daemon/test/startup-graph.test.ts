@@ -45,6 +45,8 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
     "restart-drain", "reply-language", "workflow-trigger", "workflow-estimate",
     // Overlap notes: the tracker loads with the first shell or edit call while the feature is on.
     "repo-overlap",
+    // The load watch loads with the first turn.
+    "host-load",
     // Memory review loads at the first turn with generation on, a waiting job or the Extraction tab.
     "memory-extraction",
     // Experimental bots (off by default): the service loads with the first bot command, the memory reader with the first turn that runs with the flag on.
@@ -55,7 +57,7 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
     // Configuration parity with a hub loads with the first `config.parity` command or the first round of a device that follows.
     "parity", "config-bundle/export", "config-bundle/plan", "config-bundle/apply",
     // The Hermes bot connector loads with the first `bot.list` that runs with the flag on; main.ts holds only its lazy stub (bot-connector-agents).
-    "bot-hermes", "bot-hermes-disk",
+    "bot-hermes", "bot-hermes-cloud", "bot-mention", "bot-hermes-disk",
     // Chunked attachment reads keep their blob between chunks; the holder loads with the first `attachment.read`.
     "blob-reads",
     // The goal plan loads with the first goal (set, or a message or turn while one is unfinished).
@@ -81,6 +83,8 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   expect(inputs.has("apps/cli/src/ui/app/ports.ts")).toBe(false)
   expect(inputs.has("apps/cli/src/view/ports.ts")).toBe(false)
   expect(inputs.has("packages/store/src/sync-state.ts")).toBe(false)
+  // The count of chats and sub-agents loads with the first `usage.query`.
+  for (const file of ["packages/store/src/usage-launched.ts", "packages/daemon/src/usage-launched.ts"]) expect(inputs.has(file), file).toBe(false)
   // A daemon replacing another (`--after-pid`, a terminal switching to a new build) loads its wait only then.
   expect(inputs.has("packages/program/src/handover.ts")).toBe(false)
   // Domain mode (off by default): the gateway package loads only for `gateway …`, device pairing for `remote login|logout`
@@ -93,8 +97,10 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   expect(inputs.has("apps/cli/src/ui/app/vim-lazy.ts") || inputs.has("apps/cli/src/view/vim-lazy.ts")).toBe(true)
   // The left list's search (index, matcher, drawing and keys) loads with the first `/` or `sidebar.search`.
   for (const file of ["apps/cli/src/ui/app/sidebar-search.ts", "apps/cli/src/view/sidebar-search.ts"]) expect(inputs.has(file), file).toBe(false)
-  // The folder picker of a new chat loads with the first `N`, `+ New chat…` or bot `+`; a bot's activity page with the first one opened.
-  for (const file of ["apps/cli/src/ui/app/new-chat-picker.ts", "apps/cli/src/view/new-chat-picker.ts", "apps/cli/src/view/new-chat-browse.ts","apps/cli/src/ui/app/bot-activity.ts"]) expect(inputs.has(file), file).toBe(false)
+  // The "Go to" window loads with the first `ctrl+k`, `/new`, `+ New chat…` or bot `+`; a bot's activity page with the first one opened.
+  for (const file of ["apps/cli/src/ui/app/go-to.ts", "apps/cli/src/view/go-to.ts", "apps/cli/src/view/folder-choices.ts", "apps/cli/src/view/folder-browse.ts", "apps/cli/src/ui/app/bot-activity.ts"]) expect(inputs.has(file), file).toBe(false)
+  // Tucking a chat away, leaving it for later and the choice of the next one load with the first chat that is moved.
+  for (const file of ["apps/cli/src/ui/app/chat-place.ts", "apps/cli/src/view/next-chat.ts", "apps/cli/src/view/snooze-time.ts"]) expect(inputs.has(file), file).toBe(false)
   // The bots listed on the home screen load with the first home frame that has the flag on.
   for (const file of ["apps/cli/src/ui/app/home-bots.ts", "apps/cli/src/view/home-bots.ts"]) expect(inputs.has(file), file).toBe(false)
   // The compaction panel, its arcade and every game load with the first compaction that shows them.
@@ -108,8 +114,14 @@ test("optional daemon helpers stay outside the solo prompt's static chunks", asy
   for (const file of ["packages-page", "profile-overrides", "customize-rows"]) expect(inputs.has(`apps/cli/src/view/${file}.ts`), file).toBe(false)
   // /sessions draws and takes keys from its own module, loaded when the page opens.
   expect(inputs.has("apps/cli/src/view/sessions-page.ts")).toBe(false)
+  // /whatsnew's highlights and preferences are evaluated only when the page opens.
+  for (const file of ["apps/cli/src/ui/app/whats-new.ts", "apps/cli/src/view/whatsnew-page.ts", "apps/cli/src/whats-new-highlights.ts"]) expect(inputs.has(file), file).toBe(false)
+  // Where chats stand (Later, a family tucked away) loads with the first chat that is moved, or at start when one was left away.
+  expect(inputs.has("packages/daemon/src/session-places.ts")).toBe(false)
   // /today's controller loads with its first command; the daemon's brief, rules and file with the first `today.open` or Today turn.
   for (const file of ["apps/cli/src/ui/app/today.ts", "packages/daemon/src/today.ts"]) expect(inputs.has(file), file).toBe(false)
+  // A Blueprint's panel loads with the first draft or `/blueprints`; its documents with the first one read or written.
+  for (const file of ["apps/cli/src/ui/app/blueprints.ts", "apps/cli/src/view/blueprint-panel.ts", "packages/daemon/src/blueprint-draft.ts", "packages/daemon/src/blueprint-commands.ts"]) expect(inputs.has(file), file).toBe(false)
   // /marketplace's controller, keys and drawing load with the page; what a profile would take over loads with the first preview.
   for (const file of ["apps/cli/src/view/marketplace-page.ts", "apps/cli/src/ui/app/marketplace-controller.ts", "apps/cli/src/ui/app/marketplace-takeover.ts", "apps/cli/src/extensions/activation.ts"]) expect(inputs.has(file), file).toBe(false)
   // The pet system and the built-in MendGirl (module and sheet) load with the pet list or a chosen pet, never at start.

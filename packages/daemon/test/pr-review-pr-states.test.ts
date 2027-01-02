@@ -71,6 +71,18 @@ describe("pull request states from one gh pr list", () => {
     expect(states.cached("acme/app")?.size).toBe(6)
   })
 
+  test("a rate limit keeps the previous timestamp and holds off other list reads", async () => {
+    let clock = 1000, calls = 0
+    const states = createPrStates({ now: () => clock, run: async () => ++calls === 1 ? { code: 0, out: LIST, err: "" } : { code: 1, out: "", err: "HTTP 429" } })
+    await states.fetch("acme/app", "/work", false)
+    clock += 61_000
+    await states.fetch("acme/app", "/work", false)
+    await states.fetch("acme/app", "/work", true)
+    expect(calls).toBe(2)
+    expect(states.checkedAt?.("acme/app")).toBe(1000)
+    expect(states.cached("acme/app")?.size).toBe(6)
+  })
+
   test("a failed read keeps the last good states and a repository name that could be an option is never passed to gh", async () => {
     const gh = fakeGh()
     const states = createPrStates({ run: gh.run, ttlMs: 0 })

@@ -28,6 +28,8 @@ The interactive review uses the shared panel grid:
 
 For piped input, review `--dry-run` first, then use `--force`. Without it, the command exits 4. `--force` skips only confirmation.
 
+Use `--json` or `--format json` for machine-readable output.
+
 The data directory follows this order: `--dir`, `MENDCODE_DIR`, then `~/.mendcode`.
 
 ### When removal is refused

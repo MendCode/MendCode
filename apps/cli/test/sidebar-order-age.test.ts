@@ -90,9 +90,10 @@ describe("old sessions stay behind a row", () => {
     expect(drawn).not.toContain("chat s-x")
   })
 
-  test("0 lists every age, and no setting is the same as 7", () => {
+  test("0 lists every age, and so does no setting; a number of days does not", () => {
     expect(text(renderMultiSidebar(input({ sessions, recentDays: 0 })).rows)).toContain("chat s-old1")
-    expect(text(renderMultiSidebar(input({ sessions })).rows)).not.toContain("chat s-old1")
+    expect(text(renderMultiSidebar(input({ sessions })).rows)).toContain("chat s-old1")
+    expect(text(renderMultiSidebar(input({ sessions, recentDays: 7 })).rows)).not.toContain("chat s-old1")
   })
 
   test("the preview count still caps the recent ones, with `+ N more`", () => {
@@ -125,14 +126,14 @@ describe("the project list fills the height unless a cap is set", () => {
 })
 
 describe("the profile", () => {
-  test("sidebarRecentDays: 7 by default, 0 means no limit, and an old profile gets 7", () => {
-    expect(DEFAULT_TUI_PROFILE.sidebarRecentDays).toBe(7)
-    expect(TUI_DEFAULTS.sidebarRecentDays).toBe(7)
-    expect(normalizeTuiProfile({ sidebar: "auto" }).sidebarRecentDays).toBe(7)
+  test("sidebarRecentDays: no limit by default, also for an old profile, and a number of days when set", () => {
+    expect(DEFAULT_TUI_PROFILE.sidebarRecentDays).toBe(0)
+    expect(TUI_DEFAULTS.sidebarRecentDays).toBe(0)
+    expect(normalizeTuiProfile({ sidebar: "auto" }).sidebarRecentDays).toBe(0)
     expect(normalizeTuiProfile({ sidebarRecentDays: 0 }).sidebarRecentDays).toBe(0)
     expect(normalizeTuiProfile({ sidebarRecentDays: 30.9 }).sidebarRecentDays).toBe(30)
     expect(normalizeTuiProfile({ sidebarRecentDays: 9999 }).sidebarRecentDays).toBe(365)
-    expect(normalizeTuiProfile({ sidebarRecentDays: "x" }).sidebarRecentDays).toBe(7)
+    expect(normalizeTuiProfile({ sidebarRecentDays: "x" }).sidebarRecentDays).toBe(0)
     expect(tuiProblems({ sidebarRecentDays: 0 })).toEqual([])
     expect(tuiProblems({ sidebarRecentDays: 366 })[0]).toContain("0..365")
   })
@@ -159,7 +160,27 @@ describe("the project lists share the row marks", () => {
     expect(one({ state: "waiting_approval", pendingKind: "question" })).toMatch(/◎ chat s-app/)
     expect(one({ state: "waiting_approval", pendingKind: "plan" })).toMatch(/◈ chat s-app/)
     expect(one({ state: "waiting_approval", pendingKind: "approval" })).toMatch(/\? chat s-app/)
-    const header = text(renderMultiSidebar(input({ sessions: [session("s-app", "/work/app", MINUTE, { state: "waiting_approval", pendingKind: "question" })], sections: ["projects"] })).rows)
-    expect(header).toContain("? 1")
+    const folded = text(renderMultiSidebar(input({ sessions: [session("s-app", "/work/app", MINUTE, { state: "waiting_approval", pendingKind: "question" })], open: new Map([["/work/app", false]]) })).rows)
+    expect(folded).toContain("1 active")
   })
+})
+
+test("the list reads each session a few times however many projects there are", () => {
+  let reads = 0
+  const sessions = Array.from({ length: 600 }, (_, n) => {
+    const row = session(`s-${n}`, "", n * MINUTE, { lastHumanAt: NOW - n * MINUTE })
+    return Object.defineProperty(row, "directory", { enumerable: true, get: () => { reads++; return `/work/p${n}` } })
+  })
+  renderMultiSidebar(input({ sessions, current: "s-0", directory: "/work/p0" }))
+  expect(reads).toBeLessThan(600 * 60)
+})
+
+test("a bot with a long history is gathered in one pass, not by copying its chats for each one", () => {
+  const sessions = Array.from({ length: 1500 }, (_, n) => session(`s-${n}`, "/work/app", n * MINUTE, { agent: "calm", lastHumanAt: NOW - n * MINUTE }))
+  const bots = { bots: [{ name: "calm", description: "", identity: { origin: "mendcode" }, state: "idle", projects: [] }], external: [], origins: [] } as never
+  const real = Array.prototype[Symbol.iterator]
+  let walked = 0
+  Array.prototype[Symbol.iterator] = function (this: unknown[]) { walked += this.length; return real.call(this) } as typeof real
+  try { renderMultiSidebar(input({ sessions, bots })) } finally { Array.prototype[Symbol.iterator] = real }
+  expect(walked).toBeLessThan(1500 * 100)
 })

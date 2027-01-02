@@ -58,7 +58,8 @@ export function compactEstimateText(estimate: CompactEstimate, count: (tokens: n
   const turns = estimate.turns === undefined ? "" : estimate.turns === 0 ? " · next turn" : ` · about ${estimate.turns} turn${estimate.turns === 1 ? "" : "s"} (${count(estimate.perTurn ?? 0)} a turn)`
   if (estimate.limit === "window") return `${left} tokens to the model window${turns} · the engine compacts it by itself`
   if (!estimate.auto) return `${left} tokens to the compaction point${turns} · automatic compaction is off · /compact to pack it`
-  return `compaction in ${left} tokens${turns} · /compact to pack it now`
+  const point = estimate.tokensLeft ? `compaction point in ${left} tokens${turns}` : "compaction point reached"
+  return `${point} · /compact to pack it now`
 }
 
 /**

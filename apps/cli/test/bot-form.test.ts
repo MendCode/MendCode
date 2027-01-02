@@ -38,7 +38,7 @@ const types = (value: string) => [...value]
 describe("the form's rows and what is wrong with them", () => {
   test("a new form asks for a name, and says why a name is refused only once the user touched it or tried to save", () => {
     const form = newBotForm({ models: ["gpt-6-luna", "gpt-6-sol"], taken: ["calm"] })
-    expect(botFormRows(form)).toEqual(["name", "color", "shape", "face", "prompt", "model", "permission", "buttons"])
+    expect(botFormRows(form)).toEqual(["name", "color", "shape", "face", "prompt", "model", "folder", "permission", "displayName", "team", "buttons"])
     expect(botFormProblems(form).name).toContain("needs a name")
     expect(text(form)).not.toContain("needs a name")
     const taken = press(form, ...types("calm")).form!
@@ -47,8 +47,8 @@ describe("the form's rows and what is wrong with them", () => {
     expect(botFormProblems(press(form, ...types("build")).form!).name).toContain("already an agent name")
     // A capital is typed as its lowercase; other characters a name cannot hold show the rule inline.
     const odd = press(form, "A", "b", " ", "c").form!
-    expect(odd.name).toBe("ab c")
-    expect(text(odd)).toContain("lowercase letters, digits, _ and - only")
+    expect(odd.name).toBe("Ab c")
+    expect(botSaveFields(odd)).toMatchObject({ name: "ab-c", displayName: "Ab c" })
     expect(botFormProblems(press(form, ...types("pixel")).form!)).toEqual({})
   })
 
@@ -99,16 +99,16 @@ describe("the form's keys", () => {
     expect(press(model, "\x1b[C").form!.model).toBe("gpt-6-sol")
     expect(press(model, "\x1b[C", "\x1b[C").form!.model).toBe("")
     expect(form.permission).toBe("smart")
-    expect(press(model, TAB, "\x1b[C").form!.permission).toBe("edits")
+    expect(press(model, TAB, TAB, "\x1b[C").form!.permission).toBe("edits")
   })
 
   test("Create with a problem does not save: it shows the problem and moves to its row; with none it asks the app to save", () => {
     const empty = newBotForm({})
-    const refused = press(empty, ...Array(7).fill(TAB), "\r")
+    const refused = press(empty, ...Array(10).fill(TAB), "\r")
     expect(refused.actions.at(-1)).toEqual({ type: "none" })
     expect(refused.form!.row).toBe(0)
     expect(text(refused.form!)).toContain("a bot needs a name")
-    const good = press(newBotForm({ name: "pixel" }), ...Array(7).fill(TAB), "\r")
+    const good = press(newBotForm({ name: "pixel" }), ...Array(9).fill(TAB), "\r")
     expect(good.actions.at(-1)).toEqual({ type: "save" })
     expect(good.form!.busy).toBe("creating…")
     // Keys wait while it runs.
@@ -117,7 +117,7 @@ describe("the form's keys", () => {
 
   test("Cancel button and Esc close the form without saving", () => {
     expect(press(newBotForm({ name: "pixel" }), "\x1b")).toMatchObject({ form: undefined, actions: [{ type: "cancel" }] })
-    const viaButton = press(newBotForm({ name: "pixel" }), ...Array(7).fill(TAB), "\x1b[C", "\r")
+    const viaButton = press(newBotForm({ name: "pixel" }), ...Array(9).fill(TAB), "\x1b[C", "\r")
     expect(viaButton.form).toBeUndefined()
     expect(viaButton.actions.at(-1)).toEqual({ type: "cancel" })
     expect(viaButton.actions.some((action) => action.type === "save")).toBe(false)
@@ -228,7 +228,7 @@ describe("editing a bot", () => {
 
   test("the buttons are Save, Delete and Cancel; Delete opens the confirmation and nothing is removed yet", () => {
     const form = editBotForm({ bot: bot(), prompt: "" })
-    const onDelete = press(form, ...Array(7).fill(TAB), "\x1b[C", "\r")
+    const onDelete = press(form, ...Array(9).fill(TAB), "\x1b[C", "\r")
     expect(onDelete.form!.confirm).toEqual({ memory: false })
     expect(onDelete.actions.some((action) => action.type === "delete")).toBe(false)
     expect(newBotForm({ name: "x" }).mode).toBe("create")
@@ -307,7 +307,7 @@ describe("in the app", () => {
     const h = app()
     await h.type("/bot new\r")
     expect(h.app.page).toBe("bot-form")
-    for (const needle of ["Bots · New", "New bot", "Name", "Color", "Shape", "Face", "Personality", "Model", "Permission", "[ Create ]", "[ Cancel ]"]) expect(screen(h)).toContain(needle)
+    for (const needle of ["Bots · New", "New bot", "Identifier", "Display name", "Color", "Shape", "Face", "Personality", "Model", "Permission", "[ Create ]", "[ Cancel ]"]) expect(screen(h)).toContain(needle)
     expect(screen(h)).not.toContain("$VISUAL")
     expect(screen(h)).not.toContain("EDITOR")
     expect(none(h)).toEqual([])
@@ -349,7 +349,7 @@ describe("in the app", () => {
     await h.type("\t\x1b[C\x1b[C")
     await h.type("\t\t")
     await h.type("Calm reviewer.")
-    for (let turn = 0; turn < 3; turn++) await h.type("\t")
+    for (let turn = 0; turn < 6; turn++) await h.type("\t")
     expect(h.text().some((row) => row.includes("❯") && row.includes("[ Create ]"))).toBe(true)
     await h.type("\r")
     for (let turn = 0; turn < 20 && h.sentOf("bot.save").length === 0; turn++) await Bun.sleep(5)
@@ -365,7 +365,7 @@ describe("in the app", () => {
     await h.type("/bot new pixel\r")
     await h.type("\t\t\t")
     await h.type("\x1b[200~Calm\nreviewer.\x1b[201~")
-    for (let turn = 0; turn < 3; turn++) await h.type("\t")
+    for (let turn = 0; turn < 6; turn++) await h.type("\t")
     await h.type("\r")
     for (let turn = 0; turn < 20 && h.sentOf("bot.save").length === 0; turn++) await Bun.sleep(5)
     expect(h.sentOf("bot.save")[0]).toMatchObject({ name: "pixel", prompt: "Calm reviewer." })
@@ -384,7 +384,7 @@ describe("in the app", () => {
   test("a name the daemon refuses is shown on the Name row, with nothing saved", async () => {
     const h = app({ extra: (command) => command.type === "bot.save" ? refuse("[BOT]: calm2 is already an agent name") : undefined })
     await h.type("/bot new calm2\r")
-    for (let turn = 0; turn < 7; turn++) await h.type("\t")
+    for (let turn = 0; turn < 9; turn++) await h.type("\t")
     await h.type("\r")
     for (let turn = 0; turn < 20 && !screen(h).includes("already an agent name"); turn++) { h.app.render(); await Bun.sleep(5) }
     expect(h.app.page).toBe("bot-form")
@@ -416,7 +416,7 @@ describe("in the app", () => {
     await until(h, "Bots · Edit")
     for (let turn = 0; turn < 3; turn++) await h.type("\t")
     await h.type("!")
-    for (let turn = 0; turn < 3; turn++) await h.type("\t")
+    for (let turn = 0; turn < 6; turn++) await h.type("\t")
     await h.type("\r")
     for (let turn = 0; turn < 20 && h.sentOf("bot.save").length === 0; turn++) await Bun.sleep(5)
     expect(h.sentOf("bot.save")[0]).toMatchObject({ name: "calm", create: false, prompt: "You review gently.!", shape: "hexagon", color: "info", model: "gpt-6-luna", permission: "edits" })

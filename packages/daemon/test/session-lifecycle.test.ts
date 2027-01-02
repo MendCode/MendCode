@@ -61,6 +61,8 @@ test("PR reads are on demand through argument arrays; failure preserves the save
   await h.client.send({ type: "settings.set", patch: { tier: "balanced" } })
   await h.meta({ action: "link_pr" })
   expect(calls).toEqual([["pr", "view", "--json", "number,url,title,state,headRefName"]])
+  expect(await h.client.send({ type: "session.list", includePr: true })).toMatchObject({ ok: true, result: { sessions: expect.arrayContaining([expect.objectContaining({ pr: expect.objectContaining({ number: 7, state: "open", checkedAt: expect.any(Number) }) })]) } })
+  expect(calls).toHaveLength(1)
   await h.meta({ action: "rules", prClosed: true })
   state = "MERGED"
   await h.meta({ action: "check" })

@@ -25,7 +25,7 @@ const FOLDER_PLACEHOLDER = "Type part of a folder path"
 /** Every key of the page, for the `?` section. */
 const PAGE_KEYS: ReadonlyArray<readonly [string, string]> = [
   ["↑↓", "select"], ["pgup pgdn", "page"], ["home end", "first, last"], ["enter", "open"], ["type", "search title, folder, id"], ["tab", "pick a folder"],
-  ["^L", "this folder, all"], ["^B", "pin"], ["^A", "settle, restore"], ["^O", "show settled"], ["^R", "rename"], ["^T", "tags, color"],
+  ["^L", "this folder, all"], ["^B", "pin"], ["^A", "tuck away, bring back"], ["^O", "show tucked away"], ["^R", "rename"], ["^T", "tags, color"],
   ["^D", "delete"], ["^S", "sort"], ["^E", "named only"], ["^F", "search messages"], ["esc", "clear, back"], ["?", "hide keys"],
 ]
 /** How each color mark is drawn: a theme role, so every theme keeps the marks apart and readable. */
@@ -274,7 +274,7 @@ function sessionRow({ session, selected, current, width, now, glyphs, depth = 0 
   const dot = stateDot(session, glyphs)
   const time = relativeTime(now, sessionActivityAt(session))
   const queued = session.queued > 0 ? ` +${session.queued}` : ""
-  const label = session.archivedAt !== undefined ? "archived" : session.state === "waiting_approval" ? "needs approval" : ""
+  const label = session.archivedAt !== undefined ? "tucked away" : session.state === "waiting_approval" ? "needs approval" : ""
   const right = `${label ? `${label} ` : ""}${queued ? `${queued.trim()} ` : ""}${time}`
   const mark: Span[] = session.color ? [{ text: "● ", fg: MARK_COLORS[session.color] }] : []
   const prefixWidth = 2 + (nest[0] ? textWidth(nest[0].text) : 0) + textWidth(dot.text) + 1 + mark.length * 2
@@ -309,13 +309,13 @@ function detailRows({ session, width, now, home, snippet }: { session: SessionSu
   const at = sessionActivityAt(session)
   const facts = [
     ...(session.lifecycle?.pr ? [{ label: "PR", value: `#${session.lifecycle.pr.number} ${session.lifecycle.pr.state.toLowerCase()}` }] : []),
-    ...(session.lifecycle?.settledReason ? [{ label: "settled", value: session.lifecycle.settledReason }] : []),
+    ...(session.lifecycle?.settledReason ? [{ label: "reason", value: session.lifecycle.settledReason }] : []),
     ...(session.tags?.length ? [{ label: "tags", value: session.tags.map((tag) => `#${tag}`).join(" ") }] : []),
     ...(session.color ? [{ label: "color", value: session.color }] : []),
     { label: "state", value: session.state, ...(session.state === "error" ? { tone: "error" as const } : {}) },
     ...(session.draft ? [{ label: "draft", value: draftSizeLabel(session.draft) }] : []),
     { label: "updated", value: timeAgo(now, at) },
-    ...(session.archivedAt !== undefined ? [{ label: "archived", value: new Date(session.archivedAt).toISOString().slice(0, 10) }] : []),
+    ...(session.archivedAt !== undefined ? [{ label: "tucked away", value: new Date(session.archivedAt).toISOString().slice(0, 10) }] : []),
     ...(session.queued > 0 ? [{ label: "queued", value: String(session.queued) }] : []),
   ]
   return [
@@ -408,7 +408,7 @@ function summaryRow(input: { state: SessionListState; shown: number; included: S
     state.filter ? (shown ? `${shown} match${shown === 1 ? "" : "es"}` : "") : plural(included.length, "session"),
     working ? `${working} working` : "",
     approval ? `${approval} need${approval === 1 ? "s" : ""} approval` : "",
-    state.archived ? "settled shown" : "",
+    state.archived ? "tucked away shown" : "",
     state.sort && state.sort !== "recent" ? `sort ${state.sort}` : "",
     state.named ? "named only" : "",
     state.content ? (state.hits ? `in messages ${Object.keys(state.hits).length}` : "in messages") : "",

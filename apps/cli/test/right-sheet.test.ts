@@ -56,7 +56,6 @@ for (const [width, height] of [[60, 20], [100, 30], [180, 50]]) {
 test("the collapsed side chat keeps its cursor in its own prompt and the main answer visible", async () => {
   const h = ui4Harness(100, 30)
   await h.type("/btw question\r")
-  await h.type("\x1d")
   await h.type("side draft")
   expect(h.text().join("\n")).toContain("Main answer")
   expect(h.text()[h.cursors.at(-1)!.row]).toContain("side draft")

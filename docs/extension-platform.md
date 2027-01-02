@@ -25,8 +25,12 @@ One index for everything an extension or a profile can change in MendCode. Each 
 | Give a tool design its own glyphs, or start one | `glyphs` in `tool-designs/<name>.json`, `mendcode tool-design scaffold <name>` | [tool design](customize.md#tool-design) |
 | Restyle tool cards and assistant text | `api.renderTool`, `api.markdown`, `api.messageStyle` | [tool cards](extensions-tui.md#tool-cards-markdown) |
 | Add a tool, a hook or a model to the agent | the daemon half, `daemon(api)` | [extensions](extensions.md) |
+| Turn a script into a model tool | `tool_define`, `custom__<name>` | [script tools](extensions.md#add-a-script-tool-without-an-extension) |
+| Recall relevant memories or propose a learning for review | `api.memory.recall`, `api.memory.contribute` | [extension results](extensions.md#memory), [package commands](memory.md#memory-for-packages) |
+| Keep private session entries or notify another extension | `api.appendEntry`, `api.events.on`, `api.events.emit` | [entries and events](extensions.md#session-entries-and-events-between-extensions) |
+| Add a server or route requests to a virtual model | `api.registerMcpServer`, `api.registerVirtualModel` | [servers and models](extensions.md#mcp-servers-and-virtual-models) |
 | Read what the person typed in a chat (an approval in plain words), never model or agent text | `api.session.userMessages(sessionId, { since, limit })` | [extensions](extensions.md#sessions-model-effort-tools-messages) |
-| Package a look, views and extensions to share | profiles | [packages](packages.md), [profiles](profiles.md) |
+| Package a look, views and extensions to share | profiles | [packages and plugins](profiles.md#packages-and-plugins-are-profiles), [profiles](profiles.md) |
 | Replace the whole terminal with your own program | `--tui CMD`, `tuiCommand` | [build your own](build-your-own-tui.md) |
 | Build a separate client or app | HTTP and SSE | [client contract](client-contract.md) |
 

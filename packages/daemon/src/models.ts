@@ -1,5 +1,5 @@
 import type { ModelChoice, ModelInfo, ModelRole, ModelRoles, ModelsReport, Settings } from "@mendcode/protocol"
-import { findModel, modelRef } from "@mendcode/protocol/wire"
+import { findModel, modelRef, REASONING_EFFORTS } from "@mendcode/protocol/wire"
 
 /** What the engine can run and its fallback choice. `selectable` is false for engines that pick their own model. */
 /** `refresh(true)` could not ask the subscription for its list; `message` is for the user. */
@@ -92,10 +92,18 @@ export function foreignEngine(model: string, catalog: ModelCatalog): string | un
 }
 
 /**
- * Roles that try other roles' settings before falling back to main: `aside` (`/btw`) uses `small`, the shared
+ * Roles that try other roles' settings before falling back to main: `aside` (recaps, what's new; `/btw` reads `asideRoles`) uses `small`, the shared
  * default for cheap auxiliary calls, when the user set one.
  */
 export const ROLE_FALLBACKS: Partial<Record<ModelRole, readonly ModelRole[]>> = { aside: ["small"], dream: ["small"], memoryExtractor: ["small"], memoryAssistant: ["memoryExtractor", "small"], title: ["small"], summary: ["small"] }
+
+/** The roles as `/btw` reads them: `small` answers a side question only when no other model of this engine can (`aside`, the session's, `main`). */
+export function asideRoles(roles: ModelRoles, session: ModelChoice | undefined, catalog: ModelCatalog): ModelRoles {
+  const here = [roles.aside, session ?? roles.main ?? catalog.defaults, roles.main].some((choice) => choice && !modelEngine(choice, catalog) && !choice.model.startsWith("acp:") && catalog.allows?.(choice.model) !== false)
+  if (!here || !roles.small) return roles
+  const { small: _small, ...rest } = roles
+  return rest
+}
 
 /** Calls nobody waits on: with no model of their own or `small`, they never run on a large model when a cheaper peer exists. */
 const BACKGROUND_ROLES: ReadonlySet<ModelRole> = new Set<ModelRole>(["memoryExtractor", "title", "summary", "dream"])
@@ -236,6 +244,8 @@ export function invalidChoice(choice: ModelChoice, catalog: ModelCatalog, role: 
   // The advisor may name a Claude Code model: Claude Code sessions pass it to `--advisor`, native sessions consult it through the CLI (docs/advisor.md).
   if (info.engine && role !== "main" && role !== "subagent" && role !== "advisor") return `${choice.model} runs whole sessions through Claude Code; use it for main`
   if (info.engine && role === "subagent") return `${choice.model} runs through ${info.engine === "claude" ? "Claude Code on the user's Claude login" : `the ${info.engine} engine`}; to delegate to it pass engine: "${info.engine}" with this exact model (full tier), not another provider's copy of it`
+  // An effort no model has makes the stored choice unreadable, so the chat would run on the default model.
+  if (choice.effort && !REASONING_EFFORTS.includes(choice.effort)) return `unknown effort ${choice.effort}; use ${(info.efforts.length ? info.efforts : REASONING_EFFORTS).join(", ")}`
   if (choice.effort && info.efforts.length > 0 && !info.efforts.includes(choice.effort)) return `${choice.model} supports ${info.efforts.join(", ")}; effort ${choice.effort} is not one of them`
   return undefined
 }

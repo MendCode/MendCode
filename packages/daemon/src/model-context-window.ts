@@ -1,4 +1,4 @@
-import { clampWindow, modelRef, type ModelContextEntry, type ModelInfo, type SessionId, type Settings } from "@mendcode/protocol"
+import { clampWindow, modelContextOf, modelRef, type ModelContextEntry, type ModelInfo, type SessionId, type Settings } from "@mendcode/protocol"
 import { contextWindowKey } from "./session-context-window"
 
 export type ContextWindowAck = {
@@ -40,7 +40,8 @@ export function sessionContextWindow(input: {
   if (!input.model) return { ok: false, message: `--always needs a model from the model list; ${input.modelId ? `${input.modelId} is not listed` : "this session has no model"}` }
   const ref = modelRef(input.model)
   const entries = { ...input.settings.get().modelContext }
-  const { window: _previous, ...rest } = entries[ref] ?? {}
+  // A pinned Claude model's first entry of its own replaces its family's, so it starts from it and keeps the family's compaction point.
+  const { window: _previous, ...rest } = entries[ref] ?? (window ? modelContextOf({ modelContext: entries }, input.model) : undefined) ?? {}
   const entry: ModelContextEntry = window ? { ...rest, window: window.tokens } : rest
   if (entry.window !== undefined || entry.compactAt !== undefined) entries[ref] = entry
   else delete entries[ref]

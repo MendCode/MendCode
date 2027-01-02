@@ -85,6 +85,8 @@ test("mcp.auth returns immediately, completes by status push, cancels/forgets an
     await Bun.sleep(5)
   }
   expect(await client.send({ type: "mcp.status", directory: dir })).toMatchObject({ ok: true, result: { servers: expect.arrayContaining([expect.objectContaining({ name: "remote", auth: "authorized", state: "running" })]) } })
+  // The push follows the state it tells about, so it may arrive a moment after the status already says it.
+  for (let tries = 0; tries < 400 && events.length < 2; tries++) await Bun.sleep(5)
   expect(events.length).toBeGreaterThanOrEqual(2)
   expect(await client.send({ type: "mcp.auth", directory: dir, server: "remote", action: "forget" })).toMatchObject({ ok: true, result: { server: { auth: "none" } } })
   expect(await client.send({ type: "mcp.auth", directory: dir, server: "remote" })).toMatchObject({ ok: true, result: { url: expect.any(String) } })

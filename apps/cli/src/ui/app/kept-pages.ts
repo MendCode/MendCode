@@ -134,7 +134,7 @@ export function createKeptPages(ctx: AppContext, deps: {
   /** The terminal leaves `sessionId` for another chat. */
   function leave(sessionId: SessionId) {
     deps.reviews.leave(sessionId)
-    const entry = opening?.sessionId === sessionId ? opening.entry : undefined
+    const entry = opening && opening.sessionId === sessionId ? opening.entry : undefined
     // Still on its way: not drawn yet, or drawn and reading. Closed by a key, it is gone (the key moved `pageSeen`).
     const pending = entry && (state.page === entry.page || state.page === "chat" && state.pageSeen === entry.page) ? entry : undefined
     if (opening) opening.left = true

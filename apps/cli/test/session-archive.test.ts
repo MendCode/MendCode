@@ -41,25 +41,26 @@ test("picker archives/restores without closing the open transcript and typing pr
   const session: SessionSummary = { sessionId: id, title: "Kept history", directory: "/project", createdAt: NOW, updatedAt: NOW, lastSeq: 1, queued: 0, state: "idle" }
   const h = appHarness({ sessionId: id, dataDir: tempDir(), directory: "/project", reply: (command) => {
     if (command.type === "session.list") return { ok: true, result: { sessions: command.archived || session.archivedAt === undefined ? [session] : [] } }
-    if (command.type === "session.archive") {
-      if (command.restore) delete session.archivedAt
+    if (command.type === "session.place") {
+      const before = session.archivedAt === undefined ? "list" : "tucked"
+      if (command.items[0]!.place === "list") delete session.archivedAt
       else session.archivedAt = NOW
-      return { ok: true, result: { session } }
+      return { ok: true, result: { moved: [{ sessionId: id, place: before }], working: 0 } }
     }
   } })
   h.app.applySettings({ onboarded: true })
   conversation(id, h.app.onEvent).exchange("Keep this prompt", "Keep this response")
   await h.type("/sessions\r")
   await h.app.onKey("\x01")
-  expect(h.sentOf("session.archive").at(-1)).toEqual({ type: "session.archive", sessionId: id })
+  expect(h.sentOf("session.place").at(-1)).toEqual({ type: "session.place", items: [{ sessionId: id, place: "tucked" }], family: true })
   expect(h.text().join("\n")).not.toContain("Kept history")
   await h.app.onKey("\x0f")
   expect(h.sentOf("session.list").at(-1)).toMatchObject({ archived: true })
   await h.type("Kept")
   expect(h.text().join("\n")).toContain("Kept history")
-  expect(h.text().join("\n")).toContain("archived")
+  expect(h.text().join("\n")).toContain("tucked away shown")
   await h.app.onKey("\x01")
-  expect(h.sentOf("session.archive").at(-1)).toEqual({ type: "session.archive", sessionId: id, restore: true })
+  expect(h.sentOf("session.place").at(-1)).toEqual({ type: "session.place", items: [{ sessionId: id, place: "list" }], family: true })
   // Esc clears the typed search first, the next one goes back.
   await h.app.onKey("\x1b")
   await h.app.onKey("\x1b")
@@ -94,7 +95,7 @@ test("archive key actions, rejected writes and all picker states respect narrow 
       for (const row of rows) expect(textWidth(row.map((span) => span.text).join(""))).toBe(width)
     }
   }
-  const h = appHarness({ dataDir: tempDir(), reply: (command) => command.type === "session.list" ? { ok: true, result: { sessions: [{ ...session, archivedAt: undefined }] } } : command.type === "session.archive" ? { ok: false, error: { code: "unknown_session", message: "Session unavailable" } } : undefined })
+  const h = appHarness({ dataDir: tempDir(), reply: (command) => command.type === "session.list" ? { ok: true, result: { sessions: [{ ...session, archivedAt: undefined }] } } : command.type === "session.place" ? { ok: false, error: { code: "unknown_session", message: "Session unavailable" } } : undefined })
   h.app.applySettings({ onboarded: true })
   await h.type("/sessions\r")
   await h.app.onKey("\x01")

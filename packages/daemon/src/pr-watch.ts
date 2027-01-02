@@ -493,6 +493,12 @@ export function createPrWatch(options: PrWatchOptions) {
   arm()
   return {
     tick, port, list, describe, check,
+    latest(sessionId: string) {
+      const watch = mine(sessionId).filter((row) => row.last && row.ended?.reason !== "stopped").sort((a, b) => b.createdAt - a.createdAt)[0]
+      if (!watch?.last) return
+      const { state, draft, at } = watch.last
+      return { number: watch.number, url: watch.url, state: state === "open" && draft ? "draft" as const : state, checkedAt: at }
+    },
     async control({ sessionId, action, pr }: { sessionId: string; action: "watch" | "unwatch" | "list" | "check"; pr?: string | undefined }) {
       if (action === "list") return { ok: true as const, text: describe(list(sessionId)), watches: list(sessionId) }
       if (action === "unwatch") return unwatch(sessionId, pr)

@@ -1,0 +1,12 @@
+{
+  "id": "new",
+  "title": "/new opens one card",
+  "headline": "Start a chat in any folder, from one card",
+  "text": "Your open folder comes first, then the recent ones of every project. Tab switches between this computer and your hub.",
+  "example": ["/new", "[This computer] my-hub", "› shop-api  ~/Code/  open", "  website  ~/Code/  git", "  Browse folders…  ~/Code/"],
+  "command": "/new",
+  "audience": "people who work in several projects",
+  "change": "New chat is one card",
+  "rank": 2,
+  "for": "folders"
+}

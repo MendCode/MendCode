@@ -77,7 +77,7 @@ Run `mendcode stats` for all-time bordered stats, tools by calls and optional mo
 | Selector | Does |
 | --- | --- |
 | `--days N` | Choose days; `0` = today |
-| `--tools N` | Limit tools; `0` = all |
+| `--tools N` | Limit tools to 1 through 10,000 rows; `0` = all |
 | `--models [N]` | Show models; bare = all, default hidden |
 | `--project [ID]` | Choose project; bare or empty = current project |
 | `--scope global|project|directory` | Choose scope |
@@ -122,8 +122,9 @@ There is no built-in external service or network listener. Without an adapter, t
 Run `mendcode usage --quota` to print the provider quota windows the footer shows, one line each (`codex 5h  62% left (38% used)
 · resets in 2h · seen 1m ago`).
 
-`--json` prints `{ now, daemon, quota: [{ provider, window, usedPercent, leftPercent,
-resetsAt?, observedAt, ageMs, stale }] }`, the same list `api.usage()` gives an extension.
+`--json` prints `now`, `daemon`, `quota` and `resetCredits`. Each `quota` row has `provider`, `window`, `usedPercent`, `leftPercent`, `resetsAt?`, `observedAt`, `ageMs` and `stale`, the same list `api.usage()` gives an extension.
+
+`resetCredits` lists providers with unused early resets, including the nearest expiry when known. If the daemon is present but does not answer, the result includes `error: "daemon_unanswered"`. Check this field even on exit 0.
 
 This is read-only and free: it asks an already-running daemon for readings it holds, starts no daemon and sends nothing to any provider. It is local only and available in every tier.
 
@@ -140,6 +141,7 @@ unknown), under the session or directory it was made for:
 | `title` | a session's generated title (first turn, turn 3, every 15 turns, a requested regeneration) | `session-metadata.ts` |
 | `summary` | a session's summary, written when a reader asks for it | `session-metadata.ts` |
 | `recap` | `/recap` | `session.recap` |
+| `quickReply` | the short answer to a message typed while a turn runs ([sessions](sessions.md#answers-while-it-works)) | `quick-reply.ts` |
 | `memoryExtractor` | memories extracted after a turn | `memory-extraction.ts` |
 | `memoryAssistant` | the Memory page's assistant and side chat | `memory-assistant.ts` |
 | `dream` / `memoryConsolidator` | a Dream run and its semantic consolidation | `startDream` |
@@ -240,6 +242,7 @@ Claude Code and Codex report no cost, so their rows are unknown unless `budgets.
 | `harnesses` | Per harness: calls, sessions, input, output, reasoning, cache read and write, cost, unpriced calls, and `subagents` |
 | `auxiliaryDays` | Calls outside turns |
 | `models[]` additions | `reasoning`, `cacheRead` and `cacheWrite` |
+| `launched` | What was opened in the range ([Chats and sub-agents](#chats-and-sub-agents)) |
 
 A call's harness is read when the page asks: Claude Code and Codex use their own provider ids, an ACP agent uses `acp`, and a session bound to pi counts as pi.
 
@@ -259,6 +262,43 @@ by day:           input   output  cache read  cache write   calls
 by engine:
   native            10.8M tokens (7.7M cache) · 581 calls · 106 sub-agents (542 calls, 8.7M tokens)
 ```
+
+## Chats and sub-agents
+
+"Sessions" is every session with usage in the range: chats, sub-agents and sessions deleted since, together. The Sessions tab
+and `mendcode stats` say what was opened, in the page's scope:
+
+| Row | Counts |
+| --- | --- |
+| Chats opened | Sessions without a parent created in the range, by who opened them: you (the terminal or a command), other agents, MendCode itself (loops, workflows), or not recorded (chats older than that record) |
+| MendCode sub-agents | Child sessions created in the range (sub-agents, workflow tasks, reviewer children, `/btw` side chats), and the tokens child sessions used in it |
+| Claude Code sub-agents | Agents Claude Code ran inside its chats that ended in the range, each once however often it was started again |
+| Deleted sessions | Sessions with usage in the range that no longer exist; global scope only, because a deleted session's folder is not kept |
+
+Copies of a sync hub's chats are not counted: they were opened on that machine.
+
+**Sub-agent tokens are already inside the totals.** They say how much of the total was theirs; never add them.
+
+Claude Code's count carries a `+`: an agent that ran inside another agent or inside a Workflow call reports no end of its own, so it
+is left out. Its tokens are not shown: what Claude Code reports per agent is the size of its last context, not what it spent, and
+the real figure is inside its chat's calls. The count comes from MendCode's own record of those chats, never from Claude Code's
+files, so chats deleted since are not in it.
+
+`usage.query` returns it as `launched`:
+
+```text
+launched?: {
+  chats: { person, agents, automatic, unknown },
+  subagents: { mendcode: { count, tokens }, claude?: { count, tokens?, partial? } },
+  deleted?
+}
+```
+
+`claude` is absent when there were none, `deleted` in a project or directory scope, and the whole field from an older daemon: the
+page and the command then leave the block out. Days are local days. It is worked out when asked, from rows already stored, in short
+slices so a long range does not hold the daemon.
+
+The Models tab and `mendcode stats` also add up usage by provider, with the calls outside turns as a row of their own.
 
 ## Waste
 

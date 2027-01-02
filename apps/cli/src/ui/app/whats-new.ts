@@ -1,82 +1,85 @@
-import type { Settings } from "@mendcode/protocol"
+import type { SessionSummary, Settings } from "@mendcode/protocol"
 import { featureOn } from "@mendcode/protocol/wire"
 import { gatedHint } from "../../view/commands"
-import type { WhatsNewChange, WhatsNewCost, WhatsNewPick } from "../../view/whatsnew-page"
+import type { WhatsNewAction, WhatsNewChange, WhatsNewCost, WhatsNewPick } from "../../view/whatsnew-page"
 import { createWhatsNewState, preload, whatsNewKey } from "../lazy-pages"
 import type { AppContext } from "./context"
 
-/** Most changes one `/whatsnew` call carries; the page says how many more `/whatsnew all` lists. */
+/** Most changes one `/whatsnew` call carries. */
 const MAX_SENT_CHANGES = 80
-/** Most bullets the page lists; `/whatsnew all` lists the rest. */
-const MAX_SHOWN_CHANGES = 8
-const GROUP_ORDER = ["New", "Fixed", "Changed"]
 const USAGE = "usage: /whatsnew [all]"
 
 /**
- * `/whatsnew` (docs/whats-new.md, balanced and full: the `whats_new` feature). Bare, it lists what changed since the last look
- * and asks one model call (the aside role, else the session's model) which of those fit this user, showing the estimated tokens
- * first and the counted ones after; `/whatsnew all` lists the whole changelog with no call. An action applies only after its
- * preview and a second Enter: a settings change through `settings.set`, a command put in the prompt (it never runs by itself).
+ * Local highlights and the complete changelog; only an explicit, confirmed p asks a model.
+ * Nothing loads until /whatsnew opens. Trying a command only prepares the prompt.
  */
 export function createWhatsNew(ctx: AppContext) {
   const { input, state, editor, say, requestFrame } = ctx
   let visit = 0
 
+  /** Counts over the lists the terminal already holds: the reasons the page gives are read from these. */
+  function facts() {
+    const chats = new Map<string, SessionSummary>([...(state.homeRecent ?? []), ...state.sessions].map((session) => [session.sessionId, session]))
+    const all = [...chats.values()]
+    return { hubChats: all.filter((session) => session.hub).length, folders: new Set(all.map((session) => session.directory)).size, chats: all.length, bots: state.botsKnown === true }
+  }
+
   async function command(args: string) {
     const word = args.trim().toLowerCase()
     if (word && word !== "all") return say(USAGE, "warning")
     if (!featureOn(state.settingsNow, "whats_new")) return say(`/whatsnew · ${gatedHint("whats_new", state.settingsNow) ?? "off"}`, "info")
-    const all = word === "all"
+    visit++
     await preload("whatsnew")
-    const [{ bundledChangelog, freshItems, itemKey, readSeen, sectionItems, writeSeen }, { brief, NOTE_GROUPS, plainItem, WHATS_NEW_MAX_CHANGES }] = await Promise.all([import("../../changelog"), import("@mendcode/protocol/changelog")])
-    let entries: ReturnType<typeof bundledChangelog>
-    try { entries = bundledChangelog(input.version) } catch (error) { return say(error instanceof Error ? error.message : String(error), "error") }
-    const seen = input.dataDir ? readSeen(input.dataDir) : undefined
-    const listed = entries.flatMap((entry) => {
-      const fresh = freshItems(entry, seen, entries)
-      return NOTE_GROUPS.flatMap((group) => entry.items[group].map((item) => ({ section: entry.title, group: group as string, item })))
-        .map((change, index) => ({ ...change, fresh: fresh[index]! }))
-    })
-    const unseen = listed.filter((change) => change.fresh)
-    // Nothing new (or a first look): the newest section stands for "this version".
-    const newest = entries[0]?.title
-    const mine = unseen.length ? unseen : listed.filter((change) => change.section === newest)
-    // The short page: the top bullets, New then Fixed then Changed (a stable sort keeps the changelog's order inside a group).
-    const rank = (group: string) => { const at = GROUP_ORDER.indexOf(group); return at < 0 ? GROUP_ORDER.length : at }
-    const shown = all ? listed : [...mine].sort((a, b) => rank(a.group) - rank(b.group)).slice(0, MAX_SHOWN_CHANGES)
-    const lead = seen === undefined ? "first look" : unseen.length ? `${unseen.length} new since your last look` : "nothing new since your last look"
-    const changes: WhatsNewChange[] = shown.map((change) => ({ section: change.section, group: change.group, text: plainItem(change.item), fresh: change.fresh }))
-    // The call carries one line per change, newest first, within the protocol's limit.
-    const sent: string[] = []
-    let size = 0
-    for (const change of all ? [] : mine) {
-      const line = `- [${change.section}] ${plainItem(brief(change.item, 200))}`
-      if (sent.length === MAX_SENT_CHANGES || size + line.length + 1 > WHATS_NEW_MAX_CHANGES) break
-      sent.push(line)
-      size += line.length + 1
-    }
-    state.whatsNew = createWhatsNewState({ all, summary: `${input.version ? `MendCode ${input.version} · ` : ""}${lead}${!all && !unseen.length && newest ? ` · ${newest}` : ""}`, changes, unsent: all ? 0 : mine.length - sent.length, more: all ? 0 : mine.length - shown.length })
+    const [{ listedChanges, itemKey }, { plainItem }, { localHighlights, readPreferences }] = await Promise.all([import("../../changelog"), import("@mendcode/protocol/changelog"), import("../../whats-new-highlights")])
+    const preferences = readPreferences(input.dataDir)
+    const typed = (state.recall?.prompts ?? []).filter((entry) => entry.kind === "command" || entry.kind === "shell").map((entry) => entry.text.trim())
+    let changes: WhatsNewChange[]
+    try {
+      const seen = new Set(preferences.seen)
+      changes = listedChanges(input.version).map(({ section, group, current, item }) => {
+        const id = `${section}:${itemKey(item)}`
+        return { id, section, group, current, text: plainItem(item), fresh: !seen.has(id) }
+      })
+    } catch (error) { return say(error instanceof Error ? error.message : String(error), "error") }
+    const picks = word === "all" ? [] : localHighlights(facts(), { ...preferences, used: [...preferences.used, ...typed] })
+    state.whatsNew = createWhatsNewState({ all: word === "all", ...(input.version ? { version: input.version } : {}), changes, picks })
     state.page = "whatsnew"
-    if (input.dataDir) writeSeen(input.dataDir, entries)
     requestFrame()
-    if (all) return
+  }
+
+  async function personalize() {
     const page = state.whatsNew
+    if (!page || page.status === "loading") return
     const token = ++visit
     const live = () => token === visit && state.page === "whatsnew" && state.whatsNew === page
-    const failWith = (message: string) => { if (live()) { page.status = "error"; page.error = message; requestFrame() } }
-    if (input.remote) return failWith("/whatsnew reads this machine's memories and settings: run it on the machine that runs MendCode · /whatsnew all lists the changes")
-    if (!sent.length) return failWith("no changes to ask about · /whatsnew all lists the changelog")
-    const request = { type: "whatsnew.ask", directory: input.directory ?? ".", version: input.version ?? "dev", changes: sent.join("\n"), cacheKey: `${input.version ?? "dev"}:${itemKey(sectionItems(entries[0]!).join("\n"))}`, ...(state.sessionId ? { sessionId: state.sessionId } : {}) }
-    const planned = await input.send({ ...request, dryRun: true } as never)
-    if (!planned.ok) return failWith(planned.error.message)
-    page.cost = planned.result as WhatsNewCost
+    const failWith = (message: string) => { if (live()) { page.personalizing = false; page.status = "error"; page.error = message; requestFrame() } }
+    if (input.remote) return failWith("a model can only be asked on the machine that runs MendCode: its memories and settings are there")
+    const sent = page.changes.slice(0, MAX_SENT_CHANGES).map((change) => `- [${change.section}] ${change.text}`).join("\n").slice(0, 16000)
+    if (!sent.length) return failWith("no changes to ask about")
+    const request = { type: "whatsnew.ask", directory: input.directory ?? ".", version: input.version ?? "dev", changes: sent, ...(state.sessionId ? { sessionId: state.sessionId } : {}) }
+    if (!page.personalizing) {
+      const planned = await input.send({ ...request, dryRun: true } as never)
+      if (!live()) return
+      if (!planned.ok) return failWith(planned.error.message)
+      page.cost = planned.result as WhatsNewCost
+      page.personalizing = true
+      return requestFrame()
+    }
+    page.personalizing = false
+    page.status = "loading"
     requestFrame()
     const reply = await input.send(request as never)
     if (!live()) return
     if (!reply.ok) return failWith(reply.error.message)
     const result = reply.result as WhatsNewCost & { suggestions?: WhatsNewPick[] }
     page.cost = { model: result.model, estimate: result.estimate, ...(result.cached ? { cached: true } : {}), ...(result.usage ? { usage: result.usage } : {}) }
-    page.picks = (result.suggestions ?? []).map((pick) => ({ ...pick, text: plainItem(pick.text) }))
+    const suggestions = result.suggestions ?? []
+    if (!suggestions.length) return failWith("the model found nothing in these changes that fits what you usually do")
+    // Explicit model suggestions never displace the hand-written local highlights; the list goes to the first of them.
+    const first = page.picks.length
+    page.picks.push(...suggestions)
+    if (page.browsing) page.selected = page.picks.length
+    else { page.selected = first; page.button = 0; page.detailScroll = 0 }
     page.status = "ready"
     requestFrame()
   }
@@ -86,12 +89,15 @@ export function createWhatsNew(ctx: AppContext) {
     const pick = page?.picks[pickIndex]
     if (!page || !pick) return
     if (kind === "command" && pick.command) {
+      const tried = pick.command
+      await remember((preferences) => { preferences.used = [...new Set([...preferences.used, tried])] })
       // The command waits in the prompt: the user runs it with Enter, or edits it.
       visit++
       state.page = "chat"
       editor.clear()
-      editor.insert(pick.command)
-      say(`${pick.command} is in the prompt · enter runs it`, "info")
+      state.shellMode = !tried.startsWith("/")
+      editor.insert(tried)
+      say(`${tried} is in the prompt · enter runs it`, "info")
       return
     }
     if (!pick.patch) return
@@ -102,17 +108,67 @@ export function createWhatsNew(ctx: AppContext) {
     say("settings saved · every terminal has them", "success")
   }
 
+  async function remember(change: (preferences: import("../../whats-new-highlights").Preferences) => void) {
+    const { readPreferences, savePreferences } = await import("../../whats-new-highlights")
+    const preferences = readPreferences(input.dataDir)
+    change(preferences)
+    savePreferences(input.dataDir, preferences)
+  }
+
+  async function markSeen(ids: readonly string[]) {
+    const page = state.whatsNew
+    if (!page) return
+    const wanted = new Set(ids)
+    const fresh = [...page.picks.filter((pick) => pick.id && !pick.seen && wanted.has(pick.id)).map((pick) => pick.id!), ...page.changes.filter((change) => change.id && change.fresh && wanted.has(change.id)).map((change) => change.id!)]
+    if (!fresh.length) return
+    for (const pick of page.picks) if (pick.id && wanted.has(pick.id)) pick.seen = true
+    for (const change of page.changes) if (change.id && wanted.has(change.id)) change.fresh = false
+    await remember((preferences) => { preferences.seen = [...new Set([...preferences.seen, ...fresh])] })
+  }
+
+  async function readMore(pick: WhatsNewPick) {
+    const [{ createTextPageState }, { highlights }, { listedChanges }, { plainItem }] = await Promise.all([import("../../view/text-page"), import("../../whats-new-highlights"), import("../../changelog"), import("@mendcode/protocol/changelog")])
+    const written = highlights.find((highlight) => highlight.id === pick.id)
+    const change = written && listedChanges(input.version).find(({ item }) => item.includes(written.change))
+    state.textPage = createTextPageState({ title: pick.headline ?? "What's new", sections: [
+      { lines: [change ? plainItem(change.item) : pick.text] },
+      { heading: "Try it", lines: [pick.command ?? ""] },
+      ...(written ? [{ heading: "Useful for", lines: [written.audience] }] : []),
+      ...(change ? [{ heading: "Since", lines: [change.section] }] : []),
+    ] })
+    state.textReturn = "whatsnew"
+    state.page = "text"
+  }
+
+  async function run(action: WhatsNewAction) {
+    const page = state.whatsNew!
+    if (action.type === "personalize") return personalize()
+    if (action.type === "seen") return markSeen(action.ids)
+    if (action.type === "mark-all") return markSeen([...page.picks, ...page.changes].flatMap((item) => item.id ?? []))
+    if (action.type === "close") { visit++; state.page = "chat"; return }
+    if (action.type === "none") return
+    const pick = page.picks[action.pick]
+    if (!pick) return
+    if (pick.id) await markSeen([pick.id])
+    if (action.type === "read") return readMore(pick)
+    if (action.type === "apply" || action.type === "command") return act(action.pick, action.type)
+    const id = pick.id
+    if (id) await remember((preferences) => { preferences.dismissed = [...new Set([...preferences.dismissed, id])] })
+    page.picks.splice(action.pick, 1)
+    page.detail = false
+    page.button = 0
+  }
+
   async function key(raw: string) {
     // A paste arrives as one string: each character is a key, as typing it would be.
-    const keys = /^[\x20-\x7e -￿]{2,}$/u.test(raw) ? [...raw] : [raw]
+    const keys = /^[\x20-\x7e\u00a0-\uffff]{2,}$/u.test(raw) ? [...raw] : [raw]
     for (const each of keys) {
       const page = state.whatsNew
       if (!page) { state.page = "chat"; break }
       const result = whatsNewKey(page, each)
       // The call in flight fills the page object it was started for, so the new state is copied into that object.
       Object.assign(page, result.state)
-      if (result.action.type === "close") { visit++; state.page = "chat"; break }
-      if (result.action.type === "apply" || result.action.type === "command") await act(result.action.pick, result.action.type)
+      await run(result.action)
       if (state.page !== "whatsnew") break
     }
     requestFrame()

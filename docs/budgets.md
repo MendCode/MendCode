@@ -4,7 +4,7 @@ Use global USD budgets to track known spend and gate model calls for this daemon
 
 ## Configure a budget
 
-1. Choose mode, thresholds and expensive-model confirmation in setup. You can opt into `api-usage` with a $1 warning, $3 stop and expensive confirmation enabled.
+1. Open `/setup advanced` to choose mode, thresholds and expensive-model confirmation. Switching to `api-usage` sets a $1 warning, a $3 stop and expensive confirmation. Switching back to `subscription` clears both thresholds and turns confirmation off.
 2. Use the additive `budget.set` command or the typed client's `setBudget` to configure tariffs and supplied spend. `settings.set` also accepts the validated policy.
 
 The daemon setting `budgets` holds these fields:

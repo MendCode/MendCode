@@ -8,9 +8,9 @@ import { fail } from "../util"
  */
 export default defineTool({
   name: "shell_kill",
-  description: "Stop a background shell task (SIGTERM, then SIGKILL after 2 s). No exit message follows for tasks you stop.",
+  description: "Stop a background shell task; no exit message follows.",
   permission: "read",
-  args: z.object({ id: z.string().min(1).describe("Task id from shell with background: true") }),
+  args: z.object({ id: z.string().min(1) }),
   async execute({ id }, context) {
     if (!context.background) return fail({ title: "shell_kill", message: "background tasks are not available here" })
     const task = context.background.kill(id)

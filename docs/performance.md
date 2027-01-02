@@ -280,6 +280,7 @@ A copy of a long-used data directory (hundreds of sessions, a few hundred sub-ag
 - **Bun's statement cache keeps only the first 20 SQL texts**; the store has hundreds, so most reads compiled their SQL each call. `private-database.ts` keeps up to 400 statements by text.
 - **`session.tree` read every task and scanned every session per node** (300–400 ms, asked about three times per switch by the right sidebar). The tree reads the tasks and the parent index once (`sessionChildIndex`, `tasks.list(parent)`), and the sidebar no longer resends a question still in flight.
 - **`session.changes` started `git diff` synchronously per changed file** (100–140 ms per request). Diffs are kept by content (128 entries, 1 MB of text).
+- **One long read froze every terminal.** SQLite runs on the daemon's only thread, so a report over a 3 GB database held it for up to 14 s. Long answers now wait in one line and work 8 ms at a time (`packages/daemon/src/pacer.ts`); reports that are a single long query run in a short-lived `__report-host` process with a read-only connection (`report-hosted.ts`, databases over 32 MB that are not encrypted). An encrypted database lives in the daemon's memory, so its reports still run there.
 - **The Galaxy code overview loaded a project's whole graph into the daemon** (about 90 MB of heap per project, two kept for ten minutes). A short-lived `__codegraph-overview` process draws it and the daemon keeps only the drawn overview with a walk hash ([code graph](code-graph.md#overview-for-the-galaxy-panel)).
 - **Each streamed delta committed on its own.** Deltas now share a commit for 25 ms (`group` in `private-database.ts`, daemon only).
 
@@ -380,6 +381,8 @@ the RSS that grows over the first frames was not JS data (the heap stays near 8 
 The screen now runs a full collection after every 8th drawn frame (`apps/cli/src/ui/memory-governor.ts`; about 2 ms on a 10 to 25 MB heap, 1% of a 60 fps stream); `MENDCODE_GC_FRAMES=N` changes the interval and `0` turns it off.
 
 A collection costs time in proportion to the heap, so one that takes more than 4 ms stretches the wait to the next in proportion (a 250 ms collection on a large heap waits 62 intervals); on the shared heap of a `bun test apps/cli` process, two image tests that draw a hundred frames through a real screen went from 1 s to 8 s locally and past the 15 s limit on a CI runner before that.
+
+While the window is dragged every frame lays the chat out again. Those frames ask for a background collection every fourth one and count half towards the full one. Measured on 2026-12-21 (compiled binary in a PTY, 1,000 messages, 150 sizes 16 ms apart, medians of three alternating rounds): at the bottom of the chat CPU went from 1,054 to 858 ms and the peak footprint from 61.7 to 57.1 MB; reading further up CPU was 695 against 720 ms.
 
 Row encoding no longer allocates an object per cell for ASCII and narrow text (`takeCells`).
 

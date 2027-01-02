@@ -45,12 +45,22 @@ export const BOT_LOCAL_ORIGIN = "mendcode"
 /** Built by the first file that has a `bot:` block, not at import: most installs never read one. */
 let botBlock: ReturnType<typeof makeBotBlock> | undefined
 const makeBotBlock = () => z.strictObject({
+  home: z.strictObject({
+    directory: z.string().min(1).max(4096).refine((value) => !!value.trim() && !value.includes("\0")),
+    deviceId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).optional(),
+  }).optional(),
+  displayName: z.string().min(1).max(40).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u).optional(),
   shape: z.enum(BOT_SHAPES).optional(),
   color: z.enum(BOT_COLORS).optional(),
   avatar: z.string().min(1).max(4096).optional(),
   origin: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/).default(BOT_LOCAL_ORIGIN),
 })
-export type BotIdentity = { shape?: BotShape | undefined; color?: BotColor | undefined; avatar?: string | undefined; origin: string }
+/** The team a bot is listed under: one short line, trimmed; undefined for anything else. */
+const botTeam = (value: unknown): string | undefined => {
+  const team = typeof value === "string" ? value.trim() : ""
+  return team && team.length <= 40 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(team) ? team : undefined
+}
+export type BotIdentity = z.infer<ReturnType<typeof makeBotBlock>> & { /** The group the bot is listed in. */ team?: string | undefined }
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 
@@ -271,10 +281,15 @@ export function parseAgentFile(input: { text: string; stem: string; file: string
   }).safeParse({ ...Object.fromEntries(["temperature", "top_p", "color", "variant", "hidden", "disable"].filter((key) => data[key] !== undefined).map((key) => [key, data[key]])), ...(data.steps !== undefined || data.maxsteps !== undefined ? { steps: data.steps ?? data.maxsteps } : {}), ...(Object.keys(options).length ? { options } : {}) })
   if (!advanced.success) return { problem: `invalid agent configuration: ${advanced.error.issues.map((issue) => issue.path.join(".") + " " + issue.message).join("; ").slice(0, 300)}` }
   let bot: BotIdentity | undefined
+  const warnings = [...(converted?.warnings ?? [])]
   if (data.bot !== undefined) {
-    const block = (botBlock ??= makeBotBlock()).safeParse(data.bot === null ? {} : data.bot)
+    // The team only says where the bot is listed, so a bad one is left out with a note instead of losing the bot.
+    const { team: asked, ...look } = data.bot && typeof data.bot === "object" && !Array.isArray(data.bot) ? data.bot as Record<string, unknown> : {}
+    const block = (botBlock ??= makeBotBlock()).safeParse(data.bot === null ? {} : typeof data.bot === "object" && !Array.isArray(data.bot) ? look : data.bot)
     if (!block.success) return { problem: `invalid bot: ${block.error.issues.map((issue) => ["bot", ...issue.path].join(".") + " " + issue.message).join("; ").slice(0, 300)}` }
-    bot = block.data
+    const team = botTeam(asked)
+    if (asked !== undefined && asked !== null && !team) warnings.push("bot.team ignored: it takes a text of 1 to 40 characters, without controls or line breaks")
+    bot = { ...block.data, ...(team ? { team } : {}) }
   }
   const prompt = (asText(data.prompt) ?? parsed.body).trim()
   if (prompt.length > MAX_PROMPT_CHARS) return { problem: `the prompt is longer than ${MAX_PROMPT_CHARS} characters` }
@@ -296,7 +311,7 @@ export function parseAgentFile(input: { text: string; stem: string; file: string
       source: input.source,
       ...(input.pkg ? { pkg: input.pkg } : {}),
     },
-    ...(converted?.warnings.length ? { warnings: converted.warnings } : {}),
+    ...(warnings.length ? { warnings } : {}),
   }
 }
 

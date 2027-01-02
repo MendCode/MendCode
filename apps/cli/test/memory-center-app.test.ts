@@ -195,14 +195,15 @@ describe("/memory Dream tab", () => {
     return extra(command)
   }
 
-  test("the selected run's safety report is drawn under the list", async () => {
+  test("the selected run is told under the list, and v opens its full safety report", async () => {
     const h = await open("4", withRuns())
-    const text = h.text()
-    expect(text).toContain("safety report")
-    expect(text).toContain("read      2 sessions (1 reused) · 14 memories")
-    expect(text).toContain("refused   3")
-    expect(text).toContain("budget    5k / 60k tokens (8%)")
-    expect(text).toContain("budget 60k tokens (default)")
+    expect(h.text()).toContain("It read 2 chats and 14 memories")
+    expect(h.text()).toContain("3 ideas refused")
+    expect(h.text()).toContain("5k of 60k tokens")
+    expect(h.text()).toContain("budget 60k tokens (default)")
+    await h.key("v")
+    expect(h.text()).toContain("read      2 sessions (1 reused) · 14 memories")
+    expect(h.text()).toContain("refused   3")
   })
 
   test("moving to a run without a report asks for it by id, once, and draws it", async () => {
@@ -211,7 +212,7 @@ describe("/memory Dream tab", () => {
     expect(commands(h, "dream.list").filter((command) => command.runId !== undefined)).toHaveLength(0)
     await h.key("j")
     expect(commands(h, "dream.list").filter((command) => command.runId !== undefined)).toEqual([{ type: "dream.list", runId: 6, directory: "/work/app" }])
-    expect(h.text()).toContain("stopped: no room for the first call")
+    expect(h.text()).toContain("stopped by the budget")
     expect(h.text()).toContain("recovered")
     await h.key("k")
     await h.key("j")

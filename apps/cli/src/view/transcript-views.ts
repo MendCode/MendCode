@@ -30,7 +30,7 @@ export function compactionRows(m: Sized<CompactionCardModel>): Line[] {
 export function turnStatusRows(m: Sized<TurnStatusModel>, g: Glyphs): Line[] {
   const { width } = m
   if (m.variant === "checkpoint") return [fit([{ text: "  checkpoint saved · subscription limit near", fg: "muted", dim: true }], width)]
-  if (m.variant === "goal") return goalCardRows(m.goal as unknown as GoalCard, width)
+  if (m.variant === "goal") return goalCardRows(m.goal as unknown as GoalCard, width, g)
   if (m.variant === "limit") return m.mode === "minimal" ? limitCardLine(m.limit as unknown as LimitCard, width) : limitCardRows(m.limit as unknown as LimitCard, width)
   if (m.variant === "note") return m.cacheNotices ? wrapSpans([{ text: `${g.rule.repeat(2)} ${m.note}`, fg: "muted", dim: true }], width, [{ text: INDENT }]) : []
   if (m.variant === "undone") {

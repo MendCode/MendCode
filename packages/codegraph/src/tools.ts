@@ -249,7 +249,7 @@ function fileApiTool(indexer: Indexer, gate: Gate): Tool {
   return defineTool({
     ...graphToolDefinitions.fileApi,
     async execute({ path }, context) {
-      const title = `File API ${clip(path, 80)}`
+      const title = `Graph file ${clip(path, 80)}`
       const rel = projectRelative({ cwd: context.cwd, input: path })
       if (rel === undefined || rel === "") return fail({ title, message: `${path}: not a file inside the project` })
       return withGraph({

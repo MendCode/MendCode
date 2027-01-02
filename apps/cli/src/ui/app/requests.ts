@@ -10,7 +10,13 @@ import type { Line } from "../theme"
 import type { AppContext } from "./context"
 import { questionFieldWidth, singleQuestion, type QuestionDraft, type QuestionField } from "../../view/question-batch"
 import { textWidth } from "../../view/wrap"
-import type { QuestionInfo } from "@mendcode/protocol"
+import { fieldRow } from "../../view/editor"
+import { pastedPaths } from "../../view/attachments"
+import type { QuestionInfo, RequestId } from "@mendcode/protocol"
+
+/** The protocol's limit of images in one answer. */
+const MAX_ANSWER_IMAGES = 16
+const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i
 
 export function createRequests(ctx: AppContext, actions: {
   secretTail: ReturnType<typeof createSecrets>["secretTail"]
@@ -130,8 +136,15 @@ export function createRequests(ctx: AppContext, actions: {
   // place; the editor is the buffer of its "Type your own answer" field, so the prompt itself holds nothing meanwhile.
 
   let batch: QuestionDraft | undefined
+  /** The chat whose question `batch` answers. */
+  let batchChat: typeof state.sessionId | undefined
+  /** What was attached when the card took the prompt: the prompt's, never an answer's. */
+  let promptFiles: typeof state.attachments = []
   /** What was typed in the prompt when a question arrived: it waits here while the card holds the editor, and comes back after. */
   let parked: string | undefined
+  /** The chat was left with its card up: the prompt's text is set aside again on the way back, and this half answer returns. */
+  let away: string | undefined
+  let awayFiles: typeof state.attachments = []
 
   /** How long the prompt must be still before a question that arrived mid-sentence takes it over. */
   const HOLD_MS = 1800
@@ -156,7 +169,8 @@ export function createRequests(ctx: AppContext, actions: {
   function questionHeld(): boolean {
     // Cheapest tests first: this runs every frame, and nothing is held unless a key came in the last HOLD_MS with text in the prompt.
     const left = lastKeyAt + HOLD_MS - now()
-    if (left <= 0 || editor.isEmpty()) return false
+    const side = state.sideChats.get(state.sessionId)
+    if (left <= 0 || editor.isEmpty() && !(side?.open && side.draft)) return false
     const request = state.transcript.pendingRequests[0]
     if (!request || request.kind !== "question" || batch?.requestId === request.requestId) return false
     holdTimer ??= setTimeout(() => { holdTimer = undefined; requestFrame() }, left + 20)
@@ -173,11 +187,62 @@ export function createRequests(ctx: AppContext, actions: {
   const freeText = (question: QuestionInfo | undefined) => !!question && question.options.length === 0 && question.custom !== false
 
   function questionDraft(request: PanelRequest) {
-    if (batch?.requestId === request.requestId) return batch
+    if (batch?.requestId === request.requestId) {
+      // Text in the prompt outside the field is the chat's own, put back after the card was drawn: it is set aside like the rest.
+      if (!editor.isEmpty() && (away !== undefined || !batch.editing)) {
+        parked = editor.text
+        editor.clear()
+        promptFiles = state.attachments
+        if (away !== undefined) {
+          editor.insert(away)
+          state.attachments = [...new Set([...state.attachments, ...awayFiles])]
+          away = undefined
+        }
+      }
+      return batch
+    }
+    away = undefined
+    awayFiles = []
     if (!editor.isEmpty()) parked = editor.text
     editor.clear()
+    promptFiles = state.attachments
+    batchChat = state.sessionId
     batch = { requestId: request.requestId, tab: 0, choice: 0, answers: [], custom: [], editing: freeText(questionsOf(request)[0]), scroll: 0 }
     return batch
+  }
+
+  /**
+   * A saved draft that arrives while a question's field is open is never the answer: `put` writes it on a clean prompt, which is set
+   * aside for the chat, and the half answer stays. False when something else is already set aside; undefined when no field is open.
+   */
+  function setAside(put: (() => void) | undefined): boolean | undefined {
+    const request = pendingPanelRequest()
+    if (request?.kind !== "question" || batch?.requestId !== request.requestId || !batch.editing || away !== undefined) return undefined
+    if (!put || parked !== undefined) return false
+    const half = editor.text
+    const answering = state.attachments.filter((item) => !promptFiles.includes(item))
+    editor.clear()
+    put()
+    parked = editor.text
+    promptFiles = state.attachments
+    editor.clear()
+    editor.insert(half)
+    state.attachments = [...promptFiles, ...answering]
+    return true
+  }
+
+  /** The text set aside belongs to this chat: back in the prompt, it is saved as its draft and never reaches another's. */
+  function releasePrompt() {
+    // The images that saved answers and the half one name wait with them: the chat's draft keeps only its own.
+    // Leaving another chat, its files are not this card's: they may carry the same numbers.
+    const card = batchChat === state.sessionId ? batch : undefined
+    const named = [...(card?.answers ?? []).flat(), ...(card?.custom ?? []), parked !== undefined && card?.editing ? editor.text : ""].join("\n")
+    awayFiles = [...new Set([...awayFiles, ...state.attachments.filter((item) => item.kind === "image" && !!item.label && named.includes(item.label) && !promptFiles.includes(item))])]
+    if (parked === undefined) return
+    away = batch?.editing ? editor.text : ""
+    editor.clear()
+    editor.insert(parked)
+    parked = undefined
   }
 
   /** Back from the field to the list: what was typed and not saved is dropped. */
@@ -193,7 +258,11 @@ export function createRequests(ctx: AppContext, actions: {
     const draft = questionDraft(request)
     const count = questions.length + (singleQuestion(questions) ? 0 : 1)
     draft.tab = (index + count) % count
-    draft.choice = 0
+    // Back on an answered single choice, the answer is the highlighted row: Enter keeps it instead of picking the first option.
+    const question = questions[draft.tab]
+    const answer = question && !question.multiple ? draft.answers[draft.tab]?.[0] : undefined
+    const at = question && answer !== undefined ? question.options.findIndex((option) => option.label === answer) : 0
+    draft.choice = at < 0 ? question!.options.length : at
     draft.scroll = 0
     leaveField(draft)
     if (freeText(questions[draft.tab])) {
@@ -209,7 +278,16 @@ export function createRequests(ctx: AppContext, actions: {
     const answers = questionsOf(request).map((_, index) => [...(draft.answers[index] ?? [])])
     leaveField(draft)
     const text = answers.map((answer) => answer.join(", ")).join("\n")
-    const reply = await input.send({ type: "request.resolve", sessionId: state.sessionId, requestId: request.requestId as import("@mendcode/protocol").RequestId, decision: request.questions?.length ? { kind: "answer", text, answers } : { kind: "answer", text } })
+    // The images whose token is still in an answer go with it; the rest of the prompt's attachments stay with the prompt.
+    const own = [...new Set([...state.attachments, ...awayFiles])].filter((item) => item.kind === "image" && !!item.label && text.includes(item.label) && !promptFiles.includes(item))
+    const images = own.flatMap((item) => (item.kind === "image" ? [{ label: item.label!, ref: item.ref }] : []))
+    if (images.length > MAX_ANSWER_IMAGES) {
+      say(`${MAX_ANSWER_IMAGES} images is the most in one answer`, "warning")
+      return requestFrame()
+    }
+    const reply = await input.send({ type: "request.resolve", sessionId: state.sessionId, requestId: request.requestId as RequestId, decision: { kind: "answer", text, ...(request.questions?.length ? { answers } : {}), ...(images.length ? { attachments: images } : {}) } })
+    // By identity: the prompt may hold an image with the same number.
+    if (reply.ok && images.length) state.attachments = state.attachments.filter((item) => !own.includes(item))
     report(reply)
     requestFrame()
   }
@@ -240,6 +318,21 @@ export function createRequests(ctx: AppContext, actions: {
     return requestFrame()
   }
 
+  /** Whether the highlighted row is the answer of one's own and it is already part of the answer: Enter goes on from it. */
+  const onOwnAnswer = (draft: QuestionDraft, question: QuestionInfo) => {
+    const own = draft.custom[draft.tab]
+    return draft.choice === question.options.length && !!own && draft.answers[draft.tab]?.includes(own) === true
+  }
+
+  /** Opens the field with what was typed in it before; false when the question takes only its options. */
+  function openField(draft: QuestionDraft, question: QuestionInfo | undefined): boolean {
+    if (!question || question.custom === false) return false
+    if (!draft.editing) editor.replaceAll(draft.custom[draft.tab] ?? "")
+    draft.editing = true
+    draft.choice = question.options.length
+    return true
+  }
+
   const isUp = (key: string) => key === "\x1b[A" || key === "\x1bOA"
   const isDown = (key: string) => key === "\x1b[B" || key === "\x1bOB"
   const isText = (key: string) => !/^[\x00-\x1f\x7f]/.test(key)
@@ -257,6 +350,12 @@ export function createRequests(ctx: AppContext, actions: {
     const draft = questionDraft(request)
     const question = questions[draft.tab]
     const custom = question ? question.options.length : -1
+    if (state.bindings.inline.get(key) === "image.paste") {
+      // The paste itself is the app's, as in the prompt; here it only needs a field to land in.
+      if (openField(draft, question)) return false
+      say(question ? "this question only takes its options" : "go back to a question to add an image", "warning")
+      return true
+    }
     if (draft.editing) {
       if (key === "\x1b") { leaveField(draft); requestFrame(); return true }
       if (key === "\r") { await answerQuestion(editor.text.trim()); return true }
@@ -286,7 +385,7 @@ export function createRequests(ctx: AppContext, actions: {
     }
     if (key === "\x03" || key === "\x1b") {
       leaveField(draft)
-      report(await input.send({ type: "request.resolve", sessionId: state.sessionId, requestId: request.requestId as import("@mendcode/protocol").RequestId, decision: { kind: "deny" } }))
+      report(await input.send({ type: "request.resolve", sessionId: state.sessionId, requestId: request.requestId as RequestId, decision: { kind: "deny" } }))
       return true
     }
     const backwards = key === "\x1b[Z" || key === "\x1b[D" || key === "\x1bOD"
@@ -315,6 +414,16 @@ export function createRequests(ctx: AppContext, actions: {
       await sendAnswers(request)
       return true
     }
+    if (key === "\r" && onOwnAnswer(draft, question)) {
+      if (singleQuestion(questions)) await sendAnswers(request)
+      else selectQuestionTab(draft.tab + 1)
+      return true
+    }
+    if (key === " " && question.multiple && draft.choice === custom && draft.custom[draft.tab] && !onOwnAnswer(draft, question)) {
+      draft.answers[draft.tab] = [...(draft.answers[draft.tab] ?? []), draft.custom[draft.tab]!]
+      requestFrame()
+      return true
+    }
     if (key === "\r" || key === " " && question.multiple) { await pickQuestion(draft.choice); return true }
     if (key === " " || key === "\x7f" || key === "\b") return true
     if (question.custom !== false && isText(key)) {
@@ -333,10 +442,9 @@ export function createRequests(ctx: AppContext, actions: {
     if (!request || request.kind !== "question") return false
     const draft = questionDraft(request)
     const question = questionsOf(request)[draft.tab]
-    if (question && question.custom !== false) {
-      if (!draft.editing) editor.replaceAll(draft.custom[draft.tab] ?? "")
-      draft.editing = true
-      draft.choice = question.options.length
+    if (openField(draft, question)) {
+      // Dropped image files go in as images, like in the prompt; any other path stays the text it is.
+      if (pastedPaths(text)?.every((file) => IMAGE_FILE.test(file))) return false
       editor.insert(text.replace(/\r\n?/g, "\n"))
       requestFrame()
     }
@@ -384,7 +492,7 @@ export function createRequests(ctx: AppContext, actions: {
     const row = Math.max(0, visual.findLastIndex((line) => line.start <= editor.cursorOffset))
     const line = visual[row]!
     const before = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(line.text)].slice(0, editor.cursorOffset - line.start).map((cell) => cell.segment).join("")
-    return { lines: visual.map((entry) => entry.text), row, col: textWidth(before) }
+    return { lines: visual.map((entry) => entry.text), row, col: textWidth(before), drawn: visual.map((entry, index) => fieldRow(editor, entry, { row: index, rows: visual.length, cut: true })) }
   }
 
   /** Scrolls the pending approval's diff by a page; false when there is no overflowing preview to scroll. */
@@ -480,5 +588,5 @@ export function createRequests(ctx: AppContext, actions: {
     const drawn = ctx.views.draw("approval", model, { width, height: Math.max(8, input.screen.size.height - 4) })
     return { rows: drawn.lines, hits: panelHits(drawn.hits), kind: "approval" }
   }
-  return { answerQuestion, questionKey, questionPaste, submitPlanDraft, toggleApprovalExplain, resolveRequest, pickApproval, pickQuestion, scrollApproval, pendingPanelRequest, requestPanel, questionHeld, noteTyping, releaseQuestionHold }
+  return { answerQuestion, questionKey, questionPaste, submitPlanDraft, toggleApprovalExplain, resolveRequest, pickApproval, pickQuestion, scrollApproval, pendingPanelRequest, requestPanel, questionHeld, noteTyping, releaseQuestionHold, releasePrompt, setAside }
 }

@@ -8,7 +8,7 @@ import { DEFAULT_FOOTER } from "@mendcode/protocol/wire"
 import { glyphs } from "../src/ui/theme"
 import { parseSlash } from "../src/view/commands"
 import { renderFooter, type FooterInput } from "../src/view/footer"
-import { goalCardRows, goalElapsedMs, goalPromptAfter, goalResumeQuestion, goalSpans, goalSummaryHint, parseGoalCommand, parseTokenCount, shortElapsed, shortTokens } from "../src/view/goal"
+import { goalActions, goalCardRows, goalElapsedMs, goalLineRows, goalPromptAfter, goalResumeQuestion, goalSpans, goalSummaryHint, goalTitle, parseGoalCommand, parseTokenCount, shortElapsed, shortTokens } from "../src/view/goal"
 import { createTranscript } from "../src/view/transcript"
 import { DEFAULT_TUI_PROFILE, writeTuiProfile } from "../src/view/tui-profile"
 import { appHarness, cleanTemps, conversation, ids, NOW, plain, type HarnessOptions } from "./session-ui-harness"
@@ -29,6 +29,8 @@ describe("/goal arguments", () => {
     for (const word of ["edit", "pause", "resume", "clear"] as const) expect(parseGoalCommand(` ${word.toUpperCase()} `)).toEqual({ ok: true, command: { kind: word } })
     // `off` is the obvious way to turn a goal off: the same as clear.
     expect(parseGoalCommand("off")).toEqual({ ok: true, command: { kind: "clear" } })
+    expect(parseGoalCommand("cancel")).toEqual({ ok: true, command: { kind: "clear" } })
+    expect(parseGoalCommand("cancel the old exports")).toMatchObject({ ok: true, command: { kind: "set" } })
     expect(parseGoalCommand("off the record notes")).toMatchObject({ ok: true, command: { kind: "set" } })
   })
 
@@ -118,25 +120,38 @@ describe("goal indicator", () => {
     expect(goalPromptAfter({ type: "goal.changed", change: "progress", goal: failed })).toBeUndefined()
     expect(goalPromptAfter({ type: "goal.changed", change: "stalled", goal: goalOf() })).toBeUndefined()
     expect(goalPromptAfter({ type: "turn.failed" })).toBeUndefined()
-    expect(goalSummaryHint(failed)).toStartWith("/goal resume")
-    expect(goalSummaryHint(goalOf())).toStartWith("/goal pause")
+    expect(goalActions(failed)).toEqual(["resume", "edit", "cancel"])
+    expect(goalActions(goalOf())).toEqual(["pause", "edit", "cancel"])
+    expect(goalActions(goalOf({ status: "complete" }))).toEqual([])
+    expect(goalSummaryHint(goalOf())).toBe("tab and enter choose · esc closes")
   })
 })
 
 describe("goal cards", () => {
-  const card = (change: GoalChange, patch: Partial<Goal>, width = 80) => goalCardRows({ change, goal: goalOf(patch), at: NOW }, width).map(plain)
+  const card = (change: GoalChange, patch: Partial<Goal>, width = 80, live = true) => goalCardRows({ change, goal: goalOf(patch), at: NOW, ...(live ? { live } : {}) }, width, g).map(plain)
 
   test("created, complete, blocked and limited goals get a card; pause, resume and usage do not", () => {
-    expect(card("created", {})[0]).toContain("Goal set")
-    // The chat says how to turn the goal off where it starts.
-    expect(card("created", {}).join("\n")).toContain("/goal pause holds it · /goal off removes it")
-    expect(card("status", { status: "complete" }).join("\n")).not.toContain("/goal off")
-    expect(card("status", { status: "complete", note: "all green" }).join("\n")).toContain("Goal complete")
-    expect(card("status", { status: "complete", note: "all green" }).join("\n")).toContain("all green")
-    expect(card("status", { status: "blocked", note: "needs the API key" }).join("\n")).toContain("needs the API key")
-    expect(card("status", { status: "budget_limited", tokenBudget: 12_000 })[0]).toContain("Goal budget reached")
-    expect(card("status", { status: "usage_limited" })[0]).toContain("Goal stopped · usage limit")
+    const [rule = "", ...body] = card("created", {})
+    // A rule across the chat with the state in its middle, and everything under it centered.
+    expect(rule).toMatch(/^ {2}─+ ◎ Goal active ─+$/)
+    expect(rule.length).toBeGreaterThanOrEqual(76)
+    expect(body.map((row) => row.trim())).toEqual(["make the tests pass", "3m · 12k tokens", "pause   edit   cancel"])
+    for (const row of body.slice(0, 2)) expect(Math.abs(row.length - row.trimStart().length - (80 - row.length))).toBeLessThanOrEqual(1)
+    const ended = card("status", { status: "complete", note: "all green" }).join("\n")
+    expect(ended).toContain("✓ Goal complete")
+    expect(ended).toContain("3m · 12k tokens")
+    expect(ended).toContain("all green")
+    expect(ended).not.toContain("cancel")
+    const blocked = card("status", { status: "blocked", note: "needs the API key" }).join("\n")
+    expect(blocked).toContain("needs the API key")
+    expect(blocked).toContain(" resume   edit   cancel ")
+    expect(card("status", { status: "budget_limited", tokenBudget: 12_000 }).join("\n")).toContain("budget reached")
+    expect(card("status", { status: "usage_limited" }).join("\n")).toContain("usage limit")
     expect(card("stalled", { stalled: "the last turn failed" }).join("\n")).toContain("the last turn failed")
+    // A card the goal has moved on from says what happened and has nothing to press.
+    const past = card("created", { tokenBudget: 50_000 }, 80, false)
+    expect(past[0]).toContain("─ ◎ Goal set ─")
+    expect(past.slice(1).map((row) => row.trim())).toEqual(["make the tests pass", "budget 50k"])
     expect(card("status", { status: "paused" })).toEqual([])
     expect(card("progress", {})).toEqual([])
     expect(card("edited", {})).toEqual([])
@@ -147,9 +162,8 @@ describe("goal cards", () => {
     const rows = card("created", { objective: "line of the objective ".repeat(40), tokenBudget: 50_000 }, 40)
     expect(rows.every((row) => row.length <= 40)).toBe(true)
     expect(rows.join("\n")).toContain("more lines")
-    expect(rows).toContain("  active · 12k of 50k tokens · 3m")
-    // The new goal's card ends with how to stop it, wrapped inside the width.
-    expect(rows.slice(-2).map((row) => row.trim()).join(" ")).toBe("/goal pause holds it · /goal off removes it")
+    expect(rows.map((row) => row.trim())).toContain("3m · 12k of 50k tokens")
+    expect(rows.at(-1)!.trim()).toBe("pause   edit   cancel")
   })
 })
 
@@ -173,12 +187,42 @@ describe("goal in the transcript", () => {
     expect(transcript.goal?.tokensUsed).toBe(500)
     emitGoal(chat, "status", { ...goal, status: "complete", note: "done" }, "agent")
     const rows = transcript.viewport(80, 30).map((line) => line.text)
-    expect(rows.some((row) => row.includes("Goal set"))).toBe(true)
-    expect(rows.some((row) => row.includes("goal · continuing"))).toBe(true)
+    expect(rows.some((row) => row.includes("─ ◎ Goal set ─"))).toBe(true)
+    expect(rows.some((row) => row.includes("─ ◎ goal · continuing ─"))).toBe(true)
     expect(rows.some((row) => row.includes("Goal complete"))).toBe(true)
     expect(transcript.goal?.status).toBe("complete")
     emitGoal(chat, "cleared", { ...goal, status: "complete" })
     expect(transcript.goal).toBeUndefined()
+  })
+
+  test("only the last card of the goal in force has buttons, it follows the goal, and the goal's own turns say so once", () => {
+    const transcript = createTranscript({ glyphs: g, mode: "balanced", now: () => NOW })
+    const sessionId = ids("session")
+    const chat = conversation(sessionId, (event) => transcript.apply(event))
+    const turn = (meta?: Record<string, unknown>, said = "goal · continuing") => {
+      const turnId = ids("turn"), itemId = ids("item")
+      chat.emit({ type: "turn.started", turnId, queueId: ids("queue") })
+      chat.emit({ type: "item.started", turnId, itemId, kind: "user_message", ...(meta ? { meta } : {}) })
+      chat.emit({ type: "item.completed", itemId, status: "ok", text: said })
+    }
+    const lines = () => transcript.viewport(80, 60).map((line) => line.text)
+    const count = (word: string) => lines().filter((row) => row.includes(word)).length
+    const buttons = () => transcript.viewport(80, 60).flatMap((line) => line.copy ?? []).filter((region) => region.open === "goal").map((region) => region.text)
+    const first = goalOf({ objective: "old goal" }, sessionId)
+    emitGoal(chat, "created", first)
+    expect(buttons()).toEqual(["pause", "edit", "cancel"])
+    emitGoal(chat, "status", { ...first, status: "paused" })
+    expect(buttons()).toEqual(["resume", "edit", "cancel"])
+    expect(lines().join("\n")).toContain("Goal paused")
+    emitGoal(chat, "cleared", first)
+    expect(buttons()).toEqual([])
+    emitGoal(chat, "created", goalOf({ objective: "new goal" }, sessionId))
+    expect(buttons()).toEqual(["pause", "edit", "cancel"])
+    for (let i = 0; i < 3; i++) turn({ notice: true, goal: "continuation" })
+    expect(count("goal · continuing")).toBe(1)
+    turn(undefined, "how is it going?")
+    turn({ notice: true, goal: "continuation" })
+    expect(count("goal · continuing")).toBe(2)
   })
 
   test("a progress event adds no card", () => {
@@ -197,7 +241,7 @@ describe("goal in the transcript", () => {
     const { turnId } = chat.exchange("question", "answer")
     chat.undo(turnId)
     const rows = transcript.viewport(80, 30).map((line) => line.text).join("\n")
-    expect(rows).toContain("Goal set")
+    expect(rows).toContain("◎ Goal active")
     expect(rows).not.toContain("answer")
   })
 })
@@ -256,14 +300,21 @@ describe("/goal in the app", () => {
     chat.emit({ type: "goal.changed", change: "created", goal: goalOf({ objective: "ship the release", tokenBudget: 50_000, note: "started" }, h.sessionId), by: "user" })
     await h.type("/goal\r")
     const rows = h.text().join("\n")
-    expect(rows).toMatch(/objective\s+ship the release/)
-    expect(rows).toMatch(/tokens\s+12k of 50k tokens/)
-    expect(rows).toContain("/goal pause")
+    // Its row over the prompt opens in place; the card is for a view that does not have that row.
+    expect(rows).toMatch(/Ship the release · 3m · 12k of 50k tokens/)
+    expect(rows).toContain("budget 50k tokens")
+    expect(rows).toContain("pause · edit · cancel")
     expect(h.sent.filter((command) => command.type.startsWith("goal."))).toEqual([])
+    // Tab walks over the buttons and Enter runs the one it stands on.
+    await h.type("\t")
+    await h.type("\r")
+    expect(h.sentOf("goal.update")).toEqual([{ type: "goal.update", sessionId: h.sessionId, status: "paused" }])
   })
 
   test.each(["minimal", "balanced", "full"] as const)("the %s view shows the indicator once while the session has a goal, and not without one", (mode) => {
-    const h = appHarness({ mode })
+    const dataDir = mkdtempSync(path.join(tmpdir(), "mc-goal-footer-"))
+    writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, goalPlacement: "footer" })
+    const h = appHarness({ mode, dataDir })
     const chat = conversation(h.sessionId, (event) => h.app.onEvent(event))
     chat.exchange("hello", "hi")
     h.app.render()
@@ -277,6 +328,17 @@ describe("/goal in the app", () => {
     chat.emit({ type: "goal.changed", change: "cleared", goal: goalOf({ status: "paused" }, h.sessionId), by: "user" })
     h.app.render()
     expect(h.text().join("\n")).not.toContain("◎ goal")
+  })
+
+  test.each([[[["model"]]], [[["model"], ["goal"]]]])("with footer rows %j the indicator in the footer shows once", (footerRows) => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), "mc-goal-rows-"))
+    writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, goalPlacement: "footer", footerPack: "off", footerRows })
+    const h = appHarness({ dataDir, width: 160, height: 40 })
+    const chat = conversation(h.sessionId, (event) => h.app.onEvent(event))
+    chat.exchange("hello", "hi")
+    chat.emit({ type: "goal.changed", change: "status", goal: goalOf({ tokenBudget: 50_000 }, h.sessionId), by: "user" })
+    h.app.render()
+    expect(h.text().join("\n").split("◎ goal 12k/50k").length - 1).toBe(1)
   })
 
   test("pause, clear and budget send their own commands", async () => {
@@ -323,6 +385,21 @@ describe("/goal in the app", () => {
     expect(h.app.editor.text).toBe("")
   })
 
+  test("edit clicked again while editing keeps what is typed and the message that waited", async () => {
+    const { h, chat } = setup()
+    chat.emit({ type: "goal.changed", change: "created", goal: goalOf({ objective: "first wording" }, h.sessionId), by: "user" })
+    h.app.render()
+    const edit = async () => { const row = h.text().findIndex((line) => line.includes("◎ First wording")); const col = h.text()[row]!.indexOf("edit"); await h.type(`\x1b[<0;${col + 1};${row + 1}M`); await h.type(`\x1b[<0;${col + 1};${row + 1}m`) }
+    await h.type("a message not sent yet")
+    await edit()
+    expect(h.app.editor.text).toBe("first wording")
+    await h.type(" and more")
+    await edit()
+    expect(h.app.editor.text).toBe("first wording and more")
+    await h.type("\x1b")
+    expect(h.app.editor.text).toBe("a message not sent yet")
+  })
+
   test("a refused command is shown as an error", async () => {
     const { h } = setup((command) => (command.type === "goal.update" ? asReply({ ok: false, error: { code: "target_mismatch", message: "[GOALS]: this session has no goal" } }) : undefined))
     await h.type("/goal pause\r")
@@ -334,5 +411,133 @@ describe("/goal in the app", () => {
     await h.type("/goal budget soon\r")
     expect(h.text().join("\n")).toContain("budget needs a token count")
     expect(h.sent.filter((command) => command.type.startsWith("goal."))).toEqual([])
+  })
+})
+
+describe("the goal's row over the prompt", () => {
+  const line = (patch: Partial<Goal>, extra: Partial<Parameters<typeof goalLineRows>[0]> = {}) => goalLineRows({ goal: goalOf(patch), now: NOW, width: 90, inset: 2, glyphs: g, ...extra })
+
+  test("its name is the first clause of the objective", () => {
+    expect(goalTitle(goalOf({ objective: "\n  get the first byte out of the board, and look in the docs if stuck.\nThen stop." }))).toBe("Get the first byte out of the board")
+    expect(goalTitle(goalOf({ objective: "Ship v1.2 today" }))).toBe("Ship v1.2 today")
+    expect(goalTitle(goalOf({ objective: "Fix it. Then the docs, please" }))).toBe("Fix it. Then the docs")
+    expect(goalTitle(goalOf({ objective: "Read the goal objective file at /x before continuing.", objectiveFile: "/x" }))).toBe("Goal kept in a file")
+  })
+
+  test("every state reads as one row: how it goes, or why it stopped, and what can be done", () => {
+    const say = (patch: Partial<Goal>) => text(line(patch).rows[0]!)
+    expect(say({})).toMatch(/^  ◎ Make the tests pass · 3m · 12k tokens +pause · edit · cancel$/)
+    expect(say({ status: "paused" })).toMatch(/^  ⏸ Make the tests pass · paused · 3m +resume · edit · cancel$/)
+    expect(say({ status: "blocked", note: "the network key is missing" })).toMatch(/^  ! Make the tests pass · the network key is missing +resume · edit · cancel$/)
+    expect(say({ stalled: "the last turn failed" })).toContain("! Make the tests pass · the last turn failed")
+    expect(say({ status: "budget_limited" })).toMatch(/budget reached +edit · cancel$/)
+    expect(say({ status: "complete" })).toBe("  ✓ Make the tests pass · done in 3m · 12k tokens")
+  })
+
+  test("it stays in the width, keeps the name and drops the actions first; the clicks are where the words are", () => {
+    for (const width of [20, 34, 50, 70, 120]) {
+      const { rows, hits } = line({ objective: "a very long objective that goes on and on without any comma to cut it at", note: "x" }, { width, open: true })
+      for (const row of rows) expect(text(row).length).toBeLessThanOrEqual(width)
+      expect(text(rows[0]!)).toContain("A very long")
+      for (const hit of hits) if (hit.action !== "toggle") expect(text(rows[hit.row]!).slice(hit.from, hit.to)).toBe(hit.action)
+      // Open, every action is on screen, in a row of its own where the first has no room; closed, it is left out there.
+      expect(hits.map((hit) => hit.action)).toEqual(["toggle", "pause", "edit", "cancel"])
+      expect(hits[1]!.row).toBe(width >= 70 ? 0 : 1)
+      expect(line({}, { width }).hits.length).toBe(width >= 70 ? 4 : 1)
+    }
+  })
+
+  test("its name is cut to a terminal narrower than the usual least", () => {
+    for (const width of [8, 12, 14]) expect(text(line({ objective: "a very long objective that goes on and on" }, { width }).rows[0]!).length).toBeLessThanOrEqual(width)
+  })
+
+  test("open, the whole objective and its limit are under it, cut to the room there is", () => {
+    const { rows } = line({ objective: "one\ntwo\nthree\nfour\nfive", tokenBudget: 50_000 }, { open: true, room: 4 })
+    const shown = rows.slice(1).map((row) => text(row).trim())
+    expect(shown.slice(0, 3)).toEqual(["one", "two", "… 3 more lines"])
+    expect(shown[3]).toMatch(/^budget 50k tokens · started .* · esc closes$/)
+  })
+
+  test("with little height some of the objective is still read, and nothing goes past the room", () => {
+    for (const width of [16, 20, 34, 50, 90]) for (const room of [2, 3, 4, 8]) {
+      const { rows } = line({ status: "blocked", note: "the build server refuses the key and nobody answers about it yet, so it waits here", objective: "one\ntwo\nthree\nfour" }, { width, open: true, room })
+      expect(rows.length - 1).toBeLessThanOrEqual(room)
+      expect(rows.slice(1).some((row) => /^one( …)?$/.test(text(row).trim()))).toBe(true)
+    }
+  })
+
+  test("where the actions need more rows than there are, the picked one is always on screen and the clicks follow it", () => {
+    for (const width of [14, 16, 20, 34]) for (const room of [2, 3]) for (const [pick, name] of ["pause", "edit", "cancel"].entries()) {
+      const { rows, hits } = line({}, { width, open: true, room, pick })
+      expect(rows.length - 1).toBeLessThanOrEqual(room)
+      expect(hits.map((hit) => hit.action)).toContain(name)
+      for (const hit of hits) if (hit.action !== "toggle") expect(text(rows[hit.row]!).slice(hit.from, hit.to)).toBe(hit.action)
+    }
+  })
+
+  function app(goalPlacement?: "above" | "footer" | "off") {
+    const dataDir = mkdtempSync(path.join(tmpdir(), "mc-goal-line-"))
+    if (goalPlacement) writeTuiProfile(dataDir, { ...DEFAULT_TUI_PROFILE, goalPlacement })
+    const h = appHarness({ dataDir, reply: (command) => (command.type === "goal.update" ? asReply({ ok: true, result: { goal: goalOf() } }) : undefined) })
+    const chat = conversation(h.sessionId, (event) => h.app.onEvent(event))
+    chat.exchange("hello", "hi")
+    const change = (patch: Partial<Goal>, kind: GoalChange = "status") => { chat.emit({ type: "goal.changed", change: kind, goal: goalOf(patch, h.sessionId), by: "user" }); h.app.render() }
+    const at = () => h.text().findIndex((row) => row.includes("◎ Make the tests pass"))
+    return { h, chat, change, at }
+  }
+
+  test("it is right over the prompt by default, once, and the footer does not repeat it", () => {
+    const { h, change, at } = app()
+    change({})
+    expect(at()).toBeGreaterThan(0)
+    expect(h.text()[at() + 1]).toMatch(/─{10}/)
+    expect(h.text().join("\n")).not.toContain("◎ goal")
+  })
+
+  test("the setting moves it to the footer or takes it away", () => {
+    for (const place of ["footer", "off"] as const) {
+      const { h, change, at } = app(place)
+      change({})
+      expect(at()).toBe(-1)
+      expect(h.text().join("\n").includes("◎ goal")).toBe(place === "footer")
+    }
+  })
+
+  test("/goal opens it in place and esc closes it; a click does the same, and one on an action runs it", async () => {
+    const { h, change, at } = app()
+    change({ objective: "make the tests pass, all of them" })
+    const click = async (row: number, col: number) => { await h.type(`\x1b[<0;${col + 1};${row + 1}M`); await h.type(`\x1b[<0;${col + 1};${row + 1}m`) }
+    await h.type("/goal\r")
+    expect(h.text()[at() + 1]).toContain("make the tests pass, all of them")
+    await h.type("\x1b")
+    expect(h.text().join("\n")).not.toContain("esc closes")
+    await click(at(), h.text()[at()]!.indexOf("Make"))
+    expect(h.text().join("\n")).toContain("no token limit")
+    await click(at(), h.text()[at()]!.indexOf("pause"))
+    expect(h.sentOf("goal.update")).toEqual([{ type: "goal.update", sessionId: h.sessionId, status: "paused" }])
+  })
+
+  test("a card over the goal's row takes its clicks: nothing under it runs and the question stays", async () => {
+    const { h, change, at } = app()
+    change({ objective: "make the tests pass" })
+    const row = at()
+    const cols = ["cancel", "Make"].map((word) => h.text()[row]!.indexOf(word))
+    await h.type("/goal resume\r")
+    change({ status: "paused" })
+    await h.type("/goal resume\r")
+    expect(h.text().join("\n")).toContain("Resume paused goal?")
+    expect(h.text()[row]).not.toContain("cancel")
+    for (const col of cols) { await h.type(`\x1b[<0;${col + 1};${row + 1}M`); await h.type(`\x1b[<0;${col + 1};${row + 1}m`) }
+    expect(h.sent.filter((command) => command.type === "goal.clear")).toEqual([])
+    expect(h.text().join("\n")).toContain("Resume paused goal?")
+  })
+
+  test("a finished goal stays until the person writes again", () => {
+    const { h, chat, change } = app()
+    change({ status: "complete", updatedAt: 0 })
+    expect(h.text().join("\n")).not.toContain("✓ Make the tests pass")
+    change({ status: "complete", updatedAt: Number.MAX_SAFE_INTEGER })
+    expect(h.text().join("\n")).toContain("✓ Make the tests pass")
+    void chat
   })
 })

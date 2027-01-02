@@ -1,9 +1,13 @@
 import { GOAL_MAX_OBJECTIVE_CHARS, GOAL_MAX_TOKEN_BUDGET, type GoalStatus } from "@mendcode/protocol/wire"
 import type { Goal, GoalBy, GoalChange } from "@mendcode/protocol"
 import type { ColorName, Glyphs, Line, Span } from "../ui/theme"
+import { buttonRow } from "./button-row"
 import { titledRule } from "./chat-blocks"
+import { carryMeta, markCopy, markGutter } from "./line-meta"
 import { wrapSpans } from "./markdown"
 import type { InfoCard } from "./rewind-card"
+import { onColor } from "./panel-box"
+import { lineWidth, textWidth, truncateEnd } from "./wrap"
 
 /**
  * Session goals in the terminal (docs/goals.md): the `/goal` command's arguments, the footer indicator, the transcript
@@ -12,6 +16,8 @@ import type { InfoCard } from "./rewind-card"
 
 const INDENT = "  "
 const OBJECTIVE_ROWS = 3
+/** Wider than any row: the buttons are not text a selection copies. */
+const CHROME_GUTTER = 1000
 
 export type GoalCommand =
   | { kind: "summary" }
@@ -24,10 +30,16 @@ export type GoalCommand =
 
 export type GoalParse = { ok: true; command: GoalCommand } | { ok: false; error: string }
 
-export const GOAL_USAGE = "/goal <objective> · edit · pause · resume · off · budget <tokens|off>"
+export const GOAL_USAGE = "/goal <objective> · edit · pause · resume · cancel · budget <tokens|off>"
 
-/** How to stop a goal, said where a goal starts: pause keeps it for later, off removes it. */
-export const GOAL_OFF_HINT = "/goal pause holds it · /goal off removes it"
+export type GoalAction = "pause" | "resume" | "edit" | "cancel"
+
+/** What can be done with a goal now, in the order its card's buttons and `/goal ` show them. A finished goal has nothing left to do. */
+export function goalActions(goal: Goal): GoalAction[] {
+  if (goal.status === "complete") return []
+  if (goal.status === "budget_limited") return ["edit", "cancel"]
+  return [goal.status === "active" && goal.stalled === undefined ? "pause" : "resume", "edit", "cancel"]
+}
 
 /** `50000`, `50k`, `1.5m`, `2b`: a whole number of tokens; undefined when the text is not one, null for `off`. */
 export function parseTokenCount(text: string): number | null | undefined {
@@ -41,14 +53,14 @@ export function parseTokenCount(text: string): number | null | undefined {
 }
 
 /**
- * The arguments of `/goal`. A bare word (`pause`, `resume`, `clear` or `off`, `edit`) or `budget <n>` is a subcommand;
+ * The arguments of `/goal`. A bare word (`pause`, `resume`, `cancel`, `off` or `clear`, `edit`) or `budget <n>` is a subcommand;
  * anything else is the objective, so "pause the deploy after the tests" still sets a goal. `--budget <n>` may lead the objective.
  */
 export function parseGoalCommand(args: string): GoalParse {
   const text = args.trim()
   if (!text) return { ok: true, command: { kind: "summary" } }
   const lower = text.toLowerCase()
-  if (lower === "off") return { ok: true, command: { kind: "clear" } }
+  if (lower === "off" || lower === "cancel") return { ok: true, command: { kind: "clear" } }
   if (lower === "pause" || lower === "resume" || lower === "clear" || lower === "edit") return { ok: true, command: { kind: lower } }
   const budget = /^budget(?:\s+(\S+))?$/i.exec(text)
   if (budget) {
@@ -129,11 +141,109 @@ export function goalSpans(goal: Goal, now: number, glyphs: Glyphs): Span[] {
   return [...head, { text: ` · ${stalled ? "stalled" : STATUS_LABEL[goal.status]}`, fg: color }]
 }
 
-/** The facts under a goal's objective: status, tokens, time. */
-export function goalFacts(goal: Goal, now: number): string {
-  const parts = [goal.status === "active" && goal.stalled !== undefined ? "active, not continuing" : STATUS_LABEL[goal.status], tokenFacts(goal), shortElapsed(goalElapsedMs(goal, now))]
-  return parts.join(" · ")
+/** A goal's name where there is one row for it: the first clause of what the user wrote. */
+export function goalTitle(goal: Goal): string {
+  if (goal.objectiveFile) return "Goal kept in a file"
+  const first = goal.objective.split("\n").map((line) => line.trim()).find(Boolean) ?? ""
+  const end = /^.{12,}?(?=[.,;:](?:\s|$))/u.exec(first)?.[0] ?? first
+  return end.charAt(0).toUpperCase() + end.slice(1)
 }
+
+/** What a row says of a goal after its name: time and tokens while it works, else why it does not. */
+function goalState(goal: Goal, now: number): { icon: "goal" | "pause" | "warn" | "done"; color: ColorName; text: string } {
+  const time = shortElapsed(goalElapsedMs(goal, now))
+  if (goal.status === "active") return goal.stalled !== undefined ? { icon: "warn", color: "warning", text: goal.stalled } : { icon: "goal", color: "primary", text: `${time} · ${tokenFacts(goal)}` }
+  if (goal.status === "paused") return { icon: "pause", color: "muted", text: `paused · ${time}` }
+  if (goal.status === "complete") return { icon: "done", color: "success", text: `done in ${time} · ${tokenFacts(goal)}` }
+  return { icon: "warn", color: "warning", text: (goal.status === "blocked" ? goal.note : undefined) ?? STATUS_LABEL[goal.status] }
+}
+
+export type GoalLineHit = { row: number; from: number; to: number; action: GoalAction | "toggle" }
+
+/** The clicks of the goal's row (its first row at screen row `top`) that a card of `width` cells drawn over it leaves in sight. */
+export function uncoveredHits(hits: readonly GoalLineHit[], top: number, card: { top: number; left: number; height: number; width: number }): GoalLineHit[] {
+  return hits.flatMap((hit) => {
+    if (top + hit.row < card.top || top + hit.row >= card.top + card.height) return [hit]
+    return [{ ...hit, to: Math.min(hit.to, card.left) }, { ...hit, from: Math.max(hit.from, card.left + card.width) }].filter((part) => part.from < part.to)
+  })
+}
+
+/**
+ * The goal's own row over the prompt (`goalPlacement: above`): its name, how it goes and what can be done, the same row in every state.
+ * Open (`/goal`, or a click on it) the whole objective is under it, in at most `room` more rows. `pick` is the action Tab stands on.
+ */
+export function goalLineRows(input: { goal: Goal; now: number; width: number; inset: number; glyphs: Glyphs; ascii?: boolean; open?: boolean; pick?: number | undefined; room?: number }): { rows: Line[]; hits: GoalLineHit[] } {
+  const { goal, now, inset, glyphs } = input
+  const state = goalState(goal, now)
+  const icon = state.icon === "goal" ? glyphs.goal : state.icon === "done" ? glyphs.ok : state.icon === "warn" ? "!" : input.ascii ? "=" : "⏸"
+  const one = (text: string) => text.replace(/\s+/g, " ").trim()
+  const lead: Line = [...(inset ? [{ text: " ".repeat(inset) }] : []), { text: `${icon} `, fg: state.color }]
+  const start = lineWidth(lead)
+  const width = Math.max(start + 1, input.width)
+  const actions = goalActions(goal)
+  const barWidth = actions.reduce((sum, action) => sum + action.length, 0) + Math.max(0, actions.length - 1) * 3
+  // On a narrow row the name and the state stay; open, the actions get rows of their own: Tab never stands on one that is not shown.
+  const bar = actions.length > 0 && width - start - barWidth - 2 >= 28
+  const room = width - start - (bar ? barWidth + 2 : 0)
+  const facts = one(state.text)
+  const title = truncateEnd(one(goalTitle(goal)), Math.min(room, Math.max(12, room - Math.min(textWidth(facts), Math.floor(room / 2)) - 3)))
+  const factRoom = room - textWidth(title) - 3
+  const row: Line = [...lead, { text: title, fg: "text", bold: true }, ...(factRoom >= 4 ? [{ text: " · ", fg: "muted" as const }, { text: truncateEnd(facts, factRoom), fg: state.color === "warning" ? "warning" as const : "muted" as const }] : [])]
+  const hits: GoalLineHit[] = [{ row: 0, from: 0, to: lineWidth(row), action: "toggle" }]
+  const put = (line: Line, index: number, at: number, rowIndex: number) => {
+    const action = actions[index]!
+    line.push(input.open && input.pick === index ? { text: action, ...onColor("primary"), bold: true } : { text: action, fg: "muted" })
+    hits.push({ row: rowIndex, from: at, to: at + action.length, action })
+  }
+  if (bar) {
+    let at = width - barWidth
+    row.push({ text: " ".repeat(at - lineWidth(row)) })
+    for (const [index, action] of actions.entries()) {
+      if (index) { row.push({ text: " · ", fg: "muted" }); at += 3 }
+      put(row, index, at, 0)
+      at += action.length
+    }
+  }
+  if (!input.open) return { rows: [row], hits }
+  const inner = Math.max(1, width - start)
+  const pad = (spans: Line): Line => [{ text: " ".repeat(start) }, ...spans]
+  const started = new Date(goal.createdAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
+  const last = wrapSpans([{ text: `${goal.tokenBudget !== undefined ? `budget ${shortTokens(goal.tokenBudget)} tokens` : "no token limit"} · started ${started} · esc closes`, fg: "muted" }], inner)
+  const why = goal.stalled ?? goal.note
+  const noted = why ? wrapSpans([{ text: one(why), fg: state.color === "warning" ? "warning" : "muted" }], inner).slice(0, 2) : []
+  const chosen: Line[] = []
+  if (!bar) {
+    let at = 0
+    for (const [index, action] of actions.entries()) {
+      if (!chosen.length || at + 3 + action.length > inner) { chosen.push([]); at = 0 }
+      else { chosen.at(-1)!.push({ text: " · ", fg: "muted" }); at += 3 }
+      put(chosen.at(-1)!, index, start + at, chosen.length)
+      at += action.length
+    }
+    // More rows of actions than the room leaves beside one of the objective: the ones around the picked action show, and Tab moves them.
+    const shown = Math.max(1, (input.room ?? 8) - 1)
+    if (chosen.length > shown) {
+      const picked = hits.find((hit) => hit.action === actions[input.pick ?? 0])?.row ?? 1
+      const from = Math.min(picked - 1, chosen.length - shown)
+      chosen.splice(0, chosen.length, ...chosen.slice(from, from + shown))
+      hits.splice(0, hits.length, ...hits.flatMap((hit) => hit.row === 0 ? [hit] : hit.row > from && hit.row <= from + shown ? [{ ...hit, row: hit.row - from }] : []))
+    }
+  }
+  // With little height the objective keeps a row before the limit does, and the limit before the reason, which the first row already says.
+  const left = Math.max(1, (input.room ?? 8) - chosen.length)
+  const foot = last.length < left ? last : []
+  const reason = noted.slice(0, Math.max(0, left - foot.length - 1))
+  const most = left - foot.length - reason.length
+  const text = goal.objective.trim().split("\n").filter((line) => line.trim()).flatMap((line) => wrapSpans([{ text: line.trim(), fg: "text" }], inner))
+  const objective: Line[] = text.length <= most ? text
+    : most === 1 ? [[{ text: truncateEnd(`${text[0]!.map((span) => span.text).join("")} …`, inner), fg: "text" }]]
+    : [...text.slice(0, most - 1), [{ text: `… ${text.length - most + 1} more lines`, fg: "muted" }]]
+  return { rows: [row, ...[...chosen, ...objective, ...reason, ...foot].map(pad)], hits }
+}
+
+/** The facts under a goal's objective: status, time, tokens. */
+const goalFactList = (goal: Goal, now: number) => [goal.status === "active" && goal.stalled !== undefined ? "active, not continuing" : STATUS_LABEL[goal.status], shortElapsed(goalElapsedMs(goal, now)), tokenFacts(goal)]
+export const goalFacts = (goal: Goal, now: number): string => goalFactList(goal, now).join(" · ")
 
 /** The title a `goal.changed` event earns a card for; undefined for changes the footer shows on its own (pause, resume, usage). */
 export function goalCardTitle(change: GoalChange, goal: Goal): { title: string; color: ColorName } | undefined {
@@ -160,22 +270,55 @@ function objectiveRows(objective: string, width: number): Line[] {
     .trim()
     .split("\n")
     .filter((line) => line.trim())
-    .flatMap((line) => wrapSpans([{ text: line, fg: "text" }], width, [{ text: INDENT }]))
+    .flatMap((line) => wrapSpans([{ text: line.trim(), fg: "text", bold: true }], width))
   if (rows.length <= OBJECTIVE_ROWS) return rows
-  return [...rows.slice(0, OBJECTIVE_ROWS - 1), [{ text: INDENT }, { text: `… ${rows.length - OBJECTIVE_ROWS + 1} more lines`, fg: "muted", dim: true }]]
+  return [...rows.slice(0, OBJECTIVE_ROWS - 1), [{ text: `… ${rows.length - OBJECTIVE_ROWS + 1} more lines`, fg: "muted", dim: true }]]
 }
 
-export type GoalCard = { change: GoalChange; goal: Goal; by?: GoalBy; reason?: string; at: number }
+/** A row in the middle of the chat; the blank cells before it are not text a selection copies. */
+function centered(row: Line, width: number): Line {
+  const left = Math.max(0, Math.floor((width - lineWidth(row)) / 2))
+  return left ? carryMeta(row, [{ text: " ".repeat(left) }, ...row], left) : row
+}
 
-/** The transcript card of a goal event: a titled rule, the objective, the facts and what the agent or the daemon said. */
-export function goalCardRows(card: GoalCard, width: number): Line[] {
+/** `────── ◎ goal · continuing ──────`: the goal's own turn, as quiet as the card's rule is clear. */
+export const goalTurnRow = (text: string, width: number, glyphs: Glyphs): Line => titledRule(`${glyphs.goal} ${text}`, width, "muted").map((span) => ({ ...span, bold: false, dim: true }))
+
+export type GoalCard = { change: GoalChange; goal: Goal; by?: GoalBy; reason?: string; at: number; /** The card of the goal in force: it follows the goal and has the buttons. */ live?: true; /** Buttons as `[pause]`. */ plain?: true }
+
+/**
+ * The transcript card of a goal event, centered: a rule across the chat with the state in its middle, the objective, the time and the tokens,
+ * what the agent or the daemon said, and the buttons of what can be done now. Only the card of the goal in force is `live`: an older one says what happened and has no buttons.
+ */
+export function goalCardRows(card: GoalCard, width: number, glyphs: Glyphs): Line[] {
   const head = goalCardTitle(card.change, card.goal)
   if (!head) return []
-  const why = card.goal.stalled !== undefined && card.change === "stalled" ? card.goal.stalled : card.goal.note
-  const rows: Line[] = [titledRule(head.title, width, head.color), ...objectiveRows(card.goal.objective, width)]
-  rows.push(...wrapSpans([{ text: goalFacts(card.goal, card.at), fg: "muted" }], width, [{ text: INDENT }]))
-  if (why) rows.push(...wrapSpans([{ text: why, fg: head.color === "success" ? "muted" : "warning" }], width, [{ text: INDENT }]))
-  if (card.change === "created") rows.push(...wrapSpans([{ text: GOAL_OFF_HINT, fg: "muted" }], width, [{ text: INDENT }]))
+  const { goal } = card
+  const stalled = goal.status === "active" && goal.stalled !== undefined
+  const color = stalled ? "warning" : STATUS_COLOR[goal.status]
+  const icon = goal.status === "complete" ? glyphs.ok : color === "warning" ? "!" : glyphs.goal
+  // The card of a goal that was replaced or went on to another card only says that it was set.
+  const old = !card.live && card.change === "created"
+  const [status, ...facts] = old ? ["set", ...(goal.tokenBudget !== undefined ? [`budget ${shortTokens(goal.tokenBudget)}`] : [])] : goalFactList(goal, card.at)
+  const room = Math.max(1, width - INDENT.length * 2)
+  const body = objectiveRows(goal.objective, room)
+  if (facts.length) body.push(...wrapSpans([{ text: facts.join(" · "), fg: "muted" }], room))
+  const why = stalled ? goal.stalled : goal.note
+  if (why && !old) body.push(...wrapSpans([{ text: why, fg: color === "warning" ? "warning" : "muted" }], room))
+  const rows = [titledRule(`${icon} Goal ${status}`, width, old ? "muted" : color), ...body.map((row) => centered(row, width))]
+  const actions = card.live ? goalActions(goal) : []
+  if (actions.length) {
+    const buttons = actions.map((action) => ({ label: action, action }))
+    const size = buttonRow(buttons, 0, card.plain).width
+    const left = Math.floor((width - size) / 2)
+    if (left >= 0) {
+      const bar = buttonRow(buttons, left, card.plain)
+      const row: Line = [...(left ? [{ text: " ".repeat(left) }] : []), ...bar.spans]
+      markGutter(row, CHROME_GUTTER)
+      markCopy(row, bar.regions.map(({ from, to, action }) => ({ from, to, text: action, label: `${action} goal`, open: "goal" as const })))
+      rows.push(row)
+    }
+  }
   return rows
 }
 
@@ -196,13 +339,12 @@ export function goalSummaryBody(goal: Goal | undefined, now: number): Array<{ te
 /** The one key hint a summary ends with, by what the goal can do next. */
 export function goalSummaryHint(goal: Goal | undefined): string {
   if (!goal) return "esc closes"
-  const next =
-    goal.status === "active" ? (goal.stalled !== undefined ? "/goal resume" : "/goal pause") : goal.status === "complete" ? "/goal <objective> starts another" : goal.status === "budget_limited" ? "/goal budget <tokens> raises it" : "/goal resume"
-  return `${next} · /goal edit · /goal off · esc closes`
+  const next = goal.status === "complete" ? "/goal <objective> starts another" : `tab and enter choose${goal.status === "budget_limited" ? " · /goal budget <tokens> raises it" : ""}`
+  return `${next} · esc closes`
 }
 
 /** What the card over the transcript asks or shows: the summary, a replacement that needs a yes, or a resume that does. */
-export type GoalPrompt = { kind: "summary" } | { kind: "replace"; objective: string; tokenBudget?: number } | { kind: "resume"; question: string }
+export type GoalPrompt = { kind: "summary"; /** The button Tab stands on. */ pick?: number } | { kind: "replace"; objective: string; tokenBudget?: number } | { kind: "resume"; question: string }
 
 /** The question `/goal resume` asks, or why the goal cannot be resumed. */
 export function goalResumeQuestion(goal: Goal | undefined): { ok: true; question: string } | { ok: false; reason: string } {
@@ -237,7 +379,7 @@ const clip = (text: string, limit: number) => (text.length > limit ? `${text.sli
 
 /** The card for a prompt: a title, rows and the keys. */
 export function goalPromptCard(prompt: GoalPrompt, goal: Goal | undefined, now: number): InfoCard {
-  if (prompt.kind === "summary") return { title: "Goal", body: goalSummaryBody(goal, now), hint: goalSummaryHint(goal) }
+  if (prompt.kind === "summary") return { title: "Goal", body: goalSummaryBody(goal, now), hint: goalSummaryHint(goal), ...(goal && goalActions(goal).length ? { buttons: goalActions(goal).map((action, index) => ({ label: action, action, ...(index === prompt.pick ? { on: true } : {}) })) } : {}) }
   if (prompt.kind === "resume") return { title: prompt.question, body: goal ? goalSummaryBody(goal, now).filter((row) => row.label !== "note") : [], hint: "y resume · esc cancel" }
   const budget = prompt.tokenBudget !== undefined ? ` · budget ${shortTokens(prompt.tokenBudget)}` : ""
   return {

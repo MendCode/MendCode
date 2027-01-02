@@ -244,3 +244,20 @@ test("a monitor's lines join the running turn the same way", async () => {
   expect(seen[0]).toContain("server ready")
   expect(h.store.queueOf(id)).toEqual([])
 }, LONG)
+
+test.skipIf(process.platform === "win32")("a background command that hangs wakes its idle session once, with the stuck pid, and is left running", async () => {
+  let id!: SessionId
+  const hang = `"${process.execPath}" -e "process.stdout.write(''); setInterval(() => {}, 1e9)"; echo never`
+  const h = await start({ quietCommands: { checkMs: 250, quietMs: 1_500 }, steps: [background(hang), stop("started it"), stop("it hangs")] })
+  id = await openSession(h)
+  await submit(h, id, "convert it")
+  await until(() => ended(h, id) === 2)
+  // More checks pass: one notice, no more turns.
+  await new Promise((resolve) => setTimeout(resolve, 2_500))
+  expect(h.requests).toHaveLength(3)
+  const notice = lastText(h.requests[2]!)
+  const pid = Number(/^\[quiet command \S+ \(pid (\d+)\): no activity/.exec(notice)?.[1])
+  expect(notice).toContain("It was not stopped")
+  expect(() => process.kill(pid, 0)).not.toThrow()
+  expect(added(h, id)).toHaveLength(1)
+}, LONG)

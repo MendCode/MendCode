@@ -14,6 +14,18 @@ Use `read { path, offset?, limit? }` for text, directories, PNG/JPEG/GIF/WebP im
 | Inline images/PDFs | Sniffed by bytes; 5 MiB per file. |
 | Binary or special files | Rejected. |
 
+### Read several files at once
+
+Use `paths` instead of `path` for up to 64 files or directories. Each entry has its own line range:
+
+```json
+{ "paths": [{ "path": "src/main.ts", "offset": 20, "limit": 30 }, { "path": "README.md" }] }
+```
+
+Results come back in order, with errors under the affected paths. Once the call has returned 120,000 bytes of text or collected 80 MiB of media, it lists the paths left to read in another call.
+
+For images and PDFs, request at most **two per call**. The native engine forwards only the first two media attachments, even if `read` collected more.
+
 ### Nearby instructions
 
 Nearby `AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`, or legacy `CONTEXT.md` below the session directory accompany file reads as a system reminder:
@@ -25,6 +37,20 @@ Nearby `AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`, or legacy `CONTEXT.md` be
 This uses the system prompt's loader ([instruction files](resources-config.md#instruction-files)), so file precedence, includes, limits and the fallback and root-marker settings agree. Root/global instructions are in the system prompt.
 
 Native history remembers each loaded file and its version: path, inode, size, mtime and ctime. Re-reading does not repeat unchanged instructions; an edited file is injected again, and compaction can make them eligible again.
+
+## Take a screenshot on macOS
+
+Ask the model to capture your screen with `screenshot`. This is an `execute` tool, separate from [Computer](computer.md) and the [browser viewport](browser.md#actions). It needs Screen Recording permission, not an app control session.
+
+| Request | Captures |
+|---|---|
+| `{ "target": "screen", "display": 1 }` | Main display (the default). Display numbers start at 1. |
+| `{ "target": "window" }` | Frontmost window. **If the window cannot be identified, the tool captures the screen instead.** |
+| `{ "region": { "x": 20, "y": 40, "width": 640, "height": 480 } }` | A rectangle in screen points. Overrides `target` and `display`. |
+
+Choose a region if the rest of your desktop is private. The tool tries to shrink the long edge to 1,600 pixels and converts a PNG over 5 MiB to JPEG. If that is still too large, select a smaller region.
+
+To make a new picture or edit one instead, see [`image_gen`](tools-web.md#image_gen-permission-write).
 
 ## Attach or paste a path
 
@@ -59,7 +85,7 @@ Bracketed text pastes remain literal across stdin reads. Empty paste events do n
 
 ## Long pastes
 
-A message is at most 64 KB of text. When pastes make the prompt longer, press Enter:
+Up to 64 KB of text travels inside the message. Longer prompts are sent too: press Enter and what does not fit goes as text attachments, which the model reads whole.
 
 1. The largest pastes become text attachments until the rest fits: `text/plain`, up to 4 MiB each, sent with `attachment.put` in pieces of 140 KB.
 2. Each keeps its `[Pasted Content N chars]` label in the message. The transcript shows that label and a `txt` chip.
@@ -67,7 +93,9 @@ A message is at most 64 KB of text. When pastes make the prompt longer, press En
 
 The native engine reads the attachment in both the ordered parts and the plain text, so every provider gets it. Claude Code, Codex, pi and ACP agents get it put back into the message text, including messages joining a running turn.
 
-Text typed by hand (not pasted) over 64 KB, or a single paste over 4 MiB, is not sent. The prompt stays as it was and says why.
+Text typed by hand works the same way: the chat keeps its first 2,000 characters and a `[Rest of the message · N chars]` label, and the model reads the rest there. An attached text file never takes room from the message: when both do not fit, the file goes as an attachment under its token.
+
+One text over 4 MiB is not sent: the prompt stays as it was and says its size and the limit. A shell line, the answer to a question, a built-in command and an edited goal, note or memory hold 64 KB, because they carry no attachments. How much text a model can read at once is its own context window.
 
 ## Long text from `run` and `session send`
 
@@ -81,10 +109,10 @@ The largest piece moves first, so a short prompt next to one big file stays as t
 
 ### Size refusals
 
-Each prompt or text file is limited to 200 KiB (204,800 bytes). Over that, the command stops before sending and names the input, its size and the limit:
+Each prompt or text file is limited to 4 MiB (4,194,304 bytes). Over that, the command stops before sending and names the input, its size and the limit:
 
-- `the prompt is 250,021 bytes; the limit is 204,800`
-- `huge.md ... larger than 200 KB (250,021 bytes; the limit is 204,800)`
+- `the prompt is 5,000,021 bytes; the limit is 4,194,304`
+- `huge.md ... larger than 4 MB (5,000,021 bytes; the limit is 4,194,304)`
 
 A command the daemon still refuses for length names the field, the size sent and the limit: `daemon rejected user.submit · text is 65,537 characters; the limit is 65,536`.
 
@@ -201,6 +229,8 @@ No provider service is contacted to classify or store files. External engine fil
 `attachment.paste` has an additive `document` result carrying `BlobRef` and name. The client helper is
 `pasteAttachment(path, directory?)`. Attachment commands remain unavailable to read-only peers.
 
-`attachment.read` (`sessionId`, `sha256`, optional `offset`) returns one chunk of a blob the session's own events reference, for drawing
-images in the transcript (`layout.md`): `{ sha256, mime, bytes, offset, data (base64, at most 96 KB), done }`. A hash the session does not hold is
-`target_mismatch`, an offset past the end `invalid_command`; it takes no path, is refused for remote and peer clients (`forbidden`) and is not a read-only command.
+`attachment.read` takes `sessionId`, `sha256` and an optional byte `offset`, never a path. For [transcript images](layout.md) it returns `{ sha256, mime, bytes, offset, data, done }`. Each chunk holds up to 96 KiB before base64 encoding.
+
+- Local clients and [remote clients with a full or run token](remote.md) can read blobs referenced by a session they can access. Read-only peers get `forbidden`.
+- Before sending, a local terminal can also preview attachments it added on this connection and those in the session's saved draft.
+- An unknown hash returns `target_mismatch`. An offset past the end returns `invalid_command`.

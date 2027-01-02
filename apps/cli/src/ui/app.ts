@@ -27,7 +27,7 @@ import { createSession } from "./app/session"
 import { createSessionNav } from "./app/session-nav"
 import { createSessionTree } from "./app/session-tree"
 import { createTranscriptActions } from "./app/transcript-actions"
-import { appliedLook, readSessionLook, switchSessionLook } from "./app/session-look"
+import { appliedLook, readSessionLook, startNewChatPanel, switchSessionLook } from "./app/session-look"
 import { createScratch } from "./app/scratch"
 import { createGoal } from "./app/goal"
 import { createUsageLimit } from "./app/usage-limit"
@@ -54,6 +54,7 @@ import { createStatsHub } from "../view/session-stats"
 import { usageSnapshot } from "../view/usage-snapshot"
 import { liveStatsInput } from "./app/stats"
 import { createAside } from "./app/aside"
+import { createQuickReplies } from "./app/quick-replies"
 import { createSetup } from "./app/setup"
 import { createAgentPicker } from "./app/agent-picker"
 import { createThemePicker } from "./app/theme-picker"
@@ -95,6 +96,10 @@ import { createToasts } from "./toasts"
 const NOTICE_MS = 8_000
 /** The longest the first frame waits for the chat's history (a daemon slow to answer still gets a frame). */
 export const FIRST_FRAME_HOLD_MS = 400
+/** The longest a chat switched to waits for its history: the chat left stays on screen meanwhile, never an empty or outdated one. */
+const HISTORY_HOLD_MS = 3_000
+/** What else opens with a chat (its model, its sub-agents) and lands a moment after a late history still comes in the same frame. */
+const LATE_HOLD_MS = 100
 import type { ToastVariant } from "../view/toast"
 import { exitSummary } from "../view/exit-summary"
 import { DEFAULT_BINDINGS, type BindingAction, type LeaderState } from "./keymap"
@@ -103,7 +108,7 @@ import type { TranscriptHooks } from "../extensions/hooks"
 import { createEditor } from "../view/editor"
 import { attachmentLabels } from "../view/attachments"
 import { createLazyVim } from "../view/vim-lazy"
-import { createDraftSync } from "./drafts"
+import { createDraftSync, filesCut } from "./drafts"
 import { createComments } from "./app/comments"
 import { osc52Copy } from "./osc52"
 import { createPromptStash } from "./prompt-stash"
@@ -129,6 +134,7 @@ import { createKeys } from "./app/keys"
 import { createTuiControl } from "./app/tui-control"
 import { createInput } from "./app/input"
 import { createPlanReview } from "./app/plan-review"
+import { createBlueprintSlot } from "./app/blueprint-slot"
 import { createRequests } from "./app/requests"
 import { createPalette } from "./app/palette"
 import { createRender } from "./app/render"
@@ -191,6 +197,9 @@ export function createApp(input: AppInput) {
   const schedule = input.schedule ?? pacedFrames()
   /** Until when the first frame waits for the chat's history (`firstFrameHeld`); 0 once it is drawn. */
   let firstFrameHeldUntil = 0
+  /** Until when the frame of a chat switched to waits for its history, past that; and whether it was found waiting for it. */
+  let historyHeldUntil = 0
+  let historyAwaited = false
   /** The opened chat's sub-agents are on their way: the held frame waits for them too, so the Agents strip comes with the chat. */
   let openingTasks: Promise<void> | undefined
   let heldFrame: ReturnType<typeof setTimeout> | undefined
@@ -343,6 +352,7 @@ export function createApp(input: AppInput) {
     diagramView: undefined!,
     diagramMemo: undefined,
     sideChats: new Map(),
+    quickReplies: createQuickReplies(),
     rightScroll: 0,
     rightFocus: false,
     rightChatArea: undefined,
@@ -474,7 +484,7 @@ export function createApp(input: AppInput) {
     return { shells, agents }
   }
   /** A transcript with every option the app gives it; a chat switch makes its own through this, so views and model names keep applying. */
-  const newTranscript = () => createTranscript({ glyphs: g, mode: appState.mode, frame: () => appState.spinFrame, motion: () => !appState.reducedMotion, hooks: transcriptHooks, views, images: transcriptImages, secretTail: (n) => secretTail(n), modelLabel: (id) => modelLabel(id, appState.modelReport), now, agent: () => appState.transcript.permissionMode === "plan" ? "Plan" : "Build", compactNotice: () => compactNoticeConfig(appState.settingsNow), subagentRun: (ref) => subagentRunOf(appState, g.sep).ofCall(ref), imageRoom, childTask: (ref) => { const tasks = appState.liveTasks; const found = ref.taskId ? tasks?.find((task) => task.taskId === ref.taskId) : tasks?.filter((task) => task.parentId === appState.sessionId && task.background && task.description.trim() === ref.description).at(-1); return found ? { state: found.state, result: found.result, generation: found.generation, ...(found.run ? { engine: found.run.engine, model: found.run.model } : {}), ...(found.calls ? { calls: found.calls } : found.stats?.calls ? { calls: found.stats.calls } : {}), ...(found.state === "queued" || found.state === "running" || found.state === "needs_input" ? {} : { endedAt: found.updatedAt, ...(found.startedAt !== undefined ? { ms: found.updatedAt - found.startedAt } : {}) }) } : undefined }, backgroundRunning: (description) => appState.agentShells.some((shell) => shell.status === "running" && shell.sessionId === appState.sessionId && sameAgentName(shell.command, description)), background: backgroundNow })
+  const newTranscript = () => createTranscript({ glyphs: g, mode: appState.mode, commandOf: (text) => slashMenu.command(text)?.end, quickReply: (message) => appState.quickReplies.under(appState.sessionId, message), frame: () => appState.spinFrame, motion: () => !appState.reducedMotion, hooks: transcriptHooks, views, images: transcriptImages, secretTail: (n) => secretTail(n), modelLabel: (id) => modelLabel(id, appState.modelReport), now, agent: () => appState.transcript.permissionMode === "plan" ? "Plan" : "Build", compactNotice: () => compactNoticeConfig(appState.settingsNow), subagentRun: (ref) => subagentRunOf(appState, g.sep).ofCall(ref), imageRoom, childTask: (ref) => { const tasks = appState.liveTasks; const found = ref.taskId ? tasks?.find((task) => task.taskId === ref.taskId) : tasks?.filter((task) => task.parentId === appState.sessionId && task.background && task.description.trim() === ref.description).at(-1); return found ? { state: found.state, result: found.result, generation: found.generation, ...(found.run ? { engine: found.run.engine, model: found.run.model } : {}), ...(found.calls ? { calls: found.calls } : found.stats?.calls ? { calls: found.stats.calls } : {}), ...(found.state === "queued" || found.state === "running" || found.state === "needs_input" ? {} : { endedAt: found.updatedAt, ...(found.startedAt !== undefined ? { ms: found.updatedAt - found.startedAt } : {}) }) } : undefined }, backgroundRunning: (description) => appState.agentShells.some((shell) => shell.status === "running" && shell.sessionId === appState.sessionId && sameAgentName(shell.command, description)), background: backgroundNow })
   appState.transcript = newTranscript()
   // Page states are created when the page first opens (its module loads lazily, see lazy-pages.ts).
   appState.contextState = {}
@@ -512,7 +522,7 @@ export function createApp(input: AppInput) {
     return open?.hub !== undefined && appState.sessionId ? { sessionId: appState.sessionId, directory: open.directory } : undefined
   }
   // What key hints call Alt: Option on a Mac. The platform is the caller's (main.ts passes process.platform; a test that passes none gets canonical `alt`).
-  configureKeyLabels({ setting: appState.tuiProfile.altLabel, platform: input.platform, altWorks: false })
+  configureKeyLabels({ setting: appState.tuiProfile.altLabel, platform: input.platform, altWorks: false, cmdKeys: [] })
   appState.customizeState = undefined!
   appState.settingsPageState = undefined!
   appState.extensionsState = undefined!
@@ -546,7 +556,7 @@ export function createApp(input: AppInput) {
   const editor = createEditor({ tokens: () => [...attachmentLabels(appState.attachments), ...appState.pastes.map((paste) => paste.label)] })
   const scratchEditor = createEditor({ wordWrap: true })
   const stash = createPromptStash({ dataDir: input.dataDir, now })
-  const drafts = createDraftSync({ send: input.send, comments: (sessionId) => ctx.comments.draftView(sessionId) })
+  const drafts = createDraftSync({ send: input.send, comments: (sessionId) => ctx.comments.draftView(sessionId), onFilesCut: (kept) => { appState.notice = filesCut(kept); requestFrame() } })
   const env = input.env ?? process.env
   const quotas = new Map<string, Quota>()
   const codegraph = new Map<string, Extract<GlobalEvent, { type: "codegraph.status" }>>()
@@ -708,7 +718,7 @@ export function createApp(input: AppInput) {
     recoverMissingSession: () => recoverMissingSession(),
   })
   const { loadStorage, storageAction } = createStorage(ctx)
-  const { openAcp, acpKey } = createAcp(ctx)
+  const { openAcp, openAcpRegistry, acpKey } = createAcp(ctx)
   const { ideCommand, ideKey, syncIde, prepareIdeContext } = createIde(ctx)
   const peerCommands = createPeerCommands(ctx)
   const { openMarketplace, openAssets, catalogKey, catalogRows } = createPackageCatalogPages(ctx, { loadPackages: () => loadPackages() })
@@ -747,19 +757,20 @@ export function createApp(input: AppInput) {
   const { openSkills, skillsKey } = createSkills(ctx, { loadPage: () => loadPage("skills") })
   const { ensureScratch, editScratch, endScratchEdit, saveScratch, scratchKey, scratchPaste } = createScratch(ctx, { loadAgentShells })
   const compactionLive = createCompactionLive(ctx, { editScratch, endScratchEdit, ensureScratch })
-  const { endGoalEdit, saveGoalEdit, goalCommand, confirmGoalPrompt } = createGoal(ctx)
+  const { endGoalEdit, saveGoalEdit, goalCommand, confirmGoalPrompt, goalAction, goalCardKey } = createGoal(ctx)
   const { limitCommand, limitKey, limitClick, limitEscape } = createUsageLimit(ctx)
   const { daemonCommand, whenIdle, noteTurnEnded, cancelWait, reconcile: reconcileDaemon } = createDaemon(ctx, { reloadTerminal: async () => refreshThemes() })
   const { prCommand, reposKey } = createPrWatchCommand(ctx, { setFlags })
   const returnFlow = createReturn(ctx, { submit: () => submit() })
   const ps = createPs(ctx, { loadAgentShells })
-  const { expandedWith, chipped, composedAttachments, rememberComposed, attachmentsOf, stashKey, syncDraft, restoreDraft, restoreUnsent, openDrafts, draftsKey, attachPasted, insertPasted, expandedPrompt, pasteClipboardImage, undoEdit, stashPrompt, restoreStash, runStashCommand, editInExternalEditor, copyAnswer, recallOlder, recallNewer, remember, recordCommand, ranCommand, keepDiscarded, bump, recallEntriesOf, suggestionPool, loadCustomCommands, syncMentions, convertShortcode, expandCustom } = createPrompt(ctx, { extOn: () => extOn(), runWorkflow: (command) => runSavedWorkflow(command) })
+  const { expandedWith, chipped, composedAttachments, rememberComposed, attachmentsOf, stashKey, syncDraft, restoreDraft, restoreUnsent, openDrafts, draftsKey, attachPasted, insertPasted, expandedPrompt, pasteClipboardImage, undoEdit, stashPrompt, restoreStash, runStashCommand, editInExternalEditor, copyAnswer, recallOlder, recallNewer, remember, recordCommand, ranCommand, keepDiscarded, bump, recallEntriesOf, suggestionPool, loadCustomCommands, syncMentions, convertShortcode, expandCustom } = createPrompt(ctx, { extOn: () => extOn(), runWorkflow: (command) => runSavedWorkflow(command), setAside: (put) => setAside(put) })
   const slashMenu = createSlashMenu(ctx, { suggestionPool, extOn: () => extOn() })
   const { loadPetChoices, choosePet, petReady, petCommand, petPlanKey, petNames } = createPets(ctx, { changeProfile: (...args) => changeProfile(...args) })
   const images = createImages(ctx, { onProtocol: () => void choosePet(featureOn(appState.settingsNow, "pets") ? appState.tuiProfile.pet || appState.settingsNow.pet : undefined) })
   const subagents = createSubagents(ctx, { switchSession: (id) => switchSession(id), loadPage: (name) => loadPage(name), loadWorkflows: () => loadWorkflows(), loadEarlier })
   const { releaseBackgroundWriter, forkSession, rewind, navigateMessage, renameSession, jumpTo, forkAt, forkCommand, mergeFork, switchSession, changeSession, searchSessions, reloadSessions, openSessions, loadTitle, loadBranch, recoverMissingSession, verifySession } = createSession(ctx, {
     resetAudio: audio.reset,
+    chatPlace: () => chatPlace(),
     openWithTasks: (also) => openWithTasks(also),
     agentShellsForChat,
     newTranscript,
@@ -785,6 +796,7 @@ export function createApp(input: AppInput) {
     checkResume: (options) => returnFlow.checkResume(options),
     sessionLookSwitched: (previous) => { if (switchSessionLook(ctx, previous, (patch) => changeProfile(patch, { layer: true }))) void rightBar.loadSpec({ known: true }) },
     openTree: (options) => sessionTree.open(options),
+    releasePrompt: () => releasePrompt(),
     keptPages: { leave: (sessionId) => keptPages.leave(sessionId), comeBack: (sessionId) => keptPages.comeBack(sessionId), forget: (sessionId) => keptPages.forget(sessionId) },
   })
   const sessionNav = createSessionNav(ctx)
@@ -796,7 +808,15 @@ export function createApp(input: AppInput) {
   let todayController: Promise<ReturnType<typeof import("./app/today").createToday>> | undefined
   const loadToday = () => (todayController ??= import("./app/today").then((module) => module.createToday(ctx, { switchSession: (sessionId) => switchSession(sessionId) })))
   const today = { command: async (args: string) => (await loadToday()).command(args) }
-  const { titleCommand, pinCommand, settleCommand, prMetadata } = createSessionLifecycle(ctx, reloadSessions)
+  const { titleCommand, pinCommand, tuckCommand, snoozeCommand, chatPlace, prMetadata } = createSessionLifecycle(ctx, reloadSessions, {
+    switchSession: (id) => switchSession(id),
+    openNew: async (id, placed) => {
+      const stayed = placed ? undefined : await placeNewSession(id)
+      await switchSession(id)
+      startNewChatPanel(ctx)
+      if (stayed) say(stayed, "info")
+    },
+  })
   const { fanoutCommand } = createFanout(ctx, { switchSession, openChanges: async () => { await loadPage("changes"); ctx.state.page = "changes"; await loadChanges() } })
   const { openMessageActions, copyCommand, exportSession, transcriptActionsKey } = createTranscriptActions(ctx, { chipped, loadPage: () => loadPage("transcriptActions"), sessionTitle: (...args) => sessionTitle(...args), rewind, forkAt, copyAnswer })
   const sessionTree = createSessionTree(ctx, { loadPage: (...args) => loadPage(...args), sessionTitle: (...args) => sessionTitle(...args), switchSession: (id) => switchSession(id), jumpTo: (entry) => jumpTo(entry), forkAt: (entry) => forkAt(entry), mergeFork: (id) => mergeFork(id), openMessageActions: (...args) => openMessageActions(...args) })
@@ -823,7 +843,8 @@ export function createApp(input: AppInput) {
   const { openPermissions, revokeGrant, approveRetry } = createPermissions(ctx)
   const { diagramLayout, openDiagram } = createDiagram(ctx)
   const fileOpen = createFileOpen(ctx, { insertPrompt: (text) => { editor.insert(text); syncMentions(); requestFrame() } })
-  const rightBar = createRightSidebar(ctx, (...args) => slotContext(...args), fileOpen, async (node) => {
+  const blueprints = createBlueprintSlot(ctx)
+  const rightBar = createRightSidebar(ctx, (...args) => slotContext(...args), fileOpen, blueprints, async (node) => {
     if (node.kind === "file") {
       await runSlash("/changes session")
       const selected = appState.changesReport?.files.findIndex((file) => file.path === node.target) ?? -1
@@ -844,8 +865,8 @@ export function createApp(input: AppInput) {
     else await runSlash("/tools")
     requestFrame()
   }, (patch, panel) => changeProfile(patch, { session: true, panel }), (action) => sideAct(action))
-  const { askAside, openFetch, scrollAside, asideKey, loadAside, sideAct } = createAside(ctx)
-  const { setupValues, setupChecks, openSetup, openSetupIfFirstRun, setupChoice, setupAction, onboardingAction, returnFromConnect, openIntro, finishIntro } = createSetup(ctx, { loadRecipes, loadPage: (...args) => loadPage(...args), applySettings: (...args) => applySettings(...args), changeProfile: (...args) => changeProfile(...args), openConnect: (...args) => openConnect(...args) })
+  const { askAside, openFetch, scrollAside, asideKey, asideCard, typedAside, loadAside, sideAct } = createAside(ctx, { commandName: () => slashMenu.command()?.command.name, questionHeld: () => questionHeld() })
+  const { setupValues, setupChecks, openSetup, openSetupIfFirstRun, setupChoice, setupAction, onboardingAction, returnFromConnect, openIntro, finishIntro } = createSetup(ctx, { loadRecipes, openAcpRegistry, loadPage: (...args) => loadPage(...args), applySettings: (...args) => applySettings(...args), changeProfile: (...args) => changeProfile(...args), openConnect: (...args) => openConnect(...args) })
   const { openConnect, connectAction, loadProviders, providersAction } = createProviders(ctx, { takeModels, loadPage: (...args) => loadPage(...args), runSlash: (...args) => runSlash(...args), returnFromConnect })
   /** Effective keys: the defaults, `keybindings.json`, then `api.key` of extensions. */
   appState.bindings = input.bindings ?? (keybindingFile.entries.length > 0 || keybindingFile.contexts || keybindingFile.mouse ? buildBindings({ file: keybindingFile.entries, ...(keybindingFile.contexts ? { contexts: keybindingFile.contexts } : {}), ...(keybindingFile.mouse ? { mouse: keybindingFile.mouse } : {}) }).bindings : DEFAULT_BINDINGS)
@@ -955,7 +976,7 @@ export function createApp(input: AppInput) {
     prCommand,
     openReviews: reviews.open,
     openReviewJob: reviews.openJob,
-    titleCommand, pinCommand, settleCommand, prMetadata, fanoutCommand,
+    titleCommand, pinCommand, tuckCommand, snoozeCommand, prMetadata, fanoutCommand,
     openWorkflows,
     workflowCommand,
     askAside,
@@ -969,6 +990,7 @@ export function createApp(input: AppInput) {
     sessionNav,
     whatsNew,
     today,
+    blueprints,
     sessionTree,
     copyAnswer,
     rewind,
@@ -1106,7 +1128,8 @@ export function createApp(input: AppInput) {
   const { openPlanReview, planReviewKey, planReviewPaste, planReviewFrame } = createPlanReview(ctx)
   const find = createFind(ctx, { chatWidth: () => transcriptWidth() })
   const inline = createInline(ctx)
-  const { onKey, runKeyAction } = createKeys(ctx, {
+  const { onKey, runKeyAction, listPress } = createKeys(ctx, {
+    chatPlace,
     changeProfile: (patch) => changeProfile(patch),
     openPathInView: () => filePick.run(),
     changesClick,
@@ -1157,6 +1180,8 @@ export function createApp(input: AppInput) {
     tuiActions,
     rewind,
     confirmGoalPrompt,
+    goalAction,
+    goalCardKey,
     limitKey,
     limitClick,
     limitEscape,
@@ -1234,7 +1259,7 @@ export function createApp(input: AppInput) {
     // A key goes first: its frame is drawn before anything waiting, and no collection runs while keys arrive.
     noteInput: () => { appState.keyAt = now(); schedule.input?.(); input.screen.noteInput?.(); returnFlow.noteInput(); noteTyping() },
   })
-  const { answerQuestion, questionKey, questionPaste, submitPlanDraft, toggleApprovalExplain, resolveRequest, pickApproval, pickQuestion, scrollApproval, pendingPanelRequest, requestPanel, questionHeld, noteTyping, releaseQuestionHold } = createRequests(ctx, {
+  const { answerQuestion, questionKey, questionPaste, submitPlanDraft, toggleApprovalExplain, resolveRequest, pickApproval, pickQuestion, scrollApproval, pendingPanelRequest, requestPanel, questionHeld, noteTyping, releaseQuestionHold, releasePrompt, setAside } = createRequests(ctx, {
     secretTail,
   })
   const { applyStartup } = createStartup(ctx, { submit, syncDraft, restoreDraft })
@@ -1278,6 +1303,8 @@ export function createApp(input: AppInput) {
     fileOpen,
     rightRows: rightBar.rightRows,
     chatRows: (...args) => chatRows(...args),
+    asideCard,
+    typedAside,
     sidebarRows: (...args) => sidebarRows(...args),
     memoryPageData,
     memoryDirectory,
@@ -1313,6 +1340,7 @@ export function createApp(input: AppInput) {
     compactionLive,
     statusRow: (...args) => statusRow(...args),
     statusRows: (...args) => statusRows(...args),
+    modeTag: (...args) => modeTag(...args),
     suggestionPool,
     requestPanel: (...args) => requestPanel(...args),
     questionHeld: () => questionHeld(),
@@ -1326,7 +1354,7 @@ export function createApp(input: AppInput) {
     transcriptWidth: () => transcriptWidth(),
     promptStatusLine: (...args) => promptStatusLine(...args),
   })
-  const { sessionTitle, topbarRow, dockRows, sidebarRows, loadSidebarMcp, setSidebar, statusRow, statusRows, footer, footerSegments, footerIsOwn, sidebarShown, sidebarCells, chatWidth, scrollbarGutter, transcriptWidth, ensureBranch, promptStatusLine, paneFacts } = createChrome(ctx, {
+  const { sessionTitle, topbarRow, dockRows, sidebarRows, loadSidebarMcp, setSidebar, statusRow, statusRows, modeTag, footer, footerSegments, footerIsOwn, sidebarShown, sidebarCells, chatWidth, scrollbarGutter, transcriptWidth, ensureBranch, promptStatusLine, paneFacts } = createChrome(ctx, {
     loadBranch,
     ensureScratch,
     secretTail,
@@ -1367,6 +1395,7 @@ export function createApp(input: AppInput) {
     noteQueue,
     voiceLive,
     noteFileMaybeChanged: () => fileOpen.refresh(),
+    noteBlueprint: blueprints.note, draftOpen: blueprints.draftOpen,
     noteMessageRevision: (event) => { noteMessageRevision(event); sessionTree.noteRevision(event) },
     noteAudio: audio.note,
     peerCommandsChanged: (source, target) => {
@@ -1408,41 +1437,77 @@ export function createApp(input: AppInput) {
     // The held first frame goes out as soon as the history is on the transcript, not a frame's wait later.
     // Released here, not by the hold's own check: older pages may be loading by the time the sub-agents' answer lands.
     if (firstFrameHeldUntil && appState.paging?.ready === true && openingTasks === undefined && !appState.placingReader && appState.fillingScreen !== appState.transcript) {
-      firstFrameHeldUntil = 0
-      if (heldFrame) clearTimeout(heldFrame)
-      heldFrame = undefined
+      releaseFirstFrame()
       return render()
     }
     tickFrame()
+  }
+  function releaseFirstFrame() {
+    firstFrameHeldUntil = 0
+    historyHeldUntil = 0
+    historyAwaited = false
+    if (heldFrame) clearTimeout(heldFrame)
+    heldFrame = undefined
+  }
+
+  /** A request read with a chat whose frame is still held is not on screen: what is typed or clicked then shows it, and answers nothing. */
+  function showsHeldRequest() {
+    if (!firstFrameHeldUntil || appState.page !== "chat" || !appState.transcript.pendingRequests.length) return false
+    releaseFirstFrame()
+    render()
+    return true
+  }
+
+  /**
+   * The chat left is still on screen while the one switched to waits for its history. What is typed shows the new one and goes to
+   * it; Enter or a click only shows it, as it was aimed at a screen that is not that chat's.
+   */
+  function showsSwitchedChat(key: string) {
+    if (!historyHeldUntil || !firstFrameHeldUntil || appState.page !== "chat") return false
+    releaseFirstFrame()
+    render()
+    return /^(?:\r|\n|\x1b\r|\x1b\[13[;:\d]*u|\x1b\[<.*)$/.test(key)
   }
 
   const trace = createTrace(ctx)
   /**
    * Until the chat's opening window is on the transcript (at most FIRST_FRAME_HOLD_MS), nothing is drawn: a frame asked for
    * earlier (an extension's redraw, the sidebar's cards) would show the chrome around an empty chat, and after `/restart` it
-   * would replace the previous process's frame with that. The held frame goes out once the history is there.
+   * would replace the previous process's frame with that. The held frame goes out once the history is there. A chat switched to
+   * waits longer for it (HISTORY_HOLD_MS): the chat left, still on screen, says more than an empty one.
    */
   function firstFrameHeld() {
     if (!firstFrameHeldUntil) return false
-    const left = firstFrameHeldUntil - performance.now()
-    if (left > 0 && appState.page === "chat" && (appState.paging?.loading === true || appState.placingReader === true || appState.fillingScreen === appState.transcript || openingTasks !== undefined && appState.paging !== undefined)) {
+    // A page opened meanwhile is drawn; the chat behind it still waits.
+    if (appState.page !== "chat") return false
+    const at = performance.now()
+    const awaiting = appState.paging?.loading === true && !appState.paging.ready
+    if (awaiting) historyAwaited = true
+    else if (historyAwaited) {
+      historyAwaited = false
+      if (historyHeldUntil) firstFrameHeldUntil = Math.max(firstFrameHeldUntil, at + LATE_HOLD_MS)
+    }
+    const left = (awaiting ? Math.max(historyHeldUntil, firstFrameHeldUntil) : firstFrameHeldUntil) - at
+    if (left > 0 && (appState.paging?.loading === true || appState.placingReader === true || appState.fillingScreen === appState.transcript || openingTasks !== undefined && appState.paging !== undefined)) {
       appState.frameScheduled = false
-      heldFrame ??= setTimeout(() => { heldFrame = undefined; requestFrame() }, left + 1)
+      if (heldFrame) clearTimeout(heldFrame)
+      heldFrame = setTimeout(() => { heldFrame = undefined; requestFrame() }, left + 1)
       return true
     }
-    firstFrameHeldUntil = 0
-    if (heldFrame) clearTimeout(heldFrame)
-    heldFrame = undefined
+    releaseFirstFrame()
     return false
   }
   /**
    * A chat opens (at start or on a switch) with no list of its sub-agents yet: the list is asked for now, beside the history, and the
    * chat's frame waits for both (at most FIRST_FRAME_HOLD_MS), so the Agents strip is in the chat's first frame instead of pushing the
-   * prompt down a round trip later. A chat on a hub answers its list from there while its history is read here.
+   * prompt down a round trip later. A chat on a hub answers its list from there while its history is read here. `also` is what a
+   * switch waits for besides (its model, its mode): with it, the history has HISTORY_HOLD_MS.
    */
-  function openWithTasks(also?: Promise<void>) {
+  function openWithTasks(also?: ReadonlyArray<Promise<unknown> | undefined>) {
     firstFrameHeldUntil = performance.now() + FIRST_FRAME_HOLD_MS
-    const asked = also ? Promise.all([refreshLiveTasks(ctx), also.catch(() => undefined)]).then(() => undefined) : refreshLiveTasks(ctx)
+    historyHeldUntil = also ? performance.now() + HISTORY_HOLD_MS : 0
+    historyAwaited = false
+    const asked = also ? Promise.allSettled([refreshLiveTasks(ctx), ...also]).then(() => undefined) : refreshLiveTasks(ctx)
     openingTasks = asked
     void asked.finally(() => {
       if (openingTasks !== asked) return
@@ -1583,6 +1648,8 @@ export function createApp(input: AppInput) {
     onConnection(state: typeof appState.connection) {
       const back = state === "connected" && appState.connection !== "connected"
       appState.connection = state
+      // Its end may pass while the link is down: the daemon says it again on connecting if it still holds.
+      if (state !== "connected") appState.hostLoad = undefined
       // A watch belongs to the connection, so a reconnect asks again.
       if (back && appState.statusLoaded) watchStatus()
       if (back) void tuiControl.register()
@@ -1593,6 +1660,12 @@ export function createApp(input: AppInput) {
       if (back) appState.homeBots?.resync()
       if (back) void reconcileDaemon()
       if (back) void verifySession().catch(() => undefined)
+      // The old connection may never answer, and task changes are not replayed on reconnect.
+      if (back) {
+        appState.liveTasksAsk = undefined
+        void refreshLiveTasks(ctx)
+        if (appState.page === "tasks") void subagents.loadTasks()
+      }
       // A new daemon has none of the old one's background work (an engine's agents ended with its process): the list is asked again.
       if (back && appState.statusLoaded) void loadAgentShells()
       if (back) { void rightBar.loadSpec(); const chat = appState.sideChats.get(appState.sessionId); if (chat?.open) void loadAside(chat) }
@@ -1600,9 +1673,11 @@ export function createApp(input: AppInput) {
     },
     /** Raw stdin chunk: split into keys and handled in order. */
     onInput(data: string) {
-      return onInput(data, (key) => this.onKey(key))
+      // The read still goes through the tokenizer: dropping it would lose a paste's start and turn its end into keys.
+      return onInput(data, !listPress(data) && showsHeldRequest() ? undefined : (key) => this.onKey(key))
     },
     onKey(key: string) {
+      if (!listPress(key) && (showsHeldRequest() || showsSwitchedChat(key))) return Promise.resolve()
       return onKey(key)
     },
   }

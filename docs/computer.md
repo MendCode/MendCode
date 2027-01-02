@@ -67,6 +67,14 @@ The same five tools, the same tree format and the same roles (`AXButton`, `AXTex
 - **Without AT-SPI:** the window itself is the only node, so observe hints at a screenshot.
 - **Wayland:** listing apps and observing them work through AT-SPI. Keys, clicks and screenshots are not supported on Wayland yet; the tools say so and send nothing. Log in to an X11 session ("on Xorg") to control apps.
 
+On Wayland, open the app yourself first. Use `computer_session` with `action: "apps"`, start an observe session for the running app, then call `computer_observe` without a screenshot. The helper cannot launch the app there.
+
+On X11, `computer_capture` takes an X11 window ID. If input is refused, check what would receive it:
+
+- **Pointer:** another app may cover the target even when your app is active. Uncover the point and observe again. A drag needs both endpoints clear.
+- **Keyboard:** the helper checks the actual focused field. If the app reports a password field or cannot identify the field, no key is sent. Check focus rather than repeating the key.
+- **Text:** `typeText` inserts Unicode at the caret through AT-SPI on editable text nodes. If keyboard typing stops because another app came forward, inspect the field for partial text before retrying.
+
 ### Windows
 
 - **Needs:** the .NET Framework 4.8 that ships with Windows 10 and 11.
@@ -160,6 +168,7 @@ one, each with its number of windows on screen. Apps that live in the menu bar (
 An installed application that is not running may be launched **in the background** (like `open -g`); a running one is only identified. Neither is brought to the front, so you keep working in your own app.
 
 This happens only after the current real user request and, in the modes that ask, a dedicated target/mode approval.
+An automatic notice does not authorize starting control. To go on, ask in that same chat to try the specific app; taking the screenshot again gives no access.
 
 Full access is your standing answer: the session binds without a card, so an unattended full-access chat is never held by a prompt.
 

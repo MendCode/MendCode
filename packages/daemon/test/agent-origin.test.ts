@@ -28,6 +28,9 @@ describe("what an agent-origin client may ask", () => {
     expect(agentCommandClass("user.submit")).toBe("capped")
     // The project backlog is the user's list: a session reads it and never writes it.
     expect(agentCommandClass("backlog.get")).toBe("open")
+    // Bots: a session sees who works and reads a bot's chat, as it does any session; making, changing or deleting one is the user's.
+    expect(["bot.list", "bot.activity"].map(agentCommandClass)).toEqual(["open", "open"])
+    expect(["bot.create", "bot.save", "bot.delete", "bot.duplicate", "bot.draft", "bot.memory"].map(agentCommandClass)).toEqual(Array(6).fill("owner"))
     // Memory: the read-only view is open to a session's shell; the control plane (edit, delete, config, imports) stays the user's.
     expect(agentCommandClass("memory.inspect")).toBe("open")
     expect(agentCommandClass("memory.control")).toBe("owner")
@@ -64,6 +67,60 @@ describe("what an agent-origin client may ask", () => {
     expect(g.check(ask, command({ type: "memory.contribute", sessionId: "ses_ask", input }))).toBeUndefined()
     expect(g.check(ask, command({ type: "memory.contribute", sessionId: "ses_other_full", input }))).toContain("more authority")
     expect(g.check(ask, command({ type: "memory.add", text: "x" }))).toContain("refused")
+  })
+
+  test("stop reaches only verified descendants within the caller's authority, even after restart", () => {
+    const launchers = new Map<string, string>()
+    const options = { modeOf: (id: string) => modes.get(id), launchers }
+    createAgentGate(options).started(ask, "ses_other_ask")
+    launchers.set("grandchild", "ses_other_ask")
+    modes.set("grandchild", "ask")
+    const g = createAgentGate(options)
+    const stop = (sessionId: string, action = "stop") => command({ type: "session.control", sessionId, action })
+    expect(g.check(ask, stop("ses_other_ask"))).toBeUndefined()
+    expect(g.check(ask, stop("grandchild"))).toBeUndefined()
+    expect(g.check(ask, stop("grandchild", "resume"))).toBeDefined()
+    expect(g.check(full, stop("grandchild"))).toContain("Ask the user")
+    expect(g.check(unknown, stop("grandchild"))).toBeDefined()
+    expect(g.check(ask, stop("ses_ask"))).toBeDefined()
+    launchers.set("ses_other_full", "ses_ask")
+    expect(g.check(ask, stop("ses_other_full"))).toContain("more authority")
+  })
+
+  test("a session cancelling its own turn does not stop a foreground sub-agent above it", () => {
+    let background = false
+    const g = createAgentGate({ modeOf: (id) => modes.get(id), below: () => [{ taskId: "ses_other_full", parentId: "ses_ask", background }] })
+    const cancel = command({ type: "turn.cancel", sessionId: "ses_ask", turnId: "turn_1" })
+    expect(g.check(ask, cancel)).toContain("more authority")
+    background = true
+    expect(g.check(ask, cancel)).toBeUndefined()
+    background = false
+    expect(g.check(ask, command({ type: "turn.cancel", sessionId: "ses_ask", turnId: "turn_1", spareAgents: true }))).toBeUndefined()
+  })
+
+  test("a foreground sub-agent behind a background one is not reached by a turn cancel", () => {
+    let background = true
+    const launchers = new Map([["ses_other_ask", "ses_ask"]])
+    // The grandchild is listed first: the walk must not depend on the order of the rows.
+    const g = createAgentGate({ modeOf: (id) => modes.get(id), launchers, below: () => [{ taskId: "ses_other_full", parentId: "ses_mid", background: false }, { taskId: "ses_mid", parentId: "ses_other_ask", background }] })
+    const cancel = command({ type: "turn.cancel", sessionId: "ses_other_ask", turnId: "turn_1" })
+    const stop = command({ type: "session.control", sessionId: "ses_other_ask", action: "stop" })
+    expect(g.check(ask, cancel)).toBeUndefined()
+    expect(g.check(ask, stop)).toContain("more authority")
+    background = false
+    expect(g.check(ask, cancel)).toContain("more authority")
+  })
+
+  test("stopping an authorized child does not reach a sub-agent above the caller", () => {
+    const launchers = new Map([["ses_other_ask", "ses_ask"]])
+    let background = true
+    const g = createAgentGate({ modeOf: (id) => modes.get(id), launchers, below: (target) => target === "ses_other_ask" ? [{ taskId: "ses_other_full", parentId: "ses_other_ask", background }] : [] })
+    const stop = command({ type: "session.control", sessionId: "ses_other_ask", action: "stop" })
+    const cancel = command({ type: "turn.cancel", sessionId: "ses_other_ask", turnId: "turn_1" })
+    expect(g.check(ask, stop)).toContain("more authority")
+    expect(g.check(ask, cancel)).toBeUndefined()
+    background = false
+    expect(g.check(ask, cancel)).toContain("more authority")
   })
 
   test("a session cannot drive, configure or raise a session above its own mode", () => {
@@ -274,6 +331,7 @@ describe.skipIf(process.platform === "win32")("end to end: a real daemon, a real
       return (reply.result!.events as Array<{ type: string; mode?: string }>).filter((event) => event.type === "session.permission").at(-1)?.mode ?? "ask"
     }
     expect(await modeOf(child)).toBe("ask")
+    expect((await run(`./honest session stop ${child}`)).output).toContain(`Stopped ${child}`)
 
     // Approvals off is refused by every layer.
     expect((await run(`./honest session send ${child} hello --approve`)).output).toContain("approvals off")

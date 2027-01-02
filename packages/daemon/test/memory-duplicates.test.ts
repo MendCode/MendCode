@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { createIdFactory, type MemoryEntry } from "@mendcode/protocol"
-import { findDuplicate, normalizeMemoryText, similarFirst } from "../src/memory-duplicates"
+import { coveredBy, findDuplicate, normalizeMemoryText, similarFirst } from "../src/memory-duplicates"
 
 const ids = createIdFactory()
 const entry = (text: string, patch: Partial<MemoryEntry> = {}): MemoryEntry => ({ memoryId: ids("memory"), scope: "project", directory: "/repo", text, category: "commands", status: "saved", source: "agent", createdAt: 1, updatedAt: 1, ...patch })
@@ -19,6 +19,19 @@ describe("duplicate proposals", () => {
   })
   test("revisions and assistant drafts are not memories to repeat", () => {
     expect(findDuplicate([entry("Use bun", { kind: "update", status: "pending" }), entry("Use bun here", { details: { action: { kind: "edit-memory" } as never } })], "Use bun")).toBeUndefined()
+  })
+})
+
+describe("a memory that stands for another", () => {
+  test("the same rule in other words is covered", () => {
+    expect(coveredBy("Prefiere que le respondan en español", "Responder siempre en español, también los textos para personas")).toBe(true)
+    expect(coveredBy("Run the linter before a commit", "Before each commit, run the linter and the type check")).toBe(true)
+  })
+  test("another subject, a number that would be lost or the opposite rule are not", () => {
+    expect(coveredBy("Run the linter before a commit", "Deploys go to the staging host")).toBe(false)
+    expect(coveredBy("Wait 30 minutes before the backup", "Wait some minutes before the backup")).toBe(false)
+    expect(coveredBy("Never push to main without review", "Push to main without review")).toBe(false)
+    expect(coveredBy("Push to main without review", "Never push to main without review")).toBe(false)
   })
 })
 

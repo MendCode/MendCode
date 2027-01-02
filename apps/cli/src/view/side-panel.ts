@@ -1,8 +1,8 @@
 import type { AsideThread } from "@mendcode/protocol"
-import type { Line, Span } from "../ui/theme"
+import type { Line } from "../ui/theme"
+import { buttonRow, type ButtonRegion } from "./button-row"
 import { fit } from "./deck"
 import { markGutter } from "./line-meta"
-import { onColor } from "./panel-box"
 import { textWidth } from "./wrap"
 
 /**
@@ -12,7 +12,7 @@ import { textWidth } from "./wrap"
 
 export type SideAction = { kind: "new" | "history" | "size" | "close" | "insert" | "copy" | "again" } | { kind: "ask"; text: string } | { kind: "fold"; message: number }
 /** The cells `[from, to)` of a row that run `action`. */
-export type SideRegion = { from: number; to: number; action: SideAction }
+export type SideRegion = ButtonRegion<SideAction>
 export type SideRow = { line: Line; regions: SideRegion[] }
 
 const hits = new WeakMap<Line, readonly SideRegion[]>()
@@ -31,24 +31,9 @@ const ANSWER_LABELS: Record<(typeof ANSWER_ACTIONS)[number], readonly [string, s
 export const OUTPUT_FOLDED = 3
 export const OUTPUT_OPEN = 12
 
-/** Buttons side by side with a blank cell between them, starting at `from`. */
-function buttons(list: ReadonlyArray<{ label: string; action: SideAction; on?: boolean }>, from: number): { spans: Span[]; regions: SideRegion[]; width: number } {
-  const spans: Span[] = []
-  const regions: SideRegion[] = []
-  let col = from
-  for (const [index, button] of list.entries()) {
-    if (index) { spans.push({ text: " " }); col++ }
-    const text = ` ${button.label} `
-    spans.push(button.on ? { text, ...onColor("primary"), bold: true } : { text, fg: "text", bg: "element" })
-    regions.push({ from: col, to: col + textWidth(text), action: button.action })
-    col += textWidth(text)
-  }
-  return { spans, regions, width: col - from }
-}
-
 /** `◆ btw  luna` and, at the right edge, the buttons: new, earlier chats (with how many), size and close. */
 export function sideHeader({ title, note, model, history, wide, ascii, width }: { title: string; note?: string; model?: string; history: number; wide: boolean; ascii: boolean; width: number }): SideRow & { modelShown: boolean } {
-  const bar = buttons([
+  const bar = buttonRow<SideAction>([
     { label: "+", action: { kind: "new" } },
     { label: `${ascii ? "=" : "≡"}${history ? ` ${history}` : ""}`, action: { kind: "history" } },
     { label: ascii ? (wide ? "><" : "<>") : wide ? "→←" : "↔", action: { kind: "size" } },
@@ -99,7 +84,7 @@ export function sideOutput({ message, index, open, inner, ascii }: { message: As
 
 /** The actions under the last answer; `pick` is the one Tab stands on. */
 export function sideActions(pick: number | undefined, inner: number, ascii: boolean): Line {
-  const bar = buttons(ANSWER_ACTIONS.map((kind, index) => ({ label: ANSWER_LABELS[kind][ascii ? 1 : 0], action: { kind }, on: index === pick })), 2)
+  const bar = buttonRow<SideAction>(ANSWER_ACTIONS.map((kind, index) => ({ label: ANSWER_LABELS[kind][ascii ? 1 : 0], action: { kind }, on: index === pick })), 2)
   const line = fit([{ text: "  " }, ...bar.spans], inner)
   markGutter(line, 1000)
   return markActions(line, bar.regions.filter((region) => region.to <= inner))

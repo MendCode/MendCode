@@ -20,6 +20,8 @@ Opt in with any one of these (the first present wins):
 it: a project's files never replace your terminal. `/doctor` in the built-in terminal says whether one is set. `--safe-mode` and
 `--pure` leave the saved `tuiCommand` and `MENDCODE_TUI` out, so a broken program is always one flag away from the built-in terminal.
 
+An explicit `--tui` still works with either flag. The replacement runs only for a local interactive start, not a remote attach. Quote the command for `cmd /c` on Windows or `/bin/sh -c` elsewhere.
+
 MendCode starts the daemon if none runs, then runs your command line in the same terminal (stdin, stdout and stderr are yours),
 in the project folder, and exits with its exit code. It tells the program through the environment:
 

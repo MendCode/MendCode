@@ -84,15 +84,16 @@ describe("agent view data in the daemon", () => {
     expect(h.last(id)!.pending).toBeUndefined()
   })
 
-  test("a sub-agent is heard of only once it waits for approval, then until it ends", async () => {
+  test("a sub-agent is heard of when it starts, when it waits for approval and when it ends, not at each step", async () => {
     const h = await boot()
     const parent = await h.create("parent")
     const created = await h.client.send({ type: "session.create", directory: "/repo", title: "child", parentId: parent })
     const child = (created.ok ? created.result?.sessionId : undefined) as SessionId
     await h.client.subscribe(child, 0)
     await h.submit(child, "/tool 50")
-    await until(() => h.daemon.store.readAfter(child, 0).some((e) => e.type === "turn.completed"))
-    expect(h.last(child)).toBeUndefined()
+    await until(() => h.last(child)?.state === "idle")
+    // The list draws it under its parent: one push when it starts working and one when it ends, none for the tool between.
+    expect(h.activity.filter((push) => push.sessionId === child).map((push) => push.state)).toEqual(["generating", "idle"])
     await h.submit(child, "/ask")
     await until(() => h.last(child)?.pending === "faux tool")
     // The push names its parent, so a list that never held the child keeps it under the parent instead of as a row of its own.

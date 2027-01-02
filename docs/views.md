@@ -55,7 +55,7 @@ A session's own model may write the starter too: it is MendCode's template in a 
 | Project files | Load only where the project is trusted, like every project extension |
 | Remote or pure (`--safe-mode`) terminal | Never loads extensions; a peer or remote session cannot install a view in another terminal |
 
-See [profiles](packages.md#make-your-own-mendcode-in-10-minutes). `mendcode profile new` writes two views to start from; `examples/profiles/retro/` is a full reskin.
+See [profiles](profiles.md#make-your-own-mendcode-in-10-minutes). `mendcode profile new` writes two views to start from; `examples/profiles/retro/` is a full reskin.
 
 **Warning:** A view that never returns cannot be interrupted from inside the process. The 4 ms budget and three strikes bound a view across frames, not inside one call. Use `--safe-mode` to start without it.
 
@@ -146,6 +146,7 @@ Drawn once per finished item. Actions: none.
 | `style` | `layout`, `icon`, `lead`, `label`, `tint` |
 | `variant` | `message | shell | notice` |
 | `local?`, `attachments?`, `images`, `username`, `expanded` | Message presentation data |
+| `command?` | The message starts with a slash command that exists: how many characters its word has |
 | `comments?` | Sent comments on an answer (docs/editor.md): `comments` (`n`, `of`, `quote`, `cut`, `text`), `note`, `head?`, `tail?`, with the `layout?` and `collapse?` settings the built-in draws them by |
 
 The terminal draws a set of comments, including the typed message and card, even when a `message.user` view is installed.
@@ -166,6 +167,8 @@ it is; the example [message-footer](#example-your-own-text-under-each-answer) do
 ### tool.card
 
 A tool call card. Return `undefined` for kinds you do not draw; the built-in card, with the legacy `renderTool` hook, draws them.
+
+To keep [Git previews](layout.md#git-cards), let the built-in card handle the relevant `shell` calls in `full` mode. Git is not a separate `kind`. The built-in view reads the command and its output, and opening the card shows the original output.
 
 | Input | Meaning or shape |
 |---|---|
@@ -278,7 +281,7 @@ The left session list, `height` rows by 38 cells. Action: `open` with `arg` = a 
 
 ### sidebar.top
 
-The left list's top row of buttons (New chat and Active, or the ones `sidebarButtons` lists): returning lines replaces the whole row. Input: `label` (its words, `sidebarNewChatLabel` or `New chat`), `style` (`button` or `row`, the profile's `sidebarNewChat`), `working` and `waiting` (the sessions that work, and that wait for you), `spinner`, `selected` (the keyboard is on the row) and `showWorking` (the profile keeps the live count), `active` (the sessions working or waiting) and `activeOnly` (the list shows only those). One line of `width` cells. The whole row opens the folder picker; a span with the action `working` (no `arg`) is the Active button: a click on it switches the list between all and active sessions. To add a button beside the built-in ones instead of drawing the row, use [`api.sidebarButton`](extensions-tui.md#add-a-sidebar-button). Return `undefined` to keep the built-in row. Only the list that holds the New chat row asks for it: the full list (all projects, bots, or an extension's sections).
+The left list's top row of buttons (New chat, or the ones `sidebarButtons` lists): returning lines replaces the whole row. Input: `label` (its words, `sidebarNewChatLabel` or `New chat`), `style` (`button` or `row`, the profile's `sidebarNewChat`), `working` and `waiting` (the sessions that work, and that wait for you), `spinner`, `selected` (the keyboard is on the row) and `showWorking` (the profile keeps the live count), `active` (the sessions working or waiting) and `activeOnly` (whether the Active filter is on). One line of `width` cells. The whole row opens [Go to](sidebar.md#go-to); a span with the action `working` (no `arg`) marks the count and does the same. To add a button beside the built-in ones instead of drawing the row, use [`api.sidebarButton`](extensions-tui.md#add-a-sidebar-button). Return `undefined` to keep the built-in row. Only the list that holds the New chat row asks for it: the full list (all projects, bots, or an extension's sections).
 
 ### sidebar:&lt;id&gt;
 
@@ -292,7 +295,7 @@ Three kinds share one slot. Return `undefined` for kinds you do not draw.
 |---|---|
 | `kind: "toast"` | `variant`, `title?`, `message`; return equal-width rows that float at the top right |
 | `kind: "limit"` | `view` (`state`, `provider?`, `message`, `resetsAt?`) and `chips` (`action`, `label`) |
-| `kind: "queue"` | `previews`, `delivery`, `held`, `heldBy?` (`cancel`, `restart` or `interrupt`: what ended the last turn), `paused`, `mode?`, `shell` |
+| `kind: "queue"` | `previews`, `delivery`, `held`, `heldBy?` (`cancel`, `restart` or `interrupt`: what ended the last turn), `paused`, `mode?`, `shell`, `replies?` (`at`, `text`: the short answer to a waiting message) |
 
 | Action | Does |
 |---|---|

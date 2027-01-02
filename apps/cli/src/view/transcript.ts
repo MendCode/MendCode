@@ -1,5 +1,8 @@
 import type { ForegroundState, Goal, ItemId, ItemKind, PermissionMode, QueueId, RenderNode, RequestId, SessionEvent, TurnId } from "@mendcode/protocol"
 import { glyphs as defaultGlyphs, type Glyphs, type Line, type Span } from "../ui/theme"
+import { leavesOpen, withoutUnfinished } from "@mendcode/protocol/unfinished"
+import { answeredChat, peerAnswerRow } from "./peer-answer"
+import { FOLD_ANSWER } from "./tool-frame"
 import { splitGraftTally } from "./graft-tally"
 import type { ToolView, TranscriptHooks } from "../extensions/hooks"
 import type { RunningItem } from "./turn-state"
@@ -9,13 +12,14 @@ import { toolDataField } from "./tool-card-data"
 import { errorBox, statusLine, FULL_REASONING_ROWS, reasoningLabelOf, type Attachment, type TurnEnd } from "./chat-blocks"
 import { detailsDefaults, markdownStyleFor, renderMarkdown, wrapSpans } from "./markdown"
 import { setColorOverrides } from "../ui/theme"
-import { parseMarkdownColors, parseToolRail, toolRailShown, usageContext } from "@mendcode/protocol/wire"
+import { ID_PREFIXES, parseMarkdownColors, parseToolRail, toolRailShown, usageContext } from "@mendcode/protocol/wire"
 import { mermaidGeneration } from "./mermaid-lazy"
+import { commandColor } from "./command-paint"
 import { goalCardRows, goalCardTitle, type GoalCard } from "./goal"
 import { limitCardLine, limitCardRows, type LimitCard, type UsageLimitView } from "./usage-limit"
 import { hasSecretMarker, maskSecretMarkers } from "./secret-markers"
 import { graftTraceRender } from "./graft-map"
-import { FOLD_CARD, FOLD_PAGE, isCompactTool, isFileEdit, parseToolTitle, SPINNER_FRAMES, splitDiffAt, TOOL_PAGE_LINES, type ToolLevel } from "./tool-card"
+import { DIFF_OPEN_ROWS, FOLD_CARD, FOLD_PAGE, growsByPage, isCompactTool, isFileEdit, parseToolTitle, SPINNER_FRAMES, splitDiffAt, TOOL_PAGE_LINES, type ToolLevel } from "./tool-card"
 import { countsOf } from "./tool-summary"
 import { DEFAULT_IMAGE_ROOM, generatedImageCaps, IMAGE_TOOLS, imageWaitConfig, type ImageRoom } from "./image-wait"
 import { callArgs, type CallArgs } from "./tool-data"
@@ -34,10 +38,10 @@ import { plainViewHost, type ViewHost } from "./views"
 import { assistantBody } from "./message-views"
 import { textWidth } from "./wrap"
 import { generatedImagePath, imageActionRow, shownImagePath } from "./image-actions"
-import { carryMeta, copyOf, foldOf, gutterOf, markFold, pictureOf, softWrapOf, type CopyRegion } from "./line-meta"
+import { carryMeta, copyOf, foldOf, gutterOf, isHeading, isStrip, markFold, pictureOf, softWrapOf, type CopyRegion } from "./line-meta"
 import { createUsageNotes, type CompactNoticeConfig, type UsageNote } from "./usage-notes"
 import { modelLabel } from "./model-label"
-import { childDoneRows, parseChildNotice } from "./child-done"
+import { type ChildDone, childDoneRows, parseChildNotice } from "./child-done"
 import { compactionFacts, compactionStyle, legacyCompaction, type Compaction } from "./compaction-panel"
 
 /** Tools whose whole result is one line worth reading collapsed (a web search's queries), instead of a line count. */
@@ -111,7 +115,7 @@ export type Block = {
 
 /** `spans` carry style; `text` is the same content as plain text (tests, search, width). */
 /** `gutter`: leading cells that are chrome (inset, lead glyph); `soft`: the row only continues a wrapped line (see `line-meta`). */
-export type ViewLine = { text: string; spans: Line; kind: ItemKind | "gap" | "status"; itemId?: ItemId; row?: number; gutter?: number; soft?: "space" | "none"; fold?: number; /** `copy` buttons drawn in the row (code, table, list, quote and diagram headers). */ copy?: readonly CopyRegion[]; image?: ImageRow }
+export type ViewLine = { text: string; spans: Line; kind: ItemKind | "gap" | "status"; itemId?: ItemId; row?: number; gutter?: number; soft?: "space" | "none"; fold?: number; /** The whole row is one control (`markStrip`). */ strip?: true; /** `copy` buttons drawn in the row (code, table, list, quote and diagram headers). */ copy?: readonly CopyRegion[]; image?: ImageRow }
 
 /** One of the rows an inline image takes: which attachment, its cells, and where it starts (column) and which row of it this is. */
 /** The picture index of a chart starts here, past any attachment's. */
@@ -176,8 +180,8 @@ const CHILD_ACTIVE: ReadonlySet<ChildTaskView["state"]> = new Set(["queued", "ru
 const isTurnEnd = (event: SessionEvent): event is TurnEndEvent => TURN_ENDS.has(event.type)
 const bySeq = (a: SessionEvent, b: SessionEvent) => a.seq - b.seq
 /** Blocks named after the event that made them (`note:<seq>:<i>`, `goal:<seq>`, …): the seq the walk in `joinOlder` reads. */
-const SEQ_NAMED = /^(?:note|goal|limit|checkpoint):(\d+)/
-type ThreadState = { transcript: { apply(event: SessionEvent): void; prepend(events: readonly SessionEvent[], missed?: readonly SessionEvent[]): void; setMode(next: PresentationMode): void; setAppearance(next: Partial<TuiProfile> & { reasoning: string; toolOutput: string }): void }; tools: number; last: string | undefined; model: string | undefined; open: Map<ItemId, RunningItem>; steps: number; stepAt: number | undefined; /** The text of its last answer: the result its call's card shows once it ends. */ answer?: string; ended: { status: "ok" | "error" | "interrupted" | "cancelled"; at: number; tools: number; tokens: number; durationMs: number; byUser: boolean; reason?: string } | undefined }
+const SEQ_NAMED = /^(?:note|goal|limit|checkpoint|agent-end):(\d+)/
+type ThreadState = { transcript: { apply(event: SessionEvent): void; prepend(events: readonly SessionEvent[], missed?: readonly SessionEvent[]): void; setMode(next: PresentationMode): void; setAppearance(next: Partial<TuiProfile> & { reasoning: string; toolOutput: string }): void }; tools: number; last: string | undefined; model: string | undefined; open: Map<ItemId, RunningItem>; steps: number; stepAt: number | undefined; /** The text of its last answer: the result its call's card shows once it ends. */ answer?: string | undefined; /** Each time it ended, by the seq of that event: a message sent to it afterwards starts it again. */ ends: Map<number, Pick<ChildDone, "state" | "result" | "model" | "ms">>; ended: { status: "ok" | "error" | "interrupted" | "cancelled"; at: number; tools: number; tokens: number; durationMs: number; byUser: boolean; reason?: string } | undefined }
 
 export type ImageRow = { sha256: string; index: number; row: number; rows: number; cols: number; col: number }
 
@@ -207,6 +211,9 @@ type Cached = { key: string; count: number; lines: ViewLine[] | undefined; other
  * a 10,000 message scroll). An older block keeps only its row count and is laid out again when it comes into view.
  */
 export const ROWS_CACHE_BLOCKS = 600
+/** A tool card of more rows than this is a diff shown whole; only the last few of them keep their rows, more than a screen ever shows. */
+const LONG_CARD_ROWS = 60
+const ROWS_CACHE_LONG = 8
 
 const TOOL_TAIL_LINES = 4
 const INDENT = "  "
@@ -254,7 +261,7 @@ export const PRESENTATION_MODES: readonly PresentationMode[] = ["minimal", "bala
  * Finished blocks are wrapped once per width and cached; only the live block is re-wrapped,
  * and the viewport reads just the visible slice (the fix for the O(n)-per-token redraw, FC-35).
  */
-export function createTranscript(options: { appearance?: Partial<TuiProfile>; /** The full tier: what the sub-agent of a `task` call runs on, by its session id or, while it runs, by what it was asked. */ subagentRun?: (ref: { taskId?: string; description: string }) => Span[] | undefined; glyphs?: Glyphs; mode?: PresentationMode; frame?: () => number; /** False while motion is reduced (setting, env or screen-reader mode): animated cards hold their first frame. */ motion?: () => boolean; now?: () => number; agent?: () => string; hooks?: TranscriptHooks; views?: ViewHost; secretTail?: (n: number) => string | undefined; images?: TranscriptImages; /** How a model id is shown on a turn's end line and a sub-agent card; the app passes the catalog's names, the default prettifies the id. */ modelLabel?: (id: string) => string; /** The notice before a compaction (usage-notes.ts); absent or returning undefined, none is said. */ compactNotice?: () => CompactNoticeConfig | undefined; /** What the terminal gives a generated picture (its rows and cell size): the wait canvas and the finished picture share that box. */ imageRoom?: () => ImageRoom; /** Whether the daemon still runs the session's background item named `description` (a background sub-agent outlives its turn). */ backgroundRunning?: (description: string) => boolean; /** The child session a background `task` call started, by its id or what it was asked: its card follows the child like a call the session waits for. */ childTask?: (ref: { taskId?: string; description: string }) => ChildTaskView | undefined; /** How many of the session's shells and sub-agents run now, for the latest turn's closing line (`timestamps: bottom`). */ background?: () => { shells: number; agents: number }; /** Whether an edit's diff is drawn split; absent, `diffView` decides by the transcript's width. A preview narrower than the chat it shows decides by the chat's. */ splitDiff?: (width: number) => boolean } = {}) {
+export function createTranscript(options: { /** Where the slash command a sent message starts with ends; undefined when it starts with none. */ commandOf?: (text: string) => number | undefined; /** The short answer a message typed while a turn ran got, drawn under it. */ quickReply?: (message: { itemId: string; text: string; at?: number | undefined }) => string | undefined; appearance?: Partial<TuiProfile>; /** The full tier: what the sub-agent of a `task` call runs on, by its session id or, while it runs, by what it was asked. */ subagentRun?: (ref: { taskId?: string; description: string }) => Span[] | undefined; glyphs?: Glyphs; mode?: PresentationMode; frame?: () => number; /** False while motion is reduced (setting, env or screen-reader mode): animated cards hold their first frame. */ motion?: () => boolean; now?: () => number; agent?: () => string; hooks?: TranscriptHooks; views?: ViewHost; secretTail?: (n: number) => string | undefined; images?: TranscriptImages; /** How a model id is shown on a turn's end line and a sub-agent card; the app passes the catalog's names, the default prettifies the id. */ modelLabel?: (id: string) => string; /** The notice before a compaction (usage-notes.ts); absent or returning undefined, none is said. */ compactNotice?: () => CompactNoticeConfig | undefined; /** What the terminal gives a generated picture (its rows and cell size): the wait canvas and the finished picture share that box. */ imageRoom?: () => ImageRoom; /** Whether the daemon still runs the session's background item named `description` (a background sub-agent outlives its turn). */ backgroundRunning?: (description: string) => boolean; /** The child session a background `task` call started, by its id or what it was asked: its card follows the child like a call the session waits for. */ childTask?: (ref: { taskId?: string; description: string }) => ChildTaskView | undefined; /** How many of the session's shells and sub-agents run now, for the latest turn's closing line (`timestamps: bottom`). */ background?: () => { shells: number; agents: number }; /** Whether an edit's diff is drawn split; absent, `diffView` decides by the transcript's width. A preview narrower than the chat it shows decides by the chat's. */ splitDiff?: (width: number) => boolean } = {}) {
   const g = options.glyphs ?? defaultGlyphs()
   const shownModel = options.modelLabel ?? ((id: string) => modelLabel(id))
   const images = options.images
@@ -380,6 +387,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   const cache = new Map<ItemId, Cached>()
   /** Blocks holding rows in `cache`, least recently used first. */
   const retained = new Set<ItemId>()
+  /** Those of them that are long tool cards, least recently used first. */
+  const longCards = new Set<ItemId>()
   const continuitySnapshot = new Map<string, import("@mendcode/protocol").ContinuitySummary>()
   const asyncRequests = new Map<RequestId, Extract<SessionEvent, { type: "server.request" }>>()
   const resolvedRequests = new Set<RequestId>()
@@ -404,6 +413,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   /** The title of the session whose interrupt cancelled the last turn; undefined when the user cancelled it or it ended another way. */
   let lastStopBy: string | undefined
   let permissionMode: PermissionMode = "ask"
+  /** Whether an event gave the state and the mode; and whether the daemon did (`seedState`): then no page back changes them. */
+  const heard = { foreground: false, permission: false, seeded: false }
   /** The session's last model call: its model and the context it used (input + cache read + output tokens). */
   let lastUsage: { provider: string; model: string; contextTokens: number | undefined; /** When the provider received the call: its prompt cache's lifetime counts from here. */ callAt?: number; /** The window the engine states, when it manages its own context. */ contextWindow?: number; /** The engine's figures disagreed and the tokens were clamped to the window. */ contextApprox?: boolean; /** Where MendCode packs this session, as the engine said with that call. */ compactAt?: number } | undefined
   const usageNotes = createUsageNotes(options.compactNotice ? { notice: options.compactNotice } : {})
@@ -414,6 +425,14 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   let settledStart = 0
   /** The session's goal as the last `goal.changed` left it; undefined before one and after `/goal clear`. */
   let goal: Goal | undefined
+  /** The last card of the goal in force, and when the goal last changed: that card follows it and has its buttons. */
+  let goalCard: ItemId | undefined
+  let goalAt = 0
+  /** The goal's own turns say so once: the marks after the first, until the user writes or a goal card shows, are not drawn. */
+  let goalContinuing = false
+  const goalRepeats = new Set<ItemId>()
+  /** Answers that went to another chat, and that chat's title: one row until the reader opens it. */
+  const peerAnswers = new Map<ItemId, string>()
   /** The session's open usage-limit pause as the last `usage.limit` left it; undefined when nothing is paused. */
   let usageLimit: UsageLimitView | undefined
   let lastSeq = 0
@@ -514,22 +533,32 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   const queuedTexts = new Map<string, string>()
   /** User messages that arrived while some were on their way and were none of them, as far as known then. */
   const strangers: Array<{ text: string; queueId?: string }> = []
+  /** The queue ids of the last messages that arrived: one may be here before its message shows as sent. */
+  const here = new Set<string>()
   /** The message a turn started with: its first user item. */
   let opening: string | undefined
   /** The user message whose text comes next (`item.completed`), and the queue id it is known to have. */
-  let arriving: { itemId: ItemId; queueId?: string } | undefined
+  let arriving: { itemId: ItemId; queueId: string } | undefined
   const oneLine = (text: string) => text.replace(/\s+/g, " ").trim()
   /** Whether an arrived message is the one queued as `queueId`: by that id, or (joined to a running turn, which names no id) by its text. */
   const isCopy = (message: { text: string; queueId?: string }, queueId: string, sentText: string) => message.queueId === queueId
     || !(message.queueId && queuedTexts.has(queueId)) && oneLine(message.text) === oneLine(queuedTexts.get(queueId) ?? sentText)
   /** A user message's text arrived: the sent message it is leaves, so nothing shows twice. Someone else's message takes none of the ones still waiting. */
-  function arrived(message: { text: string; queueId?: string }) {
-    const own = sendingBlocks.find((block) => {
+  function arrived(message: { itemId: ItemId; text: string; queueId?: string }) {
+    const own = sendingBlocks.find((block) => block.sending!.state !== "failed" && block.sending!.key === message.itemId)
+    if (own) return dropSending(own)
+    if (message.queueId) {
+      const queued = sendingBlocks.find((block) => block.sending!.state !== "failed" && taken.get(block.sending!.key) === message.queueId)
+      if (queued) return dropSending(queued)
+    }
+    // Only legacy hub events without a protocol item id can stand in for a send by text.
+    if (message.itemId.startsWith(`${ID_PREFIXES.item}_`)) return
+    const legacy = sendingBlocks.find((block) => {
       if (block.sending!.state === "failed") return false
       const queueId = taken.get(block.sending!.key)
       return queueId ? isCopy(message, queueId, block.text) : oneLine(block.text) === oneLine(message.text)
     })
-    if (own) dropSending(own)
+    if (legacy) dropSending(legacy)
     else strangers.push(message)
   }
   function dropSending(block: Block) {
@@ -643,6 +672,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   const commentsOpen = (block: Block) => toolsOpenAll && block.kind === "user_message" && appearance.commentFolded && block.text.includes("<mendcode_comments")
   /** Ctrl+O opens every collapsible `<details>` block along with the tool output. */
   const detailsAllOpen = () => toolsExpanded
+  /** Whether an answer that went to another chat shows whole: as it was last clicked, else as ctrl+o left everything. */
+  const answerOpen = (itemId: ItemId) => detailsState.get(`${itemId}:answer`) ?? (toolsOpenAll || detailsOpen())
 
   /**
    * The tool calls that draw no row. Every other call keeps at least its own row in every view: calls are never folded into a
@@ -682,12 +713,17 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     return plan
   }
 
+  /** Whether a diff shows whole without a click (`diffLength`): the full view's default. */
+  const diffsWhole = () => mode !== "minimal" && (appearance.diffLength === "full" || appearance.diffLength === "auto" && mode === "full")
+
   /** How much of a tool's card shows: a card the reader opened or closed keeps that; else ctrl+o, the `toolOutput` setting and the view decide. */
   function levelOf(block: Block): ToolLevel {
     const own = toolOpen.get(block.itemId)
     if (own) return "full"
     if (own === undefined && toolOutput === "auto" && toolsOpenAll) return "full"
     if (toolOutput === "collapsed") return "summary"
+    // A finished change shows its whole diff where the setting says so; one the reader closed keeps to its first rows.
+    if (own === undefined && block.status === "ok" && diffsWhole() && isFileEdit(block.title)) return "full"
     // Outside `minimal`, a call that changed a file shows its diff or content as the full view does.
     return toolOutput === "expanded" || mode === "full" || (mode === "balanced" && isFileEdit(block.title)) ? "preview" : "summary"
   }
@@ -734,6 +770,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     const rows = block.kind !== "tool_call" || !block.images ? lines : [...lines, ...imageRows(block, width - inset)]
     // A sent message that waits for, or was refused by, the machine that runs the chat says so under itself; one on its way says nothing.
     if (block.sending?.note && block.sending.state !== "sending") rows.push(fit([{ text: INDENT }, { text: block.sending.note, fg: block.sending.state === "failed" ? "error" : "muted" }], width - inset))
+    const answer = quickReplyOf(block)
+    if (answer) rows.push(...(mode === "minimal" ? [] : [[]]), ...wrapSpans([{ text: answer, fg: "body" }], width - inset, [{ text: `${g.child} `, fg: "accent" }]))
     return inset ? rows.map((row) => (row.length ? carryMeta(row, [{ text: " ".repeat(inset) }, ...row], inset) : row)) : rows
   }
 
@@ -742,7 +780,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
    * scrolled off), and a card with a header to open from opens from its body rows too. Rows that turn the page keep that.
    */
   function foldWholeCard(block: Block, lines: Line[]) {
-    if (levelOf(block) !== "full" && !lines.some((row) => foldOf(row) === FOLD_CARD)) return
+    if (levelOf(block) !== "full" && !(mode === "minimal" && opensFromRow(block)) && !lines.some((row) => foldOf(row) === FOLD_CARD)) return
     for (const row of lines) if (foldOf(row) === undefined && row.some((span) => span.text.trim())) markFold(row, FOLD_CARD)
   }
 
@@ -798,8 +836,13 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     if (block.title === "plan_submit" && block.text.trim()) return "plan"
     // An image being generated keeps its wait canvas in every view, as in v1; it becomes a row again once it is done.
     if (block.status === "running" && IMAGE_TOOLS.has(parseToolTitle(block.title).name)) return undefined
-    return mode === "minimal" ? "minimal" : undefined
+    // A finished change opens from its row to its whole diff, as a card does in the other views.
+    return mode === "minimal" && !(opensFromRow(block) && levelOf(block) === "full") ? "minimal" : undefined
   }
+
+  /** A call the minimal view keeps on a row of its own, out of the runs it folds, so that a click has a diff to open. */
+  const grows = (block: Block) => growsByPage({ title: block.title, text: block.text, status: block.status, written: block.args?.written?.lines.length ? block.args.written : undefined })
+  const opensFromRow = (block: Block) => block.status === "ok" && isFileEdit(block.title)
 
   /** Which turn-status row a status block is. */
   function statusVariant(block: Block): TurnStatusModel["variant"] | undefined {
@@ -827,9 +870,10 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
         ...(block.local ? { local: true } : {}),
         ...(block.attachments ? { attachments: block.attachments.map((file) => ({ ...(file.name !== undefined ? { name: file.name } : {}), ...(file.label !== undefined ? { label: file.label } : {}), mime: file.mime })) } : {}),
         images: block.images ?? 0,
+        ...(commandEnd(block) !== undefined ? { command: commandEnd(block)! } : {}),
         username,
         expanded: detailsOpen() || openItems.has(block.itemId) || commentsOpen(block),
-        ...(appearance.commentFolded && !block.notice && !block.shell && block.text.includes("<mendcode_comments") ? commentsOf(block.text, { layout: appearance.commentSentLayout, collapse: appearance.commentCollapse }) : {}),
+        ...(appearance.commentFolded && !block.notice && !block.shell && block.text.includes("<mendcode_comments") ? commentsOf(block.text, { layout: appearance.commentSentLayout, collapse: appearance.commentCollapse }, block.attachments) : {}),
       }
       return { slot, model }
     }
@@ -837,7 +881,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       const prefix = `${block.itemId}#`
       const details: Record<number, boolean> = {}
       for (const [key, open] of detailsState) if (key.startsWith(prefix)) details[Number(key.slice(prefix.length))] = open
-      const model: AssistantMessageModel = { ...common, text: splitGraftTally(block.text).text, style: styleOf("assistant"), renderer: conceal ? renderer : "plain", details, detailsAll: detailsAllOpen(), markdown: markdownStyle() }
+      const model: AssistantMessageModel = { ...common, text: withoutUnfinished(splitGraftTally(withoutUnfinished(block.text)).text, block.status === "running"), style: styleOf("assistant"), renderer: conceal ? renderer : "plain", details, detailsAll: detailsAllOpen(), markdown: markdownStyle() }
       // A custom view may restyle the built-in's Markdown: it gets those rows too, 4 cells narrower than `width` (room for a rail or indent).
       const prepare = (shown: AssistantMessageModel): AssistantMessageModel => ({ ...shown, body: assistantBody(shown, Math.max(1, width - 4)) })
       return { slot, model, prepare }
@@ -902,7 +946,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       const prepare = (shown: ToolCardModel): ToolCardModel => ({ ...shown, output: output.slice(0, 400) })
       // A running image tool draws the wait canvas; reduced motion holds it on its first frame.
       const imageWait = block.status === "running" && IMAGE_TOOLS.has(name) ? imageWaitConfig(appearance, options.motion?.() ?? true, imageRoom()) : undefined
-      return { slot, model, prepare, extra: { ...(hooks ? { custom: (view: ToolView) => hooks.tool(block.input ? { ...view, input: block.input } : view) } : {}), ...(imageWait ? { imageWait } : {}), ...((options.splitDiff ? options.splitDiff(width) : splitDiffAt(appearance.diffView, width)) ? { splitDiff: true } : {}), ...(toolRailShown(parseToolRail(appearance.toolRail), name) ? {} : { rail: false }), diffContext: appearance.diffContext, diffLineRows: appearance.diffLineRows, design: toolDesign } }
+      return { slot, model, prepare, extra: { ...(hooks ? { custom: (view: ToolView) => hooks.tool(block.input ? { ...view, input: block.input } : view) } : {}), ...(imageWait ? { imageWait } : {}), ...((options.splitDiff ? options.splitDiff(width) : splitDiffAt(appearance.diffView, width)) ? { splitDiff: true } : {}), ...(toolRailShown(parseToolRail(appearance.toolRail), name) ? {} : { rail: false }), diffContext: appearance.diffContext, diffLineRows: appearance.diffLineRows, ...(appearance.diffLength === "16" ? { diffRows: 16 } : {}), design: toolDesign } }
     }
     if (slot === "tool.row") return { slot, model: toolRowModel(block, toolRowVariant(block)!) }
     if (slot === "compaction.card") {
@@ -927,7 +971,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
         // The notice before a compaction follows its own feature and setting (it is only made while they are on), not the `cacheNotices` key.
         cacheNotices: appearance.cacheNotices || block.note?.kind === "context",
         ...(variant === "end" && block.end ? { end: block.end as NonNullable<TurnStatusModel["end"]> } : {}),
-        ...(variant === "goal" ? { goal: block.goal as unknown as Record<string, unknown> } : {}),
+        ...(variant === "goal" ? { goal: { ...block.goal, ...(block.itemId === goalCard && goal ? { goal, at: goalAt, live: true } : {}), ...(mode === "minimal" || appearance.presentation === "raw" || g.goal === "@" ? { plain: true } : {}) } as unknown as Record<string, unknown> } : {}),
         ...(variant === "limit" ? { limit: block.limit as unknown as Record<string, unknown> } : {}),
         ...(variant === "note" ? { note: block.note!.text } : {}),
         ...(variant === "undone" ? { undone: block.undone! } : {}),
@@ -954,7 +998,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   /** What graft says the turn saved. */
   function savedOf(end: Block): { saved?: string } {
     const reply = blocks.findLast((block) => block.kind === "agent_message" && block.turnId === end.turnId)
-    const saved = reply ? splitGraftTally(reply.text).saved : undefined
+    const saved = reply ? splitGraftTally(withoutUnfinished(reply.text)).saved : undefined
     return saved ? { saved } : {}
   }
 
@@ -978,12 +1022,14 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     }
     if (variant !== "minimal") return base
     const at = index.get(block.itemId) ?? -1
-    const hidden = (b: Block | undefined) => b?.kind === "tool_call" && b.meta?.memorySaved !== true && b.status === "ok"
+    // Whatever its status, a call that changes a file stays out of the runs: a row above it never moves when it finishes.
+    const change = (b: Block | undefined) => b?.kind === "tool_call" && isFileEdit(b.title)
+    const hidden = (b: Block | undefined) => b?.kind === "tool_call" && b.meta?.memorySaved !== true && b.status === "ok" && !change(b)
     let run = 1
-    while (hidden(blocks[at - run])) run++
+    while (!change(block) && hidden(blocks[at - run])) run++
     // A failure is never folded away: the last line of its output says what went wrong.
     const reason = block.status !== "running" && block.status !== "ok" ? block.text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split("\n").findLast((line) => line.trim()) : undefined
-    return { ...base, run, folded: hidden(block) && blocks[at + 1]?.kind === "tool_call", ...(reason ? { reason } : {}) }
+    return { ...base, run, folded: hidden(block) && blocks[at + 1]?.kind === "tool_call" && !change(blocks[at + 1]), ...(reason ? { reason } : {}) }
   }
 
   /** Rows a custom view marked clickable become the fold rows the transcript's own click handling knows. */
@@ -1003,6 +1049,20 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     // The daemon's notice that background children ended is for the model; the chat draws one finished row per child instead.
     const ended = childNoticeOf(block)
     if (ended) return childDoneRows({ entries: ended, width, glyphs: g, mode, modelLabel: shownModel, lookup: childRun })
+    const agent = agentEndOf(block)
+    if (agent) return childDoneRows({ entries: [agent], width, glyphs: g, mode, modelLabel: shownModel })
+    const asker = block.status === "running" ? undefined : peerAnswers.get(block.itemId)
+    if (asker !== undefined) {
+      // `detailsOpen` is never true in the full view, where ctrl+o must open the row too.
+      const open = answerOpen(block.itemId)
+      const header = peerAnswerRow({ title: asker, text: block.text, open, width, glyphs: g })
+      markFold(header, FOLD_ANSWER)
+      return open ? [header, ...messageBody(block, width)] : [header]
+    }
+    return messageBody(block, width)
+  }
+
+  function messageBody(block: Block, width: number): Line[] {
     const role = block.kind === "user_message" && !block.notice ? "user" : block.kind === "agent_message" ? "assistant" : block.kind === "tool_call" ? "tool" : "meta"
     // A custom view of the block's slot comes first (docs/views.md); finished blocks are memoised on their whole input.
     const slot = slotOf(block)
@@ -1040,6 +1100,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   function defaultBody(block: Block, width: number): Line[] {
     switch (block.kind) {
       case "user_message":
+        // A message has no text until its item completes: nothing to draw yet.
+        return block.text || block.status !== "running" ? builtinRows(block, width) : []
       case "agent_message":
       case "reasoning":
         return builtinRows(block, width)
@@ -1075,29 +1137,44 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   function layoutOf(block: Block, width: number) {
     // mermaidGeneration bumps once, the moment the diagram module finishes loading, so any message
     // rendered with its "loading diagram…" placeholder is recomputed with the real diagram after that.
-    const hidden = block.kind === "tool_call" && collapsePlan().has(block.itemId) || coveredNotice(block)
-    const open = block.kind === "tool_call" ? toolsExpanded : block.kind === "user_message" || block.kind === "compaction" ? detailsOpen() || openItems.has(block.itemId) || commentsOpen(block) : block.kind === "agent_message" ? detailsAllOpen() : false
+    const hidden = block.kind === "tool_call" && collapsePlan().has(block.itemId) || goalRepeats.has(block.itemId) || coveredNotice(block)
+    const open = block.kind === "tool_call" ? toolsExpanded : block.kind === "user_message" || block.kind === "compaction" ? detailsOpen() || openItems.has(block.itemId) || commentsOpen(block) : block.kind === "agent_message" ? detailsAllOpen() || openItems.has(block.itemId) : false
     // A tool card's rows also follow how much of it shows and its page.
     const tool = block.kind === "tool_call" || block.kind === "artifact" && block.meta?.memorySaved === true ? `:${levelOf(block)}${isOrientation(block) && mapOpen(block) ? "m" : ""}${toolPage.get(block.itemId) ?? 0}${block.kind === "tool_call" ? densityPlan().get(block.itemId)?.[0] ?? "" : ""}` : ""
     // The latest turn's closing line also follows what still runs.
     const live = block.kind === "status" && timestamps === "bottom" && block.itemId === lastEndId() ? (({ shells, agents }) => `:r${shells},${agents}`)(stillRunning()) : block.kind === "compaction" ? sizeKey(block.turnId) : ""
-    const key =`${doneSymbol}:${reasoningVisibility}:${toolOutput}:${width}:${mode}:${open ? "x" : "c"}${tool}:${mermaidGeneration()}:${hidden ? "h" : "-"}:${block.kind === "reasoning" ? reasoningRows : ""}${live}${hooks ? `:${hooks.generation()}` : ""}${images && block.attachments?.length ? `:i${images.generation()}${generatedPicture(block) ? `:r${roomKey()}` : ""}` : ""}`
+    const key =`${doneSymbol}:${reasoningVisibility}:${toolOutput}:${width}:${mode}:${open ? "x" : "c"}${tool}:${mermaidGeneration()}:${hidden ? "h" : "-"}${peerAnswers.has(block.itemId) ? "p" : ""}:${block.kind === "reasoning" ? reasoningRows : ""}${live}${hooks ? `:${hooks.generation()}` : ""}${images && block.attachments?.length ? `:i${images.generation()}${generatedPicture(block) ? `:r${roomKey()}` : ""}` : ""}`
     const thread = block.meta?.subagent === true ? threads.get(block.itemId) : undefined
-    const followedKey = followKey(block) + childKey(block)
+    const followedKey = followKey(block) + childKey(block) + agentEndKey(block) + commandKey(block) + (quickReplyOf(block) ? ":q" : "") + (block.goal && block.itemId === goalCard ? `:g${goalAt}` : "")
     return { hidden, key: thread ? `${key}:a${thread.tools}${thread.ended ? "e" : ""}${thread.last ?? ""}${followedKey}` : `${key}${followedKey}` }
   }
 
-  /** Marks a block's rows as just used; the oldest ones past `ROWS_CACHE_BLOCKS` give their rows back and keep only their count. */
-  function retain(itemId: ItemId) {
+  const quickReplyOf = (block: Block) => options.quickReply && block.kind === "user_message" && !block.notice && !block.shell && !block.sending ? options.quickReply(block) : undefined
+  /** The command a sent message starts with; only a message that starts with `/` is looked at. */
+  const commandEnd = (block: Block) => block.kind === "user_message" && !block.notice && !block.shell && block.text.charCodeAt(0) === 47 ? options.commandOf?.(block.text) : undefined
+  /** Its colour follows the theme, and the command may be known only once the project's commands have loaded. */
+  function commandKey(block: Block): string {
+    const end = commandEnd(block)
+    return end === undefined ? "" : `:k${end}${commandColor()}`
+  }
+
+  /** Marks a block's `rows` as just used; the oldest blocks past `ROWS_CACHE_BLOCKS`, and the oldest long cards past `ROWS_CACHE_LONG`, give their rows back and keep only their count. */
+  function retain({ kind, itemId }: Block, rows: number) {
     retained.delete(itemId)
     retained.add(itemId)
-    while (retained.size > ROWS_CACHE_BLOCKS) {
-      const oldest = retained.values().next().value!
-      retained.delete(oldest)
-      const entry = cache.get(oldest)
-      if (entry) entry.lines = undefined
-      if (entry?.other) entry.other.lines = undefined
-    }
+    if (retained.size > ROWS_CACHE_BLOCKS) giveBack(retained.values().next().value!)
+    if (kind !== "tool_call" || rows <= LONG_CARD_ROWS) return
+    longCards.delete(itemId)
+    longCards.add(itemId)
+    if (longCards.size > ROWS_CACHE_LONG) giveBack(longCards.values().next().value!)
+  }
+
+  function giveBack(itemId: ItemId) {
+    retained.delete(itemId)
+    longCards.delete(itemId)
+    const entry = cache.get(itemId)
+    if (entry) entry.lines = undefined
+    if (entry?.other) entry.other.lines = undefined
   }
 
   /** A block's cache entry for layout `key`: a reasoning block's layout before becomes the current one again when it is asked for. */
@@ -1174,6 +1251,42 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     return entries
   }
 
+  /**
+   * An engine's background sub-agent ended (Claude Code's): its card, where it was launched, may be far above by then, so the chat gets
+   * the finished row of MendCode's own children here too. One the session waited for ends on its card, and gets none. The daemon names
+   * the agent on the event (`agentTitle`), as its call may be on a page not loaded.
+   */
+  function addAgentEnd(event: SessionEvent) {
+    if (event.type !== "item.completed" || event.meta?.agentEnd !== true) return
+    const parent = threadOf.get(event.itemId)
+    const id = `agent-end:${event.seq}` as ItemId
+    if (!parent || byItem.has(id)) return
+    const call = byItem.get(parent)
+    const named = call ? (call.meta?.background === true ? call.title : undefined) : typeof event.meta.agentTitle === "string" ? event.meta.agentTitle : undefined
+    if (named === undefined) return
+    const previous = blocks[blocks.length - 1]
+    if (previous) cache.delete(previous.itemId)
+    // Of the turn it falls in, not the one that launched the agent: undoing that turn hides it, as the daemon's pages do.
+    add({ itemId: id, turnId: activeTurn ?? all.at(-1)?.turnId ?? (id as unknown as TurnId), kind: "status", text: "", status: "ok", at: event.at, meta: { agentParent: parent, agentTitle: named } })
+    invalidateCounts()
+  }
+
+  /** What the finished row of `addAgentEnd` says; undefined for any other block. */
+  function agentEndOf(block: Block): ChildDone | undefined {
+    if (block.kind !== "status" || typeof block.meta?.agentParent !== "string" || block.seq === undefined) return undefined
+    const parent = block.meta.agentParent as ItemId
+    const ends = threads.get(parent)?.ends
+    const end = ends?.get(block.seq)
+    if (!ends || !end) return undefined
+    return { taskId: parent, generation: [...ends.keys()].indexOf(block.seq) + 1, title: String(block.meta.agentTitle).replace(/^agent\s+/, ""), ...end }
+  }
+
+  /** An older page may bring earlier ends of the same agent, or the model and answer of this one. */
+  function agentEndKey(block: Block): string {
+    const end = agentEndOf(block)
+    return end ? `:e${end.generation}${end.model ?? ""}${end.result.length}` : ""
+  }
+
   /** What the open chat knows of a child's latest generation: the finished row of an older notice, which does not say what it ran on. */
   function childRun(taskId: string) {
     const child = options.childTask?.({ taskId, description: "" })
@@ -1228,12 +1341,13 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     const { hidden, key } = layoutOf(block, width)
     const cached = cachedAt(block, key)
     if (finished && cached?.key === key && cached.lines) {
-      retain(block.itemId)
+      retain(block, cached.count)
       return cached.lines
     }
     const live = finished ? undefined : liveLines.get(block.itemId)
     // A running block can be drawn from the clock and the animation frame alone (an image canvas, a spinner, elapsed time).
-    const at = now()
+    // An answer has no elapsed timer. A long layout can cross a millisecond between counts and viewport in this same pass.
+    const at = block.kind === "agent_message" ? 0 : now()
     const tick = frame()
     if (live && live.revision === revision && live.width === width && live.key === key && live.text === block.text && live.at === at && live.tick === tick) return live.lines
     const lines = layOut(block, width, hidden)
@@ -1241,7 +1355,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       const before = block.kind === "reasoning" ? cached : undefined
       const other = before && before.key !== key ? { key: before.key, count: before.count, lines: before.lines } : before?.other
       cache.set(block.itemId, { key, count: lines.length, lines, ...(other ? { other } : {}) })
-      retain(block.itemId)
+      retain(block, lines.length)
     } else keepLive(block.itemId, { revision, width, key, text: block.text, at, tick, lines })
     return lines
   }
@@ -1251,7 +1365,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     const rows = hidden ? [] : styled(withSecretTails(block), width)
     while (rows.length && !rows.at(-1)!.some((span) => span.text.trim())) rows.pop()
     const kind = block.kind === "status" ? "status" : block.kind
-    const lines: ViewLine[] = rows.map((spans, row) => ({ spans, text: spans.map((s) => s.text).join(""), kind, itemId: block.itemId, row, ...(gutterOf(spans) ? { gutter: gutterOf(spans) } : {}), ...(softWrapOf(spans) ? { soft: softWrapOf(spans)! } : {}), ...(foldOf(spans) !== undefined ? { fold: foldOf(spans)! } : {}), ...(copyOf(spans) ? { copy: copyOf(spans)! } : {}) }))
+    const lines: ViewLine[] = rows.map((spans, row) => ({ spans, text: spans.map((s) => s.text).join(""), kind, itemId: block.itemId, row, ...(gutterOf(spans) ? { gutter: gutterOf(spans) } : {}), ...(softWrapOf(spans) ? { soft: softWrapOf(spans)! } : {}), ...(foldOf(spans) !== undefined ? { fold: foldOf(spans)! } : {}), ...(isStrip(spans) ? { strip: true as const } : {}), ...(copyOf(spans) ? { copy: copyOf(spans)! } : {}) }))
     // A chart the terminal can paint: its text cells are blanked and the chat view places the picture over them. Each chart of a
     // message has its own index (the row it starts at), so two equal ones are two pictures.
     if (images?.charts?.()) {
@@ -1289,11 +1403,44 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     return lines
   }
 
+  /**
+   * The last answer of a turn that only messages of other chats started goes to the chat that asked, not to the user. One that leaves
+   * the work open stays in view: it may be waiting for them.
+   */
+  function markPeerAnswer(turnId: TurnId) {
+    // Its start is on an older page: so may be what the user wrote in it. Judged when that page is read.
+    if (!turns.has(turnId) || seededTurns.has(turnId)) return
+    let answer: Block | undefined
+    let title: string | undefined
+    let chat: string | undefined
+    for (let at = blocks.length - 1; at >= 0; at--) {
+      const block = blocks[at]!
+      if (block.turnId !== turnId) {
+        if (block.kind === "status") continue
+        break
+      }
+      if (block.kind === "agent_message" && !answer && block.text.trim() && block.meta?.subagent !== true && block.meta?.agentEnd !== true) answer = block
+      if (block.kind !== "user_message") continue
+      // Nothing was said after the last message: what came before it was not sent as its answer.
+      if (!answer) return
+      const from = block.notice ? answeredChat(block.text) : undefined
+      // Written by the user, or by two chats: each got the answer, and one row names only one of them.
+      if (from === undefined || title !== undefined && from.id !== chat) return
+      title = from.title
+      chat = from.id
+    }
+    if (!answer || title === undefined || leavesOpen(answer.text)) return
+    peerAnswers.set(answer.itemId, title)
+    cache.delete(answer.itemId)
+    invalidateCounts()
+  }
+
   /** A turn ended: close it with v1's completion line (and the error box for a failed turn). Nothing to say → no block. */
   function finishTurn(event: { turnId: TurnId; at: number }, end: Pick<TurnEnd, "outcome" | "reason" | "error">) {
     settledStart = Math.max(settledStart, turns.get(event.turnId)?.startedAt ?? 0)
     if (byItem.has(`status:${event.turnId}` as ItemId)) return
     activeTurn = undefined
+    if (end.outcome === "completed") markPeerAnswer(event.turnId)
     if (turnClock && event.at > 0) turnClock = { ...turnClock, endedAt: event.at }
     const compaction = compactionUpdates.get(event.turnId)
     if (compaction?.state === "writing") {
@@ -1368,21 +1515,29 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       // A thread opened after the view changed starts the way the conversation reads now.
       const transcript = createTranscript({ ...options, mode })
       if (appearanceChanged) transcript.setAppearance({ ...appearance, reasoning: reasoningVisibility, toolOutput })
-      threads.set(parent, (thread = { transcript, tools: 0, last: undefined, model: undefined, open: new Map(), steps: 0, stepAt: undefined, ended: undefined }))
+      threads.set(parent, (thread = { transcript, tools: 0, last: undefined, model: undefined, open: new Map(), steps: 0, stepAt: undefined, ends: new Map(), ended: undefined }))
     }
     return thread
+  }
+
+  /** The call an item says it belongs to: on its start, and on a sub-agent's end, whose start may be on a page not loaded. */
+  function markedParent(event: Extract<SessionEvent, { type: "item.started" | "item.delta" | "item.completed" }>): ItemId | undefined {
+    if (event.type === "item.delta" || (event.type === "item.completed" && event.meta?.agentEnd !== true)) return undefined
+    const parent = typeof event.meta?.agentParent === "string" ? (event.meta.agentParent as ItemId) : undefined
+    // A call never belongs to its own thread.
+    return parent === event.itemId ? undefined : parent
   }
 
   /** An item of a sub-agent goes to its thread, not to this conversation; true when `event` was one. */
   function routeAgent(event: SessionEvent): boolean {
     if (event.type !== "item.started" && event.type !== "item.delta" && event.type !== "item.completed") return false
-    const parent = event.type === "item.started" && typeof event.meta?.agentParent === "string" ? (event.meta.agentParent as ItemId) : threadOf.get(event.itemId)
+    const parent = markedParent(event) ?? threadOf.get(event.itemId)
     if (!parent) return false
     threadOf.set(event.itemId, parent)
     const thread = threadState(parent)
     // The thread reads the item as one of its own: without the mark, which would send it to a thread of the thread.
     let own: SessionEvent = event
-    if (event.type === "item.started" && event.meta) {
+    if (event.type !== "item.delta" && event.meta && (event.type === "item.started" || markedParent(event))) {
       const { agentParent: _parent, agentModel: _model, ...meta } = event.meta
       own = { ...event, meta }
     }
@@ -1408,7 +1563,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   function countThread(thread: ThreadState, event: ItemEvent) {
     if (event.type === "item.started" && typeof event.meta?.agentModel === "string") thread.model = event.meta.agentModel
     // A message sent to an ended sub-agent starts it again (Claude Code's SendMessage): its new work reopens the thread, until it ends again.
-    if (event.type === "item.started" && thread.ended && !thread.ended.byUser) thread.ended = undefined
+    // What it said before is the answer of the run that ended, not of this one.
+    if (event.type === "item.started" && thread.ended && !thread.ended.byUser) { thread.ended = undefined; thread.answer = undefined }
     if (event.type === "item.started" && event.kind === "tool_call") {
       thread.tools++
       if (typeof event.meta?.tool === "string") thread.last = event.meta.tool
@@ -1430,6 +1586,14 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     if (event.type === "item.completed" && event.meta?.agentEnd === true) {
       const count = (value: unknown) => (typeof value === "number" ? value : 0)
       if (event.text?.trim()) thread.answer = event.text.slice(0, AGENT_ANSWER_CHARS)
+      const reason = typeof event.meta.endReason === "string" ? event.meta.endReason : ""
+      const ms = count(event.meta.durationMs)
+      thread.ends.set(event.seq, {
+        state: event.status === "ok" ? "completed" : event.status === "error" ? "failed" : event.status === "cancelled" ? "cancelled" : "interrupted",
+        // A stopped one gave no answer: what it said last is not its result.
+        result: event.status === "ok" || event.status === "error" ? thread.answer ?? "" : reason,
+        ...(thread.model ? { model: thread.model } : {}), ...(ms ? { ms } : {}),
+      })
       thread.ended = { status: event.status === "ok" ? "ok" : event.status === "error" ? "error" : event.status === "cancelled" ? "cancelled" : "interrupted", at: event.at, tools: count(event.meta.toolCalls) || thread.tools, tokens: count(event.meta.tokens), durationMs: count(event.meta.durationMs), byUser: event.meta.stoppedBy === "user", ...(typeof event.meta.endReason === "string" && event.meta.endReason ? { reason: event.meta.endReason } : {}) }
     }
   }
@@ -1488,7 +1652,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
 
   /** A user message begins in a live event: which one, and the queue id its turn started with. */
   function noteArrival(event: SessionEvent) {
-    if ((sendingBlocks.length || opening) && event.type === "item.started" && event.kind === "user_message" && event.meta?.notice !== true && event.meta?.shell !== true) arriving = { itemId: event.itemId, ...(opening ? { queueId: opening } : {}) }
+    if (opening && event.type === "item.started" && event.kind === "user_message" && event.meta?.notice !== true && event.meta?.shell !== true) arriving = { itemId: event.itemId, queueId: opening }
     if (event.type === "turn.started") opening = event.queueId
     else if (event.type === "item.started") opening = undefined
     else if (sendingBlocks.length && event.type === "queue.added") queuedTexts.set(event.queueId, event.displayText ?? event.text)
@@ -1501,10 +1665,17 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     // Read again for an older page (`replayed`), the history brings no message that was on its way.
     if (replayed === undefined) noteArrival(event)
     project(event)
-    if (arriving !== undefined && event.type === "item.completed" && event.itemId === arriving.itemId) {
-      const { itemId: _itemId, ...known } = arriving
-      arriving = undefined
-      if (sendingBlocks.length) arrived({ text: event.text ?? "", ...known })
+    if (replayed === undefined && event.type === "item.completed" && (sendingBlocks.length || arriving)) {
+      const queueId = arriving?.itemId === event.itemId ? arriving.queueId : undefined
+      if (queueId) {
+        arriving = undefined
+        here.add(queueId)
+        if (here.size > 16) here.delete(here.values().next().value!)
+      }
+      const block = byItem.get(event.itemId)
+      if (sendingBlocks.length && block?.kind === "user_message" && !block.notice && !block.shell) {
+        arrived({ itemId: event.itemId, text: block.text, ...(queueId ? { queueId } : {}) })
+      }
     }
     remember(event)
     if (event.type === "item.delta" && !event.input && TEXT_KINDS.has(byItem.get(event.itemId)?.kind ?? "")) textDeltas++
@@ -1516,7 +1687,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     // The blocks this event makes carry its seq, whether it is applied live or re-applied when an older page joins.
     applying = event.seq
     // A sub-agent's item is part of the loaded history too: a rebuild for an older page gives the thread its beginning.
-    if (routeAgent(event)) return
+    if (routeAgent(event)) return addAgentEnd(event)
     if (["turn.started", "turn.completed", "turn.cancelled", "turn.interrupted", "turn.failed"].includes(event.type)) usageNotes.apply(event)
     switch (event.type) {
       case "compaction.updated":
@@ -1547,6 +1718,13 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       case "item.started": {
         const previous = blocks[blocks.length - 1]
         if (previous) cache.delete(previous.itemId)
+        if (event.kind === "user_message") {
+          if (event.meta?.notice !== true) goalContinuing = false
+          else if (event.meta.goal === "continuation") {
+            if (goalContinuing) goalRepeats.add(event.itemId)
+            goalContinuing = true
+          }
+        }
         const title = typeof event.meta?.tool === "string" ? event.meta.tool : typeof event.meta?.title === "string" ? event.meta.title : undefined
         add({ itemId: event.itemId, turnId: event.turnId, kind: event.kind, text: "", status: "running", at: event.at, ...(event.meta?.subagent === true ? { meta: event.meta } : {}), ...(title ? { title } : {}), ...(event.meta?.notice === true ? { notice: true as const } : {}), ...(event.kind === "tool_call" && event.meta?.injected === true ? { injected: true as const } : {}), ...(event.meta?.shell === true ? { shell: true as const } : {}), ...(event.meta?.shell === true && event.meta.local === true ? { local: true as const } : {}), ...(event.kind === "compaction" && event.meta ? { meta: event.meta } : {}) })
         countTurnItem(event)
@@ -1578,7 +1756,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
         if (block.kind === "tool_call" && (event.meta?.subagent === true || event.meta?.retitled === true) && typeof event.meta.tool === "string" && event.meta.tool) block.title = event.meta.tool
         if (event.attachments?.length) {
           block.images = event.attachments.length
-          block.attachments = event.attachments.map((ref): Attachment => ({ mime: ref.mime, sha256: ref.sha256, ...(typeof ref.bytes === "number" ? { bytes: ref.bytes } : {}), ...(ref.name ? { name: ref.name } : {}), ...(ref.label ? { label: ref.label } : {}) }))
+          block.attachments = event.attachments.map((ref): Attachment => ({ mime: ref.mime, sha256: ref.sha256, ...(typeof ref.bytes === "number" ? { bytes: ref.bytes } : {}), ...(ref.name ? { name: ref.name } : {}), ...(ref.label ? { label: ref.label } : {}), ...(ref.at !== undefined ? { at: ref.at } : {}) }))
         }
         if (event.render) block.render = event.render
         if (block.kind === "tool_call" && event.toolInput) {
@@ -1611,7 +1789,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
           if (snapshot.meta) block.meta = snapshot.meta
           else delete block.meta
           block.images = snapshot.attachments?.length ?? 0
-          if (snapshot.attachments?.length) block.attachments = snapshot.attachments.map((ref) => ({ mime: ref.mime, sha256: ref.sha256, ...(typeof ref.bytes === "number" ? { bytes: ref.bytes } : {}), ...(ref.name ? { name: ref.name } : {}), ...(ref.label ? { label: ref.label } : {}) }))
+          if (snapshot.attachments?.length) block.attachments = snapshot.attachments.map((ref) => ({ mime: ref.mime, sha256: ref.sha256, ...(typeof ref.bytes === "number" ? { bytes: ref.bytes } : {}), ...(ref.name ? { name: ref.name } : {}), ...(ref.label ? { label: ref.label } : {}), ...(ref.at !== undefined ? { at: ref.at } : {}) }))
           else delete block.attachments
         }
         rebuild()
@@ -1644,6 +1822,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
         break
       case "foreground.state":
         foreground = event.state
+        heard.foreground = true
         break
       case "session.orchestration": {
         const id = `orchestration:${event.groupId}` as ItemId
@@ -1666,14 +1845,23 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       }
       case "session.permission":
         permissionMode = event.mode
+        heard.permission = true
         break
       case "goal.changed": {
         goal = event.change === "cleared" ? undefined : event.goal
+        goalAt = event.at
+        if (goalCard) {
+          cache.delete(goalCard)
+          invalidateCounts()
+        }
+        if (!goal) goalCard = undefined
         if (!goalCardTitle(event.change, event.goal)) break
         const previous = blocks[blocks.length - 1]
         if (previous) cache.delete(previous.itemId)
         // A card belongs to no turn: its own id keeps it out of the undone runs.
         add({ itemId: `goal:${event.seq}` as ItemId, turnId: `goal:${event.seq}` as TurnId, kind: "status", text: "", status: "ok", at: event.at, goal: { change: event.change, goal: event.goal, ...(event.by ? { by: event.by } : {}), ...(event.reason ? { reason: event.reason } : {}), at: event.at } })
+        goalCard = `goal:${event.seq}` as ItemId
+        goalContinuing = false
         invalidateCounts()
         break
       }
@@ -1736,7 +1924,9 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       if ("itemId" in event && typeof event.itemId === "string") touchedItems.add(event.itemId)
       if ("turnId" in event && typeof event.turnId === "string") touchedTurns.add(event.turnId)
     }
+    const current = { foreground, permissionMode }
     if (!joinOlder(older, missed, touchedItems, touchedTurns)) replayWith(older, missed, touchedItems, touchedTurns)
+    if (heard.seeded) ({ foreground, permissionMode } = current)
     olderLoaded += Math.max(0, blocks.length - previousCount)
     invalidateCounts()
   }
@@ -1808,6 +1998,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
           // Without sub-agents on the page, a thread's item is never the page's own: no need to ask whose it is.
           const parent = parents.size ? threadOf.get(event.itemId) ?? subParents.get(event.itemId) : undefined
           if (parent) {
+            // A sub-agent's end cut by the page: its finished row is laid by a replay.
+            if (event.type === "item.completed" && event.meta?.agentEnd === true && subParents.has(event.itemId)) return false
             if (parents.has(parent)) keepFor(threadEvents, parent, event)
             if (subParents.has(event.itemId)) keepFor(handBack, parent, event)
           } else if (items.has(event.itemId)) reapply.push(event)
@@ -1920,6 +2112,9 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     activeTurn = undefined
     settledStart = 0
     goal = undefined
+    goalCard = undefined
+    goalContinuing = false
+    goalRepeats.clear()
     usageLimit = undefined
     rebuiltAt = undefined
     replayed = new Map()
@@ -2087,7 +2282,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     const olderOf = new Map<ItemId, ItemEvent[]>()
     for (const event of older) {
       if (event.type !== "item.started" && event.type !== "item.delta" && event.type !== "item.completed") continue
-      const parent = event.type === "item.started" && typeof event.meta?.agentParent === "string" ? (event.meta.agentParent as ItemId) : threadOf.get(event.itemId)
+      const parent = markedParent(event) ?? threadOf.get(event.itemId)
       if (parent) keepFor(olderOf, parent, event)
     }
     for (const [parent, own] of olderOf) {
@@ -2098,6 +2293,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       thread.open.clear()
       thread.steps = 0
       thread.stepAt = undefined
+      thread.answer = undefined
+      thread.ends.clear()
       thread.ended = undefined
       for (const event of [...own, ...(threadEvents.get(parent) ?? [])].sort(bySeq)) countThread(thread, event)
       cache.delete(parent)
@@ -2117,7 +2314,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     const previousSeq = lastSeq
     const previousFirst = firstSeq ?? Infinity
     const subItems = new Set<string>()
-    for (const event of older) if (event.type === "item.started" && typeof event.meta?.agentParent === "string") subItems.add(event.itemId)
+    for (const event of older) if ((event.type === "item.started" || event.type === "item.completed") && markedParent(event)) subItems.add(event.itemId)
     all.length = 0
     blocks.length = 0
     byItem.clear()
@@ -2146,8 +2343,13 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
     activeTurn = undefined
     settledStart = 0
     goal = undefined
+    goalCard = undefined
+    goalContinuing = false
+    goalRepeats.clear()
     usageLimit = undefined
     rebuiltAt = undefined
+    // Judged again with the whole turn: the older page may bring what the user wrote in it.
+    peerAnswers.clear()
     invalidateCounts()
     // The threads stay (an open thread view reads them); their counters are counted again from the replay, and each thread
     // takes the events it has not seen through its own prepend: the older ones, and the rest of an item that starts on the page.
@@ -2157,6 +2359,8 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       thread.open.clear()
       thread.steps = 0
       thread.stepAt = undefined
+      thread.answer = undefined
+      thread.ends.clear()
       thread.ended = undefined
     }
     replayed = new Map()
@@ -2244,6 +2448,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       childNotices.delete(itemId)
       cache.delete(itemId)
       retained.delete(itemId)
+      longCards.delete(itemId)
       grown.delete(itemId)
       threads.delete(itemId)
     }
@@ -2327,10 +2532,14 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
   return {
     apply,
     replan,
+    /** A short answer came for a message already in the chat: its rows are counted again. */
+    quickReplied: invalidateCounts,
     /** Messages sent to a chat another machine runs, shown as sent until that machine's copy arrives (`Block.sending`). */
     sending: {
       /** Shows `text` as a sent message now; a message that failed before goes, the new one stands in its place. */
-      add({ key, text, at }: { key: string; text: string; at: number }) {
+      add({ key, text, at }: { key: ItemId; text: string; at: number }) {
+        const real = byItem.get(key)
+        if (real?.kind === "user_message" && !real.notice && !real.shell || index.has(`sending:${key}` as ItemId)) return
         for (const failed of sendingBlocks.filter((block) => block.sending!.state === "failed")) dropSending(failed)
         const block: Block = { itemId: `sending:${key}` as ItemId, turnId: `sending:${key}` as TurnId, kind: "user_message", text, status: "ok", at, sending: { state: "sending", key } }
         sendingBlocks.push(block)
@@ -2343,6 +2552,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
         const block = sendingBlocks.find((entry) => entry.sending!.key === key)
         if (!block) return
         if (typeof queueId === "string") {
+          if (here.has(queueId)) return dropSending(block)
           const came = strangers.findIndex((message) => isCopy(message, queueId, block.text))
           if (came >= 0) { strangers.splice(came, 1); return dropSending(block) }
           taken.set(key, queueId)
@@ -2396,6 +2606,17 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       if (lastUsage) return
       lastUsage = { provider: event.provider, model: event.model, contextTokens: usageContext(event), callAt: event.at - (event.profile?.durationMs ?? 0), ...(event.contextWindow ? { contextWindow: event.contextWindow } : {}), ...(event.contextApprox ? { contextApprox: true } : {}), ...(event.compactAt ? { compactAt: event.compactAt } : {}) }
       usageNotes.apply(event)
+      revision++
+    },
+    /**
+     * The session's state and permission mode as the daemon has them, for an opening window with no event that says so: a mode set
+     * long ago, a turn at work since before the window. An event already applied is as new as they are and wins.
+     */
+    seedState(session: { state?: ForegroundState | undefined; permission?: PermissionMode | undefined }) {
+      if (!session.state || !session.permission) return
+      if (!heard.foreground) foreground = session.state
+      if (!heard.permission) permissionMode = session.permission
+      heard.seeded = true
       revision++
     },
     /**
@@ -2558,6 +2779,19 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       invalidateCounts()
     },
     get concealed() { return conceal },
+    /** Whether a click on the card's page strip adds rows under it. */
+    growsByPage(itemId: ItemId): boolean {
+      const block = byItem.get(itemId)
+      return block?.kind === "tool_call" && grows(block)
+    },
+    /** The row naming the file whose diff row `row` of an open card belongs to, for the row pinned while that one is scrolled off; undefined for any other block. */
+    openDiffHeader(itemId: ItemId, width: number, row: number): ViewLine | undefined {
+      const block = byItem.get(itemId)
+      if (block?.kind !== "tool_call" || !isFileEdit(block.title) || levelOf(block) !== "full") return undefined
+      const lines = linesOf(block, width)
+      for (let at = Math.min(row, lines.length - 1); at >= 0; at--) if (isHeading(lines[at]!.spans)) return lines[at]
+      return undefined
+    },
     /** Ctrl+O (S3): expands or collapses every tool card; only tool caches are invalidated. */
     toggleTools() {
       toolsExpanded = !toolsExpanded
@@ -2566,7 +2800,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       detailsState.clear()
       toolOpen.clear()
       toolPage.clear()
-      for (const block of blocks) if (block.kind === "tool_call" || block.kind === "user_message" || block.kind === "compaction") cache.delete(block.itemId)
+      for (const block of blocks) if (block.kind === "tool_call" || block.kind === "user_message" || block.kind === "compaction" || peerAnswers.has(block.itemId)) cache.delete(block.itemId)
       invalidateCounts()
     },
     /**
@@ -2577,6 +2811,11 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
       const block = byItem.get(itemId)
       if (!block) return
       if (block.kind === "tool_call" || block.kind === "artifact" && block.meta?.memorySaved === true) return toggleTool(block, ordinal ?? FOLD_CARD)
+      if (ordinal === FOLD_ANSWER) {
+        detailsState.set(`${itemId}:answer`, !answerOpen(itemId))
+        cache.delete(itemId)
+        return invalidateCounts()
+      }
       if (block.kind === "compaction") {
         if (!openItems.delete(itemId)) openItems.add(itemId)
         cache.delete(itemId)
@@ -2611,7 +2850,7 @@ export function createTranscript(options: { appearance?: Partial<TuiProfile>; /*
             toolOpen.set(block.itemId, true)
             revealedCards.set(block.itemId, own)
           }
-          toolPage.set(block.itemId, Math.floor(Math.max(0, lines.findIndex(has)) / TOOL_PAGE_LINES))
+          toolPage.set(block.itemId, Math.floor(Math.max(0, lines.findIndex(has)) / (grows(block) ? DIFF_OPEN_ROWS : TOOL_PAGE_LINES)))
           cache.delete(block.itemId)
           invalidateCounts()
         }

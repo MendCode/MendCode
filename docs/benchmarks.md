@@ -173,5 +173,5 @@ The same day, offline (load average 1.0–1.5):
 | One process, frame p95, scroll / stream | 3.2 to 5.2 ms / 3.4 to 5.5 ms | Same run |
 | One process, first frame | 199–205 ms / 206–207 ms / 212 ms | Same run ([performance](performance.md#solo-mode-one-process)) |
 
-The binary was 98.8 MB on Bun 1.4.5; the current builds use Bun 1.3.13 and weigh 73.6 MB. The full tables of that run, the Bun
+The binary in that run was 98.8 MB on Bun 1.4.5. The 73.6 MB build [above](#install-size) used Bun 1.3.13. Releases now use Bun 1.4.5. The full tables of that run, the Bun
 1.3.13 to 1.4.5 comparison and every earlier change are in [performance](performance.md).

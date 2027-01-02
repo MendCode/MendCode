@@ -336,7 +336,8 @@ export function createSealedTurns(db: Database) {
           if (stopped || blocks < limit) settled.add(sessionId)
         }
       })()
-      return { blocks, rows: moved, complete: blocks < limit }
+      // A full batch may have been all sessions that cannot seal: others can still wait behind them.
+      return { blocks, rows: moved, complete: blocks < limit && ids.length < limit }
     },
     forget(sessionId: string) {
       settled.delete(sessionId)

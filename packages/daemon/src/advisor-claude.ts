@@ -60,11 +60,16 @@ const count = (value: unknown) => (typeof value === "number" && Number.isFinite(
  * an error, answers an error, does not answer within `timeoutMs` or is cancelled. The caller (`createAdvisor`) turns a rejection into
  * a neutral verdict, so the turn goes on without the advice.
  */
-export async function runClaudeAdvisor(input: { bin: string; cwd: string; system: string; prompt: string; model: ModelChoice; signal: AbortSignal; timeoutMs?: number; environment?: Record<string, string> }): Promise<{ text: string; usage?: AdvisorUsage; account: string }> {
+export async function runClaudeAdvisor(input: { bin: string; cwd: string; system: string; prompt: string; images?: import("@mendcode/engine-native").RequestImage[]; model: ModelChoice; signal: AbortSignal; timeoutMs?: number; environment?: Record<string, string> }): Promise<{ text: string; usage?: AdvisorUsage; account: string }> {
   if (input.signal.aborted) throw new Error("[ADVISOR]: cancelled")
   let proc: ReturnType<typeof Bun.spawn>
   try {
-    proc = Bun.spawn([input.bin, ...claudeAdvisorArgs({ model: input.model, system: input.system })], { cwd: input.cwd, stdin: "pipe", stdout: "pipe", stderr: "pipe", env: input.environment ?? claudeAdvisorEnvironment() })
+    const args = claudeAdvisorArgs({ model: input.model, system: input.system })
+    if (input.images?.length) {
+      args[args.indexOf("--output-format") + 1] = "stream-json"
+      args.push("--input-format", "stream-json", "--verbose")
+    }
+    proc = Bun.spawn([input.bin, ...args], { cwd: input.cwd, stdin: "pipe", stdout: "pipe", stderr: "pipe", env: input.environment ?? claudeAdvisorEnvironment() })
   } catch (error) {
     throw new Error(`[ADVISOR]: \`claude\` could not start (${error instanceof Error ? error.message.slice(0, 120) : "unknown error"}); Claude Code must be installed and signed in`)
   }
@@ -76,11 +81,14 @@ export async function runClaudeAdvisor(input: { bin: string; cwd: string; system
   try {
     const stdin = proc.stdin as { write(data: string): unknown; end(): unknown }
     // A process that exits before it reads its input closes the pipe; the exit code then says why.
-    try { stdin.write(input.prompt); stdin.end() } catch { /* reported through the exit */ }
+    const body = input.images?.length ? JSON.stringify({ type: "user", message: { role: "user", content: [
+      { type: "text", text: input.prompt }, ...input.images.map(image => ({ type: "image", source: { type: "base64", media_type: image.mime, data: image.base64 } })),
+    ] } }) + "\n" : input.prompt
+    try { stdin.write(body); stdin.end() } catch { /* reported through the exit */ }
     const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout as ReadableStream).text(), new Response(proc.stderr as ReadableStream).text(), proc.exited])
     if (stopped === "timeout") throw new Error(`[ADVISOR]: Claude Code did not answer within ${Math.round((input.timeoutMs ?? CLAUDE_ADVISOR_TIMEOUT_MS) / 1000)} s`)
     if (stopped === "cancelled") throw new Error("[ADVISOR]: cancelled")
-    const message = resultOf(stdout)
+    const message = input.images?.length ? stdout.trim().split("\n").reverse().map(resultOf).find(Boolean) : resultOf(stdout)
     if (code !== 0 && !message) throw new Error(`[ADVISOR]: Claude Code exited with ${code}${stderr.trim() ? `: ${stderr.trim().slice(-STDERR_TAIL)}` : ""}`)
     if (!message) throw new Error("[ADVISOR]: Claude Code printed no result")
     const text = typeof message.result === "string" ? message.result : ""

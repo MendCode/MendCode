@@ -21,7 +21,7 @@ Tab in the chat prompt only completes a slash command.
 
 | Mode | Native model context |
 |---|---|
-| `minimal` | A small MendCode boundary, the one-line docs pointer, your project and user instructions, and independently selected memories. Skills are listed by the `skill` tool (called with no name), not in the prompt |
+| `minimal` | A small MendCode boundary, the one-line docs pointer, one sentence on taking few steps, your project and user instructions, and independently selected memories. Skills are listed by the `skill` tool (called with no name), not in the prompt |
 | `focus` | Native coding harness, your project and user instructions, the skill catalog (name and one-line description, at most 4,000 characters), a one-line family note, the working core (four habits, below), the model note when one matches, the capability line, boundary and memories. The lean default |
 | `guide` | Focus with the provider guide in place of the working core: the working basics every family shares and a longer guide to how the model's family uses MendCode's tools, with model notes (reasoning versus not, size variants). Costs more on every call, see below |
 | `full` | Guide plus a short operator's guide to MendCode itself (about 1,370 characters, generated from the reference cards) and family context files |
@@ -142,9 +142,11 @@ Automatic equivalence between v1 focus and v2 areas remains a user decision. Are
 
 ## The provider guide (`guide`), budgets and the operator guide
 
-`focus` is the lean default and its text is what it was before `guide` existed plus three parts: the docs pointer below, the working core and, when one matches the model, the family file's model note. Without those three it is byte for byte the earlier text for every family that existed before `guide` (pinned by `packages/daemon/test/prompt-guidance.test.ts` against `packages/daemon/test/fixtures/prompt-focus-pre-guide.json`), and `glm`, `minimax`, `grok` and `local` have a one-line note of the same size, enough for `auto` to resolve them.
+`focus` is the lean default and its text is what it was before `guide` existed plus three parts: the docs pointer below, the working core and, when one matches the model, the family file's model note. Without those three, and with a base prompt of your own (`SYSTEM.md`), it is byte for byte the earlier text for every family that existed before `guide` (pinned by `packages/daemon/test/prompt-guidance.test.ts` against `packages/daemon/test/fixtures/prompt-focus-pre-guide.json`), and `glm`, `minimax`, `grok` and `local` have a one-line note of the same size, enough for `auto` to resolve them.
 
-The working core is the `<!-- focus -->` block at the end of `basics.prompt.md` (272 characters, at most 600; its `todo` line moved to the plan line below): say in one sentence what a batch of changing tool calls will do, cite code as `path:line`, answer with the result first and then the check and what stays unverified.
+Beside the packaged base prompt, `focus` sends a short boundary with only the rules that prompt lacks (scope, permissions, budgets, unrelated work, invented results, loops), names only the model unless the role or workflow is not the default one, and leaves out the Codex family's line, which repeated the base. `guide`, `full`, `minimal` and a `SYSTEM.md` keep the whole boundary.
+
+The working core is the `<!-- focus -->` block at the end of `basics.prompt.md` (at most 600 characters; its `todo` line moved to the plan line below): say in one sentence what a batch of changing tool calls will do, and answer with the result first, then the check and what stays unverified. Citing code as `path:line` is in the base prompt.
 
 That diffs and whole files are not pasted is said once, by the base prompt.
 
@@ -156,7 +158,7 @@ Nothing in it is on unless you choose it (`/prompt-mode guide`, the setup and cu
 
 **Cost notice.** Wherever a mode is chosen or shown, MendCode says what it costs: the estimated tokens the mode puts in front of every model call for the current model's family, measured on the real composed text (the packaged base prompt plus the mode's parts, characters over four, without your project instructions, skills or memory, which no mode changes).
 
-The line reads `guide · +620 tokens per call (1,190 total)`, the part added over `focus` and the whole prompt (`minimal` and `focus` read `focus · 570 tokens per call`), and for `guide` and `full` a warning, `sent with every call`, follows it (a second line in the pages, after ` · ` in notices).
+The line reads `guide · +550 tokens per call (1,150 total)`, the part added over `focus` and the whole prompt (`minimal` and `focus` read `focus · 600 tokens per call`), and for `guide` and `full` a warning, `sent with every call`, follows it (a second line in the pages, after ` · ` in notices).
 
 It appears in the `/prompt-mode` page (under the highlighted mode) and in the notice after `/prompt-mode <mode>`, in the `/setup` and `/customize` prompt rows, and in `mendcode prompt mode|cycle-mode|status` (first line of the plain output; the JSON carries the numbers as `costs: [{ mode, tokens, overFocus }]`).
 
@@ -184,10 +186,10 @@ Budgets (characters, tokens estimated as characters over four; `PROMPT_BUDGETS` 
 
 | Mode | Characters (tokens) | Over `focus` | Ceiling (characters) |
 |---|---|---|---|
-| `minimal` | 915 (229), the same for every family | -2,761 to -2,937 | 920 |
-| `focus` | 3,852 for `neutral` (963), 3,676 to 3,727 for a family (919 to 932), plus the model note when one matches | 0 | the core at most 600 |
-| `guide` | 4,558 for `neutral` (1,140), 5,538 to 6,109 for a family (1,385 to 1,528) | +706 for `neutral`, +1,862 to +2,382 for a family | 6,500 |
-| `full` | 6,058 for `neutral` (1,515), 7,038 to 7,609 for a family (1,760 to 1,903) | `guide` plus about 1,500 characters (+375 tokens) | 7,800 |
+| `minimal` | 1,236 (309), the same for every family | -1,039 to -1,213 | 1,290 |
+| `focus` | 2,415 for `neutral` (604), 2,275 to 2,449 for a family (569 to 613), plus the model note when one matches | 0 | the core at most 600 |
+| `guide` | 4,607 for `neutral` (1,152), 5,587 to 6,158 for a family (1,397 to 1,540) | +2,192 for `neutral`, +3,177 to +3,883 for a family | 6,560 |
+| `full` | 6,357 for `neutral` (1,590), 7,337 to 7,908 for a family (1,835 to 1,977) | `guide` plus 1,750 characters (+438 tokens) | 8,300 |
 
 What the terminal draws (`packages/daemon/prompts/rendering.md`) is told by mode: `minimal` and `custom` say nothing, `focus` (balanced) one sentence (Markdown is drawn, a `mermaid` fence draws a diagram, `> [!NOTE]`/`> [!WARNING]` make a callout, images are not drawn), and `guide` and `full` the exact syntax with when to use it (the Markdown forms, the Mermaid families, the five callouts `NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`, swatches, path links).
 
@@ -203,7 +205,7 @@ Everything in it is static: no date, path, model name or counter, so a provider 
 
 The prompt parts are ordered base, instructions, skills, boundary, family note, working core or provider guide, model note, then (in `full`) the operator guide and family context files, then the capability line, and the memory block last, because memory is chosen per user message.
 
-**Plan line.** While the call's catalogue lists `todo` (balanced and full, feature `visible_plan`), `focus`, `guide` and `full` carry one line right before the capability line (`packages/daemon/prompts/visible-plan.md`, 165 characters; the harness line 156): call `todo` first for work of three or more steps, the user follows it in the progress row, update it and do not restate it.
+**Plan line.** While the call's catalogue lists `todo` (balanced and full, feature `visible_plan`), `focus`, `guide` and `full` carry one line right before the capability line (`packages/daemon/prompts/visible-plan.md`, at most 200 characters, like the harness line): use `todo` for long work with several parts, not for a single fix, send it together with the next tool call so it costs no model call of its own, and do not restate it.
 
 Without the tool there is no line, so minimalist and a balanced session with `/tier visible_plan off` carry none.
 

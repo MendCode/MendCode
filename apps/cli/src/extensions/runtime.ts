@@ -64,7 +64,7 @@ type SlotEntry = Owned & { name: SlotName; render: SlotRenderer }
 type ToolEntry = Owned & { tool: string; render: ToolRenderer }
 type MessageStyleEntry = Owned & { role: MessageRole; style: MessageStyle }
 type MarkdownEntry = Owned & { role: MessageRole; transform: MarkdownTransformer }
-type CommandEntry = { owner: string; name: string; description: string; run: (args: string, actions: TuiActions) => void; replaces?: true }
+type CommandEntry = { owner: string; name: string; description: string; hint?: string; run: (args: string, actions: TuiActions) => void; replaces?: true }
 type PageEntry = Owned & { id: string; page: ExtensionPage; replaces?: true }
 type ModalEntry = Owned & { id: string; modal: ExtensionModal }
 /** A footer segment (`api.footerSegment`, drawn from `ext:<id>` in `footerRows`) or a session figure (`api.stat`, from `ext:<id>` in `topbarStats`). */
@@ -376,7 +376,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
           const [replaced] = commands.splice(i, 1)
           if (replaced!.owner !== owner) conflicts.push({ winner: owner, loser: replaced!.owner, message: `/${command} of ${replaced!.owner} is replaced by ${owner}, which loads later` })
         }
-        commands.push({ owner, name: command, description: oneLine(description), run, ...(replaces && reserved.has(command) ? { replaces: true as const } : {}) })
+        commands.push({ owner, name: command, description: oneLine(description), ...(typeof replaceOptions?.argumentHint === "string" && replaceOptions.argumentHint.trim() ? { hint: oneLine(replaceOptions.argumentHint) } : {}), run, ...(replaces && reserved.has(command) ? { replaces: true as const } : {}) })
         claimed.push({ surface: "commands", name: `/${command}`, owner })
         changed()
       },
@@ -614,7 +614,7 @@ export function createExtensionRuntime(options: ExtensionRuntimeOptions) {
         transforms: markdowns.filter((entry) => entry.owner === extension.name).length,
       }))
     },
-    commands: (): ReadonlyArray<{ name: string; description: string }> => commands.map(({ name, description }) => ({ name, description })),
+    commands: (): ReadonlyArray<{ name: string; description: string; hint?: string }> => commands.map(({ name, description, hint }) => ({ name, description, ...(hint ? { hint } : {}) })),
     /**
      * The view-slot registry (docs/views.md): `has`/`call` are what the view host uses; `status` and `reset` feed
      * `/customize` → Views. Faults open a circuit breaker per view; nothing a view does reaches a frame.

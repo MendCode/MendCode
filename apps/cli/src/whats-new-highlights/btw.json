@@ -1,0 +1,11 @@
+{
+  "id": "btw",
+  "title": "Buttons in the side chat",
+  "headline": "Ask on the side and bring the answer back",
+  "text": "The side chat shows what its tools printed, suggests first questions and sends an answer to your prompt as a draft.",
+  "example": ["/btw why does the sign-in fail?", "✓ Grep toLowerCase  4 in 2 files", "✓ Read src/login.ts  1-80", "The email is looked up as typed. Trim it first.", "[↗ to chat] [copy] [ask again]"],
+  "command": "/btw",
+  "audience": "people who ask while the work goes on",
+  "change": "has buttons for a new chat, earlier ones",
+  "rank": 3
+}

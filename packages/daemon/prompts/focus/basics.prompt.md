@@ -10,6 +10,5 @@ Working here:
 - Finish with what changed, the check you ran and its result, and what stays unverified.
 <!-- focus -->
 How to work here:
-- Before a batch of tool calls that changes something, say in one sentence what you will do; do not narrate reads or each call.
-- Cite code as `path:line`.
-- Answer with the result first, then the check you ran and its outcome, and what stays unverified.
+- Before calls that change something, say in one sentence what you will do; do not narrate reads or each call.
+- Answer with the result first, then the check you ran, its outcome and what stays unverified.

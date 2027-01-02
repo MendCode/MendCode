@@ -4,6 +4,7 @@ import { panelGrid, clip } from "./deck"
 import { pickerFrame } from "./picker-frame"
 import { renderMarkdown } from "./markdown"
 import { todayTimeOrDateTime } from "./time"
+import { withoutUnfinished } from "@mendcode/protocol/unfinished"
 import { readableText } from "./reply-comments"
 import { pageSearchKey, SEARCH_HINT, searchMatches } from "./page-search"
 
@@ -30,7 +31,7 @@ export function historyTurns(report: HistoryReport | undefined, query: string): 
 function itemRows(item: HistoryItem, width: number, full: boolean): Line[] {
   const name = item.kind === "user_message" ? "You" : item.kind === "agent_message" ? "Assistant" : item.tool ?? item.kind
   const rows: Line[] = [[{ text: name, fg: "primary", bold: true }, ...(item.kind === "tool_call" ? [{ text: ` · ${item.status}`, fg: "muted" as const }] : [])], []]
-  rows.push(...renderMarkdown(readableText(item.text), width))
+  rows.push(...renderMarkdown(readableText(item.kind === "agent_message" ? withoutUnfinished(item.text) : item.text), width))
   if (item.attachments?.length) rows.push(...item.attachments.map((name): Line => [{ text: `file ${name}`, fg: "muted" }]))
   if (item.truncated) rows.push([{ text: "Additional output omitted", fg: "warning" }])
   rows.push([])
@@ -66,7 +67,7 @@ export function renderHistoryPage(input: { state: HistoryState; report: HistoryR
       rows.push(clip([{ text: on ? "› " : "  ", fg: "primary" }, { text: `${index + 1} ${firstPlainLine(turn.preview)}`, fg: on ? "primary" : "text", bold: on }], w))
       if (state.view !== "pages") rows.push(clip([{ text: `  ${todayTimeOrDateTime(turn.at, input.now)} · ${turn.outcome}${state.tools !== "hidden" && tools.length ? ` · ${tools.length} tools` : ""}`, fg: "muted" }], w))
       if (state.view === "tree" && !state.collapsed.includes(turn.turnId)) {
-        for (const item of turn.items.filter((item) => item.kind === "agent_message")) rows.push(clip([{ text: `  └─ ${firstPlainLine(item.text)}`, fg: "muted" }], w))
+        for (const item of turn.items.filter((item) => item.kind === "agent_message")) rows.push(clip([{ text: `  └─ ${firstPlainLine(withoutUnfinished(item.text))}`, fg: "muted" }], w))
       }
       if (state.tools === "tree" && !(state.view === "tree" && state.collapsed.includes(turn.turnId))) for (const tool of tools) rows.push(clip([{ text: `  ├─ ${tool.tool ?? "tool"} · ${tool.status}`, fg: "muted" }], w))
     })

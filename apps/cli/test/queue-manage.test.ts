@@ -163,7 +163,7 @@ test("a handed row shows as delivered and x, e, s and K on it explain why withou
   await h.type("/queue\r")
   await Bun.sleep(5)
   for (let i = 0; i < 3; i++) await h.app.onKey("\x1b[B")
-  expect(h.text().join("\n")).toContain("DELIVERED")
+  expect(h.text().join("\n")).toContain("Delivered")
   for (const key of ["x", "x", "e", "s", "K"]) await h.app.onKey(key)
   for (const type of ["queue.remove", "queue.edit", "queue.steer", "queue.reorder"] as const) expect(h.sentOf(type)).toHaveLength(0)
   const shown = h.text().join("\n")

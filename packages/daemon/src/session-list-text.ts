@@ -1,3 +1,4 @@
+import { PROGRAM_NAME } from "@mendcode/program"
 import { homedir } from "node:os"
 import { redactSecrets } from "@mendcode/protocol"
 
@@ -82,6 +83,12 @@ export function compactList(input: { header: string; now: number; rows: readonly
 
 /** The header of every session list; the state column is left out of a row whose session is idle. */
 export const SESSION_HEADER = "id · [state] · age · title"
+
+/**
+ * Ends a list that looked past this project, or at who is busy: "who is working" is also asked about bots, whose work in their own app
+ * no session here shows. Part of the answer, so it costs nothing until a session asks.
+ */
+export const BOTS_ELSEWHERE = `Bots work in their own apps too, which this list does not show: to know who is working or to message one, run \`${PROGRAM_NAME} bot list\` (${PROGRAM_NAME} docs bots).`
 
 /** `peers.list` rows as the compact list; `capped` adds the line that says the maximum was returned. */
 export function sessionListLines(input: { sessions: ReadonlyArray<{ sessionId: string; shortId?: string | undefined; title: string; state: string; updatedAt: number; directory?: string | undefined }>; now: number; capped?: boolean; attached?(sessionId: string): boolean }): string[] {

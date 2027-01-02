@@ -1,9 +1,12 @@
 import { detectTerminal, optionNotice, preload } from "../lazy-pages"
-import { configureKeyLabels, isMac, keyLabelState } from "../key-labels"
+import { configureKeyLabels, isMac, keyLabelState, noteCmdKeys } from "../key-labels"
+import { CMD_SHIFT_L, CMD_SHIFT_S } from "../keyboard-protocol"
 import { keyName } from "../keymap"
 import { OPTION_BINDINGS, showsAltWorks, optionBindingFor, type OptionBindingKey } from "../../view/option-keys"
 import { liveAttachments } from "../../view/attachments"
 import type { AppContext } from "./context"
+
+const GHOSTTY = /ghostty/i
 
 /**
  * On a Mac whose terminal types the character Option makes (`œ` for Option+Q), a lone character that is Option+key of a default alt
@@ -32,8 +35,13 @@ export function createOptionKeys(ctx: AppContext) {
     configureKeyLabels({ altWorks: true })
     ctx.requestFrame()
   }
-  input.screen.keyboard?.subscribe((active) => active && altSeen())
-  if (input.screen.keyboard?.active) altSeen()
+  /** The terminal reports keys for real: Option is Alt, and Ghostty, which keeps neither of these two as shipped, hands them over. Another terminal's ⌘ keys are named once one arrives. */
+  function keysReported() {
+    altSeen()
+    if (GHOSTTY.test(`${ctx.env.TERM_PROGRAM ?? ""} ${ctx.env.TERM ?? ""}`) && !ctx.env.TMUX) noteCmdKeys(CMD_SHIFT_S, CMD_SHIFT_L)
+  }
+  input.screen.keyboard?.subscribe((active) => active && keysReported())
+  if (input.screen.keyboard?.active) keysReported()
 
   const afterSelection = () => state.selection?.moved === true || ctx.comments.offering()
   const emptyPrompt = () => editor.isEmpty() && liveAttachments(state.attachments, editor.text).length === 0 && !state.shellMode
@@ -42,7 +50,7 @@ export function createOptionKeys(ctx: AppContext) {
   const live: Record<OptionBindingKey, () => boolean> = {
     q: () => afterSelection() || emptyPrompt(),
     l: () => ctx.comments.hasActive() && (afterSelection() || emptyPrompt()),
-    r: emptyPrompt, p: emptyPrompt, ",": emptyPrompt, ".": emptyPrompt,
+    r: emptyPrompt, p: emptyPrompt, ",": emptyPrompt, ".": emptyPrompt, t: emptyPrompt, g: emptyPrompt, v: emptyPrompt,
     "}": () => state.tuiProfile.rightSidebar && emptyPrompt(),
     b: () => false, s: () => false, m: () => false,
   }
@@ -70,7 +78,13 @@ export function createOptionKeys(ctx: AppContext) {
     return OPTION_BINDINGS[binding]
   }
 
-  return { rewrite }
+  /** The character Option+G types, read as that key: while the notice of a chat put away is new it undoes also with text in the prompt. */
+  function takingBack(key: string): string {
+    if (optionIsAlt || key <= "\x7f" || state.tuiProfile.optionKeys === "off" || !isMac(input.platform) || [...key].length !== 1) return key
+    return bound("g") && optionBindingFor(key, input.keyboardLayout?.()) === "g" ? OPTION_BINDINGS.g : key
+  }
+
+  return { rewrite, takingBack }
 }
 
 export type OptionKeys = ReturnType<typeof createOptionKeys>

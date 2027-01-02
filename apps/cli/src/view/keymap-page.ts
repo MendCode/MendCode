@@ -28,8 +28,8 @@ function nameOf(seq: string): string {
   if (edge) return `${MODIFIERS[edge[2]!]}+${edge[1] === "1" ? "home" : "end"}`
   return keyName(seq) ?? JSON.stringify(seq).slice(1, -1)
 }
-const leaderName = (bindings: Bindings, key: string) => `${nameOf(bindings.leaderKey)} ${key}`
-const leaderSpec = (key: string) => (key === key.toLowerCase() ? `leader+${key}` : `leader+shift+${key.toLowerCase()}`)
+const leaderName = (bindings: Bindings, key: string) => `${nameOf(bindings.leaderKey)} ${keyName(key) ?? key}`
+const leaderSpec = (key: string) => (key < " " ? `leader+${keyName(key) ?? key}` : key === key.toLowerCase() ? `leader+${key}` : `leader+shift+${key.toLowerCase()}`)
 
 function boundAction(bound: Bound): string {
   return "action" in bound ? bound.action : `extension:${bound.owner}`
@@ -111,9 +111,10 @@ export function specFromKey(seq: string): { ok: true; spec: string; name: string
   return parsed.ok ? { ok: true, spec: name, name } : { ok: false, error: parsed.error }
 }
 
-/** The chord after the leader as the file spells it; only a single visible character counts. */
+/** The chord after the leader as the file spells it: a single visible character, or a letter with ctrl still held. */
 export function chordFromKey(bindings: Bindings, seq: string): { ok: true; spec: string; name: string } | { ok: false; error: string } {
-  if ([...seq].length !== 1 || seq <= " " || seq === "\x7f") return { ok: false, error: "a chord is the leader and one letter, digit or symbol" }
+  const held = /^[\x01-\x1a]$/.test(seq) && parseKeySpec(leaderSpec(seq)).ok
+  if (!held && ([...seq].length !== 1 || seq <= " " || seq === "\x7f")) return { ok: false, error: "a chord is the leader and one letter, digit or symbol" }
   return { ok: true, spec: leaderSpec(seq), name: leaderName(bindings, seq) }
 }
 

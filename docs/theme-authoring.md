@@ -6,6 +6,12 @@ A theme or a look is made of data, not code: a color file, a terminal profile, a
 
 `themes/<name>.json` holds the colors of the theme roles (`primary`, `muted`, `text`, `success`, `warning`, `error`, `info`, `border`, `accent`...). Everything MendCode draws, and every view and extension, asks for a role, so a theme recolors it all at once. Choose it with `theme` in the profile or `/theme`. Extensions that need a fixed color pass a hex value; one that follows the theme passes the role name.
 
+### Background and contrast
+
+In a native theme, set `background` to a hex color and provide `colors`. Set `dark: false` for a light theme. Without `dark`, MendCode assumes a dark theme. The optional `label` is trimmed to 40 characters.
+
+By default MendCode paints the theme background when the terminal reports a different light or dark mode. Set `paintBackground` to `always` to paint even without a report, or `never` to keep the terminal background. See [Theme background](customize.md#theme-background).
+
 ## Symbols
 
 `glyphs` (`auto`, `ascii`, `unicode`, `nerd`) is the one symbol set every view draws with. A theme that needs ASCII-safe output sets `glyphs: ascii`; the footer's `footerPackSymbols: text` draws words only. See [choose glyphs](customize.md#choose-glyphs).

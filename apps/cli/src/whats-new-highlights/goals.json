@@ -1,0 +1,12 @@
+{
+  "id": "goals",
+  "title": "Goals that got stuck",
+  "headline": "A goal goes on after a failed turn",
+  "text": "A turn that fails is tried again on its own, twice, instead of stopping until you write.",
+  "example": ["/goal fix the sign-in tests", "◆ goal · continuing", "✗ turn failed  stream stalled", "✓ tried again on its own", "◎ goal 12k/50k · 4m"],
+  "command": "/goal",
+  "audience": "people who leave long work running",
+  "change": "A goal whose turn fails retries it on its own",
+  "rank": 2,
+  "fixed": true
+}

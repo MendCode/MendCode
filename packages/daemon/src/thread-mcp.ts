@@ -46,13 +46,13 @@ const schemas = {
 type Name = keyof typeof schemas
 const descriptions: Record<Name, string> = {
   thread_list: "List other local threads in this project, newest first: id (use it as printed), state when busy, age, title. 10 by default, limit up to 100; query (title) and state narrow it.",
-  thread_create: "Create an idle child thread in this project with inherited permissions. Use thread_message to start it.",
+  thread_create: "Create an idle sub-agent under this chat, with inherited permissions; thread_message starts it. It is not a chat of the user's: for a new chat, session or thread they ask for, use the threads tool, action=start.",
   thread_message: "Send a self-contained message to another project thread. Normal approvals and peer rate limits apply.",
   thread_wait: "Wait until a project thread is idle and read its latest answer. Timeout does not cancel it.",
   thread_read: "Read a bounded, redacted page of another project thread (messages cut short). limit=1 reads the newest message whole (up to 24000 characters; offset reads on). Reasoning is excluded.",
   thread_search: "Search a bounded page of another project thread. Follow the before cursor for older history.",
   thread_interrupt: "Interrupt the running turn of another project thread.",
-  delegate_task: "Start a child agent on any configured engine, with its own model and effort (xhigh etc.) in this call, with fresh context and inherited permission ceiling. Default: async; background=false waits for completion. task_id continues a child you started, with its history; add model to go on with another model (after a usage limit, or a cheaper one). bare=true (task_bare, only if the user asks): no instructions, memories or skills.",
+  delegate_task: "Start a sub-agent (not a new chat) on any configured engine, with its own model and effort (xhigh etc.) in this call, with fresh context and inherited permission ceiling. Default: async; background=false waits for completion. task_id continues a child you started, with its history; add model to go on with another model (after a usage limit, or a cheaper one). bare=true (task_bare, only if the user asks): no instructions, memories or skills.",
   task_progress: "Use only when the user asks how far along a running sub-agent is (yours, or one started with delegate_task): a short summary from a cheap model of what it has done, what it is doing now and what seems left, with a labelled estimate or \"cannot estimate\". task_id is optional when one sub-agent runs; a finished or unknown one is answered plainly. Do not call it to poll.",
   orchestrator_capabilities: "Describe this process's project-scoped thread tools and limits.",
 }
@@ -115,16 +115,20 @@ export function createThreadMcp(options: {
    */
   const retired = new Map<string, { sessionId: string; until: number; /** False for a turn that was cancelled: its token is revoked, only still scrubbed from output. */ reusable: boolean }>()
   const RETIRED_MAX = 64
+  /** Tokens a process that still runs was started with: their hour does not run while it does. Each still answers only for a live turn of its session. */
+  const held = new Map<string, number>()
+  const live = (token: string, until: number, now: number) => until > now || held.has(token)
   function retire(lease: Lease, reusable: boolean) {
     const now = options.clock.now()
-    for (const [token, entry] of retired) if (entry.until <= now) retired.delete(token)
+    for (const [token, entry] of retired) if (!live(token, entry.until, now)) retired.delete(token)
     retired.set(lease.token, { sessionId: lease.turn.sessionId, until: now + MAX_MS, reusable })
-    while (retired.size > RETIRED_MAX) retired.delete(retired.keys().next().value!)
+    for (const token of retired.keys()) if (retired.size > RETIRED_MAX && !held.has(token)) retired.delete(token)
   }
   /** The live lease of the session an ended turn's `bytes` token belonged to, when that token's hour has not run out. */
   function successor(bytes: Buffer): Lease | undefined {
-    const entry = [...retired].find(([token]) => bytes.length === token.length && timingSafeEqual(bytes, Buffer.from(token)))?.[1]
-    if (!entry?.reusable || entry.until <= options.clock.now()) return undefined
+    const found = [...retired].find(([token]) => bytes.length === token.length && timingSafeEqual(bytes, Buffer.from(token)))
+    const entry = found?.[1]
+    if (!entry?.reusable || !live(found![0], entry.until, options.clock.now())) return undefined
     return [...leases].reverse().find((lease) => lease.turn.sessionId === entry.sessionId && valid(lease))
   }
   /** `text` without the lease's token or any earlier token of its session: a kept process still holds the earlier one and may echo it. */
@@ -321,7 +325,19 @@ export function createThreadMcp(options: {
             flush() { const safe = scrub(held); held = ""; return safe },
           }
         }
-        return { get args() { return args() }, servers, instructions: lease.instructions, scrub, stream, waiting: () => leases.has(lease) && lease.pending > 0, release: lease.release }
+        /** A process started with this token runs: the returned call says it ended. */
+        const keep = () => {
+          held.set(lease.token, (held.get(lease.token) ?? 0) + 1)
+          let dropped = false
+          return () => {
+            if (dropped) return
+            dropped = true
+            const left = held.get(lease.token)! - 1
+            if (left) held.set(lease.token, left)
+            else held.delete(lease.token)
+          }
+        }
+        return { get args() { return args() }, keep, servers, instructions: lease.instructions, scrub, stream, waiting: () => leases.has(lease) && lease.pending > 0, release: lease.release }
       } catch (error) { lease.release(); throw error }
     },
     stop() { for (const lease of [...leases]) lease.release() },

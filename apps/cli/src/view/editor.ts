@@ -3,6 +3,8 @@
  * Pure state: key handling returns what happened; rendering is elsewhere.
  */
 import { EDIT_KEYS, type EditAction } from "./editor-actions"
+import type { Line } from "../ui/theme"
+import { promptWindow, type PromptView } from "./prompt-window"
 import { textWidth } from "./wrap"
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 /** Exported so other pure view modules (mentions) index text the same way the editor does. */
@@ -92,6 +94,56 @@ export function editorRows(text: string, width: number, wordWrap = false, tokens
 }
 
 export type EditorRow = ReturnType<typeof editorRows>[number]
+
+/**
+ * What a drawn span of an editable box says about itself, so the mouse finds the text wherever the layout put it
+ * (ui/app/field-mouse.ts): its editor, the row of the box it is on, the rows and cells of the box, whether it is a one-row field that
+ * scrolls sideways (`fieldLine`), and whether the row draws the cursor as a block of its own, and whether
+ * the card around it may show only some of its rows (`cut`). A symbol, so cloning a row for a custom
+ * view leaves the editor out.
+ */
+export const FIELD = Symbol("field")
+export type FieldMark = { editor: Editor; row: number; rows: number; width: number; line?: true; block?: true; cut?: true }
+
+export const markField = (line: Line, mark: FieldMark): Line => line.map((span) => ({ ...span, [FIELD]: mark }))
+
+/** `chars` with the graphemes `[from, to)` drawn as selected (the prompt's selected look). */
+function selectedSpans(chars: readonly string[], from: number, to: number): Line {
+  if (to <= from) return [{ text: chars.join(""), fg: "text" }]
+  return [{ text: chars.slice(0, from).join(""), fg: "text" }, { text: chars.slice(from, to).join(""), fg: "background", bg: "primary" }, { text: chars.slice(to).join(""), fg: "text" }]
+}
+
+/** Row `row` of a box of `rows` rows that shows `visual` of `editor`: its text, what is selected in it, and where it is. */
+export function fieldRow(editor: Editor, visual: EditorRow, { row, rows, cut }: { row: number; rows: number; cut?: true }): Line {
+  const selection = editor.selection
+  const from = selection ? Math.max(0, selection.start - visual.start) : 0
+  const to = selection ? Math.min(visual.end - visual.start, selection.end - visual.start) : 0
+  return markField(to > from ? selectedSpans(graphemes(visual.text), from, to) : [{ text: visual.text, fg: "text" }], { editor, row, rows, width: editor.visualWidth, ...(cut ? { cut } : {}) })
+}
+
+/**
+ * A one-row field `cells` wide: the part of the text around the cursor, and the cursor's cell in it. The part shown moves only as far
+ * as the cursor needs, so a drag over it does not slide the text under the pointer.
+ */
+export function fieldLine(editor: Editor, cells: number): { line: Line; cursor: number } {
+  const chars = graphemes(editor.text.replace(/\n/g, " "))
+  const room = Math.max(1, cells)
+  const at = editor.cursorOffset
+  const width = (from: number, to: number) => textWidth(chars.slice(from, to).join(""))
+  let start = Math.min(editor.view?.top ?? 0, at)
+  while (start < at && width(start, at) >= room) start++
+  while (start > 0 && width(start - 1, chars.length) < room) start--
+  editor.view = { top: start, cursor: at, rows: 1, total: 1 }
+  const selection = editor.selection
+  const shown = selectedSpans(chars.slice(start), Math.max(0, (selection?.start ?? 0) - start), Math.max(0, (selection?.end ?? 0) - start))
+  return { line: markField(shown, { editor, row: 0, rows: 1, width: room, line: true }), cursor: width(start, at) }
+}
+
+/** The first row a box of `rows` rows shows of `editor`: it stays where the wheel or a drag left it and follows the cursor when that moves. */
+export function editorTop(editor: Editor, visual: readonly EditorRow[], rows: number): number {
+  editor.view = promptWindow({ previous: editor.view, cursorAt: rowIndexAt(visual, editor.cursorOffset), cursor: editor.cursorOffset, rows, total: visual.length })
+  return editor.view.top
+}
 
 /** The visual row a cursor at grapheme offset `at` is drawn on: a soft wrap's boundary offset belongs to the row that starts there. */
 export const rowIndexAt = (rows: readonly EditorRow[], at: number) => Math.max(0, rows.findLastIndex((row) => row.start <= at))
@@ -403,6 +455,9 @@ export function createEditor(options: { wordWrap?: boolean; tokens?: () => reado
       return stepRows({ rows: visualLines(), chars: graphemes(textOf()), ...options })
     },
     get cursorOffset() { return offset() },
+    /** The rows its box shows (`editorTop`); the prompt keeps its own in `state.promptView`. */
+    view: undefined as PromptView | undefined,
+    get visualWidth() { return visualWidth },
     setVisualWidth(width: number) { visualWidth = Math.max(1, width) },
     get selection() { return range() },
     get selectedText() { const selected = range(); return selected ? graphemes(textOf()).slice(selected.start, selected.end).join("") : "" },

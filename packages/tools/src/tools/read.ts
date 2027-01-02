@@ -69,9 +69,9 @@ export async function* boundedLines(stream: AsyncIterable<string | Buffer>, keep
 }
 
 const entry = z.object({
-  path: z.string().describe("Absolute or project-relative path"),
-  offset: z.number().int().min(1).optional().describe("1-based line to start from"),
-  limit: z.number().int().min(1).optional().describe("Maximum number of lines"),
+  path: z.string().describe("Absolute or project-relative"),
+  offset: z.number().int().min(1).optional().describe("1-based first line"),
+  limit: z.number().int().min(1).optional(),
 })
 type ReadEntry = z.infer<typeof entry>
 // An entry of `paths` has the same keys as the call: their descriptions are sent once, on the top-level ones.
@@ -83,25 +83,30 @@ async function readOne({ path, offset, limit }: ReadEntry, context: ToolContext)
     const title = `Read ${shown}`
     if (context.signal.aborted) return fail({ title, message: "cancelled" })
     try {
-      const info = await stat(abs)
-      if (info.isDirectory()) {
+      // A stored image can exist only in its packed form at a sibling path.
+      const info = await stat(abs).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT" || !context.readStoredFile) throw error
+        return undefined
+      })
+      if (info?.isDirectory()) {
         const { entries, total, more } = await directoryEntries(abs, offset ?? 1, Math.min(limit ?? DEFAULT_LIMIT, DEFAULT_LIMIT), 45_000)
         const capped = truncateText({ text: `<path>${abs}</path>\n<type>directory</type>\n<entries>\n${entries.join("\n")}\n</entries>`, ...(context.outputLimits ? { limits: { maxBytes: 8 * 1024 * 1024, maxLines: 100000 } } : {}) })
         return succeed({ title, output: `${capped.text}\n(${entries.length} of ${total} entries${more ? `; use offset=${(offset ?? 1) + entries.length} to continue` : ""})`, truncated: more || capped.truncated, meta: { path: abs, entries: entries.length, total } })
       }
-      if (!info.isFile()) return fail({ title, message: `${shown} is not a regular file` })
-      const stored = context.readStoredFile?.(abs)
+      if (info && !info.isFile()) return fail({ title, message: `${shown} is not a regular file` })
+      const stored = await context.readStoredFile?.(abs)
+      if (!info && !stored) throw new Error("file not found")
       const sample = stored ? stored.subarray(0, 8192) : new Uint8Array(await Bun.file(abs).slice(0, 8192).arrayBuffer())
       const mime = detectMediaMime(sample)
       if (mime) {
-        if ((stored?.length ?? info.size) > MAX_INLINE_MEDIA_BYTES) return fail({ title, message: `${shown} exceeds the 5 MiB inline media limit` })
+        if ((stored?.length ?? info!.size) > MAX_INLINE_MEDIA_BYTES) return fail({ title, message: `${shown} exceeds the 5 MiB inline media limit` })
         const bytes = stored ?? new Uint8Array(await Bun.file(abs).slice(0, MAX_INLINE_MEDIA_BYTES + 1).arrayBuffer())
         if (context.signal.aborted) return fail({ title, message: "cancelled" })
         if (bytes.length > MAX_INLINE_MEDIA_BYTES) return fail({ title, message: `${shown} exceeds the 5 MiB inline media limit` })
         const instructions = await readInstructions(abs, context)
         return { ...succeed({ title, output: (mime === "application/pdf" ? "PDF read successfully" : "Image read successfully") + instructions.text, meta: { path: abs, mime, bytes: bytes.length } }), attachments: [{ mime, bytes, name: basename(abs) }], ...(instructions.loaded.length ? { loadedInstructions: instructions.loaded } : {}) }
       }
-      if (sampleIsBinary(sample)) return fail({ title, message: `${shown} is a binary file (${(stored?.length ?? info.size).toLocaleString("en-US")} bytes); not shown. Use shell with file, xxd | head, or strings to inspect it` })
+      if (sampleIsBinary(sample)) return fail({ title, message: `${shown} is a binary file (${(stored?.length ?? info!.size).toLocaleString("en-US")} bytes); not shown. Use shell with file, xxd | head, or strings to inspect it` })
       const start = (offset ?? 1) - 1
       const stream = stored ? Readable.from([Buffer.from(stored).toString("utf8")]) : createReadStream(abs, { encoding: "utf8", signal: context.signal })
       const numbered: string[] = []
@@ -146,14 +151,14 @@ async function readOne({ path, offset, limit }: ReadEntry, context: ToolContext)
 export default defineTool({
   name: "read",
   description:
-    "Read files or directories: text with 1-based line numbers (2000 lines unless `limit`, lines cut at 2000 characters), sorted directory entries, images and PDFs inline up to 5 MiB; binary files are refused. For several files pass `paths` (up to 64) in one call, not one read per file.",
+    "Read a file (numbered lines, 2000 unless `limit`; images and PDFs inline) or list a directory. Several files: one call with `paths` (up to 64).",
   permission: "read",
   concurrent: true,
   args: z.object({
     path: entry.shape.path.optional(),
     offset: entry.shape.offset,
     limit: entry.shape.limit,
-    paths: z.array(pathsEntry).min(1).max(MAX_READ_PATHS).optional().describe("Instead of path"),
+    paths: z.array(pathsEntry).min(1).max(MAX_READ_PATHS).optional(),
   }),
   async execute({ paths, ...single }, context) {
     if (paths === undefined) {

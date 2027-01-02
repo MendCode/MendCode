@@ -1,5 +1,7 @@
 // No runtime dependency on zod (imported by wire.ts for thin clients).
 export const PROTOCOL_VERSION = 1 as const
+/** The client accepts home in bot identities, including those in agent reports. */
+export const BOT_HOME_CAPABILITY = "bot-home"
 
 /** The title the daemon gives a workflow's own sessions: `workflow · <name>` for the run, `workflow · <name> · <task>` for each task. */
 export const WORKFLOW_SESSION_PREFIX = "workflow · "
@@ -161,6 +163,8 @@ export const TURN_SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024
 export const MAX_DRAFT_CHARS = 65_536
 /** Largest text one paste may send as an attachment (`attachment.put` in parts): the prompt keeps its label, the model gets the text. */
 export const TEXT_PUT_MAX_BYTES = 4 * 1024 * 1024
+/** Largest body of an HTTP request that carries a prompt: its text and files travel in the request and are stored as attachments. Every other body stays under `MAX_FRAME_BYTES`. */
+export const PROMPT_BODY_MAX_BYTES = 16 * 1024 * 1024
 /** Bytes of one `attachment.put` piece: its base64 stays under the command's 190,000-character limit. */
 export const ATTACHMENT_PART_BYTES = 140_000
 
@@ -246,4 +250,16 @@ export const WORKFLOW_SIZE_GUIDE: Record<WorkflowSize, { agents?: number; phases
   medium: { agents: 20, phases: 4, text: "medium: at most 20 agents in 4 phases" },
   large: { agents: 60, phases: 6, text: "large: at most 60 agents in 6 phases" },
   unrestricted: { text: "unrestricted: as many agents as the work needs, still with declared budget caps" },
+}
+
+/** What a retry says when OpenAI slows a chat down; the terminal shows both in its own words. */
+export const OPENAI_SHORT_PAUSE = "OpenAI requested a short pause; not the weekly quota"
+export const OPENAI_LIMIT_NEAR = "OpenAI short request limit is near"
+
+/** Older clients require the strict retry event. Match only messages the engine can produce. */
+export const providerWait = {
+  message(provider: string) { return `${provider} is not answering` },
+  provider(message: string) {
+    return ["OpenAI", "Anthropic", "Bedrock", "Gemini", "Provider"].find((name) => providerWait.message(name) === message)
+  },
 }

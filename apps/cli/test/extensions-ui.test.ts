@@ -537,6 +537,8 @@ describe("redraw", () => {
 
     const quiet = await appHarness({ dataDir: layout().dataDir, schedule: (fn) => void queue.push(fn) })
     await quiet.start()
+    // The chat's draft is asked for at start and its answer draws once: let it arrive before counting.
+    await Bun.sleep(10)
     queue.length = 0
     await quiet.app.extensionsReady
     expect(queue.length).toBe(0)

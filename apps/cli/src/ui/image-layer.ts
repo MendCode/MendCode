@@ -27,6 +27,11 @@ export type ImageLayer = {
   uploads(placements: ImagePlacement[]): string
   places(placements: ImagePlacement[], changedRows: ReadonlySet<number>): string
   invalidate(): void
+  /**
+   * The terminal changed size and every row is about to be written again: each image is placed again without being uploaded. A layer
+   * without it has its images erased with the whole screen, inside the same frame, and is told with `invalidate`.
+   */
+  replaceAll?(): void
   clearAll(): string
   /** Grid size in cells (the screen keeps it current): a placement touching the last row or column is skipped. */
   setSize?(width: number, height: number): void
@@ -47,6 +52,7 @@ export function createKittyLayer({ random = Math.random, cellPixels = DEFAULT_CE
   const slotIds = new Map<string, number>() // slot -> stable placement id
   const placed = new Map<string, Placed>() // slot -> what the terminal shows now
   let grid: { width: number; height: number } | undefined
+  let replacing = false
 
   const fits = (p: ImagePlacement) =>
     [p.row, p.col, p.cols, p.rows].every(Number.isInteger) && p.row >= 0 && p.col >= 0 && p.cols >= 1 && p.rows >= 1 &&
@@ -116,7 +122,7 @@ export function createKittyLayer({ random = Math.random, cellPixels = DEFAULT_CE
         const imageId = cache.get(cacheKey(p))
         if (imageId === undefined) continue // not uploaded: nothing to show yet
         const last = placed.get(p.slot)
-        let stale = !last || last.key !== p.key || last.imageId !== imageId || last.row !== p.row || last.col !== p.col || last.cols !== p.cols || last.rows !== p.rows || !samePart(last.part, p.part)
+        let stale = replacing || !last || last.key !== p.key || last.imageId !== imageId || last.row !== p.row || last.col !== p.col || last.cols !== p.cols || last.rows !== p.rows || !samePart(last.part, p.part)
         // Text writes do not disturb Kitty images; re-placing after a text change is only for terminals not known to comply.
         if (!stale) for (let y = p.row; y < p.row + p.rows; y++) if (changedRows.has(y)) stale = true
         if (!stale) continue
@@ -126,7 +132,11 @@ export function createKittyLayer({ random = Math.random, cellPixels = DEFAULT_CE
         out += `\x1b[${p.row + 1};${p.col + 1}H${kittyPlace({ imageId, placementId: id, cols: p.cols, rows: p.rows, ...(p.part ? { band: { y: p.part.skip * cellPixels.height, height: p.rows * cellPixels.height } } : {}) })}`
         placed.set(p.slot, { key: p.key, imageId, row: p.row, col: p.col, cols: p.cols, rows: p.rows, ...(p.part ? { part: p.part } : {}) })
       }
+      replacing = false
       return out
+    },
+    replaceAll() {
+      replacing = true
     },
     invalidate() {
       // ESC[2J deleted every image and placement: forget them so the next frame uploads and places again.

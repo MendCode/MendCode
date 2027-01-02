@@ -24,7 +24,8 @@ Run IDs cannot cross that boundary, including native `/command` requests. No com
 | `DELETE /workflow/:runID` | Terminal runs only; removes native run/session/ledger records; retains immutable definitions/revisions; returns `true` |
 | `GET /workflow/:runID/events` | Durable event array; `limit`, optional exclusive `before` sequence |
 | `GET /workflow/:runID/artifacts` | Durable artifact array, including captured task outputs; same paging |
-| `POST /workflow/:runID/pause`, `/resume`, `/stop` | `{reason?}` → updated snapshot; uses native drain/resume/cancel semantics |
+| `POST /workflow/:runID/pause`, `POST /workflow/:runID/resume`, `POST /workflow/:runID/stop` | `{reason?}` → updated snapshot; uses native drain/resume/cancel semantics |
+| `POST /workflow/:runID/approve-task`, `POST /workflow/:runID/reject-task` | `{taskID, reason?}` → updated snapshot. For a gate, use `gate-N` or the gate id. |
 | `POST /workflow/:runID/permission-mode` | `{mode?: normal\|report-only\|custom, sessionMode?: approval\|smart\|full_access\|global_default\|null, reason?}` → updated snapshot |
 | `POST /workflow/:runID/retry-task` | `{taskID, reason?}` → retries a failed/input-waiting task and invalidates dependent outputs |
 | `POST /workflow/:runID/retry-phase` | `{phaseID, reason?}` → atomically retries the phase, its dependents and later phases; attempts remain counted |

@@ -15,6 +15,11 @@ const media = [
 ] as const
 
 describe("read multimedia parity", () => {
+  test("a packed image can be read by its old path even when no plain file exists", async () => {
+    const cwd = tmp(), bytes = new Uint8Array(media[0][1])
+    const result = await read.execute({ path: "old" }, { ...makeContext({ cwd }), readStoredFile: async () => bytes })
+    expect(result.attachments?.[0]?.bytes).toEqual(bytes)
+  })
   test.each(media)("sniffs %s with an unrelated extension and returns actual bytes", async (mime, data) => {
     const cwd = tmp(), bytes = new Uint8Array(data)
     put({ root: cwd, path: "asset.dat", content: bytes })

@@ -35,7 +35,7 @@ test("every catalog entry declares a group, canonical names and aliases are uniq
 test("catalog summaries are terse verb-first phrases, at most 48 characters", () => {
   for (const command of [...SLASH_COMMANDS, ...DIAGNOSTIC_COMMANDS, ...slashSuggestions("/panel ")]) {
     expect(command.summary.length).toBeLessThanOrEqual(48)
-    expect(command.summary).toMatch(/^(Start|Show|Switch|Change|Connect|Manage|Allow|Toggle|Compact|Undo|Redo|Browse|Select|Rename|Regenerate|Compare|Edit|Jump|Fork|Bookmark|Summarize|Export|Import|Choose|Inspect|Move|Dictate|Save|Attach|Restore|Search|Configure|Tour|Check|Copy|Open|Review|Override|Detach|Pause|Resume|Stop|Propose|Trust|Work|Watch|Pick|Quit|Find|Plan|Build|Run|Customize|Set|Commit|Pair|Replay|Create|Remove|Restart|Reload)\b/)
+    expect(command.summary).toMatch(/^(Start|Show|Switch|Change|Connect|Manage|Allow|Toggle|Compact|Undo|Redo|Browse|Select|Rename|Regenerate|Compare|Edit|Jump|Fork|Bookmark|Summarize|Export|Import|Choose|Inspect|Move|Dictate|Save|Attach|Restore|Search|Configure|Tour|Check|Copy|Open|Review|Override|Detach|Pause|Resume|Stop|Propose|Trust|Work|Watch|Pick|Quit|Find|Plan|Build|Run|Customize|Set|Commit|Pair|Replay|Create|Remove|Restart|Reload|Hide|Tuck|Leave)\b/)
   }
 })
 test("unused recents show six labelled suggestions; history keeps the recent label", () => {

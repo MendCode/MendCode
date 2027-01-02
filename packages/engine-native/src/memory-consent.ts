@@ -15,6 +15,19 @@ export function explicitMemoryConsent(prompt: string, fact: string) {
 
 /** Words that make a request a standing instruction or an explicit save, in English and Spanish. */
 const DURABLE_MARKER = /\b(?:always|never|from now on|going forward|remember|i prefer|i like|by default|siempre|nunca|de ahora en adelante|a partir de ahora|recuerda|recuerde|prefiero|por defecto)\b/i
+/** More ways to say a rule holds beyond this chat. Apart from the markers above, which also decide whether a save only restates its request. */
+const LASTING = /(?<!\p{L})(?:every time|each time|in general|(?:all|every) (?:my )?(?:projects?|chats?|sessions?)|memori[sz]e|i (?:don't|do not) (?:like|want you to)|i hate|cada vez|en adelante|jam[aá]s|en general|todos (?:mis|los) (?:proyectos|chats)|acu[eé]rdate|no (?:te )?olvides|memoriza|(?:gu[aá]rda(?:lo|la)?|save|add|keep)\P{L}.{0,40}(?:memoria|memory)|no me gusta|me gusta|odio)(?!\p{L})/iu
+/** Words that say it is only for now; they win over the ones that say it lasts. */
+const FOR_NOW = /(?<!\p{L})(?:for now|for the moment|this time|just today|only today|temporar(?:y|ily)|por ahora|por el momento|de momento|por hoy|solo hoy|s[oó]lo hoy|esta vez|temporal(?:mente)?|mientras tanto)(?!\p{L})/iu
+
+/**
+ * Whether the user said, in what they last wrote, something meant to hold beyond the chat. A memory for every project needs it:
+ * "use the other model, to save quota" is a choice for the work at hand, however much the agent reads it as a preference.
+ */
+export function saysItLasts(request: string) {
+  return !FOR_NOW.test(request) && (DURABLE_MARKER.test(request) || LASTING.test(request))
+}
+
 const STOP_WORDS = new Set(["the", "and", "for", "with", "that", "this", "una", "uno", "unos", "unas", "con", "del", "las", "los", "por", "para", "que", "dame", "user", "usuario"])
 
 const words = (text: string) => new Set(text.normalize("NFD").replace(/\p{M}+/gu, "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length >= 3 && !STOP_WORDS.has(word)))

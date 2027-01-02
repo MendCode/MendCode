@@ -41,6 +41,8 @@ function clip(text: string, max: number) {
   return { text: cut.slice(0, cut.lastIndexOf("\n") + 1), truncated: true }
 }
 
+const byPath = new Intl.Collator().compare
+
 /** Splits `git diff` output into per-file hunks keyed by new path. */
 function splitDiff(output: string) {
   const byPath = new Map<string, string>()
@@ -110,8 +112,13 @@ export async function readChanges(directory: string, options: { only?: string } 
     files.push({ path, ...(oldPath ? { oldPath } : {}), status, ...count, diff: text, truncated })
   }
 
-  for (const path of untracked.stdout.split("\0").filter(Boolean)) {
-    if (!wanted(path)) continue
+  // A folder of data git was never told about can hold tens of thousands of files: the tracked changes come first, and only the
+  // untracked ones the report has room for are read.
+  const loose = untracked.stdout.split("\0").filter((path) => path && wanted(path)).sort(byPath)
+  files.sort((a, b) => byPath(a.path, b.path))
+  const omittedFiles = Math.max(0, files.length + loose.length - MAX_FILES)
+  files.splice(MAX_FILES)
+  for (const path of loose.slice(0, MAX_FILES - files.length)) {
     const file = Bun.file(`${root}/${path}`)
     // A symlink or special file is listed but never read: its target can lie outside the repository.
     const regular = await lstat(`${root}/${path}`).then((info) => info.isFile(), () => false)
@@ -131,6 +138,6 @@ export async function readChanges(directory: string, options: { only?: string } 
     files.push({ path, status: "untracked", additions: lines.length, deletions: 0, binary, diff: text, truncated: truncated || (lines.length > 0 && !text) || size > MAX_UNTRACKED_BYTES })
   }
 
-  files.sort((a, b) => a.path.localeCompare(b.path))
-  return { root, ...(branch && branch !== "HEAD" ? { branch } : {}), files: files.slice(0, MAX_FILES), omittedFiles: Math.max(0, files.length - MAX_FILES) }
+  files.sort((a, b) => byPath(a.path, b.path))
+  return { root, ...(branch && branch !== "HEAD" ? { branch } : {}), files, omittedFiles }
 }

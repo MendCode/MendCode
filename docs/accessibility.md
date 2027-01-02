@@ -37,7 +37,7 @@ A run started with `--accessible` or the environment variable does not write its
 
 ## Notifications and keyboard aids
 
-The terminal bell and desktop notice (`/customize` > Terminal) are independent and useful here: they say when a turn ends or waits for an approval.
+Open `/customize` > Notifications to turn on **Bell** or **Desktop notice** independently. They tell you when a turn ends or waits for approval. [Notify when](return.md#focus-aware-notifications) defaults to `unfocused`.
 
 These other aids are always on:
 

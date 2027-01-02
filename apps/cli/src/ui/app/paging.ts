@@ -81,7 +81,7 @@ export function createPaging(ctx: AppContext, actions: {
     if (input.events && paging) {
       requestFrame()
       try {
-        const ahead = preloaded?.sessionId === sessionId ? preloaded.reply : undefined
+        const ahead = preloaded && preloaded.sessionId === sessionId ? preloaded.reply : undefined
         preloaded = undefined
         const reply = await (ahead ?? input.events.loadWindow(sessionId))
         if (state.transcript !== transcript) return
@@ -199,27 +199,35 @@ export function createPaging(ctx: AppContext, actions: {
   }
 
   /**
-   * A chat kept from an earlier visit (session-cache.ts) is already on `state.transcript`: only the events after the last one it
-   * holds are read (undo markers too, as a subscriber gets them) and applied the way an opening window is, quietly, then the
-   * subscription goes on from there. "fallback" when it cannot be (the gap is more than one page, the log is shorter than what
-   * it holds, the read failed): the caller opens the chat afresh. "left" when the reader switched away meanwhile.
+   * A chat kept from an earlier visit (session-cache.ts) takes the place of the empty transcript the switch put on
+   * `state.transcript`: only the events after the last one it holds are read (undo markers too, as a subscriber gets them) and
+   * applied the way an opening window is, quietly, then the subscription goes on from there. Until they are in, the kept copy is
+   * neither drawn nor answered to: what it last showed (a turn at work, an approval, the queue) may be over. `restyle` lays it out
+   * with the current look. "fallback" when it cannot be (the gap is more than one page, the log is shorter than what it holds, the
+   * read failed): the caller opens the chat afresh. "left" when the reader switched away meanwhile.
    */
-  async function resumeTranscript(kept: KeptSession): Promise<"resumed" | "fallback" | "left"> {
+  async function resumeTranscript(kept: KeptSession, restyle: () => void): Promise<"resumed" | "fallback" | "left"> {
     const sessionId = state.sessionId
-    const transcript = state.transcript
+    const placeholder = state.transcript
+    const transcript = kept.transcript
     const loadAfter = input.events?.loadAfter
     if (!loadAfter) return "fallback"
     const paging = { ...kept.paging, loading: true, ready: false, held: [] as SessionEvent[] }
     state.paging = paging
+    requestFrame()
     const from = transcript.lastSeq
     let afterSeq = from
     try {
       const reply = await loadAfter(sessionId, from, KEPT_CATCH_UP)
-      if (state.transcript !== transcript) return "left"
+      if (state.transcript !== placeholder) return "left"
       if (!reply.ok && reply.error.code === "unknown_session" && await actions.recoverMissingSession()) return "left"
       if (!reply.ok || reply.window.more || reply.window.sessionLastSeq < from) return "fallback"
       // An undo or redo made while the chat was away: a fresh open shows the turns as they are now, with no marker of the change.
       if (reply.window.events.some((event) => event.type === "turn.reverted" || event.type === "turn.restored")) return "fallback"
+      state.transcript = transcript
+      state.turnState = kept.turnState
+      state.compactionFacts = kept.compactionFacts
+      restyle()
       const width = chatWidth()
       const height = state.lastBodyHeight
       const scroll = kept.scroll
@@ -248,7 +256,7 @@ export function createPaging(ctx: AppContext, actions: {
       }
       paging.ready = true
     } catch {
-      return state.transcript === transcript ? "fallback" : "left"
+      return state.transcript === placeholder || state.transcript === transcript ? "fallback" : "left"
     } finally {
       if (state.transcript === transcript && paging.ready) {
         paging.loading = false

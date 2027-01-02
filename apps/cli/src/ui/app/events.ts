@@ -45,6 +45,10 @@ export function createEvents(ctx: AppContext, actions: {
   voiceLive(update: { level?: number; text?: string }): void
   /** The open file may have changed on disk (a tool finished, a turn ended): the viewer asks the daemon whether it did. */
   noteFileMaybeChanged(): void
+  /** The daemon's answer to whether this chat has a Blueprint draft open. */
+  draftOpen(): Promise<boolean>
+  /** A `blueprint` call ended: the panel reads the document again (ui/app/blueprint-slot.ts). */
+  noteBlueprint(event: import("@mendcode/protocol").SessionEvent | { type: "settings.changed" }): void
   noteMessageRevision(event: import("@mendcode/protocol").MessageRevision): void
   noteAudio(event: Parameters<AppContext["state"]["transcript"]["apply"]>[0]): void
   peerCommandsChanged: (source: import("@mendcode/protocol").SessionId, target: import("@mendcode/protocol").SessionId) => void
@@ -88,7 +92,8 @@ export function createEvents(ctx: AppContext, actions: {
   /** The new-model notices this terminal already showed. */
   const modelNotices = new Set<string>()
   /** Sub-agents at work change their lists many times a second: the strip and the jobs count are asked again at a bounded pace. */
-  const askLiveTasks = paced(() => void refreshLiveTasks(ctx))
+  const askLiveTasks = paced(() => void refreshLiveTasks(ctx), undefined, undefined, 100)
+  const askTaskPage = paced(() => { if (state.page === "tasks") void actions.loadTasks() }, undefined, undefined, 100)
   const askAgentShells = paced(() => void loadAgentShells().then(requestFrame))
   /** Memories whose save just toasted, by id: their follow-up `updated` event stays quiet. */
   const savedToasts = new Map<string, number>()
@@ -102,7 +107,8 @@ export function createEvents(ctx: AppContext, actions: {
     if ((from === "plan") === (to === "plan")) return
     if (to === "plan") state.modeBeforePlan = { sessionId: state.sessionId, mode: from }
     const notice = () => planModeNotice({ from, to, report: state.modelReport, planModel: planModelId(state.modelReport, state.effectiveModel?.model), buildModel: state.effectiveModel?.model, agent: state.agentReport?.current })
-    void actions.loadEffectiveModel().then(() => { say(notice()!, "info"); requestFrame() })
+    // A Blueprint draft put the chat there: its panel says so, and there is no plan to review.
+    void Promise.all([to === "plan" ? actions.draftOpen() : false, actions.loadEffectiveModel()]).then(([draft]) => { if (!draft && (to !== "plan" || state.transcript.permissionMode === "plan")) say(notice()!, "info"); requestFrame() })
   }
 
   function onEvent(event: Parameters<typeof state.transcript.apply>[0]) {
@@ -161,6 +167,7 @@ export function createEvents(ctx: AppContext, actions: {
     // Approvals draw a diff: load its module when a turn starts so it is ready by the first request.
     if (event.type === "turn.started" || event.type === "server.request") void loadPage("approval").then(() => requestFrame())
     if (event.type === "server.request" && event.planReview) void loadPage("plan-review").then(() => requestFrame())
+    actions.noteBlueprint(event)
     ringTurnBell(event)
     if (state.fileViewer && (event.type === "item.completed" || event.type === "turn.completed")) actions.noteFileMaybeChanged()
     if (event.type === "queue.changed" || event.type === "foreground.state") actions.noteQueue()
@@ -225,6 +232,11 @@ export function createEvents(ctx: AppContext, actions: {
       requestFrame()
       return
     }
+    if (event.type === "host.load") {
+      state.hostLoad = event.kinds.length ? event : undefined
+      requestFrame()
+      return
+    }
     // The code graph's counts for one project directory: kept for the footer's `codegraph` segment, which reads them only when it draws.
     if (event.type === "codegraph.status") {
       if (event.state === "none") codegraph.delete(event.directory)
@@ -286,6 +298,11 @@ export function createEvents(ctx: AppContext, actions: {
       if (chat) chat.thread = event.thread
       return requestFrame()
     }
+    if (event.type === "quick.reply") {
+      state.quickReplies.add(event)
+      state.transcript.quickReplied()
+      return event.sessionId === state.sessionId ? requestFrame() : undefined
+    }
     if (event.type === "sidebar.changed") {
       if (event.directory && event.directory !== input.directory) return
       const directory = input.directory ?? process.cwd()
@@ -327,7 +344,7 @@ export function createEvents(ctx: AppContext, actions: {
     if (event.type === "task.changed") {
       noteAgentParent(state, event.sessionId, event.parentId)
       followPet(state)
-      if (state.page === "tasks" && event.parentId === state.sessionId) void actions.loadTasks()
+      if (state.page === "tasks" && event.parentId === state.sessionId) askTaskPage()
       if (event.parentId === state.sessionId || event.parentId === state.sessionParentId) askLiveTasks()
       if (state.page === "agents") void actions.loadBackgroundSessions()
       if (state.page === "tree") void actions.reloadTree()
@@ -375,6 +392,11 @@ export function createEvents(ctx: AppContext, actions: {
       // Bots on or every project listed: that list follows the same push (before this terminal's own list takes it, so a new session is still new to it), with no request.
       state.sidebarBots?.onActivity(event)
       state.homeBots?.onActivity(event)
+      // Another chat of yours, here or on a hub, starts to wait for you: one notice that opens it. A sub-agent's is the card of its parent.
+      if (event.state === "waiting_approval" && id !== state.sessionId && !event.parentId && event.archivedAt == null && !state.sessions.some((session) => session.sessionId === id && (session.state === "waiting_approval" || session.parentId))) {
+        const what = event.pendingKind === "question" ? "asks you something" : event.pendingKind === "plan" ? "has a plan to review" : "waits for approval"
+        say(`"${title || "Untitled session"}" ${what}`, "warning", { action: { label: "open", run: () => void actions.openSession(id).then(requestFrame) }, oneLine: true, ms: 12_000 })
+      }
       // Sessions pushed by other terminals join at the top; past the cap the oldest go (the open one stays), and /sessions reads the rest again.
       state.sessions = mergeActivity(state.sessions, event, { cap: PUSHED_SESSIONS_MAX, keep: state.sessionId })
       // The open chat's hub went away while `/restart` or `/reload` waited for its turn: that turn is stale, so the wait ends.
@@ -439,7 +461,8 @@ export function createEvents(ctx: AppContext, actions: {
     }
     if (event.type === "settings.changed") {
       if (state.page === "memory" && state.memoryState.tab === "policies") void loadMemoryCategories()
-      return applySettings(event.settings as Settings)
+      applySettings(event.settings as Settings)
+      return actions.noteBlueprint(event)
     }
     if (event.type === "release.available") {
       say(event.installed ? `Updated to ${event.version} · restart MendCode` : `Update ${event.version} · ${event.channel} · /release-channel`, "info")

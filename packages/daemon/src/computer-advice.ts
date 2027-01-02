@@ -3,6 +3,7 @@
  * guess between observing again, using another action and giving up. The first rule that matches the message decides.
  */
 const RULES: [RegExp, string][] = [
+  [/synthetic or detached activation|requires the current real user request/i, "Do not retry from an automatic notice. Ask the user to confirm in this chat which app to control."],
   [/delivery unknown|may have reached the app|effects (?:may be partial|are unknown)|result may be partial|value was not confirmed/i, "Do not repeat the action: observe again and check whether it took effect."],
   [/observe-only/i, "Start a new ComputerSession with mode \"control\" on the same app."],
   [/Secure field|secure or unknown|is secure/i, "Do not type secrets or into secure fields: ask the user to enter it themselves."],

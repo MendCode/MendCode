@@ -305,7 +305,7 @@ describe("live previews", () => {
   })
   test("the tier row says what it costs in context", () => {
     const rows = words(frame({ ...state({ tier: "full" }), row: 1 }, machine))
-    expect(rows).toContain("6.4k tokens")
+    expect(rows).toContain("5.6k tokens")
   })
   test("a small screen previews only the focused part, still a full frame", () => {
     const small = frame({ ...state(), row: 2 }, machine, 80, 24)

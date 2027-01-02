@@ -9,7 +9,7 @@ import { sanitizeSession } from "./session-automation"
 import { usageProject } from "./usage"
 import type { Outcome } from "./session-history"
 import { restUsage } from "./session-rest-usage"
-import { usageContext } from "@mendcode/protocol/wire"
+import { usageContext, usageTokens } from "@mendcode/protocol/wire"
 import { restFileDiffs, restMessageSummary, restRevert, restSessionSummary } from "./session-rest-diff"
 import type { SessionPermissionRules } from "./session-permission-rules"
 import { DEV_VERSION } from "@mendcode/program"
@@ -263,7 +263,9 @@ export function createRestSessions(input: {
           else lateUsage.set(event.turnId, event)
         }
         const prior = usage.get(event.turnId)
-        usage.set(event.turnId, { ...event, input: event.input + (prior?.input ?? 0), output: event.output + (prior?.output ?? 0), reasoning: event.reasoning + (prior?.reasoning ?? 0), cacheRead: event.cacheRead + (prior?.cacheRead ?? 0), cacheWrite: event.cacheWrite + (prior?.cacheWrite ?? 0), ...(prior?.costMicros !== undefined || event.costMicros !== undefined ? { costMicros: (prior?.costMicros ?? 0) + (event.costMicros ?? 0) } : {}) })
+        // A record without tokens called no model: it does not rename the one that answered.
+        const named = prior && usageTokens(event) === 0 ? { provider: prior.provider, model: prior.model } : {}
+        usage.set(event.turnId, { ...event, ...named, input: event.input + (prior?.input ?? 0), output: event.output + (prior?.output ?? 0), reasoning: event.reasoning + (prior?.reasoning ?? 0), cacheRead: event.cacheRead + (prior?.cacheRead ?? 0), cacheWrite: event.cacheWrite + (prior?.cacheWrite ?? 0), ...(prior?.costMicros !== undefined || event.costMicros !== undefined ? { costMicros: (prior?.costMicros ?? 0) + (event.costMicros ?? 0) } : {}) })
       }
     }
     for (const [turn, value] of usage) {

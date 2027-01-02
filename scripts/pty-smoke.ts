@@ -246,12 +246,12 @@ export async function runPtySmoke(options: { short?: boolean, tuiBugs?: boolean,
     capture("home")
     const beforeNew = await watch()
     await command("/new")
-    // /new opens the new-chat card on the open folder; Enter starts the chat there. The daemon makes a chat or hands back the blank one the
+    // /new opens "Go to" on the open folder; Enter starts the chat there. The daemon makes a chat or hands back the blank one the
     // terminal already left in that folder (`reuseEmpty`), so the new chat is the one that appeared or, failing that, the blank one.
-    await waitScreen(/New chat[\s\S]*↵ start/, "new-chat-picker")
-    capture("new-chat-picker")
+    await waitScreen(/Go to[\s\S]*↵ new chat here/, "go-to")
+    capture("go-to")
     await keys("\r")
-    await until(() => !/↵ start/.test(screen.text()), "new-chat-picker-closed")
+    await until(() => !/↵ new chat here/.test(screen.text()), "go-to-closed")
     const sessions = await watch()
     const current = (sessions.find((session) => !beforeNew.some((previous) => previous.sessionId === session.sessionId)) ?? sessions.find((session) => !(session as { title?: string }).title))?.sessionId
     if (!current) throw new Error("new chat was not created by the keys")

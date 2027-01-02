@@ -1,3 +1,4 @@
+import type { Visits } from "../../view/visits"
 import type { createMcpsPageState, createToolsPageState, createAgentsPageState, createPackagesPageState, createLoopsPageState, createSetupPageState, createWorkflowsPageState, createChangesPageState, createMemoryPageState, createStoragePageState, createUsagePageState, createSecretsPageState } from "../lazy-pages"
 import type { AgentPickerState } from "../../view/agent-picker"
 import type { ThemePickerState } from "../../view/theme-picker"
@@ -151,7 +152,7 @@ export type AppInput = {
   safeMode?: boolean
   profile?: TuiProfile
   /** Gives up the terminal to another program (leave the alternate screen and raw mode) and takes it back; the external editor needs both. */
-  terminal?: { suspend(): void; resume(): void; suspendProcess?(): Promise<void> }
+  terminal?: { suspend(): void; resume(): void; /** False when no shell could bring the process back, and nothing was suspended. */ suspendProcess?(): Promise<boolean | void> }
   /** Loads the external-editor launcher; the real one is a dynamic import, tests inject a fake. */
   editorLauncher?: () => Promise<EditorLauncher>
   /** Environment for `$VISUAL`/`$EDITOR` and tmux detection; `process.env` by default. */
@@ -179,6 +180,8 @@ export type AppState = {
   environmentPage?: import("../../view/environment-page").EnvironmentPageState | undefined
   /** A connected daemon older than this terminal that could not be restarted yet: one standing line above the prompt. */
   daemonNotice?: string | undefined
+  /** The machine cannot keep up with its work (`host.load`): one line above the prompt until it can. */
+  hostLoad?: import("../../view/host-load").HostLoadView | undefined
   /** A newer build was installed under this terminal: one right-aligned line above the prompt until it restarts into it. */
   updateReady?: boolean
   /** This run is the newer build an open terminal restarted into: said on the prompt's top rule until the first key. */
@@ -244,6 +247,8 @@ export type AppState = {
   /** The mouse selection in the transcript or the prompt, while it is dragged (or kept, with `copyOnSelect` off); and where the last frame put them. */
   selection?: import("../selection").Selection | undefined
   selectionMap?: import("../selection").SelectionMap | undefined
+  /** The rows of the last frame, where the mouse finds the editable boxes (ui/app/field-mouse.ts). */
+  drawnRows?: import("../theme").Line[] | undefined
   /** The rows of a long prompt that are on screen: the wheel and a drag past its edge move it, the cursor pulls it back into view (view/prompt-window.ts). */
   promptView?: import("../../view/prompt-window").PromptView | undefined
   /** Unsent drafts of this project's other sessions, newest first: found at start, restored with ctrl+r or /drafts. */
@@ -430,6 +435,8 @@ export type AppState = {
   turnState: ReturnType<typeof createTurnState>
   /** When this session was opened here, for the exit summary. */
   openedAt: number
+  /** The chats stayed in, for the order of the "Go to" window; undefined until one is left. */
+  visits?: Visits | undefined
   escArmedAt: number
   /** When an Esc interrupt stopped only the turn: another Esc soon after stops the sub-agents it left running. */
   agentStopArmedAt: number
@@ -438,6 +445,12 @@ export type AppState = {
   scratchFor: string | undefined
   /** `/goal`'s card: the summary, or a question (replace the goal, resume it) that `y` answers; esc closes it. */
   goalPrompt: GoalPrompt | undefined
+  /** The screen cells of the `/goal` card's buttons while it is open. */
+  /** The goal's row over the prompt as drawn, for clicks; `open` while it shows what `/goal` asks for. */
+  goalArea?: { top: number; hits: import("../../view/goal").GoalLineHit[]; open: boolean } | undefined
+  /** The frame being built is the inline live region, which has no row for the goal: the footer takes it. */
+  inlineFrame?: boolean
+  goalButtons?: import("../../view/rewind-card").RewindCardView["buttons"]
   /** Set while the prompt edits the goal's objective: Enter saves it, Esc drops the edit. `draft` is what the prompt held before. */
   editingGoal: { draft: string } | undefined
   /** v1's `!` shell mode: the prompt runs its text as a command instead of sending it to the model. */
@@ -446,6 +459,8 @@ export type AppState = {
   /** The companion next to the prompt; its module loads only once a pet is chosen (an unset pet costs nothing). */
   pet: PetSlot | undefined
   sessions: SessionSummary[]
+  /** The folder whose successful reply `sessions` came from, even if empty; undefined before one, or for a list of every project. */
+  sessionsFolder?: string | undefined
   /** The newest sessions of every project as listed at attach (`loadAgentSessions`): the home's Completed reads them with `sessions`. */
   homeRecent: SessionSummary[]
   renameFromChat: boolean
@@ -549,8 +564,14 @@ export type AppState = {
   diagramMemo: { key: string; layout: DiagramLayout } | undefined
   /** Session-owned side chats, outside the main transcript. */
   sideChats: Map<string, SideChatState>
+  /** Short answers to messages typed while a turn ran. */
+  quickReplies: ReturnType<typeof import("./quick-replies").createQuickReplies>
   rightScroll: number
   rightFocus: boolean
+  /** The Blueprint panel in the right slot (docs/blueprints.md); set only while a draft or the list is open. */
+  blueprint?: import("./blueprint-slot").BlueprintSlotState | undefined
+  /** Where a terminal too narrow for the right slot drew it, above the prompt. */
+  blueprintSheet?: { left: number; top: number; width: number; height: number } | undefined
   rightChatArea: { top: number; height: number } | undefined
   /** Where the side chat is drawn under the transcript of a narrow terminal, for its buttons. */
   sideSheet?: { top: number; left: number; height: number; width: number } | undefined
@@ -685,9 +706,15 @@ export type AppState = {
   contextHover?: boolean
   /** The web address under the mouse pointer in the transcript: its rows draw underlined, and a click opens it. */
   hoverLink?: string | undefined
+  /** The transcript's full-width control under the pointer (a diff's "N more lines"): its item, or `pinned` for the row over the transcript. */
+  hoverStrip?: string | undefined
+  /** The row over the transcript that names the open diff being read: a click closes that card. */
+  pinnedCard?: { row: number; itemId: import("@mendcode/protocol").ItemId } | undefined
   contextArea?: { from: number; to: number } | undefined
   sidebarFocus?: boolean
   sidebarSelected?: string | undefined
+  /** Not yet restored when undefined; false is All, true is Recent. Search has its own state. */
+  sidebarRecent?: boolean
   /** Where the wheel put the left list's window, and the window the last frame drew (view/sidebar-window.ts); memory only. */
   sidebarScroll?: import("../../view/sidebar-window").SidebarScroll | undefined
   /** The columns a page is drawn in, beside the left list: where it starts and its width (0 until a page was drawn). */
@@ -707,10 +734,13 @@ export type AppState = {
   botsKnown?: boolean
   /** Bots, or all projects: the module that draws the left list, there once the first frame that needs it loaded it. */
   sidebarBots?: import("./sidebar-bots").SidebarBots
+  folderRetry?: (() => Promise<void>) | undefined
   /** The left list's search, there once the first `/` (or `sidebar.search`) loaded it. */
   sidebarSearch?: import("./sidebar-search").SidebarSearch
-  /** The "New chat in…" folder picker over the left list, there once the first one opened loaded it. */
-  sidebarPicker?: import("./new-chat-picker").NewChatPicker
+  /** The "Go to" window (chats, bots, projects, devices), there once the first use loaded it. */
+  goTo?: import("./go-to").GoTo
+  /** Tuck away, Later and their undo (ui/app/chat-place.ts); made by the first use. */
+  chatPlace?: import("./chat-place").ChatPlace
   /** Which row each line of the left list showed last and when that changed without the user's doing (view/sidebar-window.ts): a click on a row that just changed is dropped. Memory only. */
   sidebarGuard?: import("../../view/sidebar-window").SidebarClickGuard
   /** When the user last acted on the left list (a key in it, a click, the wheel): rows that change right after are their own doing. */

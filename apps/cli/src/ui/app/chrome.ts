@@ -17,7 +17,7 @@ import { DEFAULT_FOOTER, DEFAULT_AREA, FOOTER_SEGMENT_TIER, featureOn, areaFor, 
 import { contextIsEngineWindow, contextLimit } from "../../view/context-meter"
 import type { McpStatusReport } from "@mendcode/protocol"
 import { fastMark, footerParts, quotaText, type FooterInput } from "../../view/footer"
-import { externalEngine, fastApplies } from "../../view/fast-mode"
+import { externalEngine, fastState } from "../../view/fast-mode"
 import { footerQuotaStyle, footerRowBudget, footerRowsOf, renderFooterRows, rowsWithContent } from "../../view/footer-rows"
 import { footerPackNamed, packPlaces, renderFooterPack, type PackFacts, type PackGlyphs } from "../../view/footer-pack"
 import type { FooterPackFile } from "@mendcode/protocol/wire"
@@ -25,12 +25,13 @@ import { partsLine } from "../../view/stat-parts"
 import { statusLineSpans } from "../../view/status-line"
 import { modelLabel, modelWithEffort, servedByProvider, sessionModelId } from "../../view/model-label"
 import { planModelId } from "../../view/plan-mode-notice"
+import { namesPlan } from "./blueprint-slot"
 import { rightBarCells } from "../../view/right-bar"
 import { maskSecretMarkers } from "../../view/secret-markers"
 import { topbarAnimates, topbarContextArea } from "../../view/topbar"
 import { renderDock, DOCK_BODY_ROWS, type DockJob } from "../../view/dock"
 import { latestTodos } from "../../view/plan-row"
-import { META_MARGIN, PROMPT_MARGIN, renderStatusRow } from "../../view/prompt-chrome"
+import { fitSpans, META_MARGIN, NORMAL_AGENT, PROMPT_MARGIN, renderStatusRow } from "../../view/prompt-chrome"
 import { statusItems } from "../../view/status-items"
 import { sidebarSectionsWith, type SidebarMode, type TuiProfile } from "../../view/tui-profile"
 import type { FooterModel } from "@mendcode/extension-api/views"
@@ -219,7 +220,7 @@ export function createChrome(ctx: AppContext, actions: {
       }
     }
     // A session whose PR is merged or closed settles by itself (see `autoSettled`), unless it is the open one, pinned or busy.
-    const sessions = projectSessions(autoSettled(state.sessions, state.sessionId), input.directory ?? "", state.sessionId).map(({ sessionId, title, state: sessionState, queued, updatedAt, createdAt, lastHumanAt, archivedAt, lifecycle, draft, parentId, tool, paused, since, pending, pendingKind, agents, compacting, named, hub }) => ({ sessionId, title, state: sessionState, queued, updatedAt, createdAt, ...(lastHumanAt !== undefined ? { lastHumanAt } : {}), ...(since !== undefined ? { since } : {}), ...(pending ? { pending } : {}), ...(pendingKind ? { pendingKind } : {}), ...(archivedAt !== undefined ? { archivedAt } : {}), ...(lifecycle ? { lifecycle } : {}), ...(draft ? { draft } : {}), ...(parentId ? { parentId } : {}), ...(tool ? { tool } : {}), ...(paused ? { paused } : {}), ...(agents ? { agents } : {}), ...(compacting ? { compacting } : {}), ...(named ? { named } : {}), ...(hub ? { hub } : {}) }))
+    const sessions = projectSessions(autoSettled(state.sessions, state.sessionId), input.directory ?? "", state.sessionId).map(({ sessionId, title, state: sessionState, queued, updatedAt, createdAt, lastHumanAt, archivedAt, lifecycle, draft, parentId, tool, paused, since, pending, pendingKind, agents, compacting, named, hub, later, backAt }) => ({ sessionId, title, state: sessionState, queued, updatedAt, createdAt, ...(later ? { later } : {}), ...(backAt !== undefined ? { backAt } : {}), ...(lastHumanAt !== undefined ? { lastHumanAt } : {}), ...(since !== undefined ? { since } : {}), ...(pending ? { pending } : {}), ...(pendingKind ? { pendingKind } : {}), ...(archivedAt !== undefined ? { archivedAt } : {}), ...(lifecycle ? { lifecycle } : {}), ...(draft ? { draft } : {}), ...(parentId ? { parentId } : {}), ...(tool ? { tool } : {}), ...(paused ? { paused } : {}), ...(agents ? { agents } : {}), ...(compacting ? { compacting } : {}), ...(named ? { named } : {}), ...(hub ? { hub } : {}) }))
     const drawn = ctx.views.draw("sessions.sidebar", { sessions, current: state.sessionId, ...(state.sidebarSelected ? { selected: state.sidebarSelected } : {}), focused: state.sidebarFocus === true, unread: unreadSessions(sessions), ...sidebarMotion(), ...(state.sidebarSettledOpen ? { settledOpen: true } : {}) }, { width: SIDEBAR_WIDTH, height, extra: { header: state.tuiProfile.sidebarHeader, settledShown: state.sidebarSettledShown ?? SETTLED_FIRST, folder: sidebarFolder(), scroll: sidebarScrollNow() } })
     state.sidebarImages = undefined
     state.sidebarHits = drawn.hits.flatMap((hit) => hit.action === "toggle" ? [{ row: hit.row, sessionId: SETTLED_ROW }] : hit.action === "more" ? [{ row: hit.row, sessionId: SETTLED_MORE }] : hit.action === "open" && typeof hit.arg === "string" ? [{ row: hit.row, sessionId: hit.arg }] : [])
@@ -274,6 +275,9 @@ export function createChrome(ctx: AppContext, actions: {
   }
 
   /** The rows the footer draws now: the user's, else the `rows` preset in the full view while nothing was chosen (footer-rows.ts `footerRowsOf`). */
+  /** The goal for the footer's short indicator: only where the profile puts it there (over the prompt it has a row of its own). */
+  // Minimal says the goal in a notice row of its own, inline too.
+  const footerGoal = () => state.tuiProfile.goalPlacement === "footer" || state.tuiProfile.goalPlacement === "above" && state.inlineFrame && state.mode !== "minimal" ? state.transcript.goal : undefined
   const rowsNow = () => footerRowsOf({ mode: state.mode, profile: state.tuiProfile, list: state.customFooter })
   const rowsOn = () => rowsNow().rows.length > 0
 
@@ -371,11 +375,11 @@ export function createChrome(ctx: AppContext, actions: {
         ...(builtIn && state.accessible ? { plainQuota: true } : {}),
         stateLabel: stateWord(), dotOn: true,
         connection: state.connection,
-        permission: state.transcript.permissionMode, permissionLabel: PERMISSION_LABEL[state.transcript.permissionMode], showPermission: state.tuiProfile.showPermission,
+        permission: state.transcript.permissionMode, permissionLabel: PERMISSION_LABEL[state.transcript.permissionMode], showPermission: state.tuiProfile.showPermission && !thinking(),
         ...(id ? { model: modelLabel(id, state.modelReport) } : {}),
         ...(usage?.contextTokens !== undefined && threshold > 0 ? { context: { tokens: usage.contextTokens, threshold, ...aheadOf() } } : {}),
         ...(state.gitBranch ? { branch: state.gitBranch } : {}),
-        ...(state.transcript.goal ? { goal: state.transcript.goal } : {}),
+        ...(footerGoal() ? { goal: footerGoal()! } : {}),
         // Adaptive reasoning applies to the daemon's own generations only (docs/reasoning.md): a Claude Code, Codex or pi model keeps its own level, unmarked.
         ...(featureOn(state.settingsNow, "jev") && !externalEngine(state.effectiveModel?.model ?? id, state.modelReport) ? { adaptive: true } : {}),
     }
@@ -386,12 +390,24 @@ export function createChrome(ctx: AppContext, actions: {
     return renderFooterRows({ input: rowInput, rows: shown, limit: footerRowBudget(input.screen.size.height) })
   }
 
+  /** A Blueprint draft holds this chat: its panel says that nothing is built, not the footer. */
+  const thinking = () => state.transcript.permissionMode === "plan" && !namesPlan(state)
+
+  /** Plan mode or the chosen agent, by name, for the minimal view, which has no footer; empty in the normal state and in a bot's chat. */
+  function modeTag(width: number): Line {
+    const plan = namesPlan(state)
+    const name = plan ? "plan" : state.agentReport?.current ?? NORMAL_AGENT
+    const { showStatus, showAgent } = state.tuiProfile
+    if (name === NORMAL_AGENT || !showStatus || !showAgent || state.shellMode || !plan && botAccent(state, requestFrame)) return []
+    return fitSpans([{ text: name.charAt(0).toUpperCase() + name.slice(1), fg: "primary", ...agentColor(state.agentReport?.agents.find((agent) => agent.name === name)), bold: true }], width)
+  }
+
   /** What the footer slot shows (docs/views.md): everything the first row is built from, as plain data. */
   function footerModel(width: number, provided?: ReturnType<typeof footerSlots>, detailRow = false): { model: FooterModel; slots: ReturnType<typeof footerSlots>; rows: Line[] | undefined } {
     // In plan mode the footer names the model that plans (the `plan` role), not the one that builds.
     const model = (state.transcript.permissionMode === "plan" ? planModelId(state.modelReport, state.effectiveModel?.model) : undefined) ?? sessionModelId(state.effectiveModel?.model, usageInForce(state)?.model, state.modelReport)
     const slots = state.shellMode ? undefined : provided ?? footerSlots(width - META_MARGIN - PROMPT_MARGIN)
-    const name = state.transcript.permissionMode === "plan" ? "plan" : state.agentReport?.current ?? "build"
+    const name = namesPlan(state) ? "plan" : state.agentReport?.current ?? "build"
     // A chat with a bot leads its row with the bot's glyph and name in the bot's colour.
     const botSeen = state.transcript.permissionMode === "plan" ? undefined : botAccent(state, requestFrame)
     // The model's own provider, else the engine that runs it (a Claude Code model is not served by the native engine the daemon started with).
@@ -434,7 +450,7 @@ export function createChrome(ctx: AppContext, actions: {
       ...(state.transcript.sessionCost !== undefined ? { spentMicros: state.transcript.sessionCost } : {}),
       ...(state.effectiveModel?.effort ? { effort: state.effectiveModel.effort } : {}),
       // Priority processing is a setting of the daemon's own providers: the mark shows when this model is served by one, and says `n/a` when it is not.
-      ...((state.modelReport?.session?.fast ?? state.settingsNow.serviceTier === "fast") ? (fastApplies(state.effectiveModel?.model ?? model, state.modelReport) ? { fast: true } : { fastIgnored: true }) : {}),
+      ...fastFlags(model),
       ...(state.tuiProfile.vimMode ? { vim: ctx.vim.label } : {}),      ...(update ? { update } : {}),
       ...(state.todayUsage ? { today: state.todayUsage } : {}),
       ...(warm ? { warm } : {}),
@@ -456,7 +472,7 @@ export function createChrome(ctx: AppContext, actions: {
     // The built-in job count leads the row unless `/footer +jobs` places it among the segments.
     if (jobs && !segments.includes("jobs") && state.page !== "chat") counters.unshift({ text: `${jobs} job${jobs === 1 ? "" : "s"}${counters.length ? "  " : ""}`, fg: "secondary" })
     const shownModel = model ? `${modelLabel(model, state.modelReport)}${feed.fast ? ` ${fastMark(feed)}` : feed.fastIgnored ? ` ${fastMark(feed)} n/a` : ""}` : undefined
-    const values = { mode: name.charAt(0).toUpperCase() + name.slice(1), model: shownModel, provider, reasoning: state.effectiveModel?.effort, variant: state.effectiveModel?.variant, permissionMode: PERMISSION_LABEL[state.transcript.permissionMode], commandsHint: "ctrl-p commands", agentsHint: "/agent", quota: quotaText({ quotas: [...quotas.values()], now: now(), view: state.tuiProfile.quotaView }) }
+    const values = { mode: name.charAt(0).toUpperCase() + name.slice(1), model: shownModel, provider, reasoning: state.effectiveModel?.effort, variant: state.effectiveModel?.variant, permissionMode: thinking() ? undefined : PERMISSION_LABEL[state.transcript.permissionMode], commandsHint: "ctrl-p commands", agentsHint: "/agent", quota: quotaText({ quotas: [...quotas.values()], now: now(), view: state.tuiProfile.quotaView }) }
     // Plan mode is named once: a template that places `mode` (which reads `Plan`) does not also repeat `plan mode`.
     const items = (order: string) => statusItems(order, state.tuiProfile.statusColors, Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== undefined && !(key === "permissionMode" && state.transcript.permissionMode === "plan" && order.split(",").some((entry) => entry.trim() === "mode")))), state.tuiProfile.statusSeparator)
     const model_ = {
@@ -482,10 +498,11 @@ export function createChrome(ctx: AppContext, actions: {
       // A notice is not footer text: it shows in the notice slot over the prompt (app.ts).
       notice: "",
       connection: state.connection,
-      ...(state.tuiProfile.showPermission ? { permission: state.transcript.permissionMode } : {}),
+      ...(state.tuiProfile.showPermission && !thinking() ? { permission: state.transcript.permissionMode } : {}),
       permissionLabel: PERMISSION_LABEL[state.transcript.permissionMode],
       ...(areaName() !== DEFAULT_AREA ? { area: areaName() } : {}),
-      ...(state.transcript.goal && !state.shellMode ? { goal: goalSpans(state.transcript.goal, now(), g) } : {}),
+      // A `footerRows` row that already says it is the one place.
+      ...(footerGoal() && !state.shellMode && !rows?.some((row) => row.some((span) => span.text === `${g.goal} goal`)) ? { goal: goalSpans(footerGoal()!, now(), g) } : {}),
       loops: state.liveLoops.size,
       ...(state.loops.some((loop) => loop.state === "needs_input" && state.liveLoops.has(loop.loopId)) ? { loopsWaiting: state.loops.filter((loop) => loop.state === "needs_input" && state.liveLoops.has(loop.loopId)).length } : {}),
       workflows: { live: state.liveWorkflows.size, waiting: [...state.liveWorkflows.values()].filter(Boolean).length },
@@ -621,16 +638,28 @@ export function createChrome(ctx: AppContext, actions: {
   const packGlyphs = (): PackGlyphs => (state.tuiProfile.accessible || state.accessible || state.tuiProfile.footerPackSymbols === "text" ? "text" : asciiMarks() ? "ascii" : state.glyphMode)
 
   /** What the pack can say this frame. With the status line in the prompt's border, what it already says (folder, branch, model, effort, context) is left out. */
+  function fastPending(id: string | undefined) {
+    const engine = externalEngine(id, state.modelReport)
+    if (engine === "codex") return true
+    if (engine && engine !== "native") return false
+    const last = state.transcript.recentCalls.at(-1)
+    return !last || last.model !== id || last.tiers?.[0] !== "priority" || last.tiers[1] !== "priority"
+  }
+  function fastFlags(id: string | undefined) {
+    const on = fastState(id, state.modelReport, state.settingsNow)
+    return on === undefined ? {} : on ? { fast: true as const, fastPending: fastPending(id) } : { fastIgnored: true as const }
+  }
+
   function packFacts(pack: FooterPackFile): PackFacts {
     const usage = usageInForce(state)
     const border = statusInBorder()
     const id = (state.transcript.permissionMode === "plan" ? planModelId(state.modelReport, state.effectiveModel?.model) : undefined) ?? sessionModelId(state.effectiveModel?.model, usage?.model, state.modelReport)
     const threshold = contextLimit(usage, compactFallback(state))
-    const name = state.transcript.permissionMode === "plan" ? "plan" : state.agentReport?.current ?? "build"
+    const name = namesPlan(state) ? "plan" : state.agentReport?.current ?? "build"
     const botSeen = state.transcript.permissionMode === "plan" ? undefined : botAccent(state, requestFrame)
     const profile = state.tuiProfile
     const directory = shownFolder()
-    const fastOn = state.modelReport?.session?.fast ?? state.settingsNow.serviceTier === "fast"
+    const fastOn = fastState(id, state.modelReport, state.settingsNow)
     const hints: Line = []
     if (profile.showCommandHint) hints.push({ text: "ctrl-p commands", fg: "muted" })
     if (profile.showAgentHint) hints.push(...(hints.length ? [{ text: "  " }] : []), { text: "/agents", fg: "muted" })
@@ -646,7 +675,7 @@ export function createChrome(ctx: AppContext, actions: {
       ...(!border && packPlaces(pack, "git") ? (() => { const git = packGitState(); return git ? { git } : {} })() : {}),
       ...(state.diffTotals ? { diff: state.diffTotals } : {}),
       ...(!border && profile.showModel && id ? { model: modelLabel(id, state.modelReport) } : {}),
-      ...(!border && profile.showModel && id && fastOn ? { fast: { mark: fastMark(profile.footerIcons === "none" ? {} : { icons: { mode: profile.footerIcons, ...(packGlyphs() === "ascii" || packGlyphs() === "text" ? { ascii: true } : {}) } }), applies: fastApplies(state.effectiveModel?.model ?? id, state.modelReport) } } : {}),
+      ...(!border && profile.showModel && id && fastOn !== undefined ? { fast: { mark: fastMark({ fastPending: fastOn && fastPending(id), ...(profile.footerIcons === "none" ? {} : { icons: { mode: profile.footerIcons, ...(packGlyphs() === "ascii" || packGlyphs() === "text" ? { ascii: true } : {}) } }) }), applies: fastOn } } : {}),
       ...(!border && profile.showEffort && state.effectiveModel?.effort ? { effort: state.effectiveModel.effort } : {}),
       ...(featureOn(state.settingsNow, "jev") && !externalEngine(state.effectiveModel?.model ?? id, state.modelReport) ? { adaptive: true } : {}),
       ...(!border && usage?.contextTokens !== undefined && threshold > 0 ? { context: { tokens: usage.contextTokens, limit: threshold, ...(usage.contextApprox ? { approx: true } : {}), ...aheadOf() } } : {}),
@@ -659,9 +688,9 @@ export function createChrome(ctx: AppContext, actions: {
       agents: state.liveTasks?.filter((task) => task.parentId === state.sessionId && task.state === "running").length ?? 0,
       waiting: loopsWaiting + flowsWaiting + childrenWaitingElsewhere(),
       ...(childrenWaitingElsewhere() ? { childApprovals: childrenWaitingElsewhere() } : {}),
-      ...(state.transcript.goal ? { goal: goalSpans(state.transcript.goal, now(), g) } : {}),
+      ...(footerGoal() ? { goal: goalSpans(footerGoal()!, now(), g) } : {}),
       ...(profile.showAgent ? botSeen ? { mode: `${botSeen.glyph} ${botSeen.name}`, modeColor: { fg: botSeen.color } } : { mode: name.charAt(0).toUpperCase() + name.slice(1), modeColor: agentColor(state.agentReport?.agents.find((agent) => agent.name === name)) } : {}),
-      ...(profile.showPermission ? { permission: state.transcript.permissionMode, permissionLabel: PERMISSION_LABEL[state.transcript.permissionMode] } : {}),
+      ...(profile.showPermission && !thinking() ? { permission: state.transcript.permissionMode, permissionLabel: PERMISSION_LABEL[state.transcript.permissionMode] } : {}),
       connection: state.connection,
       ...(hints.length ? { hints } : {}),
     }
@@ -808,5 +837,5 @@ export function createChrome(ctx: AppContext, actions: {
   /** Whether the footer on screen is one the user made, so a pack stands aside (`/footer pack` says so). */
   const footerIsOwn = () => ownFooter(state.shellMode ? undefined : footerSlots(input.screen.size.width - META_MARGIN - PROMPT_MARGIN))
 
-  return { sessionTitle, topbarRow, dockRows, sidebarRows, loadSidebarMcp, setSidebar, statusRow, statusRows, footer, footerSegments, footerIsOwn, sidebarShown, sidebarCells, chatWidth, scrollbarGutter, transcriptWidth, ensureBranch, promptStatusLine, paneFacts }
+  return { sessionTitle, topbarRow, dockRows, sidebarRows, loadSidebarMcp, setSidebar, statusRow, statusRows, modeTag, footer, footerSegments, footerIsOwn, sidebarShown, sidebarCells, chatWidth, scrollbarGutter, transcriptWidth, ensureBranch, promptStatusLine, paneFacts }
 }

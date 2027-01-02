@@ -467,6 +467,8 @@ export type MessageStyle = { icon?: string; label?: boolean | string; lead?: str
 
 /** `replaces: true` is the explicit, reported opt-in to take the place of a built-in command or page; without it a built-in name is never taken. */
 export type ReplaceOptions = { replaces?: boolean }
+/** `argumentHint` says what goes after the command's name, like a command file's `argument-hint`: the prompt shows it as a guide, and a plain choice (`[on|off]`) as options. */
+export type CommandOptions = ReplaceOptions & { argumentHint?: string }
 
 /** An entry the palette lists (`api.palette.provider`): chosen by the user, it runs like a named action. `id` is unique within your extension. */
 export type PaletteEntry = { id: string; title: string; hint?: string; keywords?: string; run(actions: TuiActions): void }
@@ -525,7 +527,7 @@ export type TuiExtensionAPI = {
    * `/name` handled in the terminal (no daemon round trip). A name MendCode already has is refused unless `replaces: true`: then yours
    * runs instead of the built-in for as long as the extension is loaded, and `/doctor` and `/extensions` say so.
    */
-  command(name: string, description: string, run: (args: string, actions: TuiActions) => void, options?: ReplaceOptions): void
+  command(name: string, description: string, run: (args: string, actions: TuiActions) => void, options?: CommandOptions): void
   /** A full-screen page. With `replaces: true` and the id of a built-in page (`git`, `usage`, `sessions`...), `/id` opens yours instead of the built-in one. */
   page(id: string, page: ExtensionPage, options?: ReplaceOptions): void
   /** Adds rows to the command palette: `provide` is asked each time the palette opens and answers up to 100 entries. */

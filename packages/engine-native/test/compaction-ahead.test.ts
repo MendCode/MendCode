@@ -144,6 +144,21 @@ describe("writing ahead", () => {
 })
 
 describe("the swap at the point", () => {
+  test("a native child session prepares its own summary and installs it without a second call", async () => {
+    const tasks = { isChild: () => true, run: async () => { throw new Error("unexpected nested task") }, status: async () => "" }
+    const f = fixture([[usage(920), ...stop("first")], [usage(1010), ...stop("second")]], {}, { tasks })
+    await f.say("inspect the sidebar")
+    await f.reached("ready")
+    await f.say("keep the icons")
+    expect((await f.afterTurn())?.cards).toEqual([expect.objectContaining({ ahead: true })])
+    expect(f.summaries).toHaveLength(1)
+    expect(JSON.stringify(await f.stored())).toContain("keep the icons")
+    const off = fixture([[usage(1010), ...stop("ok")]], { mode: "off" }, { tasks })
+    await off.say("no automatic compaction")
+    expect(await off.afterTurn()).toBeUndefined()
+    expect(off.changes).toEqual([])
+  })
+
   test("installs the ready summary with no model call; everything after the snapshot stays verbatim", async () => {
     const { say, reached, afterTurn, summaries, requests, stored } = fixture([[usage(920), ...stop("first answer")], [usage(1_010), ...stop("second answer")]])
     await say("first question")

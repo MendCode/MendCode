@@ -1,7 +1,9 @@
 import { MEMORY_CATEGORY_IDS, MemoryAssistantAction, checkMemoryCategory, MemoryModelInput, redactSecrets } from "@mendcode/protocol"
-import type { MemoryAssistantSettings, MemoryCategoryId, MemoryDetails, MemoryEntry, MemoryId, MemoryModelInput as ModelInput, MemoryPolicyValue, MemoryScope } from "@mendcode/protocol"
+import type { MemoryAssistantSettings, MemoryCategoryId, MemoryDetails, MemoryEntry, MemoryId, MemoryModelInput as ModelInput, MemoryPolicyValue, MemoryScope, SessionId } from "@mendcode/protocol"
+import { saysItLasts } from "@mendcode/engine-native"
 import type { Store } from "@mendcode/store"
 import { memoryGraph } from "./memory-graph"
+import { findNearDuplicate } from "./memory-duplicates"
 import { effectiveMemoryFigures, memorySettings } from "./memory-config"
 import { memoryPreview } from "./memory-preview"
 import { dreamAlertField } from "./dream-retry"
@@ -30,7 +32,17 @@ function knownCategories(args: ModelInput): ModelInput {
   }
   return { ...args, ...(args.category !== undefined ? { category: check(args.category) } : {}), ...(args.categoryIDs !== undefined ? { categoryIDs: args.categoryIDs.map(check).filter(Boolean) } : {}) }
 }
-const CONTROL_KINDS =new Set(["propose-policy", "edit-category", "delete-category", "create-category", "dream-dry-run", "dream-service-start"])
+/** What the agent is told when a memory it meant for every project stays in the chat. */
+const CHAT_ONLY = "Kept for this chat only: the user did not say it holds beyond it. Do not save it again; if they say it always applies, then save it for all projects."
+/** A message this short ("ok, go on") adds nothing of its own: the one before it is what the user said. */
+const GO_AHEAD_WORDS = 4
+/** Whether the user's latest message says it lasts, or the one before when the latest only gives the go-ahead. */
+export function lastsBeyond(messages: readonly string[]): boolean {
+  const [before, latest] = messages.length > 1 ? [messages.at(-2)!, messages.at(-1)!] : [undefined, messages[0] ?? ""]
+  if (saysItLasts(latest)) return true
+  return before !== undefined && latest.trim().split(/\s+/).length <= GO_AHEAD_WORDS && saysItLasts(`${before}\n${latest}`)
+}
+const CONTROL_KINDS = new Set(["propose-policy", "edit-category", "delete-category", "create-category", "dream-dry-run", "dream-service-start"])
 const FIXED_CATEGORIES = "v2 keeps a fixed category list; change a category's policy with edit-category instead"
 
 /** The first local time in free text as `HH:MM` (a window such as 18:00-23:00 gives its start). */
@@ -47,14 +59,28 @@ export function createMemoryModel(input: {
   categories(): unknown
   /** `entry` is the memory as it was, for a deletion (the store no longer has it). */
   changed(memoryId: MemoryId, change: "added" | "updated" | "deleted" | "linked", entry?: MemoryEntry): void
-  propose(entry: { scope: MemoryScope; directory: string; text: string; category: string; origin?: MemoryOrigin }): { memoryId?: string; outcome: string }
+  /** The user's last messages that a turn took, oldest first; unset trusts the scope the agent asks for. */
+  asked?(sessionId: SessionId): string[]
+  propose(entry: { scope: MemoryScope; directory: string; sessionId?: SessionId; text: string; category: string; origin?: MemoryOrigin }): { memoryId?: string; outcome: string }
   control?: MemoryAssistantControl
 }) {
   const { store } = input
-  const scopeOf = (scope?: string) => scope === "user" || scope === "global" ? "user" as const : "project" as const
-  const entries = (directory: string) => store.memories.list({ directory, profile: input.profile(directory) })
-  function target(directory: string, id: MemoryId | undefined) {
-    const found = entries(directory).find((entry) => entry.memoryId === id && !entry.details?.action)
+  const scopeOf = (scope?: string) => scope === "user" || scope === "global" ? "user" as const : scope === "session" ? "session" as const : "project" as const
+  const entries = (directory: string, session?: SessionId) => store.memories.list({ directory, profile: input.profile(directory), ...(session ? { session } : {}) })
+  const sessionOf = (origin?: MemoryOrigin) => origin?.originSessionId as SessionId | undefined
+  /** Where a memory of `scope` is stored. */
+  function placeOf(directory: string, scope: MemoryScope, session?: SessionId) {
+    if (scope === "user") return { scope, profile: input.profile(directory) }
+    if (scope === "project") return { scope, directory }
+    if (!session) throw new Error("scope session needs a chat")
+    return { scope, directory, sessionId: session }
+  }
+  /** A new memory for every project that the user never said lasts belongs to the chat it came from. */
+  function chatOnly(args: ModelInput, session?: SessionId) {
+    return !!session && !!input.asked && scopeOf(args.scope) === "user" && ["add", "propose", "upsert_fact"].includes(args.action) && !lastsBeyond(input.asked(session))
+  }
+  function target(directory: string, id: MemoryId | undefined, session?: SessionId) {
+    const found = entries(directory, session).find((entry) => entry.memoryId === id && !entry.details?.action)
     if (!found) throw new Error("Unknown memory in this project/area")
     return found
   }
@@ -69,8 +95,7 @@ export function createMemoryModel(input: {
     if (!args.text?.trim()) throw new Error("text is required")
     const memoryId = args.id ?? input.id()
     if (store.memories.get(memoryId)) throw new Error("Memory id already exists")
-    const scope = scopeOf(args.scope)
-    store.memories.add({ memoryId, scope, ...(scope === "user" ? { profile: input.profile(directory) } : { directory }), text: redactSecrets(args.text).text, category: args.category ?? args.categoryIDs?.[0] ?? "", details: { confidence: .8, sensitivity: "low", ...details(args), ...origin, ...(action ? { action, originDirectory: directory } : {}) }, source: "agent", status: pending ? "pending" : "saved" })
+    store.memories.add({ memoryId, ...placeOf(directory, scopeOf(args.scope), sessionOf(origin)), text: redactSecrets(args.text).text, category: args.category ?? args.categoryIDs?.[0] ?? "", details: { confidence: .8, sensitivity: "low", ...details(args), ...origin, ...(action ? { action, originDirectory: directory } : {}) }, source: "agent", status: pending ? "pending" : "saved" })
     input.changed(memoryId, "added")
     return store.memories.get(memoryId)!
   }
@@ -78,9 +103,18 @@ export function createMemoryModel(input: {
     const saved = entries(directory).filter((entry) => entry.status === "saved" && !entry.details?.action)
     return memoryGraph(saved, store.memories.links(saved.map((entry) => entry.memoryId)))
   }
-  function request(directory: string, value: ModelInput, origin?: MemoryOrigin): Record<string, unknown> {
-    const args = knownCategories(MemoryModelInput.parse(value))
-    const visible = entries(directory).filter((entry) => !entry.details?.action)
+  function request(directory: string, value: ModelInput, origin?: MemoryOrigin, approved = false): Record<string, unknown> {
+    const session = sessionOf(origin)
+    const parsed = knownCategories(MemoryModelInput.parse(value))
+    const held = !approved && chatOnly(parsed, session)
+    // An existing memory keeps the scope it has; a new one starts in the chat.
+    const { scope: _wanted, ...rest } = parsed
+    const args: ModelInput = !held ? parsed : parsed.id && store.memories.get(parsed.id) ? rest : { ...rest, scope: "session" }
+    const result = run(directory, args, session, origin)
+    return held && args.scope && (result.written === true || result.outcome === "saved" || result.outcome === "pending") ? { ...result, note: CHAT_ONLY } : result
+  }
+  function run(directory: string, args: ModelInput, session: SessionId | undefined, origin?: MemoryOrigin): Record<string, unknown> {
+    const visible = entries(directory, session).filter((entry) => !entry.details?.action)
     const saved = visible.filter((entry) => entry.status === "saved")
     const scoped = args.scope ? saved.filter((entry) => entry.scope === scopeOf(args.scope)) : saved
     const limit = args.maxEntries ?? args.maxFacts ?? 20
@@ -95,7 +129,7 @@ export function createMemoryModel(input: {
     if (args.action === "search" || args.action === "context") {
       const query = args.query?.trim()
       const words = query?.toLowerCase().split(/[^\p{L}\p{N}_.@/-]+/u).filter(Boolean) ?? []
-      const ranked = query ? store.memories.related({ text: query, directory, profile: input.profile(directory), limit: 100 }).map((hit) => hit.memory) : scoped
+      const ranked = query ? store.memories.related({ text: query, directory, profile: input.profile(directory), limit: 100, ...(session ? { session } : {}) }).map((hit) => hit.memory) : scoped
       const seen = new Set(ranked.map((entry) => entry.memoryId))
       const metadata = saved.filter((entry) => !seen.has(entry.memoryId) && words.some((word) => `${entry.details?.tags?.join(" ") ?? ""} ${entry.details?.categoryIDs?.join(" ") ?? ""}`.toLowerCase().includes(word)))
       const hits = [...ranked, ...metadata]
@@ -108,7 +142,7 @@ export function createMemoryModel(input: {
     }
     if (args.action === "propose") {
       if (!args.text) throw new Error("text is required")
-      const proposed = input.propose({ scope: scopeOf(args.scope), directory, text: args.text, category: args.category ?? args.categoryIDs?.[0] ?? "", ...(origin ? { origin } : {}) })
+      const proposed = input.propose({ ...(scopeOf(args.scope) === "session" ? { scope: "session" as const, ...(session ? { sessionId: session } : {}) } : { scope: scopeOf(args.scope) }), directory, text: args.text, category: args.category ?? args.categoryIDs?.[0] ?? "", ...(origin ? { origin } : {}) })
       if (proposed.memoryId) {
         store.memories.update(proposed.memoryId as MemoryId, { details: { ...details(args), ...origin } })
         input.changed(proposed.memoryId as MemoryId, "updated")
@@ -117,17 +151,31 @@ export function createMemoryModel(input: {
     }
     if (args.action === "add" || args.action === "upsert_fact" && (!args.id || !store.memories.get(args.id))) {
       const normalize = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim()
-      const existing = visible.find((entry) => entry.scope === scopeOf(args.scope) && entry.status === "saved" && normalize(entry.text) === normalize(redactSecrets(args.text ?? "").text))
+      const scope = scopeOf(args.scope)
+      const same = visible.filter((entry) => entry.status === "saved" && normalize(entry.text) === normalize(redactSecrets(args.text ?? "").text))
+      // A chat needs no copy of what it already sees from its project or from every project.
+      const existing = same.find((entry) => entry.scope === scope) ?? (scope === "session" ? same[0] : undefined)
       if (existing) return { memory: existing, written: false }
+      // Kept for the chat until now, and the user just said it lasts: the same memory moves instead of being there twice.
+      const promoted = same.find((entry) => entry.scope === "session")
+      if (promoted) {
+        const place = placeOf(directory, scope, session)
+        if (promoted.pinned && store.memories.pinnedIn(place, promoted.memoryId) >= 20) throw new Error("The destination already has 20 pinned memories")
+        store.memories.move(promoted.memoryId, place)
+        input.changed(promoted.memoryId, "updated")
+        return { memory: store.memories.get(promoted.memoryId), written: true, change: "updated" }
+      }
+      // Said again in other words: the one already there stays the only one.
+      const near = args.text ? findNearDuplicate(visible.filter((entry) => entry.status === "saved"), args.text, scope) : undefined
+      if (near) return { memory: near, written: false, note: "Almost the same is already saved. If this one says something new, update that id instead of adding another." }
       return { memory: add(directory, args, false, undefined, origin), written: true, change: "added" }
     }
     if (args.action === "update" || args.action === "upsert_fact") {
-      const current = target(directory, args.id)
+      const current = target(directory, args.id, session)
       if (args.text === current.text && (args.category === undefined || args.category === current.category) && (args.scope === undefined || scopeOf(args.scope) === current.scope) && JSON.stringify(details(args, current.details)) === JSON.stringify(current.details)) return { memory: current, written: false }
       if (args.action === "upsert_fact" && !args.text) throw new Error("text is required")
       if (args.action === "upsert_fact" && args.scope) {
-        const scope = scopeOf(args.scope)
-        const place = { scope, ...(scope === "user" ? { profile: input.profile(directory) } : { directory }) }
+        const place = placeOf(directory, scopeOf(args.scope), session)
         if (current.pinned && store.memories.pinnedIn(place, current.memoryId) >= 20) throw new Error("The destination already has 20 pinned memories")
         store.memories.move(current.memoryId, place)
       }
@@ -136,7 +184,7 @@ export function createMemoryModel(input: {
       return { memory: store.memories.get(current.memoryId), written: true, change: "updated" }
     }
     if (args.action === "delete") {
-      const current = target(directory, args.id)
+      const current = target(directory, args.id, session)
       store.memories.delete(current.memoryId)
       input.changed(current.memoryId, "deleted", current)
       return { deleted: current.memoryId, memory: current, change: "deleted" }

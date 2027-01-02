@@ -46,13 +46,36 @@ test("agent picker, model roles and colored conversation fit all required termin
 })
 
 test("conversation footer uses the current agent color without adding a status row", async () => {
-  // The built-in footer names the default agent; the default pack names only another one (in the same color).
   const h = await b42Harness(100, 30, { footerPack: "off" })
-  conversation(h.sessionId, h.app.onEvent).exchange("Build", "Done.")
+  conversation(h.sessionId, h.app.onEvent).exchange("Hello", "Done.")
   h.app.render()
-  const spans = h.frames.at(-1)!.flat()
-  expect(spans.filter((span) => span.text === "Build")).toContainEqual(expect.objectContaining({ fgHex: "#22cc88" }))
-  expect(h.text().filter((row) => row.includes("Build") && row.includes("Large") && !row.includes("local:large"))).toHaveLength(1)
+  // The normal agent is not named; one the user chose is, in its color and by its name alone.
+  const rows = h.text().length
+  expect(h.text().at(-1)).not.toMatch(/build|exits/i)
+  await h.type("/agent reviewer\r")
+  h.app.render()
+  expect(h.frames.at(-1)!.flat().filter((span) => span.text === "Reviewer")).toContainEqual(expect.objectContaining({ fgHex: "#60a5fa" }))
+  expect(h.text().at(-1)).toContain("Reviewer · ")
+  expect(h.text().at(-1)).not.toMatch(/exits|\/agent/)
+  expect(h.text()).toHaveLength(rows)
+})
+
+test("the minimal view names a chosen agent on its blank last row, in every tier, and /agent build takes it away", async () => {
+  const h = await b42Harness()
+  conversation(h.sessionId, h.app.onEvent).exchange("Hello", "Done.")
+  h.app.applySettings({ onboarded: true, view: "minimal" })
+  h.app.render()
+  expect(h.text().at(-1)!.trim()).toBe("")
+  await h.type("/agent reviewer\r")
+  h.app.render()
+  expect(h.text().at(-1)!.trim()).toBe("Reviewer")
+  await h.type("/agent build\r")
+  h.app.render()
+  expect(h.text().at(-1)!.trim()).toBe("")
+  await h.type("/agent reviewer\r")
+  h.app.applySettings({ onboarded: true, view: "minimal", tier: "minimalist" })
+  h.app.render()
+  expect(h.text().at(-1)!.trim()).toBe("Reviewer")
 })
 
 test("the model roles of a chat another machine owns are saved on that machine, naming the chat; a local chat sends no chat", async () => {

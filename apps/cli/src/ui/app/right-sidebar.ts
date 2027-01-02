@@ -15,7 +15,7 @@ import { panelCard, facts, sparkline, sparkRows, labelValue } from "../../view/p
 import { panelSession } from "../../view/panel-session"
 import { forecastTurns } from "../../view/context-forecast"
 import { compact } from "../../view/format"
-import { featureOn, type BacklogItem } from "@mendcode/protocol/wire"
+import { featureOn, findModel, type BacklogItem } from "@mendcode/protocol/wire"
 import { backlogCard } from "../../view/backlog"
 import type { OrbitCamera, OrbitGraph, OrbitNode, OrbitView } from "../../view/panel-orbit"
 import type { OrbitCode } from "../../view/panel-orbit-code"
@@ -39,8 +39,9 @@ import { asciiChrome } from "./glyph-mode"
 import type { Line } from "../theme"
 import { preload } from "../lazy-pages"
 import { labelString, sessionLabel } from "../../view/session-label"
-import { fileInSlot, sideChatWide } from "./file-slot"
+import { fileInSlot, sideChatWide, sideInPanel } from "./file-slot"
 import { keepLast } from "./frame-memo"
+import { blueprintShown, type createBlueprintSlot } from "./blueprint-slot"
 import type { createFileOpen } from "./file-open"
 
 /** A pulse at least this frequent carries the panel's animation frames (the spinner's 125 ms against the galaxy's 100 ms). */
@@ -52,7 +53,7 @@ const GALAXY_TYPES: ReadonlySet<string> = new Set(["orbit", "focus", "recent", "
  * `look` puts a change on screen: showing or hiding is the user's everywhere (saved in the profile); presets, an added card and the
  * width stay this session's own (session-look.ts). `/panel edit` and `/panel reset` edit the panel's file, every terminal's default.
  */
-export function createRightSidebar(ctx: AppContext, slotContext: (width: number, height: number) => SlotContext, fileOpen: ReturnType<typeof createFileOpen>, openNode: (node: OrbitNode) => Promise<void>, sessionLook: (patch: Partial<TuiProfile>, panel?: PanelChoice | null) => void, sideAct: (action: SideAction) => void) {
+export function createRightSidebar(ctx: AppContext, slotContext: (width: number, height: number) => SlotContext, fileOpen: ReturnType<typeof createFileOpen>, blueprints: ReturnType<typeof createBlueprintSlot>, openNode: (node: OrbitNode) => Promise<void>, sessionLook: (patch: Partial<TuiProfile>, panel?: PanelChoice | null) => void, sideAct: (action: SideAction) => void) {
   const { input, state, now, requestFrame, fail } = ctx
   /** Whether the panel shows is the user's, in every session (saved in the profile); only its cards and width are the session's own. */
   function look(patch: Partial<TuiProfile>, panel?: PanelChoice | null) {
@@ -165,6 +166,24 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
   /** A frame drew the panel's cards since the last tick; a tick that finds none stops. */
   let panelDrawn = false
   let orbitHeight = 12
+  /** The rows each card under the galaxy last needed, kept a while after it needs fewer (see `steady`). */
+  let held: { key: string; cards: Array<{ rows: number; last: number; /** When the card last changed while needing fewer. */ since: number }> } = { key: "", cards: [] }
+  /**
+   * A card that is empty for a moment (an extension that starts again, a link that drops) must not move the bar: its rows stay taken
+   * for a minute, or what stands below it would move up and back down when it fills.
+   */
+  const steady = (cards: Line[][], width: number, key: string) => {
+    if (key !== held.key) held = { key, cards: [] }
+    return cards.flatMap((card, index) => {
+      let kept = held.cards[index]
+      if (kept && card.length < kept.rows && card.length !== kept.last) Object.assign(kept, { last: card.length, since: now() })
+      else if (!kept || card.length >= kept.rows || now() - kept.since > 60_000) kept = held.cards[index] = { rows: card.length, last: card.length, since: 0 }
+      return card.length < kept.rows ? [...card, ...Array.from({ length: kept.rows - card.length }, () => fit([], width))] : card
+    })
+  }
+  /** The layout as text, written again only when the list is replaced: this is asked on every frame. */
+  let written: { widgets: SidebarWidget[]; text: string } | undefined
+  const layoutKey = (widgets: SidebarWidget[]) => (written?.widgets === widgets ? written : (written = { widgets, text: JSON.stringify(widgets) })).text
   const ascii = () => asciiChrome(state)
   const orbitAllowed = () => featureOn(state.settingsNow, "panel_orbit") && (state.settingsNow.tier !== undefined || state.mode === "full")
   const snapshot = () => {
@@ -183,8 +202,9 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
   }
 
   function layout(width: number) {
+    if (state.page === "chat") blueprints.watch()
     const chat = sideChat(ctx)
-    const wanted = chat.open || fileInSlot(state) || state.tuiProfile.rightSidebar && state.tuiProfile.sidebarWidgets.length > 0
+    const wanted = chat.open && sideInPanel(state, width) || fileInSlot(state) || blueprintShown(state) || state.tuiProfile.rightSidebar && state.tuiProfile.sidebarWidgets.length > 0
     if (!wanted) return { right: 0, bottom: false }
     const bar = rightBarCells({ columns: width, setting: state.tuiProfile.sidebarWidth, collapsed: state.rightBarCollapsed, wide: sideChatWide(state) })
     state.rightBarCollapsed = bar.collapsed
@@ -383,7 +403,7 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
 
   const isRunning = () => ["generating", "tool", "compacting"].includes(state.transcript.foreground)
   const modelName = () => sessionModelId(state.effectiveModel?.model, state.transcript.lastUsage?.model, state.modelReport)
-  const modelInfo = () => state.modelReport?.models?.find((candidate) => candidate.id === (state.effectiveModel?.model ?? modelName()))
+  const modelInfo = () => findModel(state.modelReport?.models ?? [], state.effectiveModel?.model ?? modelName() ?? "")
   const providerName = () => servedByProvider(state.effectiveModel?.model ?? modelName(), state.modelReport) ?? state.transcript.lastUsage?.provider
   /** The newest cache-miss note since the last user message (only present while `Cache notices` is on). */
   const cacheMiss = () => {
@@ -609,7 +629,7 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
   function rightRows(width: number, height: number): Line[] {
     // An open file has the slot (or, while the panel has it, a tab above the panel names the file and switches back).
     if (fileInSlot(state)) return fileOpen.slotRows(width, height)
-    const rows = panelRows(width, height)
+    const rows = blueprintShown(state) ? blueprints.rows(width, height) : panelRows(width, height)
     return state.fileViewer && !state.fileViewer.page ? [fileOpen.tabRow(width), ...rows.slice(1)] : rows
   }
 
@@ -632,16 +652,17 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
       return panelCard({ title, value, body, width, color, ascii: ascii() })
     }
     // The galaxy first in the bar keeps its own layout (sphere, then Focus, Recent and Top); the cards after it are drawn under those.
-    if (widgets[0]?.type === "orbit" && !chat.open && widgets.slice(1).every((widget) => widget.type !== "orbit" && widget.type !== "sidechat")) {
+    if (widgets[0]?.type === "orbit" && widgets.slice(1).every((widget) => widget.type !== "orbit" && widget.type !== "sidechat")) {
       const inner = width - 2
-      const extra = widgets.slice(1).flatMap(cardPanel)
+      const extra = steady(widgets.slice(1).map(cardPanel), width, `${state.sessionId}:${width}x${height}:${layoutKey(widgets)}`)
       // The galaxy takes the width it has (a card, its rule and a four-row legend around it); what is left of a tall bar goes to cards about the same graph.
       // The disc's rows plus the one status row under it and the card's two.
       const sphereRows = Math.min(36, Math.round((inner - 5) / Math.max(1.5, Math.min(3, cellAspect ?? 2))) + 3)
       // The cards the user added come before the galaxy's own detail cards when the bar cannot hold both.
-      const below = height - 1 - (sphereRows + 2) - extra.length
+      const room = extra.length
+      const below = height - 1 - (sphereRows + 2) - room
       const split = !!orbit && below >= 5
-      orbitHeight = split ? sphereRows : Math.min(36, Math.max(extra.length ? 3 : 1, height - 2 - extra.length))
+      orbitHeight = split ? sphereRows : Math.min(36, Math.max(room ? 3 : 1, height - 2 - room))
       const header = fit(text(`galaxy${inCode() ? " · code" : ""} · /panel${state.rightFocus ? " · focused · esc back" : focusHint(" · ")}`, "muted"), width)
       const body = widgetBody(widgets[0]!, inner)
       const graph = inCode() ? codeGraph ?? emptyGraph : snapshot().graph
@@ -685,23 +706,19 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
     }
     const panels: Line[] = []
     let chatArea: { top: number; height: number } | undefined
-    // Opened with no `sidechat` card of its own, the side chat takes the whole bar and the cards come back when it closes: stacked over them it left neither enough room.
-    const implicitChat = chat.open && !widgets.some((widget) => widget.type === "sidechat")
-    const chatHeight = implicitChat ? Math.max(3, height) :Math.max(8, widgets.some((widget) => widget.type !== "sidechat") ? Math.floor(height * .6) : height)
+    const chatHeight = Math.max(8, widgets.some((widget) => widget.type !== "sidechat") ? Math.floor(height * .6) : height)
     const addChat = (title?: string) => {
       if (chatArea) return
       chatArea = { top: panels.length, height: chatHeight }
       panels.push(...sideChatRows(chat, width, chatHeight, title, now(), markdownStyleFor({ profile: state.tuiProfile, mode: state.mode })))
     }
-    if (implicitChat) addChat()
     // A bar shorter than its cards keeps the `high` ones (and drops `low`, then `normal`, first) instead of scrolling past them; without priorities it scrolls.
-    const built = (implicitChat ? [] : widgets).map((widget, index) => {
+    const built = widgets.map((widget, index) => {
       const panel = widget.type === "sidechat" ? undefined : cardPanel(widget)
       return { index, priority: widget.type === "sidechat" && chat.open ? "high" as const : widget.options.priority ?? "normal" as const, rows: panel?.length ?? (chat.open ? chatHeight : 3), panel }
     })
-    const fixedRows = implicitChat ? chatHeight : 0
-    let shown = dropForHeight(built, Math.max(0, height - fixedRows - 1))
-    if (shown.length < built.length) shown = dropForHeight(built, Math.max(0, height - fixedRows - 2))
+    let shown = dropForHeight(built, Math.max(0, height - 1))
+    if (shown.length < built.length) shown = dropForHeight(built, Math.max(0, height - 2))
     const hidden = built.length - shown.length
     const shownIndexes = new Set(shown.map((card) => card.index))
     for (const card of built) {
@@ -716,11 +733,10 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
     }
     const overflow = panels.length > height - (hidden > 0 ? 1 : 0)
     const note = [...(hidden > 0 ? [`${hidden} hidden`] : []), ...(overflow ? [focusHint(""), "PgUp/PgDn scroll"].filter(Boolean) : [])].join(" · ")
-    const name = implicitChat ? "side chat · /btw" : `${presetOf(widgets)} · /panel${state.rightFocus ? " · focused · esc back" : ""}`
+    const name = `${presetOf(widgets)} · /panel${state.rightFocus ? " · focused · esc back" : ""}`
     // A short sheet spends one row on the name and the note together, so the cards keep the rest.
     // `panelHeader` off gives the name row to the cards; a note (hidden cards, how to scroll) still shows when there is one.
-    // The side chat alone names itself in its box: a name row above it said the same thing twice.
-    const header: Line[] = !state.tuiProfile.panelHeader || (implicitChat && !note) ?(note ? [fit(text(note, "muted"), width)] : []) : note && height < 10 ? [fit(text(`${name} · ${note}`, "muted"), width)] : [fit(text(name, "muted"), width), ...(note ? [fit(text(note, "muted"), width)] : [])]
+    const header: Line[] = !state.tuiProfile.panelHeader ?(note ? [fit(text(note, "muted"), width)] : []) : note && height < 10 ? [fit(text(`${name} · ${note}`, "muted"), width)] : [fit(text(name, "muted"), width), ...(note ? [fit(text(note, "muted"), width)] : [])]
     const room = height - header.length
     maxScroll = Math.max(0, panels.length - room)
     if (chat.focused && chatArea) state.rightScroll = Math.min(maxScroll, chatArea.top)
@@ -950,17 +966,33 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
       return true
     }
     const currentLayout = layout(input.screen.size.width)
+    if (state.page === "chat" && blueprintShown(state) && !fileInSlot(state)) {
+      const { width, height } = input.screen.size
+      const area = currentLayout.right ? { left: width - currentLayout.right, top: 0, width: currentLayout.right, height } : { ...(state.blueprintSheet ?? { left: 0, top: 0, width: 0, height: 0 }) }
+      if (!state.palette && blueprints.key(key, area)) return true
+    }
     const sheet = state.page === "chat" && sideChat(ctx).open ? state.sideSheet : undefined
     const press = sheet ? mouseEvent(key) : undefined
+    const wheel = sheet ? /^\x1b\[<(64|65);(\d+);(\d+)M$/.exec(key) : undefined
+    if (sheet && wheel && Number(wheel[3]) > sheet.top && Number(wheel[3]) <= sheet.top + sheet.height && Number(wheel[2]) > sheet.left && Number(wheel[2]) <= sheet.left + sheet.width) {
+      // The wheel over the card reads the exchange back; anywhere else it is the transcript's.
+      sideChat(ctx).scroll = Math.max(0, sideChat(ctx).scroll + (wheel[1] === "64" ? 3 : -3))
+      requestFrame()
+      return true
+    }
+    if (sheet && press && press.kind !== "press" && sideChat(ctx).selection) {
+      // A drag that started in the card stays its own until the release, wherever the pointer goes.
+      sideChatMouse(sideChat(ctx), { kind: press.kind, point: { row: press.point.row - sheet.top, col: press.point.col - sheet.left } }, { copy: (copied, label) => ctx.copyText(copied, label), now: now(), copyOnSelect: state.tuiProfile.copyOnSelect === true, act: sideAct })
+      requestFrame()
+      return true
+    }
     if (sheet && press?.kind === "press") {
       const point = { row: press.point.row - sheet.top, col: press.point.col - sheet.left }
       if (point.row >= 0 && point.row < sheet.height && point.col >= 0 && point.col < sheet.width) {
-        // Its buttons and folds answer as in the side bar; its text is not selected there, so any other click gives it the keyboard.
+        // Its text is selected and copied as in the side bar; any click there gives it the keyboard.
         const chat = sideChat(ctx)
-        if (!sideChatMouse(chat, { kind: "press", point }, { copy: (copied, label) => ctx.copyText(copied, label), now: now(), copyOnSelect: false, act: sideAct })) {
-          chat.selection = undefined
-          chat.focused = true
-        }
+        if (!sideChatMouse(chat, { kind: "press", point }, { copy: (copied, label) => ctx.copyText(copied, label), now: now(), copyOnSelect: state.tuiProfile.copyOnSelect === true, act: sideAct })) chat.focused = true
+        if (chat.selection) state.selection = undefined
         requestFrame()
         return true
       }

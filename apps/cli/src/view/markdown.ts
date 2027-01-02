@@ -63,7 +63,7 @@ export function detailsDefaults(source: string): boolean[] {
  * line is wider than `width`. `options.style` selects the enhanced engine of the `full` renderer.
  */
 export function renderMarkdown(source: string, width: number, base: ColorName = "body", options: MarkdownOptions = {}): Line[] {
-  if (source.length < SETTLED_MIN_CHARS || STATEFUL_SOURCE.test(source) || (DIAGRAM_FENCE.test(source) && !ensureMermaid())) return render(source, width, base, contextOf(options))
+  if (source.length < SETTLED_MIN_CHARS || (STATEFUL_SOURCE.test(source) && NEEDS_WHOLE.test(source)) || (DIAGRAM_FENCE.test(source) && !ensureMermaid())) return render(source, width, base, contextOf(options))
   return renderSettled(source, width, base, options.style ?? CLASSIC_STYLE)
 }
 
@@ -77,11 +77,12 @@ export function renderMarkdownWhole(source: string, width: number, base: ColorNa
  * ends a block whose rows depend on nothing after it, provided the next line is not indented (an indented list item
  * would nest under the previous list). The rows before the last such line are kept per (width, colour, style) and
  * only the tail is rendered again, so a frame costs the length of the open paragraph, not of the whole answer.
- * `<details>` (numbered across blocks) and display math (looks ahead) render whole, and so does a diagram until its renderer loads.
+ * `<details>` (numbered across blocks) and math that may close on a later line render whole, as does a diagram until its renderer loads.
  */
 const SETTLED_MIN_CHARS = 240
 const SETTLED_KEPT = 4
 const STATEFUL_SOURCE = /<details|\$\$|\\\[/i
+const NEEDS_WHOLE = /<details|^[^\S\n]*(?:\$\$(?![^\n]*\$\$)|\\\[(?![^\n]*\\\]))/im
 /** A diagram fence draws a placeholder until its renderer loads, and rows kept with a placeholder would stay: those frames render whole. */
 const DIAGRAM_FENCE = /^\s*(`{3,}|~{3,})\s*mermaid/im
 const FENCE_OPEN = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/

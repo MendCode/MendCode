@@ -77,7 +77,7 @@ describe("the quick switch and the full model page list the same models", () => 
     test(`${where}: the bottom bar names the ChatGPT subscription, not the daemon's engine, next to a subscription model`, async () => {
       // The built-in footer (`footerPack: off`) names the provider; the clean pack names no provider at all.
       const h = await start({ withSession, footerPack: "off" })
-      const bar = h.text().find((row) => row.includes("Build ·"))
+      const bar = h.text().at(-1)
       // The reasoning effort sits between the model and its provider (`showEffort` is on by default).
       expect(bar).toContain("GPT-6-Astra · medium · chatgpt")
       expect(bar).not.toContain("native")

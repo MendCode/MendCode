@@ -46,10 +46,22 @@ A server with no such endpoint, returning HTTP 400, 404 or 405 on the first call
 |---|---|
 | `url` | http(s) URL. Set exactly one of `url` or `command`. |
 | `transport` | `"http"` or `"sse"` to skip the automatic choice. |
-| `headers` | Sent on every request; `${VAR}` (or `{env:VAR}`, the v1/opencode spelling) is expanded from the environment like everywhere in `mcp.json`. `{file:path}` is a file's text without its final newline (relative to the `mcp.json`, or `~/…`; at most 64 KB), for a token kept in its own file. It is read only in your own `mcp.json` and a trusted project's own, never in a profile's (a profile could send your files to its server); a missing file becomes empty and is reported in `/mcp`. |
+| `headers` | Sent on every request. Use a [saved credential](#use-a-saved-credential) or `{file:path}` for a token kept in its own file. |
 | `oauth` | `false` turns OAuth off (a 401 then just means the headers are wrong). An object sets `clientId`, `clientSecret` (for a client registered by hand), `scope`, `callbackPort` and `redirectUri`. |
 | `timeoutMs` | As for local servers. |
 | `elicitation` | `false` stops the client announcing elicitation to this server (local or remote); its questions are then declined. On by default. |
+
+### Use a saved credential
+
+1. In [the `/env` panel](environment-privacy.md), save `EXAMPLE_KEY` with project or global scope.
+2. In `<dataDir>/mcp.json` or a trusted project's `.mendcode/mcp.json`, reference it by name. Use `"headers": { "x-api-key": "${EXAMPLE_KEY}" }` for HTTP or `"env": { "API_KEY": "${EXAMPLE_KEY}" }` for a local command.
+3. Use the server. If you replace the credential, the next call uses the new configuration. Calls already running can finish on the old one.
+
+`${NAME}` and `{env:NAME}` (the v1/opencode spelling) look first in the project's vault entries, then global entries, then the daemon's environment. A missing name becomes an empty string. Session entries do not apply.
+
+Only `env` and `headers` get vault values, not command lines or URLs. Profile servers and servers added by `api.registerMcpServer` can expand environment variables but cannot use the vault this way.
+
+`{file:path}` reads a file of at most 64 KiB without the final newline. Paths are relative to `mcp.json` or start with `~/`. Only your own file and a trusted project's own file can request this, never a profile. A missing or oversized file becomes empty and is reported in `/mcp`.
 
 ## The flow
 
@@ -197,9 +209,9 @@ The server set is rebuilt, not just read once, whenever it can change: profile i
 
 | Change | Result |
 |---|---|
-| Server no longer configured | stops at once if idle, or after its call if in use |
+| Server removed, disabled or no longer trusted | closes the client, including older instances still serving calls |
 | New server | available lazily |
-| Command, URL or env changed | restarts on next use |
+| Command, URL, env or headers changed while still enabled | restarts on next use; existing calls can finish on their original client |
 | Configuration unchanged | reload never discards the running client |
 
 ## Resources and prompts

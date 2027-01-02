@@ -6,10 +6,25 @@ Start with `mendcode --dir DATA storage` for disk, bytes per turn, snapshots, co
 
 Existing values stay readable. Completed streaming items are folded in the background while the daemon is idle; opening a database never migrates its event rows.
 
+## Sleeping chats
+
+Automatic packing is off by default (`coldAfterDays` is `0`). Set it to 1–365 to enable it. After that many idle days, MendCode packs a chat in the background if no terminal has it open and it has no active turn, queued work or running engine. Open it as usual in MendCode to restore it automatically. Packing preserves the conversation and image quality. It does not change your deletion policy (`retentionDays`).
+
+Set `coldAfterDays` to a whole number from 0 to 365. Zero stops background packing and recovery. You can still open existing packages or run `--thaw`. In `/storage` or `mendcode storage`, compare the size of packed data before and now. The report also counts sleeping chats, packed images, and Claude chats packed or still waiting. Missing counts are unknown, not zero.
+
+Sync hubs and devices skip image packing. A restored PNG keeps the original pixels and metadata but its compressed bytes may differ. If you enable sync later, MendCode warns and leaves images that no longer match the original SHA on this computer. It still copies the rest of the conversation. Importing the original bytes again makes them available under their original SHA.
+
+### Before switching to an older version
+
+Close MendCode and stop the daemon. With the **current** version, run `mendcode storage --thaw` (or `mendcode --dir DATA storage --thaw` for another data directory). Use the same Claude configuration directory as when you packed the chats. The command needs exclusive local access. It checks free space on the data and Claude disks before restoring anything, then sets `coldAfterDays` to `0` and restores grouped history, undo records, normal image files and Claude transcripts including subagents. Normal compression understood by older versions stays in place. PNG files may have a different byte count; this is not a way to recover their original SHA.
+
+Wait for success before downgrading. If space is short, free space and repeat. If a newer Claude file occupies a restore path, keep both copies and resolve the conflict before retrying. An interrupted restore can be run again. To resume packing on a compatible version, set `coldAfterDays` back to a positive number. Restore Claude packages before enabling encrypted storage.
+
 ## Commands
 
 ```text
 mendcode --dir DATA storage                       report: disk, bytes per turn, snapshots, compression, top sessions
+mendcode --dir DATA storage --thaw                restore all sleeping chats locally, daemon stopped
 mendcode --dir DATA worktrees list|size|gc [--yes] [--artifacts] [--idle 14d]   see Worktrees above
 mendcode worktrees add <path> [--branch NAME] [--base REF] [--repo DIR]         a light worktree
 mendcode --dir DATA storage --worktrees           worktrees the daemon created: size, merged or not, why one is kept
@@ -70,7 +85,7 @@ mendcode storage --move-dir /old/code=/new/code --offline --dir DATA            
 ```
 
 - Both paths must be absolute. Every stored folder at or under `OLD` moves under `NEW`.
-- Stop the daemon first. The command refuses to combine with `--clean`, `--compact`, `--vacuum` or `--worktrees`.
+- Stop the daemon first. The command refuses to combine with `--clean`, `--compact`, `--vacuum`, `--delta-idle` or `--worktrees`.
 - It keeps a backup of the data it changed, so the preserved copy takes disk space until you remove it.
 
 ## Folded streaming history
@@ -401,13 +416,13 @@ The daemon's first idle step after startup removes such files once they are a we
 
 Files a draft or queued message still holds are kept. Rows, sent images and sessions are never touched.
 
-### Images are stored as sent
+### Image storage and backups
 
-Attachments are content-addressed by the sha256 of the original bytes. An image pasted twice is one file; images are not recompressed.
+Attachments keep the SHA-256 of the original bytes. Pasting an image twice still uses one logical file. Sleeping chats may store PNGs as `.mzi` with a `.mzi.info` receipt. JPEGs stay unchanged.
 
-On a real data directory (804 PNGs, mostly full-resolution screenshots), zstd saves 2 to 3%. Smaller encodings (re-deflated PNG, lossless WebP) change the bytes, breaking the hash each session, sync and the model read back.
+For a full backup stop the daemon and copy the entire data directory, including `blobs/` (receipts too) and `claude-cold/`, together with the Claude projects directory. The database alone and a session JSON export are not backups of attachments or Claude logs. Deleting a MendCode session does not delete the external Claude history; `--thaw` also restores packages without a current binding.
 
-Shrinking an attachment to what a provider sees would lose pixels, so it is not done.
+If a prompt for another computer needs an image whose original SHA is unavailable, reattach the original. MendCode refuses the prompt rather than silently dropping the image.
 
 ## Forks share their history
 

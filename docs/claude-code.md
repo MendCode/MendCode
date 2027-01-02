@@ -184,6 +184,8 @@ A background sub-agent (`run_in_background`) keeps filling its thread after the 
 
 Its call says `running in the background` instead of Claude Code's note to its model. It stays in the Agents strip, including during later turns, while Claude Code still runs it.
 
+When it ends, the chat shows one row at that moment, in time order among the tool calls, the same one a MendCode sub-agent leaves ([agents.md](agents.md#finished-row-in-the-chat)): `✓ Task Audit the settings page  Opus 5.6  Found two unused exports…  1m 12s`. A click opens its thread. One that is sent a message after it ended gets another row (`run 2`) when it ends again. A sub-agent the turn waits for has no such row: its call ends right there.
+
 A sub-agent launched before the daemon restarted, and started again later by a message, gets a new thread in the turn that woke it, named by the agent's description, and its work shows there as it runs.
 
 A message the main agent sends to a sub-agent (`SendMessage`) shows in that sub-agent's thread as soon as it is sent. A running agent reads it at its next step; Claude Code does not cut a step short, so during a long step (such as the agent summarizing its own history) the message waits.
@@ -450,19 +452,18 @@ Switching between a native and Claude model, or an ACP agent, keeps each engine'
 
 ### Read context usage
 
-Claude Code keeps the request itself. `/context` reports what MendCode knows:
+The total is always Claude Code's own count of its last call. How `/context` splits it depends on whether the session's `claude` process is open:
 
-| Measurement | What it shows |
+| Claude Code is | What the page shows |
 |---|---|
-| Last call's measured context | exact |
-| MendCode's transcript by role | user, assistant, tool results, at chars / 4; each image at 1,500 tokens |
-| Rest of the measurement | one unsplittable line: `Claude Code base (system + tools + instructions)` |
+| running | its own breakdown (what its `/context` shows): system prompt, tools, MCP servers, agents, skills, memory files and messages, each with its size |
+| not running | the messages since the last compaction at chars / 4 (each image at 1,500 tokens), and the rest as one figure: `Claude Code prompt, tools and files` |
 
-Before the first answer, used context shows `—`, not a guess. Codex sessions get the same report.
+Only what is in the context since the last compaction counts. Before the first answer the page shows no number, not a guess. Codex sessions get the second form.
 
 The denominator in the footer, sidebar and `/context` is the session's compaction point: the `CLAUDE_CODE_AUTO_COMPACT_WINDOW` its `claude` process started with.
 
-A process started before a setting change keeps showing its own value; the next turn restarts it with the new one. The model window, 200K or 1M, is listed separately as `Model window`.
+A process started before a setting change keeps showing its own value; the next turn restarts it with the new one. The model's window, 200K or 1M, is a sentence of its own on the page and takes no part in the bar.
 
 ### Compact a conversation
 

@@ -36,6 +36,10 @@ mendcode control-plane mflow legacy-status
 
 Standalone `mflow` accepts the same operations, `--json`, `--dir DATA` and `--project PATH`. Headless setup uses flags and conservative local defaults; `/mflow setup` edits them interactively.
 
+Only `setup` and `activate` accept room options. Use `--room NAME`, `--priority 0` through `--priority 9` and `--url URL` (alias `--signaling`). The only supported relay is `--relay local`.
+
+**Note:** The CLI reads `--token-file` as an attach option before Mflow sees it. For an authenticated relay, enter the private token-file path in `/mflow setup` instead. Do not use the relay token to attach to a daemon.
+
 ### Activation and checks
 
 Activation is opt-in and saves configuration only. It starts disabled in a new data directory; after a daemon restart saved enabled rooms require Start again.
@@ -73,14 +77,15 @@ The live footer shows the waiting file and remaining timeout. It clears at acqui
 ## Authenticated loopback relay
 
 1. Provision an existing v2 remote token with `remote token create --dir RELAY_DATA --name mflow`.
-2. Keep its value in a private regular file (0600) supplied through `--token-file`. Mflow reports never return it.
+2. Keep its value in a private regular file (0600, not a symlink, at most 4,096 bytes). Mflow reports never return it.
 3. Enable the optional daemon listener, which is off by default:
 
 ```sh
 bun packages/daemon/src/main.ts --dir RELAY_DATA --cwd PROJECT --engine faux --mflow-listen 127.0.0.1:8787
-mendcode mflow activate --room team/source --url http://127.0.0.1:8787 --token-file PRIVATE_FILE --dir DATA
-mendcode mflow start --dir DATA
 ```
+
+4. In the client project, open `/mflow setup`. Enter the room (for example `team/source`), `http://127.0.0.1:8787`, the private token-file path and the priority. Press Enter to save.
+5. Choose Start or run `mendcode mflow start --dir DATA` in that project. Stop Mflow before changing the room or relay.
 
 ### Origins and authentication
 
@@ -110,7 +115,9 @@ The six audit endpoints are:
 
 JSON activation accepts `room`, `relayMode: "local"`, `signaling`, `tokenFile`, `hookPriority`; raw secret inputs are refused.
 
-Additional `/mflow/health`, `/mflow/room?room=NAME` and `POST /mflow/lease` support rooms and owner-bound joins/leaves/acquire/renew/release. Bodies are bounded to 32 KiB.
+`GET /mflow/health` returns the protocol and coordinator counts. `GET /mflow/room?room=NAME` returns peers and locks. Room names must be 1 to 200 characters without control characters.
+
+`POST /mflow/lease` takes `{room, owner, lease}`. Use 64 lowercase hex digits for `owner`. The coordinator binds it to the token name. Lease actions are `join`, `leave`, `acquire`, `renew` and `release`. Bodies are bounded to 32 KiB.
 
 Scanning lists the actual listener and probes only an explicitly configured authenticated loopback relay; it does not scan LANs.
 

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import type { SessionId } from "@mendcode/protocol"
 import { openStore } from "../src"
+import { ORPHAN_OBJECT } from "../src/event-objects"
 
 /**
  * What a daemon start reads must not grow with the data directory: the records a restart acts on (open reviews, unfinished
@@ -54,5 +55,18 @@ test("a start's recovery reads go through an index, never a scan of every row", 
     // The workflows the ledger already knows are skipped on their ids alone: no step reads the table itself in full.
     const seed = plan("SELECT payload FROM workflows WHERE id IN (SELECT id FROM workflows WHERE id NOT IN (SELECT owner FROM automation_ledger_heads WHERE scope = 'workflow'))")
     expect(seed).not.toContain("SCAN workflows")
+  } finally { db.close() }
+})
+
+test("deleting a chat checks its shared objects through an index, never against every message of every chat", () => {
+  const { dir, store } = setup()
+  store.close()
+  const db = new Database(path.join(dir, "mendd.db"))
+  try {
+    const steps = db.query<{ detail: string }, [string]>(`EXPLAIN QUERY PLAN DELETE FROM event_objects WHERE sha256 = ? AND ${ORPHAN_OBJECT}`).all("x").map((row) => row.detail)
+    for (const table of ["engine_messages", "undone_messages"]) {
+      expect(steps.some((step) => step.includes(`${table} USING`) && step.includes(`${table}_shared`))).toBe(true)
+      expect(steps).not.toContain(`SCAN ${table}`)
+    }
   } finally { db.close() }
 })

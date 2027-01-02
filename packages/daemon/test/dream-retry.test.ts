@@ -15,7 +15,9 @@ describe("retryDreamCall", () => {
   test("a connect failure, a stall and a 5xx are tried again with growing waits until the call succeeds", async () => {
     const waits: number[] = []
     const run = scripted([connect(), stalled(), "{}"])
-    const value = await retryDreamCall({ call: run.call, signal: new AbortController().signal, sleep: async (ms) => void waits.push(ms) })
+    const attempts: number[][] = []
+    const value = await retryDreamCall({ call: run.call, signal: new AbortController().signal, sleep: async (ms) => void waits.push(ms), onAttempt: (n, ms) => attempts.push(ms === undefined ? [n] : [n, ms]) })
+    expect(attempts).toEqual([[1], [2, 30000], [2], [3, 120000], [3]])
     expect(value).toBe("{}")
     expect(run.calls()).toBe(3)
     expect(waits).toEqual([30_000, 120_000])

@@ -40,7 +40,7 @@ The subscription's hosted `web_search`, which the provider runs inside a respons
 | Variable | Turns off |
 |---|---|
 | `MENDCODE_WEB_SEARCH=0` | Both search routes. |
-| `MENDCODE_IMAGE_GEN=0` | Hosted `image_generation`. |
+| `MENDCODE_IMAGE_GEN=0` | Image generation: `image_gen` without configuration and the hosted `image_generation`, which is offered only when no login or key can serve `image_gen`. |
 
 `websearch` and `image_gen` are ordinary function tools. The latter selects its own generation and caption models, independent of the active chat model.
 
@@ -92,7 +92,7 @@ Never combine reference selectors. For a new image, omit both or use recent coun
 
 ### Save generated images
 
-With the setting absent, files are saved inside the project, by default `generated/<prompt-slug>-<n>.png`. The default name never overwrites: it takes the first free number.
+Without a `path`, files go to `<dataDir>/generated_images` when `image_gen` is on through your settings, a ChatGPT login or a saved OpenAI key. With only an environment key, they are saved inside the project as `generated/<prompt-slug>-<n>.png`. The default name never overwrites: it takes the first free number.
 
 An explicit `path` is resolved against the project. A path outside it, including through a symlink, is refused before any paid call.
 
@@ -125,7 +125,7 @@ Set `image_generation` through `settings.set` or the typed client helper. Settin
 
 | Session or setting | Behavior |
 |---|---|
-| Native session | An absent `enabled` counts as on in the balanced and full tiers (feature `image_default`) while a ChatGPT login or a saved OpenAI provider key exists: `image_gen` is found with `tool_search` and uses the default image model. Minimalist keeps it off until `enabled: true` or `/tier image_default on`. With no login or key, `tool_search` for an image says what is missing. A settings change takes effect on the next turn. With `adapter` unset or `auto`, a `chatgpt/*` model uses the ChatGPT login (`codex-oauth`), `openai/*` the saved OpenAI key (`openai-compatible`) or else the login, and `openrouter/*` OpenRouter. `image_gen` is not offered while it could not make an image (no adapter, no login or key), and the settings tool refuses to enable it then, naming what is missing. ChatGPT models also have hosted `image_generation`. |
+| Native session | An absent `enabled` counts as on in every tier (feature `image_default`) while a ChatGPT login or a saved OpenAI provider key exists: `image_gen` is found with `tool_search` and uses the default image model. `/tier image_default off` turns it off. With no login or key, `tool_search` for an image says what is missing. A settings change takes effect on the next turn. With `adapter` unset or `auto`, a `chatgpt/*` model uses the ChatGPT login (`codex-oauth`), `openai/*` the saved OpenAI key (`openai-compatible`) or else the login, and `openrouter/*` OpenRouter. `image_gen` is not offered while it could not make an image (no adapter, no login or key), and the settings tool refuses to enable it then, naming what is missing. ChatGPT models also have hosted `image_generation`. |
 | [Claude Code](claude-code.md) session | An absent `enabled` counts as on while a ChatGPT login or a saved OpenAI provider key exists, since Claude Code has no image tool of its own. |
 | Setting absent | Existing API-key selection remains. |
 | `enabled: false` | Hide the tool entirely. |

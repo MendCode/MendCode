@@ -145,7 +145,9 @@ Project-layer hooks include the repository's `.mendcode/` and its packages. They
 
 Untrusted project hooks appear in `/hooks` with `not trusted` and never start. Trust is per canonical directory, so a worktree is a different directory.
 
-Project hooks do not inherit environment variables with credential-like names containing `API_KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL` or `PRIVATE_KEY`. User hooks get the daemon's environment.
+Project command hooks do not inherit variables whose names contain `API_KEY`, `APIKEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `PRIVATE_KEY`, ignoring case. User hooks get the daemon's environment.
+
+This filter checks names, not values. Neither layer automatically receives the session's [vault credentials](environment-privacy.md). Hooks run outside the [shell sandbox](sandbox.md#limits).
 
 Configuration comes from the daemon machine's own folders. Nothing a client, remote peer or MCP server sends can add a hook.
 

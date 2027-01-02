@@ -165,6 +165,7 @@ test("every computer error ends with one next action: observe again, another act
   expect(withNext("The element under the center covers it")).toContain("Do not repeat the click")
   expect(withNext("AXPress failed", "AXPress failed delivery unknown")).toContain("Do not repeat the action")
   expect(withNext("Something new went wrong")).toContain("Next: Observe again and check the app")
+  expect(withNext("Computer Use requires the current real user request; synthetic or detached activation is blocked")).toContain("Do not retry from an automatic notice")
   expect(withNext(withNext("Node does not support click")).match(/Next:/g)).toHaveLength(1)
   const { f, session } = await controlled()
   const observed = await run(f, session.computerSessionID, "return await tools.observe({})")

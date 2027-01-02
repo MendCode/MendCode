@@ -1,3 +1,4 @@
+import { redactSecrets } from "@mendcode/protocol"
 import { afterEach, describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -7,7 +8,7 @@ import { createFauxEngine } from "@mendcode/engine-faux"
 import type { SessionEvent, SessionId } from "@mendcode/protocol"
 import type { BackgroundPort } from "@mendcode/tools"
 import { startDaemon } from "../src"
-import { backgroundNotice, isBackgroundNotice, watchNotice } from "../src/background-notice"
+import { backgroundNotice, isBackgroundNotice, quietNotice, watchNotice } from "../src/background-notice"
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -92,6 +93,16 @@ describe("background task notices", () => {
 })
 
 describe("backgroundNotice", () => {
+  test("a secret that the cut would split is hidden whole in every notice", () => {
+    const secret = `ghp_${"a1B2".repeat(9)}`
+    const mask = (text: string) => redactSecrets(text).text
+    for (const at of [190, 110]) {
+      const command = `${"x".repeat(at - 1)} ${secret} --go`
+      const task = { id: "bg_1", command, cwd: "/r", status: "exited" as const, exitCode: 0, startedAt: 0, endedAt: 0 }
+      for (const text of [backgroundNotice(task, "", 0, mask), watchNotice(task, [], false, mask), quietNotice({ root: 1, pid: 2, sessionId: "s", name: "x", command, quietMs: 60_000 }, mask)]) expect(text).not.toContain("ghp_")
+    }
+  })
+
   test("names the task, how it ended and the last lines of output", () => {
     const text = backgroundNotice({ id: "bg_1", command: "bun run build\n--watch", cwd: "/r", status: "exited", exitCode: 1, startedAt: 0, endedAt: 65_000 }, `${"x\n".repeat(30)}error: boom\n`, 65_000)
     expect(text.split("\n")[0]).toBe("[background task bg_1 exited 1 after 1m 5s: bun run build]")

@@ -75,8 +75,8 @@ Unknown provider/model/cost counters are omitted. Reverted turns remain in the e
 | `PATCH /session/:id` | `{title?, time?: {archived?: epochMilliseconds | null}}` |
 | `DELETE /session/:id` | Existing session deletion safeguards apply |
 | `POST .../fork {messageID?}` | Copy the transcript, excluding the selected message |
-| `.../revert {messageID, partID?}` | Use v2 undo, including tracked file restoration |
-| `.../unrevert` | Use v2 redo, including tracked file restoration |
+| `POST .../revert {messageID, partID?}` | Use v2 undo, including tracked file restoration |
+| `POST .../unrevert` | Use v2 redo, including tracked file restoration |
 
 Archive state persists privately in the daemon data directory and is excluded from REST lists by default. Restore it with `null`.
 
@@ -93,9 +93,9 @@ Archive state persists privately in the daemon data directory and is excluded fr
 | Route | Result |
 |---|---|
 | `POST .../message {parts: [{type: "text", text}], model?, agent?}` | Wait for that specific queued turn and return its assistant message |
-| `.../prompt_async` | Accept the same body and return 204 after admission |
-| `.../command {command, arguments, model?, agent?}` | Expand daemon-side Markdown commands; `init` queues repository instruction generation |
-| `.../init {providerID, modelID, messageID}` | Use that same initialization prompt and keep the supplied `messageID` as the user message's id |
+| `POST .../prompt_async` | Accept the same body and return 204 after admission |
+| `POST .../command {command, arguments, model?, agent?}` | Expand daemon-side Markdown commands; `init` queues repository instruction generation |
+| `POST .../init {providerID, modelID, messageID}` | Use that same initialization prompt and keep the supplied `messageID` as the user message's id |
 
 Text parts can be ignored with `ignored: true`. For initialization, `user.submit` accepts an optional `messageId`; an id that already exists is refused without queuing anything. `.../init` now keeps the requested `messageID`.
 
@@ -105,11 +105,22 @@ Prompt bodies (`message`, `prompt_async`) also take `messageID`, `variant`, `sys
 
 | Part | Behavior |
 |---|---|
-| `text` | `synthetic` text goes to the model but not the transcript; `ignored` text shows in the transcript but not to the model |
+| `text` | `synthetic` text goes to the model but not the transcript; `ignored` text shows in the transcript and is not sent to the turn's model; calls that read the transcript, such as automatic titles and summaries, can include it |
 | `file` | Must be a `data:` URL, never a path or remote URL (501) |
 | `agent`, `subtask` | Become an instruction to use the task tool |
 
-PNG/JPEG/GIF/WebP/PDF bytes are stored as attachments by their real type through `attachment.put` (about 140 KB). `text/*` or JSON files are inlined into the prompt (64 KB).
+PNG/JPEG/GIF/WebP/PDF bytes are stored as attachments by their real type (4 MiB each). `text/*` or JSON files are read by the model whole.
+
+| Limit of a prompt body | Value |
+|---|---|
+| Each text part and `prompt.text` in v2, as UTF-8; each file once decoded, however its URL encodes it | 4 MiB |
+| All `ignored` text of a message | About 38,000 characters |
+| Whole request (`message`, `prompt_async`, `command`, v2 `prompt`) | 16 MiB; every other route 256 KiB |
+| Attachments, texts stored apart included | 32 |
+
+About 62,000 characters stay in the message, fewer when the chat shows something else than the model reads (`system`, `synthetic`, `ignored`) or the text is full of quotes and line breaks. Past that, the largest files and then the largest texts are stored as `text/plain` attachments. A file leaves `[file name]`; a text leaves its first 2,000 characters (200 when many long texts share the message) and `[Rest of the message · N chars]`. The model reads each one whole where its label stands, so a file never counts as message text. `ignored` text is never shortened, because the model would read its attachment: when it does not fit, the request is refused. `system` and `subtask` prompts keep 32,000 characters, command `arguments` 8,000.
+
+A value over its limit is refused with the field and the limit: `parts.0.text is too long; the limit is 4,194,304`. A body over its limit is a 413. The [gateway](gateway.md) still takes 256 KiB per request.
 
 `system` becomes a leading block of that turn's prompt: user level, not the engine's system prompt. `noReply`, per-prompt `tools` and structured `format` are described under R9a below.
 
@@ -172,9 +183,9 @@ Over the 256 KB frame, the oldest entries are dropped and `X-Truncated: true` is
 | Route | Behavior |
 |---|---|
 | `POST .../abort` | Stop the active turn |
-| `.../cancel-turn {targetMessageID}` | Return `cancelled`, `already_terminal`, `target_mismatch` or `not_running`, without cancelling a different turn |
-| `.../interrupt` | Promote the oldest queued prompt and interrupt the active one |
-| `.../permissions/:requestID {response: "once" | "always" | "reject"}` | Resolve the actual pending approval |
+| `POST .../cancel-turn {targetMessageID}` | Return `cancelled`, `already_terminal`, `target_mismatch` or `not_running`, without cancelling a different turn |
+| `POST .../interrupt` | Promote the oldest queued prompt and interrupt the active one |
+| `POST .../permissions/:requestID` | Resolve the pending approval with `{"response":"once"}`, `{"response":"always"}` or `{"response":"reject"}`. |
 
 **Note:** `always` means session scope, not permanent global permission.
 
@@ -184,7 +195,9 @@ Over the 256 KB frame, the oldest entries are dropped and `X-Truncated: true` is
 
 | Option | Default or rule |
 |---|---|
-| `limit` | 50 |
+| `limit` | 50 by default; `/api/session` routes accept 1 to 200 |
+| `unit` | Message lists page by `message` by default. `turn` counts turns but still returns a flat message list. |
+| `partsLimit` | 1 to 200 parts per message. Follow `partsCursor` with `partsAfter` on the single-message route. |
 | `order` | `desc` |
 | `cursor` | Preserves order, filters and selected workspace/session; do not combine it with order or filters |
 | `view` | Supports full/tui/tui-all/history; tui/history omit reasoning |
@@ -197,9 +210,11 @@ Large messages/pages are bounded. `partsMore`/`partsCursor` and `X-Truncated` id
 
 | Route | Completion |
 |---|---|
-| `POST /api/session/:id/prompt {prompt: {text}, delivery?: "immediate" | "deferred"}` | Queue the prompt; immediate waits, deferred returns after admission |
-| `POST .../compact` | Queue compaction; return 204 after completion |
-| `POST .../wait` | Return 204 once idle |
+| `POST /api/session/:id/prompt` | Queue `{prompt: {text}, delivery?}`. `immediate` (default) waits; `deferred` returns after admission. |
+| `POST /api/session/:id/compact` | Queue compaction; return 204 after completion |
+| `POST /api/session/:id/wait` | Return 204 once idle |
+
+`prompt.text` is required (1 to 32,000 characters). Inside `prompt`, include up to 16 `files` (`{uri, mime, name?}`) and up to 16 `agents` (`{name}`). Use a `data:` URL for each `uri`, not a path. Agent names become instructions to use the task tool.
 
 Waits are event-driven, cancel on disconnect and have a 55-second deadline (409 on expiry). Native clients can use `restSessions`, `updateRestSession` and `controlRestSession`; a wait's explicit `timeoutMs` is independent of the client's usual RPC deadline.
 

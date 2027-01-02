@@ -19,10 +19,10 @@ The `pr-watch` loop template ([loops](loops.md)) stays for goal-style babysittin
 | Command | Does |
 |---|---|
 | `/pr on`, `/pr off` | Turn PR watch and the [PR reviewer](pr-review.md) on or off together: `experimental.pr_watch` and `experimental.pr_review`, in one save |
-| `/pr` | List the session's watches; with both switches off, say so |
-| `/pr watch [pr]` | Start a watch |
-| `/pr unwatch [pr]` | Stop a watch |
-| `/pr check [pr]` | Read one PR now, with no watch and no wake |
+| `/pr`, `/pr list`, `/pr ls` | List the session's watches. With both switches off, `/pr` says so. For repository reviews use `/pr repos` |
+| `/pr watch [pr]`, `/pr 42` | Start a watch |
+| `/pr unwatch [pr]`, `/pr stop [pr]` | Stop a watch |
+| `/pr check [pr]`, `/pr status [pr]` | Read one PR now, with no watch and no wake |
 | `/pr comments [pr]` | Show a pull request's review comments (read-only) |
 | `/pr-watch` | Alias of `/pr` |
 

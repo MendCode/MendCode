@@ -102,13 +102,331 @@ describe("flag off and default settings: today's sidebar, nothing new asked", ()
   })
 })
 
+describe("the chats a person wrote in", () => {
+  test("stay in the list when the newest ones asked for are all others', and an older service that refuses the question changes nothing", async () => {
+    const mine = { sessionId: ids("session"), title: "Written last month", directory: "/other/old", createdAt: NOW - 40 * 1440 * MINUTE, updatedAt: NOW - 30 * 1440 * MINUTE, lastHumanAt: NOW - 30 * 1440 * MINUTE, lastSeq: 9, state: "idle", queued: 0 } as SessionSummary
+    const h = chatApp({ height: 40, extra: (command) => command.type === "session.list" && (command as { typed?: boolean }).typed ? reply({ sessions: [mine] }) : undefined })
+    await until(h, "Written last month")
+    const old = chatApp({ height: 40, extra: (command) => command.type === "session.list" && (command as { typed?: boolean }).typed ? { ok: false, error: { code: "invalid_command", message: "no" } } as never : undefined })
+    await until(old, "Other project")
+    expect(sidebarText(old)).not.toContain("Written last month")
+  })
+
+  const written = (title: string, at = 30 * 1440 * MINUTE) => ({ sessionId: ids("session"), title, directory: "/other/old", createdAt: NOW - at, updatedAt: NOW - at, lastHumanAt: NOW - at, lastSeq: 9, state: "idle", queued: 0 }) as SessionSummary
+  type Ask = { type: string; typed?: boolean; place?: string; offset?: number; limit?: number; since?: number; find?: string }
+
+  test("one a person wrote in from another terminal goes by that, not by when this one last knew of", async () => {
+    const [older, newer] = [{ ...written("Older chat", 300 * MINUTE), directory: "/work/app" }, { ...written("Newer chat", 200 * MINUTE), directory: "/work/app" }]
+    const h = chatApp({ height: 40, more: [older, newer], extra: (command) => command.type === "session.list" && (command as { directory?: string }).directory === undefined ? reply({ sessions: [{ ...older, updatedAt: NOW, lastHumanAt: NOW }, newer] }) : undefined })
+    await until(h, "Newer chat")
+    for (let turn = 0; turn < 60 && rowOf(h, "Older chat") > rowOf(h, "Newer chat"); turn++) { await Bun.sleep(5); h.app.render() }
+    expect(rowOf(h, "Older chat")).toBeGreaterThan(-1)
+    expect(rowOf(h, "Older chat")).toBeLessThan(rowOf(h, "Newer chat"))
+  })
+
+  test("go on past a full page that lost a row to a change, as the service says", async () => {
+    const rows = Array.from({ length: 501 }, (_, n) => ({ ...written(`Number ${n}`, (n + 1) * 1440 * MINUTE), directory: n === 500 ? "/other/oldest" : "/other/old" }))
+    const h = chatApp({ height: 60, extra: (command) => {
+      const ask = command as Ask
+      if (ask.type !== "session.list" || !ask.typed) return undefined
+      if (ask.since !== undefined) return reply({ sessions: [] })
+      const page = rows.slice(ask.offset ?? 0, (ask.offset ?? 0) + ask.limit!)
+      return reply(ask.offset ? { sessions: page } : { sessions: page.slice(1), more: true })
+    } })
+    await until(h, "oldest")
+    expect(sidebarText(h)).toContain("oldest")
+  })
+
+  test("come page after page until none is left, however many there are", async () => {
+    const rows = Array.from({ length: 501 }, (_, n) => ({ ...written(`Number ${n}`), directory: n === 500 ? "/other/oldest" : "/other/old" }))
+    const h = chatApp({ height: 60, extra: (command) => {
+      const ask = command as Ask
+      if (ask.type !== "session.list" || !ask.typed) return undefined
+      return reply({ sessions: rows.filter((row) => row.updatedAt >= (ask.since ?? 0)).slice(ask.offset ?? 0, (ask.offset ?? 0) + ask.limit!) })
+    } })
+    await until(h, "oldest")
+    // They all share one moment: the last answer is full of rows read already, and the list is whole.
+    expect(sidebarText(h)).not.toContain("stale")
+    // The next page starts inside the one before; what was used meanwhile comes last.
+    expect(h.sentOf("session.list").map((command) => command as Ask).filter((ask) => ask.typed).map((ask) => ask.since ?? ask.offset ?? 0)).toEqual([0, 450, rows[0]!.updatedAt])
+  })
+
+  test.each([
+    ["used", (rows: SessionSummary[]) => [{ ...rows.at(-1)!, updatedAt: NOW }, ...rows.slice(0, -1)]],
+    ["used while another is put away", (rows: SessionSummary[]) => [{ ...rows.at(-1)!, updatedAt: NOW }, ...rows.slice(1, -1)]],
+    ["next while others are put away", (rows: SessionSummary[]) => rows.slice(30)],
+  ] as const)("none is missed when one is %s between two pages", async (_name, move) => {
+    // The one that moves is the first of the second page, or the last of all.
+    let rows = Array.from({ length: 520 }, (_, n) => ({ ...written(`Number ${n}`, (n + 1) * 1440 * MINUTE), directory: n === 519 ? "/other/oldest" : n === 500 ? "/other/boundary" : "/other/old" }))
+    const h = chatApp({ height: 60, extra: (command) => {
+      const ask = command as Ask
+      if (ask.type !== "session.list" || !ask.typed) return undefined
+      const found = ask.since === undefined ? rows : rows.filter((row) => row.updatedAt >= ask.since!)
+      const answer = reply({ sessions: found.slice(ask.offset ?? 0, (ask.offset ?? 0) + ask.limit!) })
+      if (!ask.offset && ask.since === undefined) rows = move(rows) as typeof rows
+      return answer
+    } })
+    await until(h, "oldest")
+    await until(h, "boundary")
+  })
+
+  test("one deleted, put away or left for later while the pages come does not come back with them", async () => {
+    const rows = Array.from({ length: 520 }, (_, n) => ({ ...written(`Number ${n}`, (n + 1) * 1440 * MINUTE), directory: n < 3 ? `/other/${["deleted", "tucked", "later"][n]}` : n === 519 ? "/other/oldest" : "/other/old" }))
+    const h: App = chatApp({ height: 60, extra: (command) => {
+      const ask = command as Ask
+      if (ask.type !== "session.list" || !ask.typed) return undefined
+      if (ask.offset) {
+        const push = (at: number, over: object) => h.app.onGlobal({ type: "session.activity", gseq: at, at: NOW, sessionId: rows[at]!.sessionId, directory: rows[at]!.directory, title: rows[at]!.title, state: "idle", updatedAt: rows[at]!.updatedAt, ...over } as never)
+        h.app.onGlobal({ type: "session.removed", gseq: 9, at: NOW, sessionId: rows[0]!.sessionId } as never)
+        push(1, { archivedAt: NOW })
+        push(2, { later: { until: NOW + 60 * MINUTE } })
+      }
+      return reply({ sessions: ask.since === undefined ? rows.slice(ask.offset ?? 0, (ask.offset ?? 0) + ask.limit!) : [] })
+    } })
+    await until(h, "oldest")
+    for (const gone of ["deleted", "tucked", "later"]) expect(sidebarText(h)).not.toContain(`▾ ${gone}`)
+    for (const gone of ["deleted", "tucked", "later"]) expect(sidebarText(h)).not.toContain(`▸ ${gone}`)
+  })
+
+  test("keep their project listed when a push that does not say who wrote in it arrives", async () => {
+    const old = written("Written last month")
+    const h = chatApp({ height: 40, inspect: async () => ({ git: false }), extra: (command) => command.type === "session.list" && (command as Ask).typed ? reply({ sessions: [old] }) : undefined })
+    await until(h, "Written last month")
+    h.app.onGlobal({ type: "session.activity", gseq: 1, at: NOW, sessionId: old.sessionId, directory: old.directory, title: "Renamed since", state: "idle", updatedAt: old.updatedAt } as never)
+    h.app.render()
+    expect(sidebarText(h)).toContain("Renamed since")
+  })
+
+  test("stay however many chats of agents are pushed after", async () => {
+    const rows = Array.from({ length: 850 }, (_, n) => ({ ...written(`Number ${n}`, (n + 1) * 1440 * MINUTE), directory: n === 849 ? "/other/oldest" : "/other/old" }))
+    const h = chatApp({ height: 60, extra: (command) => {
+      const ask = command as Ask
+      return ask.type === "session.list" && ask.typed ? reply({ sessions: ask.since === undefined ? rows.slice(ask.offset ?? 0, (ask.offset ?? 0) + ask.limit!) : [] }) : undefined
+    } })
+    await until(h, "oldest")
+    for (let n = 0; n < 260; n++) h.app.onGlobal({ type: "session.activity", gseq: n + 1, at: NOW, sessionId: ids("session"), directory: "/other/api", title: `Agent ${n}`, state: "idle", updatedAt: NOW } as never)
+    h.app.render()
+    expect(sidebarText(h)).toContain("oldest")
+  })
+
+  test.each([
+    ["short pages of long titles in any script", 60, "文".repeat(900), 2],
+    ["more pages than any cap", 1, "x".repeat(140_000), 45],
+  ] as const)("come whole in %s", async (_name, size, summary, pages) => {
+    const rows = Array.from({ length: size * pages }, (_, n) => ({ ...written(`Number ${n}`), summary, directory: n === size * pages - 1 ? "/other/oldest" : "/other/old" }))
+    const h = chatApp({ height: 60, extra: (command) => {
+      const ask = command as Ask
+      return ask.type === "session.list" && ask.typed ? reply({ sessions: ask.since === undefined ? rows.slice(ask.offset ?? 0, (ask.offset ?? 0) + size) : [] }) : undefined
+    } })
+    await until(h, "oldest")
+  })
+
+  test("stay when a later answer does not come, and are asked for again", async () => {
+    let failing = false
+    let asks = 0
+    const h = chatApp({ height: 60, extra: (command) => {
+      if (command.type !== "session.list" || !(command as Ask).typed) return undefined
+      asks++
+      return failing ? { ok: false, error: { code: "internal", message: "busy" } } as never : reply({ sessions: [written("Written last month")] })
+    } })
+    await until(h, "Written last month")
+    failing = true
+    const before = asks
+    h.clock.at += 60 * MINUTE
+    for (let turn = 0; turn < 80 && asks === before; turn++) { h.app.render(); await Bun.sleep(5) }
+    expect(asks).toBeGreaterThan(before)
+    await Bun.sleep(20)
+    h.app.render()
+    expect(sidebarText(h)).toContain("Written last month")
+    const failed = asks
+    h.clock.at += MINUTE
+    for (let turn = 0; turn < 80 && asks === failed; turn++) { h.app.render(); await Bun.sleep(5) }
+    expect(asks).toBeGreaterThan(failed)
+  })
+})
+
+describe("Go to finds a chat this terminal does not hold", () => {
+  const far = { sessionId: ids("session"), title: "Quarterly ledger", directory: "/other/old", createdAt: 1, updatedAt: 1, lastSeq: 9, state: "idle", queued: 0 } as SessionSummary
+  type Ask = { type: string; find?: string; ranked?: boolean; ids?: string[] }
+  const search = async (h: App) => { await until(h, "Bots"); await h.type("\x0b"); await until(h, "Go to", screenText); await h.type("ledger") }
+
+  test("the order of every match comes first, then only the rows that are missing", async () => {
+    const many = Array.from({ length: 700 }, () => ids("session"))
+    const h = chatApp({ height: 40, extra: (command) => {
+      const ask = command as Ask
+      if (ask.type !== "session.list") return undefined
+      if (ask.ranked) return { ok: true, result: { sessions: [], ranked: [far.sessionId, ...many] } } as never
+      return ask.ids ? reply({ sessions: [far] }) : undefined
+    } })
+    await search(h)
+    await until(h, "Quarterly ledger", screenText)
+    const asked = h.sentOf("session.list").map((command) => command as Ask).filter((ask) => ask.ranked || ask.ids)
+    expect(asked.slice(0, 2)).toMatchObject([{ find: "ledger", ranked: true }, { ids: [far.sessionId, ...many.slice(0, 199)] }])
+    // The same row again, not one of those left: the asking ends.
+    await Bun.sleep(20)
+    expect(h.sentOf("session.list").filter((command) => (command as Ask).ids)).toHaveLength(2)
+  })
+
+  test("a chat held here takes the title it has now, also when the one it had matches too", async () => {
+    const held = { ...far, title: "Old ledger notes", directory: "/work/app", updatedAt: NOW, createdAt: NOW }
+    const h = chatApp({ height: 40, more: [held], extra: (command) => {
+      const ask = command as Ask
+      if (ask.type !== "session.list") return undefined
+      if (ask.ranked) return { ok: true, result: { sessions: [], ranked: [far.sessionId] } } as never
+      return ask.ids ? reply({ sessions: [{ ...held, title: "Ledger renamed" }] }) : undefined
+    } })
+    await search(h)
+    await until(h, "Ledger renamed", screenText)
+  })
+
+  test("an answer that stops where its frame is full is gone on from there", async () => {
+    const ranked = [ids("session"), ids("session"), far.sessionId]
+    const h = chatApp({ height: 40, extra: (command) => {
+      const ask = command as Ask
+      if (ask.type !== "session.list") return undefined
+      if (ask.ranked) return { ok: true, result: { sessions: [], ranked } } as never
+      if (!ask.ids) return undefined
+      return reply({ sessions: ask.ids[0] === far.sessionId ? [far] : [{ ...far, sessionId: ask.ids[0] as SessionSummary["sessionId"], title: "Ledger notes" }] })
+    } })
+    await search(h)
+    await until(h, "Quarterly ledger", screenText)
+    expect(h.sentOf("session.list").map((command) => (command as Ask).ids?.length).filter(Boolean)).toEqual([3, 2, 1])
+  })
+
+  test("a chat of the list that a search leaves out goes only when the service has it no longer", async () => {
+    const held = { ...far, title: "Old ledger notes", directory: "/work/app", updatedAt: NOW, createdAt: NOW }
+    const other = { ...far, sessionId: ids("session"), title: "Ledger of the roof" }
+    for (const now of ["gone", "there", "not known"]) {
+      const asks: object[] = []
+      const h = chatApp({ height: 40, more: [held], extra: (command) => {
+        const ask = command as Ask & { hideEmpty?: boolean }
+        if (ask.type !== "session.list" || !ask.ranked && !ask.ids) return undefined
+        if (ask.ranked) return { ok: true, result: { sessions: [], ranked: [other.sessionId] } } as never
+        if (ask.ids![0] === other.sessionId) return reply({ sessions: [other] })
+        asks.push(ask)
+        return now === "not known" ? { ok: false, error: { code: "internal", message: "no" } } as never : reply({ sessions: now === "there" ? [held] : [] })
+      } })
+      await search(h)
+      await until(h, "Ledger of the roof", screenText)
+      for (let turn = 0; turn < 80 && !asks.length; turn++) await Bun.sleep(5)
+      await Bun.sleep(10)
+      h.app.render()
+      expect(asks).toHaveLength(1)
+      expect(asks[0]).toMatchObject({ ids: [held.sessionId], roots: false })
+      // One nobody wrote in yet is there too.
+      expect(asks[0]).not.toHaveProperty("hideEmpty")
+      // The left list behind the window shows its title cut.
+      expect([now, screenText(h).includes("Old ledger notes")]).toEqual([now, now !== "gone"])
+    }
+  })
+
+  test("the chats of the list with no row in the answer are asked for in parts, and no more of them once the words change", async () => {
+    // The search names every one, the first with the title it has now: past the rows of the answer, only asking tells it.
+    const held = Array.from({ length: 700 }, (_, n) => ({ ...far, sessionId: ids("session"), title: n === 699 ? "Ledger" : `Ledger ${n}`, directory: "/work/app" }))
+    const now = held.map((row, n) => n === 699 ? { ...row, title: "Old notes of the ledger" } : row)
+    for (const leave of [false, true]) {
+      const checks: string[][] = []
+      let answer: (() => void) | undefined
+      const h = chatApp({ height: 40, extra: (command) => {
+        const ask = command as Ask & { roots?: boolean; offset?: number; limit?: number }
+        if (ask.type !== "session.list") return undefined
+        if (ask.ranked) return { ok: true, result: { sessions: [], ranked: held.map((row) => row.sessionId) } } as never
+        if (!ask.ids) return reply({ sessions: held.slice(ask.offset ?? 0, (ask.offset ?? 0) + (ask.limit ?? 100)) })
+        const rows = reply({ sessions: now.filter((row) => ask.ids!.includes(row.sessionId)) })
+        if (ask.roots !== false) return rows
+        checks.push(ask.ids!)
+        return (leave ? new Promise((done) => { answer = () => done(rows as never) }) : rows) as never
+      } })
+      await search(h)
+      for (let turn = 0; turn < 100 && checks.length < (leave ? 1 : 3); turn++) await Bun.sleep(5)
+      if (leave) {
+        await h.type("x")
+        answer!()
+      }
+      await Bun.sleep(30)
+      h.app.render()
+      expect(checks.map((asked) => asked.length)).toEqual(leave ? [200] : [200, 200, 100])
+      if (!leave) expect(screenText(h)).not.toMatch(/ Ledger {3}/)
+    }
+  })
+
+  test("an older service that does not rank is asked page after page, past the chats held here", async () => {
+    // The first page brings only a chat the list already has.
+    const h = chatApp({ height: 40, extra: (command) => {
+      const ask = command as Ask & { offset?: number }
+      if (ask.type !== "session.list" || !ask.find) return undefined
+      if (ask.ranked) return { ok: false, error: { code: "invalid_command", message: "no" } } as never
+      return reply({ sessions: ask.offset === undefined ? [{ ...far, sessionId: h.sessionId, title: "Chrome" }] : ask.offset === 1 ? [far] : [] })
+    } })
+    await search(h)
+    await until(h, "Quarterly ledger", screenText)
+  })
+
+  test("a full page of an older service brings no more chats than a search asks for", async () => {
+    // The best title comes after the ones that fit: it would be the first row if the whole page were kept.
+    const page = Array.from({ length: 220 }, (_, n) => ({ ...far, sessionId: ids("session"), title: n === 200 ? "Ledger" : `Old ledger ${n}`, directory: n === 200 ? "/other/late" : "/other/old" }))
+    const h = chatApp({ height: 40, extra: (command) => {
+      const ask = command as Ask & { offset?: number }
+      if (ask.type !== "session.list" || !ask.find) return undefined
+      if (ask.ranked) return { ok: false, error: { code: "invalid_command", message: "no" } } as never
+      return reply({ sessions: ask.offset === undefined ? page : [] })
+    } })
+    await search(h)
+    await until(h, "Old ledger", screenText)
+    expect(screenText(h)).not.toContain("late")
+  })
+
+  test("while the list is not whole, the window asks for the chats of every place, those set aside for later among them", async () => {
+    const h = chatApp({ height: 40, extra: (command) => {
+      const ask = command as Ask & { typed?: boolean; place?: string }
+      if (ask.type !== "session.list" || !ask.typed) return undefined
+      return ask.place ? { ok: false, error: { code: "internal", message: "busy" } } as never : reply({ sessions: [{ ...far, directory: "/other/aside" }] })
+    } })
+    await until(h, "Bots")
+    await h.type("\x0b")
+    await until(h, "aside", screenText)
+  })
+
+  test("a list that is whole asks only for the chats set aside for later, and only when there are some", async () => {
+    for (const later of [1, 0]) {
+      const h = chatApp({ height: 40, extra: (command) => {
+        const ask = command as Ask & { typed?: boolean; place?: string }
+        if (ask.type !== "session.list") return undefined
+        if (ask.typed) return reply({ sessions: [] })
+        if (ask.place === "later") return reply({ sessions: [{ ...far, directory: "/other/aside" }] })
+        return ask.place === "list" ? { ok: true, result: { sessions: [], counts: { later, tucked: 0 } } } as never : undefined
+      } })
+      await until(h, "Bots")
+      await Bun.sleep(20)
+      const before = h.sentOf("session.list").length
+      await h.type("\x0b")
+      if (later) await until(h, "aside", screenText)
+      else await until(h, "Go to", screenText)
+      const asked = h.sentOf("session.list").slice(before) as Array<{ place?: string; typed?: boolean }>
+      // Whoever wrote in them: an agent's chat set aside has a folder too.
+      expect(asked.map(({ place, typed }) => ({ place, typed }))).toEqual(later ? [{ place: "later", typed: undefined }] : [])
+    }
+  })
+})
+
 describe("flag on: the bots section and the bot's icon in its project", () => {
+  test("Sessions groups an external chat known only through the report's projects", async () => {
+    const externalId = ids("session")
+    const session = { sessionId: externalId, title: "External review", directory: "/work/app", createdAt: NOW, updatedAt: NOW, lastSeq: 4, state: "idle", queued: 0 } as SessionSummary
+    const h = chatApp({ height: 40, more: [session], extra: (command) => command.type === "bot.list" ? reply({ bots: [], external: [{ origin: "connector", id: "reviewer", name: "Remote Reviewer", state: "idle", projects: [{ directory: "/work/app", state: "idle", sessions: [{ sessionId: externalId, title: session.title, status: "idle", updatedAt: NOW }] }] }], problems: [] }) : undefined })
+    await until(h, "Bots")
+    await h.type("/sessions\r")
+    await h.type("\x0c")
+    const page = h.text().map((row) => row.slice(SIDEBAR_WIDTH)).join("\n")
+    expect(page).toContain("Bots · Remote Reviewer (1)")
+    expect(page).toContain("External review")
+  })
   test("a row per bot with its state; the bot's chat lives under the bot, not in the project", async () => {
     const h = chatApp()
     await until(h, "Bots")
-    expect(side(h)[rowOf(h, "calm")]).toMatch(/^ {3}● calm +mendcode +● working \+ │$/)
+    expect(side(h)[rowOf(h, "calm")]).toMatch(/^ {3}▾ ● calm +● working +2 \+ │$/)
     expect(side(h)[rowOf(h, "scout")]).toMatch(/scout +mendcode +◌ idle \+ │$/)
-    // Bots first by default; Chrome (the bot's, and the open one) sits under calm's chats row, after the Bots heading.
+    // Bots first by default; Chrome (the bot's, and the open one) sits under calm's row, after the Bots heading.
     expect(rowOf(h, "Bots")).toBeLessThan(rowOf(h, "Projects"))
     expect(rowOf(h, "Chrome")).toBeGreaterThan(rowOf(h, "calm"))
     expect(rowOf(h, "Chrome")).toBeLessThan(rowOf(h, "Projects"))
@@ -133,7 +451,7 @@ describe("the first load", () => {
     const h = chatApp({ height: 40, home: true })
     await h.type("/settings\r")
     expect(h.app.page).not.toBe("chat")
-    expect(asked(h)).toBe(false)
+    expect(asked(h)).toBe(true)
     h.clock.at += 1000
     await until(h, "Other project")
     expect(sidebarText(h)).toContain("calm")
@@ -153,6 +471,8 @@ describe("the first load", () => {
 
 describe("the lists follow pushes without asking", () => {
   const MINUTE_MS = 60_000
+  /** Session lists of one refresh: the newest chats, and the ones a person wrote in. */
+  const REFRESH = 2
   /** The app on a fake clock after its first answers; the requests it made so far are the baseline. */
   async function live() {
     const clock = { at: NOW }
@@ -197,10 +517,10 @@ describe("the lists follow pushes without asking", () => {
     const { h, push, count, frame, base } = await live()
     push(h.ids.current, { state: "idle", title: "Chrome" })
     await frame()
-    expect(side(h)[rowOf(h, "calm")]).toMatch(/◌ idle \+ │$/)
+    expect(side(h)[rowOf(h, "calm")]).toMatch(/◌ idle +\d+ \+ │$/)
     push(h.ids.current, { state: "waiting_approval", title: "Chrome" })
     await frame()
-    expect(side(h)[rowOf(h, "calm")]).toMatch(/… waiting \+ │$/)
+    expect(side(h)[rowOf(h, "calm")]).toMatch(/… waiting +\d+ \+ │$/)
     expect(count()).toEqual(base)
   })
 
@@ -215,9 +535,9 @@ describe("the lists follow pushes without asking", () => {
     h.size.width = 120
     await frame()
     await frame()
-    expect(count()).toEqual({ lists: base.lists + 1, bots: base.bots + 1 })
+    expect(count()).toEqual({ lists: base.lists + REFRESH, bots: base.bots + 1 })
     await frame()
-    expect(count()).toEqual({ lists: base.lists + 1, bots: base.bots + 1 })
+    expect(count()).toEqual({ lists: base.lists + REFRESH, bots: base.bots + 1 })
   })
 
   test("the slow safety refresh runs only while the sidebar shows, at 60 s", async () => {
@@ -228,13 +548,13 @@ describe("the lists follow pushes without asking", () => {
     clock.at += 1000
     await frame()
     await frame()
-    expect(count()).toEqual({ lists: base.lists + 1, bots: base.bots + 1 })
+    expect(count()).toEqual({ lists: base.lists + REFRESH, bots: base.bots + 1 })
     // Hidden for ten minutes: nothing, even when frames draw.
     h.size.width = 60
     clock.at += 10 * MINUTE_MS
     await frame()
     await frame()
-    expect(count()).toEqual({ lists: base.lists + 1, bots: base.bots + 1 })
+    expect(count()).toEqual({ lists: base.lists + REFRESH, bots: base.bots + 1 })
   })
 
   test("a reconnect asks for both lists whole", async () => {
@@ -243,7 +563,7 @@ describe("the lists follow pushes without asking", () => {
     h.app.onConnection("connected")
     await frame()
     await frame()
-    expect(count()).toEqual({ lists: base.lists + 1, bots: base.bots + 1 })
+    expect(count()).toEqual({ lists: base.lists + REFRESH, bots: base.bots + 1 })
   })
 
   test("a push that comes while a bot list is on its way still lands: the older answer does not bring back the state it replaced", async () => {
@@ -270,7 +590,7 @@ describe("the lists follow pushes without asking", () => {
     release!()
     await Bun.sleep(10)
     await frame()
-    expect(side(h)[rowOf(h, "calm")]).toMatch(/◌ idle \+ │$/)
+    expect(side(h)[rowOf(h, "calm")]).toMatch(/◌ idle +\d+ \+ │$/)
   })
 })
 
@@ -601,13 +921,13 @@ describe("the bot card", () => {
     await onBot(h)
     expect(sidebarText(h)).toContain("Docs pass")
     await h.type("\r")
-    expect(sidebarText(h)).toContain("▸ chats")
+    expect(sidebarText(h)).toContain("▸ ● calm")
     expect(sidebarText(h)).not.toContain("Docs pass")
     await h.type("\r")
     expect(sidebarText(h)).toContain("Docs pass")
     await steady(h)
     await h.type(click(8, rowOf(h, "calm")))
-    expect(sidebarText(h)).toContain("▸ chats")
+    expect(sidebarText(h)).toContain("▸ ● calm")
     expect(h.sentOf("session.create")).toHaveLength(0)
     expect(h.app.sessionId).toBe(h.ids.current)
   })
@@ -618,7 +938,7 @@ describe("the bot card", () => {
     await h.type("n")
     for (let turn = 0; turn < 40 && !screenText(h).includes("Chat with"); turn++) { await Bun.sleep(5); h.app.render() }
     expect(screenText(h)).toContain("Chat with calm")
-    expect(screenText(h)).toMatch(/› app +\/work\/ +open/)
+    expect(screenText(h)).toMatch(/› ▪ +app +\/work\/app +open/)
     expect(screenText(h)).toContain("api")
     expect(h.sentOf("session.create")).toHaveLength(0)
     await h.type("\r")
@@ -639,8 +959,7 @@ describe("the bot card", () => {
     await h.type(click(row.lastIndexOf("+"), rowOf(h, "calm")))
     for (let turn = 0; turn < 40 && !screenText(h).includes("Chat with"); turn++) { await Bun.sleep(5); h.app.render() }
     await h.type("api")
-    expect(screenText(h)).toContain("MATCHES")
-    expect(screenText(h)).toMatch(/› api/)
+    expect(screenText(h)).toMatch(/› ▪ +api/)
     await h.type("\r")
     expect(h.sentOf("session.create").at(-1)).toMatchObject({ directory: "/other/api", reuseEmpty: true })
     expect(h.app.sessionId).toBe(h.ids.created)
@@ -649,7 +968,7 @@ describe("the bot card", () => {
     // Esc in the picker starts nothing and gives the list back.
     await h.type("\x1b[D")
     await h.type("N")
-    for (let turn = 0; turn < 40 && !screenText(h).includes("New chat"); turn++) { await Bun.sleep(5); h.app.render() }
+    for (let turn = 0; turn < 40 && !screenText(h).includes("Go to"); turn++) { await Bun.sleep(5); h.app.render() }
     await h.type("\x1b")
     expect(sidebarText(h)).toContain("Bots")
     expect(h.sentOf("session.create")).toHaveLength(1)
@@ -771,6 +1090,32 @@ describe("the bot card", () => {
     expect(h.text().join("\n")).toContain("zenith")
   })
 
+  describe("the model row of a chat that runs as a bot", () => {
+    const opus = { id: "claude-opus", name: "Claude Opus", efforts: ["low", "medium", "high"], engine: "claude", defaultEffort: "medium" }
+    const open = async (report: Record<string, unknown>, bot: Record<string, unknown> = {}) => {
+      const h = chatApp({ height: 30, profile: { statusRight: "model,reasoning" }, extra: (command) => command.type === "agents.list" ? { ok: true, result: { directory: "/work/app", current: "calm", agents: [{ name: "calm", mode: "primary", model: "claude-opus", source: "user", bot: { shape: "square", color: "success", origin: "mendcode" }, ...bot }], problems: [] } } as never : command.type === "models.list" ? { ok: true, result: { engine: "mixed", selectable: true, models: [opus, { id: "gpt-6.3-astra", name: "GPT-6.3-Astra", efforts: ["medium", "high"] }], defaults: { model: "gpt-6-luna" }, roles: {}, ...report } } as never : undefined })
+      await until(h, "Bots")
+      await Bun.sleep(30)
+      h.app.render()
+      return h.text().join("\n")
+    }
+
+    test("a model picked in the chat stays on the row, not the bot's own", async () => {
+      const picked = { model: "gpt-6.3-astra", effort: "high" }
+      const text = await open({ session: picked, effective: picked })
+      expect(text).toContain("Astra")
+      expect(text).toContain("high")
+      expect(text).not.toContain("Opus")
+    })
+
+    test("a bot without an effort shows the model's default one, and its own when it names one", async () => {
+      const text = await open({ effective: { model: "claude-opus" } })
+      expect(text).toContain("Opus")
+      expect(text).toContain("medium")
+      expect(await open({ effective: { model: "claude-opus" } }, { effort: "low" })).toContain("low")
+    })
+  })
+
   test("the first message of a bot's new chat gives the session the bot's agent, before the message goes", async () => {
     const h = chatApp()
     await onBot(h)
@@ -803,27 +1148,27 @@ describe("the bot card", () => {
     expect(h.sentOf("user.submit")).toHaveLength(1)
   })
 
-  test("a new chat with a bot sits under the bot's chats the moment its summary arrives, never under Projects; folded chats stay folded and carry its bar", async () => {
+  test("a new bot chat stays under Bots without a duplicate in Projects", async () => {
     const h = chatApp({ height: 60 })
     await onBot(h)
     // Fold calm's chats first: starting a chat does not open them again.
     await h.type(" ")
-    expect(sidebarText(h)).toContain("▸ chats")
+    expect(sidebarText(h)).toContain("▸ ● calm")
     await chatWithBot(h)
     await h.type("hello bot\r")
     // The daemon pushes the new session as an ordinary summary (no agent in it).
     h.app.onGlobal({ type: "session.activity", gseq: 1, at: NOW, sessionId: h.ids.created, directory: "/work/app", title: "hello bot", state: "generating", updatedAt: NOW } as never)
     h.app.render()
     expect(sidebarText(h)).not.toContain("hello bot")
-    // The folded row holds the open chat (its bar) and counts the one that works out of sight.
-    expect(side(h)[rowOf(h, "▸ chats")]).toMatch(/^ ▌ +▸ chats +1 active \d+ │$/)
+    // The folded row holds the open chat (its bar) and says the bot works.
+    expect(side(h)[rowOf(h, "▸ ● calm")]).toMatch(/^ ▌ ▸ ● calm +● working +\d+ \+ │$/)
     expect(side(h)[rowOf(h, "▾ app")]).toMatch(/▾ app +1 \+ │$/)
     // Opened by hand, the chat is there, once, under the bot.
     await h.type("\x1b[D")
     await h.type("b")
     await h.type(" ")
     const text = sidebarText(h)
-    expect(text).toContain("▾ chats")
+    expect(text).toContain("▾ ● calm")
     expect(text.indexOf("hello bot")).toBeGreaterThan(text.indexOf("Bots"))
     expect(text.indexOf("hello bot")).toBeLessThan(text.indexOf("Projects"))
     expect(text.match(/hello bot/g)).toHaveLength(1)
@@ -842,48 +1187,59 @@ describe("the bot card", () => {
     expect(text).toContain("hello bot")
   })
 
-  test("a click anywhere on a bot's chats row folds and opens them, and starts no chat", async () => {
+  test("a click anywhere on a bot's row folds and opens its chats, and starts no chat", async () => {
     const h = chatApp({ height: 40 })
     // A MendCode bot's chats start open; a click on the arrow folds them, another opens them.
-    await until(h, "▾ chats")
+    await until(h, "▾ ● calm")
     expect(sidebarText(h)).toContain("Docs pass")
-    const glyph = side(h)[rowOf(h, "▾ chats")]!.indexOf("▾")
+    const glyph = side(h)[rowOf(h, "▾ ● calm")]!.indexOf("▾")
     await steady(h)
-    await h.type(click(glyph, rowOf(h, "▾ chats")))
+    await h.type(click(glyph, rowOf(h, "▾ ● calm")))
     h.app.render()
-    expect(sidebarText(h)).toContain("▸ chats")
+    expect(sidebarText(h)).toContain("▸ ● calm")
     expect(sidebarText(h)).not.toContain("Docs pass")
-    await h.type(click(glyph, rowOf(h, "▸ chats")))
+    await h.type(click(glyph, rowOf(h, "▸ ● calm")))
     h.app.render()
     expect(sidebarText(h)).toContain("Docs pass")
     expect(h.sentOf("session.create")).toHaveLength(0)
-    await h.type(click(glyph + 3, rowOf(h, "▾ chats")))
+    await h.type(click(glyph + 3, rowOf(h, "▾ ● calm")))
     h.app.render()
-    expect(sidebarText(h)).toContain("▸ chats")
+    expect(sidebarText(h)).toContain("▸ ● calm")
     expect(h.sentOf("session.create")).toHaveLength(0)
     expect(h.app.sessionId).toBe(h.ids.current)
   })
 
-  test("Space or Enter on a bot or on its chats row folds the chats; `n` on the chats row asks where to chat with the bot", async () => {
+  test("Space or Enter on a bot folds its chats, with no row between them and the bot; `n` asks where to chat with it", async () => {
     const h = chatApp({ height: 40 })
     await onBot(h)
     await h.type(" ")
     h.app.render()
-    expect(sidebarText(h)).toContain("▸ chats")
+    expect(sidebarText(h)).toContain("▸ ● calm")
     expect(sidebarText(h)).not.toContain("Docs pass")
     await h.type(" ")
     h.app.render()
     expect(sidebarText(h)).toContain("Docs pass")
-    await h.type("\x1b[B")
-    expect(sidebarText(h)).toContain("↵ fold  n chat")
+    expect(rowOf(h, "Chrome")).toBe(rowOf(h, "calm") + 1)
     await h.type("\r")
-    expect(sidebarText(h)).toContain("▸ chats")
+    expect(sidebarText(h)).toContain("▸ ● calm")
     expect(h.sentOf("session.create")).toHaveLength(0)
     await h.type("\r")
     expect(sidebarText(h)).toContain("Docs pass")
     await chatWithBot(h)
     expect(h.sentOf("session.create").at(-1)).toMatchObject({ directory: "/work/app", reuseEmpty: true })
     expect(h.app.sessionId).toBe(h.ids.created)
+  })
+
+  test("x x goes down a bot's older chats that no session list holds, as down any other", async () => {
+    const [one, two] = [ids("session"), ids("session")]
+    const chats = [{ sessionId: one, title: "Old far chat", status: "idle", updatedAt: NOW - 1 }, { sessionId: two, title: "Older far chat", status: "idle", updatedAt: NOW - 2 }]
+    const h = chatApp({ height: 40, extra: (command) => command.type === "bot.list" ? reply({ bots: [{ name: "calm", identity: { origin: "mendcode" }, file: "/d/agents/calm.md", state: "idle", projects: [{ directory: "/far/away", state: "idle", sessions: chats }] }], external: [], problems: [] })
+      : command.type === "session.place" ? reply({ moved: command.items.map((item) => ({ sessionId: item.sessionId, place: "list" })), working: 0, waiting: 0 }) : undefined })
+    await until(h, "Older far chat")
+    await h.app.onKey("\x1b[D")
+    for (let turn = 0; turn < 20 && !/^ › .*Old far chat/.test(side(h)[rowOf(h, "Old far chat")]!); turn++) await h.type("\x1b[A")
+    await Promise.all([h.app.onKey("x"), h.app.onKey("x")])
+    expect(h.sentOf("session.place").map((command) => (command as { items: Array<{ sessionId: string }> }).items[0]!.sessionId)).toEqual([one, two])
   })
 
   test("/bot open <name> opens the page from a chat, and without a name the open chat's bot", async () => {
@@ -985,11 +1341,11 @@ describe("a failed refresh never empties the list", () => {
     await until(h, "Projects")
     await until(h, "stale")
     expect(headingOf(h, "Projects")).toContain("stale")
-    expect(sidebarText(h)).not.toContain("api")
+    expect(sidebarText(h)).not.toContain("▾ api")
     const asked = h.sentOf("session.list").length
     failing = false
     h.clock.at += 7_000
-    await until(h, "api")
+    await until(h, "▾ api")
     expect(h.sentOf("session.list").length).toBeGreaterThan(asked)
     expect(headingOf(h, "Projects")).not.toContain("stale")
   })
@@ -998,7 +1354,7 @@ describe("a failed refresh never empties the list", () => {
     let broken = false
     const ada = { origin: "hermes", id: "ada", name: "Ada", identity: { origin: "hermes" }, state: "idle", chat: "acp:hermes-ada" }
     const h = chatApp({ height: 40, extra: (command) => command.type === "bot.list" ? reply({ bots: [], external: broken ? [] : [ada], problems: broken ? [{ file: "connector:hermes", message: "[HERMES]: Hermes does not answer" }] : [] }) : undefined })
-    await until(h, "hermes · 1")
+    await until(h, "▸ hermes")
     expect(headingOf(h, "Bots")).not.toContain("stale")
     broken = true
     const asked = h.sentOf("bot.list").length
@@ -1007,7 +1363,7 @@ describe("a failed refresh never empties the list", () => {
     await Bun.sleep(10)
     h.app.render()
     expect(h.sentOf("bot.list").length).toBeGreaterThan(asked)
-    expect(sidebarText(h)).toContain("hermes · 1")
+    expect(sidebarText(h)).toMatch(/▸ hermes +1 │/)
     expect(headingOf(h, "Bots")).toContain("stale")
   })
 })
@@ -1016,7 +1372,7 @@ describe("bots the daemon kept stale", () => {
   test("are asked for again within seconds, not at the slow safety interval", async () => {
     const ada = { origin: "hermes", id: "ada", name: "Ada", identity: { origin: "hermes" }, state: "idle", chat: "acp:hermes-ada", stale: true }
     const h = chatApp({ height: 40, extra: (command) => command.type === "bot.list" ? reply({ bots: [], external: [ada], problems: [] }) : undefined })
-    await until(h, "hermes · 1")
+    await until(h, "▸ hermes")
     const asked = h.sentOf("bot.list").length
     h.clock.at += 7_000
     for (let turn = 0; turn < 60 && h.sentOf("bot.list").length === asked; turn++) { h.app.render(); await Bun.sleep(5) }
