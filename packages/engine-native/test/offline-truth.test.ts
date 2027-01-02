@@ -239,3 +239,18 @@ describe("offline evidence", () => {
     expect(b.retries()).toHaveLength(1)
   })
 })
+
+test("the interface going down mid-answer is offline, not an unresponsive provider", async () => {
+  for (const code of ["ENETDOWN", "ENETUNREACH"]) {
+    const run = integration(createResponsesProvider({ id: "openai", model: "fake", baseUrl: "http://fake.local", headers: async () => ({}), fetch: async () => {
+      let sent = false
+      return new Response(new ReadableStream<Uint8Array>({ pull(controller) {
+        if (!sent) { sent = true; controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: "response.output_text.delta", delta: "hel" })}\n\n`)) }
+        else controller.error(failure(code))
+      } }))
+    } }))
+    await run.submit(); await settle()
+    expect(run.retries()[0]).toMatchObject({ offlineSince: expect.any(Number) })
+    expect(run.row()).toContain("Offline")
+  }
+})

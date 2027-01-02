@@ -206,7 +206,6 @@ export function createHostLoad(options: {
   const cores = Math.max(1, os.cpus().length)
   let timer: ReturnType<typeof setTimeout> | undefined
   let stopped = false
-  let levels = CALM
   /** Samples in a row each kind has been above calm. */
   const held: Record<LoadKind, number> = { cpu: 0, memory: 0, heat: 0, disk: 0 }
   /** Samples in a row each kind has been severe. */
@@ -216,9 +215,17 @@ export function createHostLoad(options: {
   const told = new Map<string, number>()
   const strained = () => (Object.keys(held) as LoadKind[]).filter((kind) => held[kind] >= HOST_LOAD.sustained)
 
-  /** Lowers the chats' heavy commands and finds what uses the most. The first reading only sets the start of the count. */
-  async function lookAtProcesses(): Promise<LoadTop | undefined> {
+  /** The levels that have held: only these are left at the lower limit, a first reading confirms nothing. */
+  const confirmed = (): LoadLevels => {
+    const level = (kind: LoadKind): LoadLevel => severe[kind] >= HOST_LOAD.sustained ? "severe" : held[kind] >= HOST_LOAD.sustained ? "elevated" : "none"
+    return { cpu: level("cpu"), memory: level("memory"), heat: level("heat"), disk: level("disk") }
+  }
+
+  /** Lowers the chats' heavy commands (`lower`) and finds what uses the most. The first reading only sets the start of the count. */
+  async function lookAtProcesses(lower: boolean): Promise<LoadTop | undefined> {
     const rows = await table()
+    // A table that could not be read: counting from nothing would charge every process its whole life.
+    if (!rows.length) { last = undefined; return undefined }
     const at = now()
     const before = last
     last = { at, cpu: new Map(rows.map((row) => [row.pid, row.cpuMs])) }
@@ -237,7 +244,7 @@ export function createHostLoad(options: {
       chat.cores += share
       if (share > chat.most) { chat.most = share; chat.name = row.name }
       chats.set(sessionId, chat)
-      if (share < HOST_LOAD.heavyCores) continue
+      if (!lower || share < HOST_LOAD.heavyCores) continue
       try { if (priority.get(row.pid) < HOST_LOAD.nice) priority.set(row.pid, HOST_LOAD.nice) } catch { /* it ended, or is not ours */ }
     }
     const chat = [...chats.values()].sort((left, right) => right.cores - left.cores)[0]
@@ -251,7 +258,7 @@ export function createHostLoad(options: {
     const kinds = strained().filter((kind) => kind === "heat" || grave(kind))
     const level = worst(kinds.map((kind) => grave(kind) ? "severe" : "elevated"))
     // The figures move at every sample; the terminals hear only of another state or another culprit.
-    const key = kinds.length ? `${level}:${kinds.join()}:${top?.sessionId ?? top?.name ?? ""}` : "none"
+    const key = kinds.length ? `${level}:${kinds.join()}:${top?.sessionId ?? ""}:${top?.name ?? ""}` : "none"
     if (key === shown) return
     shown = key
     options.publish({ level, kinds, cores, ...(load !== undefined ? { load: Math.round(load * cores) } : {}), ...(top ? { top } : {}) })
@@ -259,19 +266,18 @@ export function createHostLoad(options: {
 
   async function check() {
     const sample = options.read()
-    levels = nextLevels(levels, sample)
+    const levels = nextLevels(confirmed(), sample)
     for (const kind of Object.keys(held) as LoadKind[]) {
       held[kind] = levels[kind] === "none" ? 0 : held[kind] + 1
       severe[kind] = levels[kind] === "severe" ? severe[kind] + 1 : 0
     }
     const busy = levels.cpu !== "none" || levels.heat !== "none"
     if (!busy) last = undefined
-    const top = busy ? await lookAtProcesses() : undefined
+    const top = busy ? await lookAtProcesses(strained().some((kind) => kind === "cpu" || kind === "heat")) : undefined
     if (!stopped) publish(sample.loadPerCpu, top)
   }
 
   function calm() {
-    levels = CALM
     for (const kind of Object.keys(held) as LoadKind[]) held[kind] = severe[kind] = 0
     commandShells.clear()
     last = undefined

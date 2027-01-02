@@ -300,3 +300,35 @@ test("settlement sees a changed target, not archived or other-profile copies", a
   expect(await run("never run X")).toMatchObject({ proposed: 1 })
   expect(list().find((row) => row.status === "pending")?.targetId).toBe(target.memoryId)
 })
+
+test("a modal before the negation still turns the same rule around", async () => {
+  const { findContradiction } = await import("../src/memory-duplicates")
+  for (const [a, b] of [["You must deploy from main", "You must not deploy from main"], ["Must sign releases", "Must not sign releases"], ["You should always use tabs", "You should never use tabs"], ["You must sign releases", "You mustn't sign releases"]] as const) {
+    expect(findContradiction([entry(a)], b, "project")?.text).toBe(a)
+    expect(findContradiction([entry(b)], a, "project")?.text).toBe(b)
+  }
+})
+
+test("an environment variable keeps its case wherever the rule names it", async () => {
+  const { findDuplicate } = await import("../src/memory-duplicates")
+  for (const [a, b] of [["Always export PATH before building", "Always export path before building"], ["Clear the HOME variable first", "Clear the home variable first"], ["Never unset CI in release jobs", "Never unset ci in release jobs"]] as const) {
+    expect(findDuplicate([entry(a)], b)).toBeUndefined()
+    expect(findDuplicate([entry(b)], a)).toBeUndefined()
+  }
+})
+
+test("can against cannot, in either language, is a contradiction that waits for review", async () => {
+  const { findContradiction } = await import("../src/memory-duplicates")
+  for (const [yes, no] of [
+    ["You can deploy from the branch", "You cannot deploy from the branch"], ["Agents can push to main", "Agents can not push to main"],
+    ["Agents can push to main", "Agents can't push to main"], ["Puedes publicar desde main", "No puedes publicar desde main"],
+    ["El agente puede publicar desde main", "El agente no puede publicar desde main"],
+    ["You can deploy without review if the build is green", "You cannot deploy without review if the build is green"],
+    ["Puedes publicar sin revisión si es urgente", "No puedes publicar sin revisión si es urgente"], ["Deploy without review", "Never deploy without review"],
+  ] as const) {
+    const a = entry(yes), b = entry(no)
+    expect([no, findContradiction([a], no, "project")]).toEqual([no, a])
+    expect([yes, findContradiction([b], yes, "project")]).toEqual([yes, b])
+  }
+  expect(findContradiction([entry("You can deploy from the branch")], "You cannot delete the branch", "project")).toBeUndefined()
+})

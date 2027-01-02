@@ -568,7 +568,10 @@ export function createSidebarBots(ctx: AppContext) {
     for (const ask of underway) ask.removed.add(sessionId)
     const held = sessions().find((session) => session.sessionId === sessionId)
     forgetCopy(sessionId)
+    write?.forget(sessionId)
     others = others.filter((session) => session.sessionId !== sessionId)
+    // A deletion elsewhere asks for no list: a list that is whole is saved again.
+    queueMicrotask(saveCopy)
     if ((!held || isAway(held)) && places.onRemoved(sessionId)) { if (shown()) wantPlaces(); else stale = true }
     if (!botsOn()) return
     // A list on its way may still hold the chat, and a first one has no mapping yet: it is asked again once it has arrived.
@@ -782,6 +785,7 @@ export function createSidebarBots(ctx: AppContext) {
     iconsNow = options.icons
     lastFrame = { height: options.height, header: options.header }
     lastButton = options.button
+    lastTop = options.top
     lastUnread = options.unread
     const shape = [state.tuiProfile, state.sidebarRecent, botsOn(), options.icons, options.height, options.header, options.ascii]
     if (shape.some((part, at) => part !== heldFor[at])) { heldFor = shape; release() }
@@ -826,8 +830,9 @@ export function createSidebarBots(ctx: AppContext) {
   const custom = Symbol("extension")
   /** The extension buttons of the last frame: the keyboard's stops include the ones that frame drew. */
   let lastButton: MultiInput["button"]
+  let lastTop: MultiInput["top"]
   let lastUnread: readonly string[] = []
-  const drawnModel = () => model({ unread: lastUnread, height: lastFrame?.height ?? Number.MAX_SAFE_INTEGER, icons: iconsNow, ...(lastFrame ? { header: lastFrame.header } : {}), ...(lastButton ? { button: lastButton } : {}) })
+  const drawnModel = () => model({ unread: lastUnread, height: lastFrame?.height ?? Number.MAX_SAFE_INTEGER, icons: iconsNow, ...(lastFrame ? { header: lastFrame.header } : {}), ...(lastButton ? { button: lastButton } : {}), ...(lastTop ? { top: lastTop } : {}) })
   /** The ids the keyboard stops on, as the last frame drew them. */
   const stops = () => multiStops(drawnModel())
 
@@ -942,7 +947,7 @@ export function createSidebarBots(ctx: AppContext) {
     if (isBotMoreId(id)) return botMoreName(id)
     if (isGroupId(id) || isMoreId(id) || isMoreProjectsId(id) || isNewChatId(id) || isExternalGroupId(id) || isExternalActivityId(id) || placeOfId(id)) return undefined
     const session = known ?? sessions().find((candidate) => candidate.sessionId === id)
-    const named = chatHosts.get(id) ?? botOfSession.get(id) ?? (session?.agent !== undefined && report?.bots.some((bot) => bot.name === session.agent) ? session.agent : undefined)
+    const named = chatHosts.get(id) ?? botOfSession.get(id) ?? copy?.hosts.get(id) ?? (session?.agent !== undefined && report?.bots.some((bot) => bot.name === session.agent) ? session.agent : undefined)
     if (named !== undefined) return named
     const external = report?.external.find((candidate) => (session?.model !== undefined && reachesBot(candidate, session.model.model)) || candidate.projects?.some((project) => project.sessions.some((member) => member.sessionId === id)))
     return external ? externalBotId(external) : undefined
@@ -1085,6 +1090,7 @@ export function createSidebarBots(ctx: AppContext) {
 
   /** The window for a bot's new chat: the same one, asking only for the folder ("Chat with <bot>"). */
   async function pickBotFolder(host: string, deps: SidebarDeps) {
+    if (!report) await loadBots().catch(() => undefined)
     if (report?.bots.find((bot) => bot.name === host)?.identity.home) return startBotChat(host, undefined, deps)
     if (!isExternalBotId(host) && !report?.bots.some((bot) => bot.name === host)) return say("that bot is gone from the list · /bot list shows them", "warning")
     const external = isExternalBotId(host) ? externalOf(host) : undefined
@@ -1274,29 +1280,31 @@ export function createSidebarBots(ctx: AppContext) {
    * Until then the daemon lists nothing for it, and no bot or project shows an untitled row. The id, or undefined after saying why not.
    */
   async function createBotSession(name: string, directory?: string): Promise<SessionId | undefined> {
-    if (directory === undefined) {
-      // The daemon checks the device and sets the agent at creation, not on the first message.
-      const created = await input.send({ type: "session.create", agent: name, title: "" })
-      if (!created.ok) return void fail(created.error.message.replace(/^\[(BOT|SYNC)\]: /, ""))
-      const id = created.result?.sessionId
-      if (!isSessionId(id)) return void fail("the session was not created")
-      noteChat(id, name)
-      return id
-    }
     // A blank chat with this bot that holds an unsent message is not empty to the daemon, so a new chat would be another one: the
-    // user comes back to the chat they left, with the message as they left it.
-    const key = `${name}\n${directory}`
+    // user comes back to the chat they left, with the message as they left it. A changed usual folder is another chat.
+    const key = `${name}\n${directory ?? `\n${JSON.stringify(report?.bots.find((bot) => bot.name === name)?.identity.home)}`}`
     const waiting = unsentBotChats.get(key)
     if (waiting && !sessions().some((session) => session.sessionId === waiting && session.title)) {
       const held = await input.send({ type: "draft.get", sessionId: waiting })
       const draft = held.ok ? (held.result?.draft as { text?: unknown; attachments?: unknown } | undefined) : undefined
       if (draft && (typeof draft.text === "string" && draft.text.trim() !== "" || Array.isArray(draft.attachments) && draft.attachments.length > 0)) {
-        state.pendingBot = { sessionId: waiting, name }
+        if (directory !== undefined) state.pendingBot = { sessionId: waiting, name }
         noteChat(waiting, name)
         return waiting
       }
     }
     unsentBotChats.delete(key)
+    if (directory === undefined) {
+      // The daemon checks the device and sets the agent at creation, not on the first message.
+      const created = await input.send({ type: "session.create", agent: name, title: "", reuseEmpty: true })
+      if (!created.ok) return void fail(created.error.message.replace(/^\[(BOT|SYNC)\]: /, ""))
+      const id = created.result?.sessionId
+      if (!isSessionId(id)) return void fail("the session was not created")
+      unsentBotChats.set(key, id)
+      if (unsentBotChats.size > CLASSIFIED_MAX) unsentBotChats.delete(unsentBotChats.keys().next().value!)
+      noteChat(id, name)
+      return id
+    }
     const created = await input.send({ type: "session.create", directory, title: "", reuseEmpty: true })
     const sessionId = created.ok ? created.result?.sessionId : undefined
     if (typeof sessionId !== "string") return void fail(created.ok ? "the session was not created" : created.error.message)

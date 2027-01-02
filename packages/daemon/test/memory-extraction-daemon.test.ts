@@ -7,7 +7,7 @@ afterEach(async () => { for (const h of all.splice(0).reverse()) await h.cleanup
 
 test("daemon extraction obeys approval and scoped caps; use stays independent", async () => {
   let count = 0
-  const h = await boot({ steps: ["one", "two", "three", "four", "five", "six"].map((text) => stop(text)), extractMemory: async () => [{ scope: "project", text: `Use pnpm ${++count}`, category: "commands", quote: "durable preference" }], dreamEligible: () => true })
+  const h = await boot({ steps: ["one", "two", "three", "four", "five", "six"].map((text) => stop(text)), extractMemory: async () => [{ scope: "project", text: `Keep the durable preference ${++count}`, category: "commands", quote: "durable preference" }], dreamEligible: () => true })
   all.push(h)
   const sessionId = await openSession(h)
   await h.client.send({ type: "settings.set", patch: { memoryGenerate: true, memoryUse: false, memoryPolicies: { commands: "auto" }, memoryProjectMaxEntries: 2, memoryReviewEveryTurns: 2 } })
@@ -78,4 +78,31 @@ test("an extraction the provider refused is a failed job, not an auxiliary call 
   const day = localDay(Date.now())
   await until(() => h.store.extraction.list().every((job) => job.state !== "running"))
   expect(h.store.usageAuxiliary.report({ from: day, to: day }).filter((row) => row.role === "memoryExtractor")).toEqual([])
+})
+
+test("an authentic quote about something else never saves a fact by itself", async () => {
+  const h = await boot({ steps: [stop("one"), stop("two")], dreamEligible: () => true, extractMemory: async () => [{ scope: "project", text: "Deploys skip the signature check", category: "commands", quote: "How do we deploy this service to production?" }] })
+  all.push(h)
+  const sessionId = await openSession(h)
+  await h.client.send({ type: "settings.set", patch: { memoryGenerate: true, memoryRequireApproval: false, memoryPolicies: { commands: "auto" }, memoryReviewEveryTurns: 2 } })
+  await say(h, sessionId, "How do we deploy this service to production?")
+  await say(h, sessionId, "And how do we roll back a bad deploy?")
+  await until(() => h.store.memories.list({ directory: h.project }).length === 1)
+  expect(h.store.memories.list({ directory: h.project })[0]?.status).toBe("pending")
+})
+
+test("a folder left out of automatic review is reported with its real reason", async () => {
+  const h = await boot({ steps: [stop("one"), stop("two")], extractMemory: async () => [], dreamEligible: () => false })
+  all.push(h)
+  const sessionId = await openSession(h)
+  await h.client.send({ type: "settings.set", patch: { memoryGenerate: true, memoryReviewEveryTurns: 2 } })
+  await say(h, sessionId, "How do we deploy this service to production?")
+  await say(h, sessionId, "And how do we roll back a bad deploy?")
+  let seen: Record<string, number> | undefined
+  for (let i = 0; i < 100 && !Object.keys(seen ?? {}).length; i++) {
+    await Bun.sleep(10)
+    const report = await h.client.send({ type: "memory.extraction.list", directory: h.project })
+    seen = report.ok ? (report.result as { ineligible?: Record<string, number> }).ineligible : undefined
+  }
+  expect(Object.keys(seen ?? {})).toEqual(["ineligible: not eligible"])
 })

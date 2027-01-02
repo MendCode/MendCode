@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import { createClient } from "@mendcode/client"
 import { createFauxEngine } from "@mendcode/engine-faux"
 import { createIdFactory, encodeFrame, HuddleId, type GlobalEvent } from "@mendcode/protocol"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { SessionId } from "../../protocol/src/ids"
@@ -426,4 +426,64 @@ test("socket commands, restricted peers, retry and one event per subscriber", as
     const read = await client.send({ type: "huddle.read", sessionId: one, room })
     expect(read).toMatchObject({ ok: true, result: { messages: [{ number: 1 }, { number: 2, detail: "once" }] } })
   } finally { raw?.end(); client.close(); remote.close(); readonly.close(); agent.close(); syncClient.close(); observer.close(); await daemon.stop(); rmSync(dir, { recursive: true, force: true }); rmSync(project, { recursive: true, force: true }) }
+})
+
+test("a client bound to one checkout gets no live event through a sibling's member", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "huddle-live-")), project = path.join(dir, "app"), linked = path.join(dir, "linked")
+  const git = (cwd: string, ...args: string[]) => expect(Bun.spawnSync(["git", ...args], { cwd }).exitCode).toBe(0)
+  git(dir, "init", "-q", "app")
+  git(project, "-c", "user.name=user", "-c", "user.email=user@example.com", "commit", "--no-gpg-sign", "--allow-empty", "-qm", "base")
+  git(project, "worktree", "add", "--detach", linked)
+  const token = remoteTokens(dir).create({ name: "user" }).token
+  const daemon = await startDaemon({ dir, socketPath: path.join(dir, "daemon.sock"), defaultDirectory: project, http: { enabled: true }, listen: "127.0.0.1:0", extensionsEnabled: false, engine: ({ clock }) => createFauxEngine({ clock }) })
+  daemon.store.settings.set({ tier: "full" })
+  const events: GlobalEvent[] = []
+  const client = createClient({ socketPath: daemon.socketPath, name: "terminal" })
+  const bound = createClient({ name: "bound", remote: { hostname: "127.0.0.1", port: daemon.remotePort!, token, httpUrl: daemon.httpUrl!, directory: linked }, onGlobal: (event) => events.push(event) })
+  const delivered = () => events.filter((event) => event.type === "huddle.message")
+  try {
+    const one = SessionId.parse(a), two = SessionId.parse(b)
+    daemon.store.createSession({ id: one, directory: project, title: "app" })
+    daemon.store.createSession({ id: two, directory: linked, title: "linked" })
+    await client.connect()
+    expect(await client.send({ type: "workspace.create", name: "linked", directory: linked, adapter: "local" })).toMatchObject({ ok: true })
+    await bound.connect()
+    const created = await client.send({ type: "huddle.create", sessionId: one, members: [two] })
+    if (!created.ok) throw new Error(created.error.message)
+    const room = HuddleId.parse(created.result!.room)
+    expect(await bound.subscribe(one)).toMatchObject({ ok: true })
+    expect(await bound.send({ type: "huddle.read", sessionId: one, room })).toMatchObject({ ok: false, error: { code: "target_mismatch" } })
+    await client.send({ type: "huddle.post", sessionId: one, room, post: { detail: "sibling only", mentions: [], kind: "note" } })
+    await bound.send({ type: "session.list" })
+    expect(delivered()).toHaveLength(0)
+    await bound.subscribe(two)
+    await client.send({ type: "huddle.post", sessionId: one, room, post: { detail: "own member", mentions: [], kind: "note" } })
+    const deadline = Date.now() + 3000
+    while (!delivered().length && Date.now() < deadline) await Bun.sleep(5)
+    expect(delivered()).toHaveLength(1)
+  } finally { bound.close(); client.close(); await daemon.stop(); rmSync(dir, { recursive: true, force: true }) }
+})
+
+test("reservations name the same file from any folder of the checkout", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "huddle-sub-")), root = path.join(dir, "app"), sub = path.join(root, "src"), other = path.join(root, "web")
+  for (const folder of [path.join(root, ".git"), sub, other]) mkdirSync(folder, { recursive: true })
+  const store = openStore({ dir })
+  try {
+    const one = SessionId.parse(a), two = SessionId.parse(b)
+    store.createSession({ id: one, directory: root, title: "one" })
+    store.createSession({ id: two, directory: sub, title: "two" })
+    const host = createHuddleHost(store), created = host.create(one, [two])
+    if (!created.ok) throw new Error(created.message)
+    const room = created.room, top = host.forSession(one), below = host.forSession(two)
+    expect(top.reserve(room, { kind: "path", key: "src/file.ts" }).ok).toBe(true)
+    expect(below.checkWrite(sub, ["file.ts"])).toContain(one)
+    expect(below.checkWrite(sub, ["../src/file.ts"])).toContain(one)
+    expect(below.reserve(room, { kind: "path", key: "file.ts" }).ok).toBe(false)
+    expect(below.reserve(room, { kind: "path", key: "own.ts" }).ok).toBe(true)
+    expect(top.checkWrite(root, ["src/own.ts"])).toContain(two)
+    expect(top.checkWrite(root, ["own.ts"])).toBeUndefined()
+    expect(below.checkWrite(other, ["file.ts"])).toBeUndefined()
+    expect(below.release(room, { kind: "path", key: "own.ts" }).ok).toBe(true)
+    expect(top.checkWrite(root, ["src/own.ts"])).toBeUndefined()
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }) }
 })

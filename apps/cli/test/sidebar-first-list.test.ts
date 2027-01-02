@@ -144,6 +144,53 @@ test("a removed chat stays gone through a stale reply and a fresh empty list cle
   expect(await first(start(dir))).toContain("loading")
 })
 
+test("`n` on a saved bot chat asks the bot, even before the bot list has answered", async () => {
+  const h = start(seed())
+  await first(h)
+  await h.app.onInput("\x7f")
+  await h.app.onInput("\x1b[D")
+  for (let i = 0; i < 12 && !/› .*Bot note/.test(h.text()); i++) await h.app.onInput("\x1b[B")
+  expect(h.text()).toMatch(/› .*Bot note/)
+  void h.app.onInput("n")
+  await Bun.sleep(0)
+  expect(h.sentOf("session.create")).toHaveLength(0)
+  h.bots.resolve(reply(report))
+  const screen = () => { h.app.render(); return h.frames.length ? h.text() : "" }
+  for (let i = 0; i < 40 && !screen().includes("Chat with"); i++) await Bun.sleep(5)
+  expect(screen()).toContain("Chat with")
+  expect(h.sentOf("session.create")).toHaveLength(0)
+})
+
+test("a chat deleted elsewhere leaves the saved list too", async () => {
+  const dir = await freshCopy()
+  const open = start(dir)
+  await first(open)
+  open.bots.resolve(reply(report))
+  open.typed.resolve(reply({ sessions: [] }))
+  open.projects.resolve(reply({ sessions: [chat] }))
+  await Bun.sleep(10)
+  open.app.onGlobal({ type: "session.removed", gseq: 1, at: NOW, sessionId: chat.sessionId } as never)
+  for (let i = 0; i < 100 && readFileSync(file(dir), "utf8").includes(chat.title); i++) await Bun.sleep(2)
+  expect(readFileSync(file(dir), "utf8")).not.toContain(chat.title)
+})
+
+test("a bot chat deleted with the sidebar hidden leaves the saved list too", async () => {
+  const dir = await freshCopy()
+  const open = start(dir)
+  await first(open)
+  open.bots.resolve(reply(report))
+  open.typed.resolve(reply({ sessions: [] }))
+  open.projects.resolve(reply({ sessions: [chat] }))
+  await Bun.sleep(10)
+  open.size.width = 60
+  open.app.render()
+  open.app.onGlobal({ type: "session.removed", gseq: 1, at: NOW, sessionId: member.sessionId } as never)
+  for (let i = 0; i < 100 && readFileSync(file(dir), "utf8").includes(member.title); i++) await Bun.sleep(2)
+  const left = readFileSync(file(dir), "utf8")
+  expect(left).not.toContain(member.title)
+  expect(left).toContain(chat.title)
+})
+
 test("failed pagination keeps the copy; retries, unlike first requests, wait for quiet", async () => {
   const dir = seed()
   const h = start(dir)
