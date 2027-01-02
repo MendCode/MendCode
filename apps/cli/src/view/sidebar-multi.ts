@@ -588,7 +588,8 @@ function buildLive(raw: MultiInput, only?: ReadonlySet<string>): Built {
       const titleRoom = away ? free - textWidth(away) - 2 : free
       const strong = current || session.sessionId === picked
       const original = rowLabel(session, { untitled: "Untitled session", marker: "Draft", ascii: input.ascii })
-      const label = recentView && session.today ? { ...original, text: "Today" } : original
+      // Only this day's daily chat is "Today"; an earlier day's keeps the title that dates it.
+      const label = recentView && session.today && !((session.createdAt ?? input.now) < new Date(input.now).setHours(0, 0, 0, 0)) ? { ...original, text: "Today" } : original
       // Quiet: titles read in the body color and break at a word; classic: idle titles are muted and cut at the cell.
       const title = quiet
         ? labelSpans({ ...label, text: truncateWords(label.text, titleRoom - (label.glyph ? textWidth(`${label.glyph} `) : label.marker ? textWidth(`${label.marker} · `) : 0)) }, titleRoom, { fg: strong || !idle ? "text" : "body", bold: strong })

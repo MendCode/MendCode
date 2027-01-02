@@ -310,7 +310,7 @@ Use `/fast [on|off|status]` for this terminal's session only; no argument toggle
 
 `/fast all on` sets `fastGpt` (off by default). It overrides even a session's off or an explicit tier on supported ChatGPT, OpenAI and Codex calls, including sub-agents and workflows. It never changes Claude. `/fast all off` removes only this override; prior choices and defaults still apply. Priority can cost more. Turn off any extension forcing priority independently.
 
-Budget twice the plan quota for Fast. `⚡?` means requested, not confirmed. Only a matching `priority` response on the last native call for the current model removes the question mark. `/fast status` separates **pedido** from **respuesta**: `default` or no tier means “rápido pedido, sin confirmar”. `task`, `delegate_task` and `task_status` describe the child's request at launch, not a receipt. [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) can report a different `service_tier`.
+Budget twice the plan quota for Fast. `⚡?` means requested, not confirmed. Only a matching `priority` response on the last native call for the current model removes the question mark. `/fast status` separates **requested** from **answered**: `default` or no tier means “fast requested, unconfirmed”. `task`, `delegate_task` and `task_status` describe the child's request at launch, not a receipt. [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) can report a different `service_tier`.
 
 The choice is saved with the session's model choice (`fast` in `session.model.set`). A session without a model of its own takes the current one.
 

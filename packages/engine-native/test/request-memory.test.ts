@@ -552,7 +552,7 @@ test("only final bytes survive login, with or without a hook", async () => {
   const orders = Array.from({ length: 20 }, () => [] as string[])
   const calls = orders.map((order, i) => {
     let route = `before-${i}`
-    const provider = createResponsesProvider({ ...example,
+    const provider = createResponsesProvider({ ...example, id: "openai", model: "gpt-6-sol",
       takesImages: () => { order.push("build"); return true }, serviceTier: () => route.startsWith("before") ? "priority" : undefined,
       headers: async () => { order.push("auth"); route = "after"; await auth.promise; return {} },
       fetch: async (_url, init) => {

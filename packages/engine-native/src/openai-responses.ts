@@ -6,7 +6,7 @@ import { fingerprint, NativeCompactionError } from "./compaction-checkpoint"
 import { OPENAI_SHORT_PAUSE, redactSecrets, type ReasoningEffort } from "@mendcode/protocol"
 import { orderedParts, withoutUnsupportedImages } from "./history"
 import { classifyConnectionError } from "./connection-error"
-import { backoffMs, isNetworkError, isQuotaBody, probeUrl } from "./network-wait"
+import { backoffMs, isHostUnreachable, isNetworkError, isQuotaBody, probeUrl } from "./network-wait"
 import { createNoticeGuard, providerPause, type createProviderPause } from "./provider-pause"
 import { RetryableProviderError, type RequestDocument, type RequestImage, type HostedTool, type HostedToolEvent, type ModelEvent, type ModelMessage, type ModelProvider, type ModelRequest, type ToolSpec } from "./provider"
 import { TOOL_SEARCH_NAME, TOOL_SEARCH_WIRE_NAME } from "./tool-discovery"
@@ -263,7 +263,9 @@ export async function* sseData(body: ReadableStream<Uint8Array>, signal: AbortSi
       const { value, done } = await reader.read().catch((error: unknown) => {
         if (signal.aborted) return { value: undefined, done: true as const }
         // A connection that drops mid-answer is a network failure, not a broken response.
-        throw new RetryableProviderError(`[PROVIDER]: stream interrupted: ${error instanceof Error ? error.message : String(error)}`, undefined, isNetworkError(error) ? "network" : "transient")
+        const failure = new RetryableProviderError(`[PROVIDER]: stream interrupted: ${error instanceof Error ? error.message : String(error)}`, undefined, isNetworkError(error) ? "network" : "transient")
+        if (isHostUnreachable(error)) failure.hostUnreachable = true
+        throw failure
       })
       if (done) break
       onChunk(value.byteLength)
@@ -607,7 +609,9 @@ export function createResponsesProvider(options: {
       notifyHeaders(response.headers)
       if (!response.ok) {
         if (key && response.status === 429) {
-          const text = await response.text().catch(() => "")
+          // The header wait is over, so the body needs its own cancel: a 429 that never ends would hold the compaction.
+          const text = await new Response(response.body?.pipeThrough(new TransformStream(), { signal: request.signal })).text().catch(() => "")
+          if (request.signal.aborted) throw new NativeCompactionError("cancelled", "Native compaction cancelled")
           if (!isQuotaBody(text)) pacer.limited(key, retryAfter(response) ?? backoffMs(request.retryAttempt ?? 0))
         } else await response.body?.cancel()
         throw new NativeCompactionError("http", `Native compaction failed (${response.status})`, response.status)
@@ -666,7 +670,7 @@ export function createResponsesProvider(options: {
       const badRequest = response.status === 400 ? badRequestKind(raw) : undefined
       if (options.tierRejected && sent === "priority" && response.status === 400 && /\bservice_tier\b/i.test(raw)) throw new TierRejected(message)
       if (badRequest === "empty" && (options.id === "chatgpt" || options.id === "openai")) throw new EmptyBadRequest(message)
-      if (clientSearch && ((!badRequest && response.status === 400) || response.status === 422)) throw new SearchShapeRejected(message)
+      if (clientSearch && (response.status === 422 || (response.status === 400 && (!badRequest || /tool_search/i.test(raw))))) throw new SearchShapeRejected(message)
       const quota = response.status === 429 && isQuotaBody(raw)
       if (quota) throw new Error(`${message} (usage limit reached)`)
       if (key && response.status === 429) {
@@ -691,7 +695,7 @@ export function createResponsesProvider(options: {
     for await (const data of sseData(response.body, signal, onChunk)) {
       if (data === "[DONE]") break
       if (progress.silentBytes > maxSilentBytes) throw runaway(`${Math.round(progress.silentBytes / 1024)} KB without output`)
-      let event: { type?: string; delta?: string; item_id?: string; item?: Record<string, unknown>; response?: Record<string, unknown>; message?: string; error?: { message?: string } }
+      let event: { type?: string; delta?: string; item_id?: string; item?: Record<string, unknown>; response?: Record<string, unknown>; message?: string; code?: string; error?: { message?: string } }
       try {
         event = JSON.parse(data)
       } catch {
@@ -768,7 +772,7 @@ export function createResponsesProvider(options: {
         case "error": {
           const message = event.error?.message ?? (event.response?.error as { message?: string } | undefined)?.message ?? event.message ?? "stream failed"
           const detail = redactSecrets(String(message).slice(0, 500)).text
-          if (isQuotaBody(JSON.stringify(event.response?.error ?? event.error ?? message))) throw new Error(`[PROVIDER]: ${options.id} usage limit reached: ${detail}`)
+          if (isQuotaBody(JSON.stringify(event.response?.error ?? event.error ?? [event.code, message]))) throw new Error(`[PROVIDER]: ${options.id} usage limit reached: ${detail}`)
           throw new RetryableProviderError(`[PROVIDER]: ${options.id} ${detail}`)
         }
       }
