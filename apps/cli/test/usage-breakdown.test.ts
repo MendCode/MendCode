@@ -3,7 +3,7 @@ import type { UsageDay, UsageReport } from "@mendcode/protocol"
 import { statsText } from "../src/stats"
 import { cacheHit, costText, daysWithAuxiliary, harnessLabel, periodTotals, providerRows, totalsOf } from "../src/view/usage-breakdown"
 import { dayTokens } from "../src/view/usage-heatmap"
-import { createUsagePageState, renderUsagePage } from "../src/view/usage-page"
+import { createUsagePageState, renderUsagePage, usagePageKey } from "../src/view/usage-page"
 import { textWidth } from "../src/view/wrap"
 
 const TODAY = "2026-09-26"
@@ -153,6 +153,27 @@ describe("chats and sub-agents", () => {
     expect(rows.reduce((sum, row) => sum + row.totals.tokens, 0)).toBe(totalsOf(daysWithAuxiliary(report().days, report().auxiliaryDays)).tokens)
     expect(statsText(report(), { kind: "stats" })).toMatch(/By Provider[\s\S]*claude +56K tok/)
     expect(plain(render({ tab: 3 })).join("\n")).toContain("By provider")
+  })
+
+  test("calls outside turns come from the complete daily figures, not the capped list", () => {
+    const row = providerRows({ ...report(), auxiliary: [] }).find((entry) => entry.name === "Outside turns")
+    expect(row?.totals.calls).toBe(totalsOf(report().auxiliaryDays!).calls)
+  })
+
+  test("a project's stats do not claim to count deleted sessions", () => {
+    const text = statsText({ ...report(), sessions: 3, scope: { kind: "project", directory: "/work/app" } }, { kind: "stats" })
+    expect(text).toContain("chats and sub-agents together")
+    expect(text).not.toContain("deleted")
+  })
+
+  test("on a short terminal, up at the first session shows the block above the list; down returns to the session", () => {
+    const value = { ...report(), insights, launched }
+    const draw = (state: ReturnType<typeof createUsagePageState>) => plain(renderUsagePage({ report: value, state, today: TODAY, width: 60, height: 14, now: NOW })).join("\n")
+    const first = { ...createUsagePageState(TODAY), tab: 5 }
+    expect(draw(first)).toContain("› first")
+    const top = usagePageKey(first, "\x1b[A", TODAY, value)
+    expect(draw(top)).toContain("Chats opened")
+    expect(draw(usagePageKey(top, "\x1b[B", TODAY, value))).toContain("› first")
   })
 
   test("/usage shows the block above the sessions at every width, and the selected session stays on screen", () => {

@@ -167,15 +167,20 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
   let panelDrawn = false
   let orbitHeight = 12
   /** The rows the cards under the galaxy last needed, kept a while after they need fewer (see `roomFor`). */
-  let held = { key: "", rows: 0, at: 0 }
+  let held: { key: string; rows: number; /** When the cards first needed fewer. */ since?: number } = { key: "", rows: 0 }
   /**
    * A card that is empty for a moment (an extension that starts again, a link that drops) must not move the bar: its rows stay taken
    * for a minute, or the galaxy's own cards would come in below it and leave again when it fills.
    */
   const roomFor = (rows: number, key: string) => {
-    if (key !== held.key || rows >= held.rows || now() - held.at > 60_000) held = { key, rows, at: now() }
+    if (key !== held.key || rows >= held.rows) held = { key, rows }
+    else if (held.since === undefined) held.since = now()
+    else if (now() - held.since > 60_000) held = { key, rows }
     return held.rows
   }
+  /** The layout as text, written again only when the list is replaced: this is asked on every frame. */
+  let written: { widgets: SidebarWidget[]; text: string } | undefined
+  const layoutKey = (widgets: SidebarWidget[]) => (written?.widgets === widgets ? written : (written = { widgets, text: JSON.stringify(widgets) })).text
   const ascii = () => asciiChrome(state)
   const orbitAllowed = () => featureOn(state.settingsNow, "panel_orbit") && (state.settingsNow.tier !== undefined || state.mode === "full")
   const snapshot = () => {
@@ -651,7 +656,7 @@ export function createRightSidebar(ctx: AppContext, slotContext: (width: number,
       // The disc's rows plus the one status row under it and the card's two.
       const sphereRows = Math.min(36, Math.round((inner - 5) / Math.max(1.5, Math.min(3, cellAspect ?? 2))) + 3)
       // The cards the user added come before the galaxy's own detail cards when the bar cannot hold both.
-      const room = roomFor(extra.length, `${state.sessionId}:${width}x${height}:${widgets.map((widget) => widget.type).join()}`)
+      const room = roomFor(extra.length, `${state.sessionId}:${width}x${height}:${layoutKey(widgets)}`)
       const below = height - 1 - (sphereRows + 2) - room
       const split = !!orbit && below >= 5
       orbitHeight = split ? sphereRows : Math.min(36, Math.max(room ? 3 : 1, height - 2 - room))
