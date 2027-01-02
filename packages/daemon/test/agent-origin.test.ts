@@ -87,6 +87,27 @@ describe("what an agent-origin client may ask", () => {
     expect(g.check(ask, stop("ses_other_full"))).toContain("more authority")
   })
 
+  test("a session cancelling its own turn does not stop a foreground sub-agent above it", () => {
+    let background = false
+    const g = createAgentGate({ modeOf: (id) => modes.get(id), below: () => [{ taskId: "ses_other_full", background }] })
+    const cancel = command({ type: "turn.cancel", sessionId: "ses_ask", turnId: "turn_1" })
+    expect(g.check(ask, cancel)).toContain("more authority")
+    background = true
+    expect(g.check(ask, cancel)).toBeUndefined()
+  })
+
+  test("stopping an authorized child does not reach a sub-agent above the caller", () => {
+    const launchers = new Map([["ses_other_ask", "ses_ask"]])
+    let background = true
+    const g = createAgentGate({ modeOf: (id) => modes.get(id), launchers, below: (target) => target === "ses_other_ask" ? [{ taskId: "ses_other_full", background }] : [] })
+    const stop = command({ type: "session.control", sessionId: "ses_other_ask", action: "stop" })
+    const cancel = command({ type: "turn.cancel", sessionId: "ses_other_ask", turnId: "turn_1" })
+    expect(g.check(ask, stop)).toContain("more authority")
+    expect(g.check(ask, cancel)).toBeUndefined()
+    background = false
+    expect(g.check(ask, cancel)).toContain("more authority")
+  })
+
   test("a session cannot drive, configure or raise a session above its own mode", () => {
     const g = gate()
     expect(g.check(ask, command({ type: "user.submit", sessionId: "ses_other_full", text: "go" }))).toContain("more authority")

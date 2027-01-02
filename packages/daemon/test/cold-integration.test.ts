@@ -161,3 +161,26 @@ test("the real worker compresses while the parent holds the sole writer lock", a
     rmSync(dir, { recursive: true, force: true })
   }
 }, 30000)
+
+test("compaction drops the savings counted for the history it replaced, and pending follows the packer's rule", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mend-cold-counters-"))
+  let time = 1
+  const store = openStore({ dir, now: () => time })
+  try {
+    const ids = createIdFactory(), id = ids("session"), other = ids("session"), drafted = ids("session")
+    for (const session of [id, other, drafted]) store.createSession({ id: session, directory: dir, title: "counted" })
+    store.cold.record("text", id, id, { before: 1000, after: 100 })
+    store.engineMessages.replace(id, "native", [{ role: "user", content: "summary" }])
+    expect(store.cold.report(3)).toMatchObject({ sessions: 0, beforeBytes: 0 })
+    for (const [session, external] of [[drafted, "edited"], [id, "shared"], [other, "shared"]] as const) store.engineBindings.set(session, "claude", external)
+    time = 10 * 86400000
+    store.drafts.set(drafted, "still typing", [])
+    store.drafts.set(other, "still typing", [])
+    expect(store.cold.report(3).pendingClaudeSessions).toBe(0)
+    time = 20 * 86400000
+    expect(store.cold.report(3).pendingClaudeSessions).toBe(2)
+  } finally {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

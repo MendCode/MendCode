@@ -27,5 +27,5 @@ export const BlueprintToolArgs = lazySchema(() => {
 export type BlueprintStatus = "draft" | "planned" | "building"
 /** `path` is relative to the project; `sessionId` the chat that wrote it last. */
 export type Blueprint = BlueprintDocument & { path: string; status: BlueprintStatus; updatedAt: number; sessionId?: string }
-/** What `blueprint.list` answers: `draft` is there while the session has one open, with its document once it was written. */
-export type BlueprintList = { enabled: boolean; blueprints?: Blueprint[]; draft?: { blueprint?: Blueprint } }
+/** What `blueprint.list` answers: `draft` is there while the session has one open, with its document once it was written. `more`: some did not fit. */
+export type BlueprintList = { enabled: boolean; blueprints?: Blueprint[]; draft?: { blueprint?: Blueprint }; more?: boolean }

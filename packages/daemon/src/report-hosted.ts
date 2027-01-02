@@ -29,14 +29,33 @@ export function hostsReports(store: Store): boolean {
 }
 
 const running = new Map<string, Promise<HostedReport>>()
+/** Report processes at once, and questions that may wait for one: each process reads the whole database. */
+const MAX_RUNNING = 2
+const MAX_WAITING = 32
+const waiting: Array<() => void> = []
+let processes = 0
+
+async function inTurn<T>(run: () => Promise<T>): Promise<T> {
+  if (processes < MAX_RUNNING) processes++
+  else if (waiting.length < MAX_WAITING) await new Promise<void>((resolve) => waiting.push(resolve))
+  else throw new Error("[REPORT]: too many reports are being read; try again")
+  try {
+    return await run()
+  } finally {
+    // The place passes straight to the next one waiting.
+    const next = waiting.shift()
+    if (next) next()
+    else processes--
+  }
+}
 
 /** Runs a report in a process of its own (report-host.ts). The same question asked again meanwhile waits for the same answer. */
-export function hostedReport<T extends HostedReport>(request: ReportRequest, tariffs: (models: Array<[string, string]>) => Tariffs = () => ({ prices: [], types: [] })): Promise<T> {
+export function hostedReport<T extends HostedReport>(request: ReportRequest, tariffs: (models: Array<[string, string]>) => Tariffs = () => ({ prices: [], types: [] }), read = ask): Promise<T> {
   const { now: _now, ...question } = request
   const key = JSON.stringify(question)
   let report = running.get(key)
   if (!report) {
-    report = ask(request, tariffs).finally(() => running.delete(key))
+    report = inTurn(() => read(request, tariffs)).finally(() => running.delete(key))
     running.set(key, report)
   }
   return report as Promise<T>

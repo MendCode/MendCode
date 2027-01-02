@@ -15,7 +15,7 @@ import packageJson from "../../../apps/cli/package.json"
 import { otlpFromEnvironment } from "./tracing"
 import { PROGRAM_NAME } from "@mendcode/program"
 import { appendFileSync, existsSync } from "node:fs"
-import { logLevel } from "./logging"
+import { logLevel, stderrLog } from "./logging"
 import { dropHostSessionEnv, droppedEnvLog, parseDroppedEnv, restartWithoutHostSessionEnv } from "@mendcode/client/inherited-env"
 import { completeToolPath } from "./tool-path"
 import { claudeStatus, codexStatus } from "./harness-status"
@@ -146,7 +146,7 @@ const argv = hosting.argv ?? process.argv
 // The channel of this binary, for features that are on by default only in some (graph_autopilot).
 setBuildChannel(buildChannelOf(packageJson.version))
 /** A log line: the daemon's log file when a terminal hosts it (its screen is the TUI), stderr otherwise. */
-const logLine = (message: string) => (hosting.log ? hosting.log("info", message) : console.error(message))
+const logLine = (message: string) => (hosting.log ? hosting.log("info", message) : stderrLog("info", message))
 // Before anything is started: what a Claude Code shell left in the environment must not reach the sessions' commands and programs
 // (docs/claude-code.md, "Started from Claude Code"). The daemon program itself (`mendcode __daemon`, `bun main.ts`, not a command or
 // terminal that hosts it in its own process) restarts in place without them; a launcher that dropped them already names them in `--dropped-env`.
@@ -466,7 +466,10 @@ function routedProvider(input: { onResponseHeaders?: (headers: Headers) => void;
     // A model another engine runs (Claude Code, an ACP agent) is never sent here: the fallback provider would answer that it does not know it.
     const elsewhere = request.model ? foreignEngine(request.model, modelCatalog) : undefined
     if (elsewhere) throw new Error(`[PROVIDER]: ${request.model} runs on ${elsewhere}, not on a provider of MendCode's own engine`)
-    yield* router.stream(request)
+    const events = router.stream(request)
+    // Kept by this frame, the history would live as long as the answer streams.
+    request = { system: "", messages: [], tools: [], signal: request.signal }
+    yield* events
   } }
 }
 
@@ -1122,7 +1125,7 @@ export const daemon = await startDaemon({
         })
       : engineName === "codex"
       ? codex!.createCodexEngine({
-          fast: fastFor(store.settings.get(), { engine: "codex", id: codex!.CODEX_MODEL }),
+          get fast() { return fastFor(store.settings.get(), { engine: "codex", id: codex!.CODEX_MODEL }) },
           cwd,
           clock,
           replyLanguage,

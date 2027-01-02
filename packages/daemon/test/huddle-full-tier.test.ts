@@ -118,9 +118,9 @@ function fixture(beforeModel?: () => Promise<void>) {
       return created.room
     },
     restart() { store.close(); store = openStore({ dir }); host = createHuddleHost(store); engine = start() },
-    async run(sessionId = b, turnOptions?: TurnInput["turnOptions"]) {
+    async run(sessionId = b, turnOptions?: TurnInput["turnOptions"], approve = false) {
       const outcome = await engine.runTurn({ sessionId, turnId: ids("turn"), text: "go", attachments: [], signal: new AbortController().signal,
-        newItemId: () => ids("item"), emit() {}, ask: async () => ({ kind: "deny" }), permissionMode: () => "full", setPermissionMode() {}, turnOptions })
+        newItemId: () => ids("item"), emit() {}, ask: async () => approve ? { kind: "approve", scope: "once" } : { kind: "deny" },permissionMode: () => "full", setPermissionMode() {}, turnOptions })
       expect(outcome.status).toBe("ok")
       return requests.at(-1)!.tools
     },
@@ -225,5 +225,16 @@ test("switching off between steps rejects a captured tool and drops the next spe
     expect(after.some((t) => t.name === "huddle")).toBe(false)
     expect(f.host.member(f.b)).toBe(true)
     expect(JSON.stringify(f.requests.at(-1)!.messages)).toContain(disabled)
+  } finally { f.close() }
+})
+
+test("approving a plan keeps the Huddle tool for the implementation", async () => {
+  const f = fixture()
+  try {
+    f.create()
+    f.actions.push({ name: "plan_review", args: { markdown: "# Plan\n\n1. Change it" } })
+    const tools = await f.run(f.b, undefined, true)
+    expect(f.requests).toHaveLength(2)
+    expect(tools.some((tool) => tool.name === "huddle")).toBe(true)
   } finally { f.close() }
 })

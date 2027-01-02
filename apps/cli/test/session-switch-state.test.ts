@@ -230,3 +230,38 @@ test("a chat whose mode and state were set before its opening window opens with 
   expect(h.app.transcript.permissionMode).toBe("plan")
   expect(h.app.transcript.foreground).toBe("generating")
 })
+
+test("a paste begun before an approval is on screen never answers it, wherever the reads cut it", async () => {
+  const paste = "\x1b[200~1\x1b[201~"
+  const reads = [...Array.from({ length: paste.length - 1 }, (_, i) => [paste.slice(0, i + 1), paste.slice(i + 1)]), ["\x1b", "[200~", "1\x1b[201~"]]
+  for (const chunks of reads) {
+    const [a, b] = [chatLog("alpha"), chatLog("beta")]
+    askApproval(b)
+    const h = await terminal([a, b])
+    h.mute.add("models.list")
+    void h.choose(b)
+    await Bun.sleep(60)
+    expect(h.screen()).not.toContain("Allow Run beta?")
+    for (const chunk of chunks) await h.app.onInput(chunk)
+    await Bun.sleep(20)
+    expect({ chunks, sent: h.sentOf("request.resolve") }).toEqual({ chunks, sent: [] })
+  }
+}, 30_000)
+
+test("going back to a kept chat shows the mode the daemon holds for it", async () => {
+  const [a, b] = [chatLog("alpha"), chatLog("beta")]
+  a.permission = "full"
+  const h = await terminal([a, b])
+  await h.switchTo(b, 80)
+  await h.switchTo(a, 200)
+  expect(h.screen()).toContain("alpha answer 1")
+  expect(h.screen().toLowerCase()).toContain("full access")
+})
+
+test("an agent list that does not come back does not keep the chat's model off the screen", async () => {
+  const [a, b] = [chatLog("alpha"), chatLog("beta")]
+  const h = await terminal([a, b])
+  h.mute.add("agents.list")
+  const frames = await h.switchTo(b, FIRST_FRAME_HOLD_MS + 80)
+  expect(frames.at(-1)!.text).toContain("model-beta")
+})

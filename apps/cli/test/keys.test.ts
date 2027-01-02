@@ -118,3 +118,44 @@ describe("OSC replies and ctrl+g", () => {
     expect(seqs(tokenize("x"))).toEqual(["x"])
   })
 })
+
+test("no way of cutting a paste across reads turns any of it into a key that answers", () => {
+  const paste = "\x1b[200~1\x1b[201~"
+  const wrong: string[][] = []
+  for (let cuts = 0; cuts < 1 << (paste.length - 1); cuts++) {
+    const reads: string[] = []
+    let from = 0
+    for (let at = 1; at < paste.length; at++) if (cuts & (1 << (at - 1))) { reads.push(paste.slice(from, at)); from = at }
+    reads.push(paste.slice(from))
+    const tokenize = createKeyTokenizer()
+    const tokens = reads.flatMap((read) => tokenize(read))
+    // A lone Escape and `[` go out as they arrive; nothing else of the paste is ever a key.
+    const keys = tokens.flatMap((token) => (token.type === "key" ? [token.seq] : []))
+    const pasted = tokens.flatMap((token) => (token.type === "paste" ? [token.text] : []))
+    if (keys.some((key) => key !== "\x1b" && key !== "[") || pasted.join("|") !== "1") wrong.push(reads)
+  }
+  expect(wrong.slice(0, 3)).toEqual([])
+})
+
+test("a lone Escape goes out in its own read", () => {
+  expect(createKeyTokenizer()("\x1b")).toEqual([{ type: "key", seq: "\x1b" }])
+})
+
+test("what is typed after Escape and `[` all comes out, in order, at once or once it stops looking like a paste", () => {
+  const text = (tokens: KeyToken[]) => tokens.map((token) => (token.type === "key" ? token.seq : `<${token.text}>`)).join("")
+  for (const typed of ["2024-01-01]", "2]", "200x", "20\r"]) {
+    for (const wait of [200, 0]) {
+      let at = 0
+      const tokenize = createKeyTokenizer(() => at)
+      let out = text(tokenize("\x1b")) + text(tokenize("["))
+      at += wait
+      for (const char of typed) out += text(tokenize(char))
+      expect([typed, wait, out]).toEqual([typed, wait, `\x1b[${typed}`])
+    }
+    // The whole word in one read, right after `[`.
+    const tokenize = createKeyTokenizer(() => 0)
+    expect(text(tokenize("\x1b")) + text(tokenize("[")) + text(tokenize(typed))).toBe(`\x1b[${typed}`)
+  }
+  const tokenize = createKeyTokenizer(() => 0)
+  expect(text(tokenize("\x1b")) + text(tokenize("[2")) + text(tokenize("024]"))).toBe("\x1b[2024]")
+})

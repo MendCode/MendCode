@@ -190,6 +190,7 @@ export function createChatRows(ctx: AppContext, actions: {
    */
   function chatRows(width: number, height: number, inlineView?: { tail: Line[] }, bottomPanel?: (room: number) => Line[], shownToast?: Line, sideCard?: (input: { width: number; maxRows: number; lead: string }) => SideCard) {
     state.contextArea = undefined
+    state.inlineFrame = inlineView !== undefined
     const comments = ctx.comments
     comments.beginFrame()
     // A pending approval docks above the prompt. A question takes the prompt's place: its card holds the field the editor types
@@ -469,7 +470,9 @@ export function createChatRows(ctx: AppContext, actions: {
     // The newest prompt, once it has scrolled up out of view, stays pinned under the top bar (one muted row taken from the transcript).
     // The open diff the reader is inside of goes first.
     const pins = !inlineBody && !home && !cleared && bodyHeight > STICKY_MIN_BODY
-    const diff = pins ? pinnedDiff(visible, tw) : undefined
+    // Only when the row it takes scrolls the header away: a transcript that still fits would show both.
+    const open = pins ? pinnedDiff(visible, tw) : undefined
+    const diff = open && state.transcript.totalLines(tw) >= bodyHeight ? open : undefined
     const pinned = diff?.row ?? (pins && state.tuiProfile.stickyPrompt ? stickyPrompt(visible, width) : undefined)
     state.pinnedCard = diff && { row: topbar.length, itemId: diff.itemId }
     if (pinned) {

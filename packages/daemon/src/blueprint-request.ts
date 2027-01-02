@@ -23,14 +23,14 @@ export function blueprintRequest(text: string): boolean {
   return [...SPANISH, ...ENGLISH].some((pattern) => pattern.test(whole))
 }
 
-/** What a chat's open draft remembers: the mode to go back to, and its document once it has one. */
-export type OpenDraft = { previous: string; path?: string; resumed?: true }
+/** What a chat's open draft remembers: the mode to go back to, and its document once it has one. `closing`: closed while an answer ran. */
+export type OpenDraft = { previous: string; path?: string; resumed?: true; closing?: true }
 
 export function readOpenDraft(raw: string | undefined | null): OpenDraft | undefined {
   if (!raw) return undefined
   try {
     const value = JSON.parse(raw) as Partial<OpenDraft>
-    return typeof value.previous === "string" ? { previous: value.previous, ...(typeof value.path === "string" ? { path: value.path } : {}), ...(value.resumed === true ? { resumed: true as const } : {}) } : undefined
+    return typeof value.previous === "string" ? { previous: value.previous, ...(typeof value.path === "string" ? { path: value.path } : {}), ...(value.resumed === true ? { resumed: true as const } : {}), ...(value.closing === true ? { closing: true as const } : {}) } : undefined
   } catch { return undefined }
 }
 

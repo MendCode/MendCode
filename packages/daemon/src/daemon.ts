@@ -1,5 +1,5 @@
 import { CACHE_SAMPLES_MAX, CACHE_SAMPLE_MIN_PROMPT_TOKENS, CACHE_SAMPLE_WINDOW_MS, DEFAULT_COMPACT_AT_TOKENS, cacheLifetime, fastFor, taskMode, estimateTokens, usageContext, usageTokens } from "@mendcode/protocol/wire"
-import { AGENT_CALLER_CAPABILITY, BOT_HOME_CAPABILITY, AgentsReport, type BotIdentity } from "@mendcode/protocol"
+import { AGENT_CALLER_CAPABILITY, BOT_HOME_CAPABILITY, AgentsReport, startedQueueIds, type BotIdentity } from "@mendcode/protocol"
 import { claudeAlias, claudeCompactPolicy } from "./claude-models"
 import { recoverUsage } from "./usage-recovery"
 import { createConsole } from "./console"
@@ -124,7 +124,7 @@ import { normalizeQuotaRefresh, type QuotaRefreshProvider } from "@mendcode/prot
 import { capPermission, declaredRoots, memoryNoticeMeta, memoryNoticeText, restatesRequest, saysItLasts, structuredValidator } from "@mendcode/engine-native"
 import { clearRepeats, expiredPending, memoryMaintenance } from "./memory-maintenance"
 import { closestLinks } from "./memory-links"
-import { closestMemories, CONFLICT_REASON, coveredBy, findContradiction, findDuplicate, findNearDuplicate, normalizeMemoryText, projectNamedIn, similarFirst } from "./memory-duplicates"
+import { closestMemories, CONFLICT_REASON, coveredBy, findContradiction, findDuplicate, findNearDuplicate, normalizeMemoryText, projectNamedIn, quoteSupports, similarFirst } from "./memory-duplicates"
 import type { createMemoryExtraction, ExtractedMemory } from "./memory-extraction"
 import { createChildTasks, visibleTasks } from "./child-tasks"
 import { activeDescendants } from "./agent-tree"
@@ -313,7 +313,7 @@ import { createInteractiveProcesses } from "./interactive-processes"
 import { createBackgroundTasks, type BackgroundPort, type InteractivePort, type LoopPort, type PeerPort, type ReviewPort, type WorkflowPort } from "@mendcode/tools"
 import { backgroundNotice, isBackgroundNotice, quietNotice, watchNotice } from "./background-notice"
 import { createQuietCommands, QUIET_LIMITS } from "./quiet-commands"
-import { findModel, type PermissionMode } from "@mendcode/protocol"
+import { findModel, PermissionMode } from "@mendcode/protocol"
 import { asideRoles, CatalogRefreshError, catalogId, catalogModel, claudeFamilyId, filteredCatalog, imageRefusal, invalidChoice, modelsReport, nearModels, resolveModel, usableEffort, modelEngine, type ModelCatalog } from "./models"
 import type { ProviderService } from "./providers"
 import { createActivityThrottle } from "./session-activity"
@@ -790,7 +790,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           if (!connection.subscriptions.has(session)) continue
           const directory = store.sessionDirectory(session)
           const base = connection.directory ?? (connection.remoteAddress ? options.defaultDirectory ?? process.cwd() : undefined)
-          if (!directory || connection.remoteAddress && !knownProjectDirectory(directory) || base && usageProject(canonicalDir(directory)).id !== usageProject(canonicalDir(base)).id) continue
+          // A live message is delivered only where `huddle.read` would give it.
+          if (!directory || sessionTargetAllowed(connection.directory, directory, false) === false || connection.remoteAddress && !knownProjectDirectory(directory) || base && usageProject(canonicalDir(directory)).id !== usageProject(canonicalDir(base)).id) continue
           send(connection, { v: PROTOCOL_VERSION, kind: "global", body: { type: "huddle.message", gseq: 0, at: clock.now(), message } })
           break
         }
@@ -1469,11 +1470,17 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     now: () => clock.now(),
     // The main session's mode. Only with full access does the side session act; in any other it reads (`tasks.readOnly`), whatever the mode (docs/btw.md).
     permission: asidePermission,
-    async submit(side, text, mode, question, attended) {
+    async submit(side, text, mode, question, attended, away) {
       const actor = actorFor(side)
       if (!actor) throw new Error("side session is gone")
       await actor.handle({ id: ids("command"), clientId: taskClientId, type: "session.permission.set", sessionId: side, mode })
-      const result = await actor.handle({ id: ids("command"), clientId: taskClientId, type: "user.submit", sessionId: side, text, attachments: [] }, question, undefined, attended)
+      // A question from elsewhere is a prompt from elsewhere: the same engines and the same tool limits.
+      if (away) {
+        const model = modelOfTurn(side, undefined)
+        const refusal = remoteEngineRefusal({ engine: modelEngine(model, catalog) ?? options.info?.engine, model: model.model, allowed: store.settings.get().remoteEngines, directLocal: false })
+        if (refusal) throw new Error(refusal)
+      }
+      const result = await actor.handle({ id: ids("command"), clientId: taskClientId, type: "user.submit", sessionId: side, text, attachments: [], ...(away ? { turnOptions: remoteTurnOptions() } : {}) }, question, undefined, attended)
       if (!result.ok) throw new Error(result.message)
     },
     async cancel(side) {
@@ -1660,14 +1667,21 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
   const waitingTasks = new Map<SessionId, Delivery>()
   const submittingTasks = new Map<SessionId, { generation: number; messageId: string }>()
+  /** Which queued entry carries a child's task, kept so a restart can still stop it. */
+  const pendingKey = "task.pending-delivery:"
   function forgetDelivery(sessionId: SessionId, queueId: string) {
     if (waitingTasks.get(sessionId)?.queueId === queueId) waitingTasks.delete(sessionId)
     store.meta.delete(removalKey(sessionId, queueId))
     if (store.meta.get(removalPrefix + sessionId) === queueId) store.meta.delete(removalPrefix + sessionId)
+    if (store.meta.get(pendingKey + sessionId)?.endsWith(`:${queueId}`)) store.meta.delete(pendingKey + sessionId)
   }
   function discardStoredDelivery(sessionId: SessionId, queueId: string) {
     store.tasks.discardDelivery(sessionId, queueId)
     forgetDelivery(sessionId, queueId)
+    // No actor held the entry, so nobody else says the queue changed: the transcript and replay read it from these events.
+    const left = store.queueOf(sessionId)
+    sessionSink.append({ type: "queue.changed", sessionId, queue: left.map((entry) => ({ queueId: entry.queueId, preview: (entry.displayText ?? entry.text).slice(0, 200), attachments: entry.attachments.length, kind: entry.compact ? "compact" : entry.notice ? "notice" : entry.shell ? "shell" : "message" })) })
+    if (!actors.get(sessionId) && !left.length) sessionSink.append({ type: "foreground.state", sessionId, state: "idle" })
   }
   async function removeDelivery(actor: SessionActor | undefined, sessionId: SessionId, queueId: QueueId) {
     if (actor === undefined) return discardStoredDelivery(sessionId, queueId)
@@ -1794,6 +1808,15 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       if (turnId) await actorFor(sessionId)!.handle({ id: ids("command"), clientId: taskClientId, type: "turn.cancel", sessionId, turnId })
     },
   })
+  // A task still queued when the last daemon ended is interrupted now, but its entry is still there for a parent's stop to remove.
+  for (let page = store.meta.list(pendingKey); page.length; page = store.meta.list(pendingKey, 1_000, page.at(-1)!.key)) {
+    for (const row of page) {
+      const sessionId = row.key.slice(pendingKey.length) as SessionId
+      const [generation, queueId] = row.value.split(":") as [string, QueueId]
+      if (store.tasks.get(sessionId)?.generation === Number(generation) && store.queueOf(sessionId).some((entry) => entry.queueId === queueId)) waitingTasks.set(sessionId, { generation: Number(generation), queueId })
+      else store.meta.delete(row.key)
+    }
+  }
   /** Whether a session may start sub-agents: a side question never, a workflow task only when `subagentDepth` nests, anything else below that depth. */
   const nests = (sessionId: SessionId) => asideSessions.isAside(sessionId) ? false : workflows.execution(sessionId) !== undefined ? (store.settings.get().subagentDepth ?? 1) > 1 : tasks.port.nests(sessionId)
   /** `@name message` to a child this session already has: it continues that child (docs/agents.md, "`@agent` mentions"). */
@@ -2027,6 +2050,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     return model ? { model: catalogModel(catalog, model)?.id ?? model } : undefined
   }
   function modelDetails(sessionId: SessionId) {
+    // A chat the hub runs uses the hub's agents and default: this device's say nothing about it.
+    if (syncHubOf?.(sessionId)) {
+      const used = store.usageCalls.lastModel(sessionId)
+      return used?.model ? { usedModel: { ...used, different: false } } : {}
+    }
     let missing: ModelChoice | undefined
     const agent = agentModelOf(sessionId, catalog, undefined, (choice) => { missing = choice })
     // Model parameters can hold private values (metadata, keys); read-only peers receive this, so they stay out.
@@ -2079,7 +2107,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   type LoopNote = { text: string; runs: number; seq: number }
   const loopNotes = new Map<SessionId, Map<string, LoopNote>>()
   /** What each session's latest turn runs with: a queued message that names the same model and agent can join it (`runsAs`). */
-  const turnRuns = new Map<SessionId, { turnId: string; model: ModelChoice; agent: string; selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined }>()
+  const turnRuns = new Map<SessionId, { turnId: string; model: ModelChoice; /** The model the engine routers were handed, if the turn named one. */ named: ModelChoice | undefined; agent: string; selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined; /** Its plan was approved: nothing else joins it. */ closed?: true }>()
   const agentNow = (sessionId: SessionId) => livePermission(sessionId) === "plan" ? "plan" : store.sessionAgent(sessionId) ?? "build"
   const agentWins = (agent: ModelChoice | undefined, selected?: ModelChoice) => Boolean(agent && (!selected || modelEngine(agent, catalog) || agent.model.startsWith("acp:")))
   const resolveTurn = (sessionId: SessionId, selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined) => {
@@ -2094,7 +2122,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const modelOfTurn = (sessionId: SessionId, selection: { model?: ModelChoice | undefined; agent?: string | undefined } | undefined) => resolveTurn(sessionId, selection).model
   function runsAs(sessionId: SessionId, turnId: string, selection: { model?: ModelChoice | undefined; agent?: string | undefined }): boolean {
     const turn = turnRuns.get(sessionId)
-    if (turn?.turnId !== turnId) return false
+    if (turn?.turnId !== turnId || turn.closed) return false
     // A turn that named no agent follows the session's: once that changed, a message for either one gets its own turn.
     if (selection.agent && (selection.agent !== turn.agent || (!turn.selection?.agent && agentNow(sessionId) !== turn.agent))) return false
     if (!selection.model) return true
@@ -2153,10 +2181,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       keepSessionEngine(turn.sessionId, true, turn.selection?.agent)
       const model = modelOfTurn(turn.sessionId, turn.selection)
       if (retiredEngineChoice(model)) return retiredEngineError
-      turnRuns.set(turn.sessionId, { turnId: turn.turnId, model, agent: turn.selection?.agent ?? agentNow(turn.sessionId), selection: turn.selection })
+      turnRuns.set(turn.sessionId, { turnId: turn.turnId, model, named: resolved.selection?.model, agent: turn.selection?.agent ?? agentNow(turn.sessionId), selection: turn.selection })
       const setPermissionMode = turn.setPermissionMode
       // An approved plan ends the plan agent inside the turn: a message that still names an agent waits for its own turn.
-      turn = { ...turn, setPermissionMode: (mode) => { if (mode !== "plan") turnRuns.delete(turn.sessionId); setPermissionMode(mode) } }
+      // What it ran with is kept, for its compaction and side answers.
+      turn = { ...turn, setPermissionMode: (mode) => { const run = turnRuns.get(turn.sessionId); if (run && mode !== "plan") run.closed = true; setPermissionMode(mode) } }
       // Every engine router reads the turn's selection, so a bot names its model even when it uses the native engine.
       if (resolved.selection !== turn.selection) turn = { ...turn, selection: resolved.selection }
       // A recorded notice (`actor.record`, the PR reviewer's news): already in the transcript, answered by no model on any engine. Only
@@ -2251,7 +2280,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             },
           })
           // `args` stays a getter: each start of the process reads it, and it writes Claude Code's config again when it is gone.
-          if (lease) { const bridge = lease; routed.externalMcp = { get args() { return bridge.args }, servers: lease.servers, instructions: lease.instructions, cwd: directory, scrub: lease.scrub, waiting: lease.waiting, stream: lease.stream } }
+          if (lease) { const bridge = lease; routed.externalMcp = { get args() { return bridge.args }, servers: lease.servers, instructions: lease.instructions, cwd: directory, scrub: lease.scrub, waiting: lease.waiting, stream: lease.stream, keep: lease.keep } }
         }
         // Calls Claude Code, Codex, pi or an ACP agent makes to MendCode's tools during this turn run as calls of this turn.
         const leave = key === "claude" || key === "codex" || key === "pi" || key?.startsWith("acp:") ? hostBridge.enter(routed) : undefined
@@ -2265,7 +2294,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         throw error
       } finally { lease?.release() }
     },
+    needsCompaction: (sessionId) => rawEngine.needsCompaction(sessionId, turnRuns.get(sessionId)?.named),
     async compact(turn) {
+      // The automatic compaction of a turn names nothing of its own: it runs with what that turn ran with.
+      const run = turnRuns.get(turn.sessionId)
+      if (!turn.selection && run?.turnId === turn.turnId && run.selection) turn = { ...turn, selection: run.selection }
       const resolved = resolveTurn(turn.sessionId, turn.selection)
       if (resolved.refusal) return resolved.refusal
       const selected = resolved.model
@@ -2337,7 +2370,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     store, now: () => clock.now(), settings: (directory) => memorySettings(store.settings.get(), directory), extract: extractBudgeted,
     // A scripted run (headless, eval, replay, PR review child) configures run limits: it is not a conversation to learn from.
     ineligible: (sessionId) => reviewIneligible(runLimits, sessionId as SessionId),
-    eligibleDirectory: dreamEligible, dataDir: options.dir,
+    folderSkip: dreamSkip, dataDir: options.dir,
     commit: (job, memories) => {
       let proposed = 0
       const notices: MemoryEntry[] = []
@@ -2346,7 +2379,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       // What the user asked in this turn: a fact that only restates it is the task, not a durable fact, so it waits for review. So does one for every project that the user never said lasts.
       const asked = job.text.split("\n").filter((line) => line.startsWith("user:")).map((line) => line.slice(5)).join(" ")
       const notes: ExtractedMemory[] = []
-      for (const { quote: _quote, ...memory } of memories.slice(0, 20)) {
+      for (const { quote, ...memory } of memories.slice(0, 20)) {
         if (!memory.text.trim() || memory.text.length > 2_000) continue
         // A user rule that names one known project belongs to that project, not to every chat.
         const home = memory.scope === "user" ? projectNamedIn(memory.text, [job.directory, ...new Set([...store.memories.list({ profile: areaOf(store.settings.get(), job.directory) }).flatMap((entry) => (entry.scope === "project" && entry.directory ? [entry.directory] : [])), ...(store.settings.get().trustedToolDirs ?? [])])]) : undefined
@@ -2369,7 +2402,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const near = findNearDuplicate(known, memory.text, scope)
         if (near) { if (near.status !== "archived") store.memories.update(near.memoryId, {}); continue }
         notes.push(memory)
-        const result = proposeMemory({ ...memory, scope, directory, origin: originOf(job.sessionId), forceReview: memorySettings(store.settings.get(), job.directory).memoryRequireApproval !== false || restatesRequest(asked, memory.text) || scope === "user" && !saysItLasts(asked) })
+        const result = proposeMemory({ ...memory, scope, directory, origin: originOf(job.sessionId), forceReview: memorySettings(store.settings.get(), job.directory).memoryRequireApproval !== false || restatesRequest(asked, memory.text) || !quoteSupports({ text: memory.text, quote }) || scope === "user" && !saysItLasts(asked) })
         if (result.outcome !== "dropped") proposed++
         if (result.outcome === "saved" && result.memoryId) {
           const written = store.memories.get(result.memoryId as MemoryId)
@@ -2835,10 +2868,18 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   }
   function observeQuickReplies(event: SessionEvent) {
     asked.observe(event)
+    // The entry has left the queue, so there is nothing for a restart to keep.
+    if (event.type === "turn.started" && event.queueId) {
+      const pending = store.meta.get(pendingKey + event.sessionId)
+      if (pending && startedQueueIds(event).some((id) => pending.endsWith(`:${id}`))) store.meta.delete(pendingKey + event.sessionId)
+    }
     if (event.type === "queue.added" && event.messageId) {
       const key = authoredKey(event.sessionId, event.messageId)
       const submission = submittingTasks.get(event.sessionId)
-      if (submission?.messageId === event.messageId) waitingTasks.set(event.sessionId, { generation: submission.generation, queueId: event.queueId, submitting: true })
+      if (submission?.messageId === event.messageId) {
+        waitingTasks.set(event.sessionId, { generation: submission.generation, queueId: event.queueId, submitting: true })
+        store.meta.set(pendingKey + event.sessionId, `${submission.generation}:${event.queueId}`)
+      }
       const request = requestOf.get(key)
       if (request) asked.add(event.sessionId, event.messageId, { queueId: event.queueId, request })
     }
@@ -3606,7 +3647,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           drafts: waiting.filter((memory) => memory.details?.action).length,
           memories: waiting.filter((memory) => !memory.details?.action).map((memory) => {
             const project = memory.directory ?? origin(memory)
-            return { memoryId: memory.memoryId, ...(project ? { project: canonicalDir(project) } : {}), category: memory.category, kind: memory.kind === "update" || memory.kind === "archive" ? memory.kind : "new" as const, text: memory.text }
+            return { memoryId: memory.memoryId, ...(project ? { project: canonicalDir(project) } : {}), ...(memory.reason === CONFLICT_REASON ? { conflict: true } : {}), category: memory.category, kind: memory.kind === "update" || memory.kind === "archive" ? memory.kind : "new" as const, text: memory.text }
           }),
         }
       },
@@ -3692,6 +3733,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       permissionMode: store.permissionModeOf(sessionId),
       queueMode: () => queueModeOf(sessionId),
       runsAs: (turnId, selection) => runsAs(sessionId, turnId, selection),
+      // A request to think an idea through opens its draft as a turn starts: inside a running one it would stay writable.
+      startsOwnTurn: (text) => blueprintRequest(text) && !openBlueprint(sessionId) && blueprintChat(sessionId) && canSaveDraft(sessionId),
       canSteer: () => engineTakesSteer(sessionId),
       waitingNotice: () => ownerWake.waiting(sessionId),
       onForeground: (state) => {
@@ -3714,7 +3757,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
    * The Blueprint draft open in a chat (docs/blueprints.md): a record of the session plus plan mode, so leaving plan mode by any way
    * ends it, and so does turning Blueprints off: the chat is then only in plan mode. Only a chat in plan mode reads the record.
    */
-  const openBlueprint = (sessionId: SessionId): OpenDraft | undefined => livePermission(sessionId) === "plan" && blueprintsOn() ? readOpenDraft(store.meta.get(blueprintKey(sessionId))) : undefined
+  const openBlueprint = (sessionId: SessionId): OpenDraft | undefined => {
+    const draft = livePermission(sessionId) === "plan" && blueprintsOn() ? readOpenDraft(store.meta.get(blueprintKey(sessionId))) : undefined
+    return draft?.closing ? undefined : draft
+  }
   const blueprintsOn = () => featureOn(store.settings.get(), "blueprints", { safeMode: options.safeMode === true })
   /** A chat of the user's own: not a sub-agent, a loop, a review, Today or a bot, which are not for thinking an idea through. */
   const blueprintChat = (sessionId: SessionId) => blueprintsOn() && !readOnlyRun(sessionId) && store.tasks.get(sessionId) === undefined && workflows.execution(sessionId) === undefined && !loops.forSession(sessionId) && !reviewSessions.isReview(sessionId) && !isTodaySession(sessionId) && !isBotSession(sessionId)
@@ -3722,7 +3768,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   sessionObservers.push((event) => {
     if (event.type !== "session.permission" || event.mode === "full") return
     const side = asideSessions.sideOf(event.sessionId)
-    if (side && livePermission(side) === "full") void actorFor(side)?.handle({ id: ids("command"), clientId: taskClientId, type: "session.permission.set", sessionId: side, mode: event.mode })
+    // `edits` approves every write of the answer under way, whose tools were already chosen: it asks instead, and nobody there answers.
+    if (side && livePermission(side) === "full") void actorFor(side)?.handle({ id: ids("command"), clientId: taskClientId, type: "session.permission.set", sessionId: side, mode: event.mode === "edits" ? "ask" : event.mode })
   })
   // Whatever took the chat out of plan mode (a command, the agent picker, an approved plan) ended its draft.
   sessionObservers.push((event) => { if (event.type === "session.permission" && event.mode !== "plan") store.meta.delete(blueprintKey(event.sessionId)) })
@@ -3731,8 +3778,16 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     const set = await actorFor(sessionId)?.handle({ id: ids("command"), clientId: taskClientId, type: "session.permission.set", sessionId, mode })
     if (!set?.ok) throw new Error(set ? set.message : "unknown session")
   }
+  /** The draft is written by a MendCode tool: Claude Code, Codex, ACP and pi have it only through `harness_tools`. */
+  const canSaveDraft = (sessionId: SessionId, selection?: Parameters<typeof modelOfTurn>[1]) => {
+    const model = modelOfTurn(sessionId, selection)
+    const engine = model.model.startsWith("acp:") ? "acp" : modelEngine(model, catalog) ?? options.info?.engine ?? "native"
+    return !["acp", "claude", "codex", "pi"].includes(engine) || !options.safeMode && featureOn(store.settings.get(), "harness_tools")
+  }
   async function startBlueprint(sessionId: SessionId, resumed?: string) {
-    const previous = livePermission(sessionId)
+    // A draft closed and not yet given its access back: plan mode is still its own, not the chat's.
+    const closing = readOpenDraft(store.meta.get(blueprintKey(sessionId)))
+    const previous = closing?.closing ? closing.previous : livePermission(sessionId)
     store.meta.set(blueprintKey(sessionId), JSON.stringify({ previous, ...(resumed ? { path: resumed, resumed: true } : {}) } satisfies OpenDraft))
     try { await setMode(sessionId, "plan") } catch (error) { store.meta.delete(blueprintKey(sessionId)); throw error }
   }
@@ -3780,9 +3835,10 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     // One meta read at start; the module that formats the list loads only when the previous stop killed something.
     lost: async () => {
       if (!store.meta.get("restart.lost")) return new Map()
-      const { takeLost, lostText } = await import("./restart-drain")
-      return new Map([...takeLost(store.meta)].map(([sessionId, items]) => [sessionId, lostText(items)]))
+      const { readLost, lostText } = await import("./restart-drain")
+      return new Map([...readLost(store.meta)].map(([sessionId, items]) => [sessionId, lostText(items)]))
     },
+    lostTold: (sessionId) => void import("./restart-drain").then(({ forgetLost }) => forgetLost(store.meta, sessionId)).catch(() => undefined),
     // With resumeAfterRestart off nothing starts a turn on its own after a restart; the list stays in the daemon log.
     tellLost: async (sessionId, text) => store.settings.get().resumeAfterRestart !== false ? actorFor(sessionId)?.notify(text) : undefined,
   })
@@ -4160,21 +4216,34 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   const readOnlyRun = (sessionId: SessionId) => reviewSessions.isReview(sessionId) && !reviewSessions.isEditor(sessionId) || loops.reportOnlySession(sessionId) || workflowContext(sessionId)?.workflow.execution.readOnly === true || asideReads(sessionId) || compoundCalls.get(sessionId)?.critic === true
   /** What the buttons and the tool of a draft work with; their code loads with the first of them (blueprint-commands.ts). */
   const blueprintDeps: import("./blueprint-commands").BlueprintDeps = {
-    store, open: openBlueprint, on: blueprintsOn, allowed: blueprintChat, start: startBlueprint, setMode, permission: livePermission, actorFor: (sessionId) => actorFor(sessionId),
+    store, open: openBlueprint, on: blueprintsOn, allowed: blueprintChat, canSave: canSaveDraft, start: startBlueprint, setMode, permission: livePermission, actorFor: (sessionId) => actorFor(sessionId),
     mask: (sessionId, text) => secrets.mask(sessionId, text),
   }
   const markedRun = <T extends { sessionId: SessionId }>(input: T): T => readOnlyRun(input.sessionId) ? { ...input, readOnlyRun: true } : openBlueprint(input.sessionId) ? { ...input, readOnlyRun: true, strictReadOnly: true } : input
   /** What the user typed asks to think an idea through: the draft opens as the turn starts, so the first answer already only reads. */
-  const asksBlueprint = (input: import("@mendcode/kernel").TurnInput) => input.authority?.synthetic !== true && blueprintRequest(input.authority?.text ?? input.text) && !openBlueprint(input.sessionId) && blueprintChat(input.sessionId)
+  const asksBlueprint = (input: import("@mendcode/kernel").TurnInput) => input.authority?.synthetic !== true && blueprintRequest(input.authority?.text ?? input.text) && !openBlueprint(input.sessionId) && blueprintChat(input.sessionId) && canSaveDraft(input.sessionId, input.selection)
+  /** A draft closed while an answer ran: its access comes back now, unless the mode was changed meanwhile (the record went with it). */
+  const finishClose = async (sessionId: SessionId) => {
+    const draft = readOpenDraft(store.meta.get(blueprintKey(sessionId)))
+    if (!draft?.closing) return
+    const previous = PermissionMode.safeParse(draft.previous)
+    // The record goes after the mode: if the change fails, the next turn tries again instead of leaving the chat in plan mode.
+    try {
+      if (livePermission(sessionId) === "plan") await setMode(sessionId, previous.success ? previous.data : "ask")
+      store.meta.delete(blueprintKey(sessionId))
+    } catch (error) { logLine("warn", `[DAEMON]: session ${sessionId}: ${String(error).slice(0, 200)}`) }
+  }
   engine.runTurn = async (input) => {
+    await finishClose(input.sessionId)
     // A record left behind (settings changed while MendCode was not running) does not bring a draft back in the middle of a chat.
-    if (!openBlueprint(input.sessionId) && store.meta.get(blueprintKey(input.sessionId))) store.meta.delete(blueprintKey(input.sessionId))
+    const left = openBlueprint(input.sessionId) ? undefined : store.meta.get(blueprintKey(input.sessionId))
+    if (left && !readOpenDraft(left)?.closing) store.meta.delete(blueprintKey(input.sessionId))
     if (asksBlueprint(input)) await startBlueprint(input.sessionId)
-    return runWorkflowTurn(markedRun(routedWorkflowInput(input))).finally(() => toolInheritance.endTurn(input.sessionId))
+    return runWorkflowTurn(markedRun(routedWorkflowInput(input))).finally(() => { toolInheritance.endTurn(input.sessionId); return finishClose(input.sessionId) })
   }
   if (engine.runShell) {
     const runWorkflowShell = engine.runShell.bind(engine)
-    engine.runShell = (input) => runWorkflowShell(markedRun(routedWorkflowInput(input)))
+    engine.runShell = (input) => runWorkflowShell(markedRun(routedWorkflowInput(input))).finally(() => finishClose(input.sessionId))
   }
 
   const compoundClientId = ids("client")
@@ -4231,6 +4300,16 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     },
   })))
 
+  /** The tasks a stop of `sessionId` reaches. The agent gate asks for the same list before letting a session's shell stop it. */
+  function stopTargets(sessionId: SessionId) {
+    const branch = store.tasks.get(sessionId)
+    return activeDescendants(sessionId, () => {
+      const rows = store.tasks.unsettled(["queued", "running", "needs_input"])
+      rows.push(...store.tasks.stopCandidates(removalPrefix, [...waitingTasks.keys()]))
+      return rows
+    }, undefined, branch ? { rootId: branch.rootId, read: (ids) => store.tasks.ancestors(ids, sessionId, branch.rootId) } : undefined)
+  }
+
   /**
    * Agent control. pause/resume flip the actor's pause flag (the running turn is never cut); stop cancels the running
    * turn and every running child task, which also holds the queue like a user cancel. Authority is the caller's: this runs
@@ -4247,11 +4326,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       return { paused, cancelledTurn: false, cancelledChildren: 0 }
     }
     const branch = store.tasks.get(sessionId)
-    const descendants = activeDescendants(sessionId, () => {
-      const rows = store.tasks.unsettled(["queued", "running", "needs_input"])
-      rows.push(...store.tasks.stopCandidates(removalPrefix, [...waitingTasks.keys()]))
-      return rows
-    }, undefined, branch ? { rootId: branch.rootId, read: (ids) => store.tasks.ancestors(ids, sessionId, branch.rootId) } : undefined)
+    const descendants = stopTargets(sessionId)
       .map((task) => ({ task, actor: actors.get(task.taskId), turnId: actors.get(task.taskId)?.snapshot().turnId })).reverse()
     const turnId = actor.snapshot().turnId
     if (branch && (branch.state === "queued" || branch.state === "cancelled")) descendants.push({ task: branch, actor, turnId: undefined })
@@ -4939,11 +5014,13 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     watch: () => loopWatch.begin("idle.prune"),
     busy: () => [...actors.values()].some(actorWorking) || liveJobs() > 0 || engineJobs() > 0,
     step: () => {
-      if (strayShard < 256) { store.removeStrayBlobs(undefined, strayShard++); return { complete: false } }
       if (!store.pruneSettledEvents(5).complete) return { complete: false }
       if (!store.sealSettledTurns(5).complete) return { complete: false }
       // Global events from before each one was kept only until the next (a data folder from an older build).
-      return store.pruneGlobalEvents(100)
+      if (!store.pruneGlobalEvents(100).complete) return { complete: false }
+      // Last: its 256 steps would hold back a session that settles soon after start.
+      if (strayShard < 256) store.removeStrayBlobs(undefined, strayShard++)
+      return { complete: strayShard >= 256 }
     },
     warn: error => logLine("warn", `[DAEMON]: pruning settled session snapshots failed: ${error instanceof Error ? error.message : String(error)}`),
   })
@@ -5338,6 +5415,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
     modeOf: (sessionId) => (store.hasSession(sessionId) ? livePermission(sessionId) : undefined),
     launchers: store.launchers,
     startedBy: (id) => store.sessionLauncher(id),
+    below: (id) => stopTargets(id),
   })
   // A sub-agent running in the background is "launched" by its parent: nobody watches it, so its approvals reach the parent and the user like a shell-started child's.
   launcherOf = (child) => agentGate.launcherOf(child) ?? (tasks.get(child)?.background ? tasks.get(child)!.parentId : undefined)
@@ -5399,6 +5477,9 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         const directory = await (await import("./sync/run-folders")).resolveFolder({ base, requested: home.directory })
         const { access, constants } = await import("node:fs/promises")
         if (!directory || !await access(directory, constants.R_OK | constants.X_OK).then(() => true, () => false)) return reply(connection, command.id, { ok: false, code: "invalid_command", message: "[BOT]: the usual folder is missing or inaccessible" })
+        // A project layer may define an agent of the same name: it is not the bot that was chosen.
+        const answers = name ? agents.report({ directory }).agents.find((agent) => agent.name === name && agent.trusted && !agent.disable) : undefined
+        if (answers && answers.source !== "user") return reply(connection, command.id, { ok: false, code: "invalid_command", message: `[BOT]: the usual folder has another agent named ${name}; rename one of them` })
         command = { ...command, directory }
         localHome = true
       }
@@ -5613,11 +5694,11 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
   function legacyIdentity({ home: _home, ...identity }: BotIdentity) { return identity }
 
   function reportedAgent<T extends { bot?: BotIdentity | undefined }>(connection: Connection, agent: T) {
-    return !connection.client?.botHome && agent.bot?.home ? { ...agent, bot: legacyIdentity(agent.bot) } : agent
+    return (!connection.client?.botHome || !botsOn()) && agent.bot?.home ? { ...agent, bot: legacyIdentity(agent.bot) } : agent
   }
 
   function reportedAgents(connection: Connection, report: AgentsReport) {
-    return connection.client?.botHome ? report : { ...report, agents: report.agents.map((agent) => reportedAgent(connection, agent)) }
+    return connection.client?.botHome && botsOn() ? report : { ...report, agents: report.agents.map((agent) => reportedAgent(connection, agent)) }
   }
 
   async function handle(connection: Connection, command: Command, localHome = false) {
@@ -6754,7 +6835,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         if ("ok" in question) return reply(connection, command.id, question)
         if (asideSessions.busy(command.sessionId)) return reply(connection, command.id, { ok: false, code: "busy", message: "Side chat is answering" })
         try {
-          const thread = await asideSessions.ask(command.sessionId, question.text, atOwnTerminal(connection))
+          const away = Boolean(connection.remoteAddress || connection.peer) && !directLocalPeer(connection)
+          const thread = await asideSessions.ask(command.sessionId, question.text, atOwnTerminal(connection), away)
           if (thread.error) return reply(connection, command.id, { ok: false, code: "internal", message: `[DAEMON]: ${thread.error}` })
           return reply(connection, command.id, { ok: true, result: { text: thread.messages.findLast((message) => message.role === "assistant")?.text ?? "", thread } })
         } catch (error) {
@@ -6895,7 +6977,15 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
         return reply(connection, command.id, await runBlueprintCommand(blueprintDeps, {
           folder: (directory) => canonicalDir(directory ?? connection.directory ?? process.cwd()),
           away,
-          submit: (actor, input) => actor.handle({ id: command.id, clientId: command.clientId, type: "user.submit", sessionId: input.sessionId, text: input.text, attachments: [], ...(away ? { turnOptions: remoteTurnOptions() } : {}) }, input.shown, connectionOrigin(connection), atOwnTerminal(connection), isProgram(connection)),
+          submit: async (actor, input) => {
+            // The button's message starts a turn like a prompt does: a peer gets no engine here that its own prompt would be refused.
+            if (connection.remoteAddress || connection.peer) {
+              const model = modelOfTurn(input.sessionId, undefined)
+              const refusal = remoteEngineRefusal({ engine: modelEngine(model, catalog) ?? options.info?.engine, model: model.model, allowed: store.settings.get().remoteEngines, directLocal: directLocalPeer(connection) })
+              if (refusal) return { ok: false, code: "forbidden", message: refusal }
+            }
+            return actor.handle({ id: command.id, clientId: command.clientId, type: "user.submit", sessionId: input.sessionId, text: input.text, attachments: [], ...(away ? { turnOptions: remoteTurnOptions() } : {}) }, input.shown, connectionOrigin(connection), atOwnTerminal(connection), isProgram(connection))
+          },
         }, command))
       }
       case "today.open": {
@@ -6912,7 +7002,17 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
             alive: (sessionId) => store.hasSession(sessionId as SessionId) && !store.sessionInfo(sessionId as SessionId)?.archivedAt && store.sessionDirectory(sessionId as SessionId) === directory,
             turns: (sessionId) => {
               const rows = store.turns.list(sessionId as SessionId)
-              return { hasLive: rows.some((turn) => !turn.reverted), total: rows.length }
+              // A turn cancelled before any answer leaves the brief still to be given, undone or not.
+              const answered = (turn: (typeof rows)[number]) => {
+                for (let after = turn.seq - 1; ;) {
+                  const page = store.readAfter(sessionId as SessionId, after, REPLAY_PAGE)
+                  if (page.some((event) => event.type === "item.started" && event.kind === "agent_message" && event.turnId === turn.turnId)) return true
+                  if (page.length < REPLAY_PAGE || page.some((event) => event.type === "turn.cancelled" && event.turnId === turn.turnId)) return false
+                  after = page.at(-1)!.seq
+                }
+              }
+              const unanswered = (turn: (typeof rows)[number]) => turn.status === "cancelled" && !answered(turn)
+              return { hasLive: rows.some((turn) => !turn.reverted && !unanswered(turn)), total: rows.length }
             },
             create: async (title) => {
               const id = ids("session")
@@ -8121,14 +8221,7 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
           }, rest)
           await rest()
         } finally { activityListeners.splice(activityListeners.indexOf(touch), 1) }
-        const listed = paced.flatMap((summary) => {
-          if (!store.hasSession(summary.sessionId)) return []
-          if (!touched.has(summary.sessionId)) return [summary]
-          const now = sessionAutomation.detail(summary.sessionId)
-          if (!now) return []
-          const gone = command.place === "tucked" ? now.archivedAt === undefined : now.archivedAt !== undefined && !command.archived && !command.ids
-          return gone || command.place === "list" && now.later ? [] : [now]
-        })
+        const listed = sessionAutomation.reread(paced, command, touched)
         const ofProject = (id: SessionId) => !command.directory || store.sessionDirectory(id) === command.directory
         const counts = command.counts ? { counts: { later: away.filter(ofProject).length, tucked: store.archivedCount(command.directory) } } : {}
         // The unsent drafts, in one query, so a list can label an untitled session; whoever may not call `draft.get` (a read-only token) does not get them here.
@@ -9637,7 +9730,8 @@ async function openDaemon(options: DaemonOptions, started: StartedDaemon) {
       try {
         const { collectHeld, recordLost, openToolCalls, heldText } = await import("./restart-drain")
         const held = collectHeld({ sessions: actors.keys(), running: (sessionId) => runningWork(sessionId, openToolCalls), title: sessionTitle, except })
-        recordLost(store.meta, held)
+        const dropped = recordLost(store.meta, held)
+        if (dropped.length) logLine("warn", `[DAEMON]: too many sessions wait to be told what a stop killed; ${dropped.length} will not be told: ${dropped.join(" ")}`)
         if (held.length) logLine("warn", `[DAEMON]: stopping kills work still running:\n${heldText(held)}`)
       } catch (error) { logLine("warn", `[DAEMON]: could not record the work a stop kills: ${error instanceof Error ? error.message : String(error)}`) }
     }
