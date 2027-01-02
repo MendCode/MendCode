@@ -128,6 +128,9 @@ export const PORTABLE_SETTINGS: ReadonlySet<string> = new Set([
   "subagentOwnerWake", "subagentApprovalTimeout", "unattendedApprovalTimeout", "subagentCatalog", "processLimits", "resumeAfterRestart", "zeroDataRetention",
 ])
 
+/** Those that also sync with a hub. An older MendCode refuses a whole patch over a key it does not know, so a newer one stays on its machine. */
+export const SYNCED_SETTINGS: ReadonlySet<string> = new Set([...PORTABLE_SETTINGS].filter((key) => key !== "coldAfterDays"))
+
 /**
  * Settings of the user's authority: permissions, trust, models, spend and execution switches. A bundle carries them (secrets
  * hidden) so the report can show them, but an import never applies them: they wait for the native approval on the target.

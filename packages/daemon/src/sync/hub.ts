@@ -2,7 +2,7 @@ import { SYNC_CHANGES_PAGE, SYNC_MEMORY_PAGE, type SessionEvent, type SessionId,
 import type { Store, SyncLease, SyncState } from "@mendcode/store"
 import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
-import { PORTABLE_SETTINGS } from "../config-bundle/classify"
+import { PORTABLE_SETTINGS, SYNCED_SETTINGS } from "../config-bundle/classify"
 import { createBlobStaging, withoutTiers } from "../sync-blobs"
 import { blobRefs, canonical, parseSyncEvents, settledPrefix, startsInsideTurn, syncedMessages, SyncRefusal, withDirectory } from "./ingest"
 import { createHubHealth } from "./health"
@@ -488,7 +488,7 @@ export function createHub(ports: SyncPorts, state: SyncState) {
       }
       case "settings": {
         const settings = store.settings.get() as Record<string, unknown>
-        return { values: Object.fromEntries(Object.entries(settings).filter(([key]) => PORTABLE_SETTINGS.has(key))) }
+        return { values: Object.fromEntries(Object.entries(settings).filter(([key]) => SYNCED_SETTINGS.has(key))) }
       }
       case "settings-put": {
         const refused = Object.keys(input.patch).filter((key) => !PORTABLE_SETTINGS.has(key))
