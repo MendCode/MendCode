@@ -14,7 +14,7 @@ import { hoistCommand } from "../../view/mentions"
 import type { AppContext } from "./context"
 import type { ItemId, SessionId, TurnId } from "@mendcode/protocol"
 import { DOUBLE_ESC_MS, RETRACT_MAX_STEPS, RETRACT_NARRATION_CHARS } from "./constants"
-import { MAX_DRAFT_CHARS } from "@mendcode/protocol/wire"
+import { createIdFactory, MAX_DRAFT_CHARS } from "@mendcode/protocol/wire"
 import { moveLongText, moveTextFiles } from "./paste-upload"
 import { createOutbox, heldForHub, linkDown, notSent, OUTBOX_HUB_NOTICE, OUTBOX_NOTICE } from "./outbox"
 
@@ -145,14 +145,16 @@ export function createInput(ctx: AppContext, actions: {
     })
   }
 
-  /** Raw stdin chunk: split into keys and handled in order. */
-  async function onInput(data: string, onKey: (key: string) => Promise<void>) {
+  /** Raw stdin chunk: split into keys and handled in order. Without `onKey` it is read and answers nothing. */
+  async function onInput(data: string, onKey?: (key: string) => Promise<void>) {
     let pasted = false
     const raw = input.screen.consumeTerminalInput?.(data) ?? data
     if (raw) actions.noteInput()
     // The person is back at the keyboard: the restart into the new build has been seen.
     if (raw && state.updated) state.updated = false
-    for (const token of pasteBurst(realKeys(tokenize(raw)))) {
+    const tokens = tokenize(raw)
+    if (!onKey) return
+    for (const token of pasteBurst(realKeys(tokens))) {
       // Text came in: the key that undoes is the text's again.
       if (token.type === "paste") void state.chatPlace?.claim("")
       if (token.type === "key") await onKey(token.seq)
@@ -188,7 +190,12 @@ export function createInput(ctx: AppContext, actions: {
         if (token.text === "") continue
         const paths = parseSlash(token.text.trim()) ? undefined : pastedPaths(token.text)
         if (paths) {
-          for (const raw of paths) if (!(await attachPasted(raw))) editor.insert(`${raw}\n`)
+          await ctx.comments.pasting(async (still) => {
+            for (const raw of paths) {
+              if (!(await attachPasted(raw, still))) editor.insert(`${raw}\n`)
+              if (!still()) break
+            }
+          })
           syncMentions()
           requestFrame()
           continue
@@ -412,7 +419,8 @@ export function createInput(ctx: AppContext, actions: {
       if (state.pendingBot === botChat) state.pendingBot = undefined
     }
     // A file attached as a path is made readable where this chat runs: a chat the hub owns gets it copied there first.
-    const uploaded = await uploadFiles(live, submissionSession)
+    const sending = [...(attached?.attachments ?? []), ...live]
+    const uploaded = await uploadFiles(sending, submissionSession)
     if ("error" in uploaded) {
       fail(uploaded.error)
       keepFailed()
@@ -426,12 +434,11 @@ export function createInput(ctx: AppContext, actions: {
       keepFailed()
       return requestFrame()
     }
-    const sending = live
     // The bot assignment above is awaited: another chat may be open by now, and the message stays bound to the one it was written in.
     const stillHere = state.sessionId === submissionSession
     if (stillHere) state.attachments = state.attachments.filter((attachment) => !attachedNow.includes(attachment))
     const executable = expanded !== undefined && typeof expanded !== "string" ? expanded : undefined
-    const composed = composeSubmission(attached ? attached.message : typeof expanded === "string" ? expanded : executable ? "" : text, files.attachments, executable ? "" : ide.text)
+    const composed = composeSubmission(attached ? attached.message : typeof expanded === "string" ? expanded : executable ? "" : text, files.attachments, executable ? "" : ide.text, attached?.within)
     // A command's arguments keep the label of a long text, so its attachment names it: the model reads it there.
     if (executable) {
       const labels = files.attachments.flatMap((item) => item.kind === "image" || item.kind === "document" ? [item.label] : [])
@@ -450,18 +457,20 @@ export function createInput(ctx: AppContext, actions: {
     // Sent to an idle chat another machine runs, it shows in the chat as sent now, as in a chat this machine runs: that machine's copy of
     // the message takes its place when it arrives, and meanwhile nothing calls it queued.
     const hubChat = state.sessions.some((session) => session.sessionId === submissionSession && session.hub !== undefined)
-    const inChat = !executable && stillHere && !optimistic && hubChat ? { transcript: state.transcript, key: clientRequestId } : undefined
-    if (inChat) { inChat.transcript.sending.add({ key: clientRequestId, text: shownText, at: now() }); requestFrame() }
+    const messageId = !executable && stillHere && !optimistic ? createIdFactory()("item") : undefined
+    const inChat = messageId && hubChat ? { transcript: state.transcript, key: messageId } : undefined
+    if (inChat) { inChat.transcript.sending.add({ key: inChat.key, text: shownText, at: now() }); requestFrame() }
     // Sent to an idle chat of this machine, the daemon's own copy comes in milliseconds. When it is busy and does not, the message shows as sent meanwhile.
-    const late = !executable && stillHere && !optimistic && !inChat ? { transcript: state.transcript, key: clientRequestId } : undefined
+    const late = messageId && !hubChat ? { transcript: state.transcript, key: messageId } : undefined
     const lateTimer = late ? setTimeout(() => { late.transcript.sending.add({ key: late.key, text: shownText, at: now() }); requestFrame() }, SENT_SHOWS_AFTER_MS) : undefined
-    const putBack = () => { state.attachments = sending; if (typed.pastes.length || long) restoreTyped(); else editor.replaceAll(text) }
+    // The comments keep their own files and are still pending: only the prompt's go back to it.
+    const putBack = () => { state.attachments = live; if (typed.pastes.length || long) restoreTyped(); else editor.replaceAll(text) }
     /** What went with the message does not go with the next one. Another chat opened meanwhile has its own comments: those are not touched. */
     const spend = () => { if (attached && state.sessionId === submissionSession) ctx.comments.sent(attached.comments); ide.markSent() }
     let reply: Awaited<ReturnType<typeof input.send>>
     let sentCommand: Parameters<typeof input.send>[0] | undefined
     try {
-      reply = await input.send(sentCommand = executable ? { type: "commands.execute", sessionId: submissionSession, ...executable, attachments: composed.attachments, ...(composed.text ? { contextText: `\n\n${composed.text}` } : {}) } : { type: "user.submit", sessionId: submissionSession, text: composed.text, attachments: composed.attachments, clientRequestId, ...(typeof expanded === "string" || ide.text ? { displayText: typeof expanded === "string" ? text : contextText } : {}), ...(delivery && !executable ? { delivery } : {}) })
+      reply = await input.send(sentCommand = executable ? { type: "commands.execute", sessionId: submissionSession, ...executable, attachments: composed.attachments, ...(composed.text ? { contextText: `\n\n${composed.text}` } : {}) } : { type: "user.submit", sessionId: submissionSession, text: composed.text, attachments: composed.attachments, clientRequestId, ...(messageId ? { messageId } : {}), ...(typeof expanded === "string" || ide.text ? { displayText: typeof expanded === "string" ? text : contextText } : {}), ...(delivery && !executable ? { delivery } : {}) })
     } finally {
       if (optimistic) state.optimisticQueue = state.optimisticQueue?.filter((entry) => entry !== optimistic)
       clearTimeout(lateTimer)

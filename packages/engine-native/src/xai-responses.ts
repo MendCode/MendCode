@@ -1,3 +1,4 @@
+import { classifyConnectionError } from "./connection-error"
 import { createResponsesProvider, toResponsesInput } from "./openai-responses"
 import { RetryableProviderError, type ModelProvider, type ModelRequest } from "./provider"
 import { scrub, type Fetch } from "./provider-http"
@@ -84,7 +85,7 @@ export function createXaiProvider(input: { provider: ResolvedProvider; fetch?: F
         })
       } catch (error) {
         const message = scrub(error instanceof Error ? error.message : String(error), [provider.apiKey() ?? ""])
-        if (error instanceof RetryableProviderError) throw new RetryableProviderError(message, error.retryAfterMs, error.kind)
+        if (error instanceof RetryableProviderError) throw classifyConnectionError(error, message)
         throw new Error(message)
       }
     },

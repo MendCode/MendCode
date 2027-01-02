@@ -4,6 +4,7 @@ import path from "node:path"
 import type { ProviderAuthorization, ProviderAuthStatus } from "@mendcode/protocol"
 import type { Fetch } from "./provider-http"
 import { RetryableProviderError } from "./provider"
+import { isHostUnreachable } from "./network-wait"
 
 export const CHATGPT_AUTH_FILE = "chatgpt-auth.json"
 /** This installation's agent host id and the client OpenAI issued it at the first sign-in; neither is a credential. */
@@ -16,9 +17,9 @@ export const CHATGPT_HOST_FILE = "chatgpt-host.json"
 export const CHATGPT_PLAN_BASE_URL = "https://api.openai.com/v1"
 /**
  * Fields Sign in with ChatGPT refuses on `api.openai.com/v1` (developers.openai.com/siwc/token-sharing-open-source/preview-limitations);
- * `service_tier` too, an override the route names as unsupported.
+ * `service_tier` is a request, not a guarantee; availability depends on the model and account.
  */
-export const CHATGPT_PLAN_UNSUPPORTED = ["background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation", "multi_agent", "prompt", "prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation", "user", "previous_response_id", "service_tier"] as const
+export const CHATGPT_PLAN_UNSUPPORTED = ["background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation", "multi_agent", "prompt", "prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation", "user", "previous_response_id"] as const
 /**
  * How the Responses adapter talks to a Sign in with ChatGPT login: no hosted image generation, no native compaction, no client tool search.
  * The `session_id` routing header stays on, as on the subscription backend: without it this route reads nothing from the prompt cache,
@@ -201,10 +202,12 @@ export function createChatgptAuth(options: {
     let response: Response
     try {
       response = await request(`${issuer}${endpoint}`, { method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]), headers: { "content-type": form ? "application/x-www-form-urlencoded" : "application/json", accept: "application/json" }, body: form ? body.toString() : JSON.stringify(body) })
-    } catch {
+    } catch (error) {
       if (signal.aborted) throw new Error("[AUTH]: OAuth request cancelled")
       // No answer at all (no route, DNS, reset, the 15 s deadline): the network, never the login. Callers that run a turn wait for it.
-      throw new RetryableProviderError(UNREACHABLE, undefined, "network")
+      const failure = new RetryableProviderError(UNREACHABLE, undefined, "network")
+      if (isHostUnreachable(error)) failure.hostUnreachable = true
+      throw failure
     }
     return response
   }

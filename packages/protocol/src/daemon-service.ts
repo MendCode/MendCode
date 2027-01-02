@@ -10,6 +10,8 @@ export const DaemonStatusReport = lazySchema(() => z.strictObject({
   buildId: z.string().optional(),
   /** Connected clients that completed the handshake (absent from daemons that predate the field). */
   clients: z.number().int().nonnegative().optional(),
+  /** Only when the daemon runs below the normal priority, which it took from whoever started it: everything it does is slow. */
+  priority: z.strictObject({ nice: z.number().int(), background: z.literal(true).optional() }).optional(),
   activeTurns: z.number().int().nonnegative(),
   /** The sessions whose turns run (at most 20), each with the session that started it from its shell when there is one: what a restart would interrupt. */
   work: z.array(z.strictObject({ sessionId: z.string(), title: z.string().max(100), launcher: z.string().optional(), launcherTitle: z.string().max(100).optional() })).max(20).optional(),

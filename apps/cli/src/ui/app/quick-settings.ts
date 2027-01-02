@@ -1,13 +1,13 @@
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { EXPERIMENTAL_FLAGS, FEATURES, OUTPUT_STYLES, TIERS, TIER_BUNDLES, effectiveSettings, featureOn, isFeatureId, isTier, tierRows, type ExperimentalFlag, type OutputStyle } from "@mendcode/protocol/wire"
-import { ADVISOR_DEFAULTS, DEFAULT_WORKFLOW_SIZE, WORKFLOW_SIZES, WORKFLOW_SIZE_GUIDE, type WorkflowSize } from "@mendcode/protocol/wire"
+import { ADVISOR_DEFAULTS, DEFAULT_WORKFLOW_SIZE, fastFor, findModel, WORKFLOW_SIZES, WORKFLOW_SIZE_GUIDE, type WorkflowSize } from "@mendcode/protocol/wire"
 import type { AIConfigInspection, ModelChoice, ModelsReport, Settings } from "@mendcode/protocol"
 import { ADVISOR_USAGE, advisorAccount, advisorStatusText } from "../../view/advisor-status"
 import type { TuiProfile } from "../../view/tui-profile"
 import type { AppContext } from "./context"
 import { applyTierBundle } from "./tier"
-import { fastReach } from "../../view/fast-mode"
+import { fastReach, fastState } from "../../view/fast-mode"
 import { modelLabel } from "../../view/model-label"
 import { createTextPageState, preload } from "../lazy-pages"
 
@@ -18,7 +18,7 @@ const OUTPUT_STYLE_SUMMARY: Readonly<Record<OutputStyle, string>> = {
   terse: "as few words as you can act on",
   caveman: "short plain fragments, exact technical details",
 }
-export const FAST_USAGE = "usage: /fast [on|off|status]"
+export const FAST_USAGE = "usage: /fast [on|off|status] · /fast all on|off|status (GPT)"
 export const OUTPUT_STYLE_USAGE = `usage: /output-style [${OUTPUT_STYLES.join("|")}]`
 export const EXPERIMENTAL_USAGE = "usage: /experimental [flag [on|off]]"
 export const GRAPH_USAGE = "usage: /graph [on|off|auto] · /graph default on|off|auto · /graph scope <dir>…|all"
@@ -55,6 +55,14 @@ export function createQuickSettings(ctx: AppContext, actions: { changeProfile(pa
 
   async function fastCommand(args: string) {
     const word = args.trim().toLowerCase()
+    if (/^all(?:\s+(?:on|off|status))?$/.test(word)) {
+      if (word.endsWith(" on") || word.endsWith(" off")) {
+        if (readOnly()) { say("settings are read-only for this terminal", "warning"); return }
+        if (!await save({ fastGpt: word.endsWith(" on") })) return
+      }
+      say(state.settingsNow.fastGpt ? "GPT fast on · priority requested for supported chats, agents and workflows · uses twice the quota · /fast all off" : "GPT fast override off · each chat follows its own /fast")
+      return
+    }
     // This terminal's session first: `/fast` turns it on or off here only; the `serviceTier` setting is the default of sessions that never chose.
     const on = state.modelReport?.session?.fast ?? state.settingsNow.serviceTier === "fast"
     // Whether it reaches the session's model: an on that changes nothing says so, and why.
@@ -63,10 +71,21 @@ export function createQuickSettings(ctx: AppContext, actions: { changeProfile(pa
       if (!id) return "priority processing for OpenAI and ChatGPT models, billed at a higher rate"
       const { applies, why } = fastReach(id, state.modelReport)
       const name = modelLabel(id, state.modelReport)
-      return applies ? `applies to ${name}, billed at a higher rate` : `not applied to ${name} (${why}); it reaches OpenAI and ChatGPT models on the native engine`
+      // A tier set in the model's own parameters wins over this chat's /fast.
+      const choice = state.modelReport?.effective
+      const tier = choice?.model === id ? choice.parameters?.service_tier : undefined
+      const model = findModel(state.modelReport?.models ?? [], id)
+      if (applies && model && !fastFor(state.settingsNow, model, true, tier)) return `${name} asks for the ${String(tier)} tier`
+      return applies ? `priority requested for ${name}, uses more quota` : `not applied to ${name} (${why}); it reaches OpenAI and ChatGPT models on the native engine`
     }
     if (word === "status" || word === "") {
-      if (word === "status") { say(on ? `fast mode on · ${reach()}` : "fast mode off"); return }
+      if (word === "status") {
+        const active = fastState(state.effectiveModel?.model, state.modelReport, state.settingsNow)
+        const last = state.transcript.recentCalls.at(-1)
+        const receipt = last?.tiers ? ` · ${last.model} · requested: ${last.tiers[0] ?? "none"} · answered: ${last.tiers[1] ?? "not reported"}${last.tiers[0] === "priority" && last.tiers[1] !== "priority" ? " · fast requested, unconfirmed" : ""}` : ""
+        say(`${active !== undefined ? "fast mode on" : "fast mode off"}${active !== undefined ? ` · ${reach()}` : ""}${state.settingsNow.fastGpt ? " · GPT override on" : ""}${receipt}`)
+        return
+      }
     } else if (word !== "on" && word !== "off") { say(FAST_USAGE, "warning"); return }
     if (readOnly()) { say("settings are read-only for this terminal", "warning"); return }
     const next = word === "" ? !on : word === "on"
@@ -78,6 +97,7 @@ export function createQuickSettings(ctx: AppContext, actions: { changeProfile(pa
       state.effectiveModel = state.modelReport.effective
       requestFrame()
     } else if (!await save({ serviceTier: next ? "fast" : null })) return
+    if (!next && fastState(state.effectiveModel?.model, state.modelReport, state.settingsNow)) { say("Session preference off · still fast: check /fast all status and model parameters"); return }
     say(next ? `fast mode on · ${reach()}` : "fast mode off", next ? "warning" : "success")
   }
 

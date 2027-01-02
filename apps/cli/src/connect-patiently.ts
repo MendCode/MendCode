@@ -1,5 +1,5 @@
 /**
- * A daemon too busy to answer the handshake in time (the machine short on memory, a heavy build) is waited for: the client is built
+ * A daemon too busy to answer the handshake in time (its own work, a low priority) is waited for: the client is built
  * again and asked again, instead of the terminal closing with a stack trace. Anything else (an older build, a refused secret) fails at once.
  */
 export const CONNECT_ATTEMPTS = 8
@@ -8,6 +8,13 @@ const TRANSIENT = /no reply to hello within|connection timeout|connection closed
 
 export function isTransientConnectError(error: unknown) {
   return TRANSIENT.test(error instanceof Error ? error.message : String(error))
+}
+
+/** What is known of a daemon that has not answered yet: which process it is and whether it runs slowed. The cause is said only when it was read. */
+export function slowDaemonNote(daemon: { pid: number; nice: number } | undefined) {
+  if (!daemon) return "the daemon has not answered yet; still trying…"
+  if (daemon.nice > 0) return `the daemon (process ${daemon.pid}) runs at low priority (nice ${daemon.nice}) and is slow to answer; still trying…`
+  return `the daemon (process ${daemon.pid}) is busy and has not answered yet; still trying…`
 }
 
 export async function connectPatiently<C extends { connect(): Promise<void>; close(): void }>(input: {

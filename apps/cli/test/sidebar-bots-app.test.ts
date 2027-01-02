@@ -124,6 +124,19 @@ describe("the chats a person wrote in", () => {
     expect(rowOf(h, "Older chat")).toBeLessThan(rowOf(h, "Newer chat"))
   })
 
+  test("go on past a full page that lost a row to a change, as the service says", async () => {
+    const rows = Array.from({ length: 501 }, (_, n) => ({ ...written(`Number ${n}`, (n + 1) * 1440 * MINUTE), directory: n === 500 ? "/other/oldest" : "/other/old" }))
+    const h = chatApp({ height: 60, extra: (command) => {
+      const ask = command as Ask
+      if (ask.type !== "session.list" || !ask.typed) return undefined
+      if (ask.since !== undefined) return reply({ sessions: [] })
+      const page = rows.slice(ask.offset ?? 0, (ask.offset ?? 0) + ask.limit!)
+      return reply(ask.offset ? { sessions: page } : { sessions: page.slice(1), more: true })
+    } })
+    await until(h, "oldest")
+    expect(sidebarText(h)).toContain("oldest")
+  })
+
   test("come page after page until none is left, however many there are", async () => {
     const rows = Array.from({ length: 501 }, (_, n) => ({ ...written(`Number ${n}`), directory: n === 500 ? "/other/oldest" : "/other/old" }))
     const h = chatApp({ height: 60, extra: (command) => {
@@ -438,7 +451,7 @@ describe("the first load", () => {
     const h = chatApp({ height: 40, home: true })
     await h.type("/settings\r")
     expect(h.app.page).not.toBe("chat")
-    expect(asked(h)).toBe(false)
+    expect(asked(h)).toBe(true)
     h.clock.at += 1000
     await until(h, "Other project")
     expect(sidebarText(h)).toContain("calm")
